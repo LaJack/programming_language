@@ -1,0 +1,791 @@
+module bootstrap.type_relations;
+
+import bootstrap.frontend;
+import bootstrap.project;
+import bootstrap.names;
+import bootstrap.syntax;
+import bootstrap.types;
+import bootstrap.type_model;
+import bootstrap.type_support;
+import bootstrap.type_terms;
+import bootstrap.source;
+import std.string;
+import std.collections.vector;
+import std.memory;
+
+pub TypeId declared_owner_type(&in FrontendProject project,
+    &inout TypeTables table, SymbolId owner)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError,
+        LayoutError, AllocationError, BoundsError {
+    SymbolOrigin origin = project.symbol(owner).declaration_origin();
+    usize start = table.argument_count();
+    usize length = usize(0);
+    match (&in origin) {
+        .source(declaration, _) {
+            SyntaxData data = project.frontend().node(declaration).payload();
+            ChildRange parameters;
+            match (&in data) {
+                .struct_declaration(_, _, items, _) { parameters = items; }
+                .union_declaration(_, _, items, _) { parameters = items; }
+                _ { return table.intern(TypeShape.nominal(owner, start, usize(0))); }
+            }
+            SystemAllocator allocator;
+            Vector(TypeArgument, SystemAllocator) arguments(allocator, usize(0));
+            usize index = usize(0);
+            while (index < parameters.len()) {
+                NodeRef parameter;
+                {
+                    &in ParsedFile file = project.frontend().file(declaration.file_id());
+                    parameter = project.frontend().reference(declaration.file_id(),
+                        file.child(parameters, index));
+                }
+                SymbolId symbol = project.declaration_symbol(parameter);
+                if (project.symbol(symbol).symbol_kind() == SymbolKind.type_parameter) {
+                    arguments.push(TypeArgument.type_value(table.intern(TypeShape.parameter(symbol))));
+                } else { arguments.push(TypeArgument.value(intern_term(project, table, TermShape.binding(symbol)))); }
+                index = index + usize(1);
+            }
+            start = table.argument_count();
+            index = usize(0);
+            while (index < arguments.len()) {
+                table.add_argument(arguments.get(index));
+                index = index + usize(1);
+            }
+            length = arguments.len();
+        }
+        .builtin { }
+    }
+    return table.intern(TypeShape.nominal(owner, start, length));
+}
+
+pub TypeId receiver_owner_type(&in FrontendProject project,
+    &inout TypeTables table, SymbolId owner)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError,
+        LayoutError, AllocationError, BoundsError {
+    SymbolKind kind = project.symbol(owner).symbol_kind();
+    if (kind == SymbolKind.structure || kind == SymbolKind.sum_type) {
+        return declared_owner_type(project, table, owner);
+    }
+    usize index = usize(0);
+    while (index < project.symbol_count()) {
+        SymbolId symbol = project.symbol_at(index);
+        if (project.symbol(symbol).symbol_kind() == SymbolKind.self_type) {
+            SymbolLink context = project.symbol(symbol).symbol_owner();
+            match (&in context) {
+                .present(parent) {
+                    if (parent.equals(owner)) { return table.intern(TypeShape.contextual_self(symbol)); }
+                }
+                .none { }
+            }
+        }
+        index = index + usize(1);
+    }
+    raise ProjectReferenceError { };
+}
+
+pub TypeDependency type_dependency(&in TypeTables table, TypeId id)
+    raises ProjectReferenceError {
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .parameter(_) { return TypeDependency.pending(TypeDeferred.generic_body); }
+        .contextual_self(_) { return TypeDependency.pending(TypeDeferred.generic_body); }
+        .computed(_) { return TypeDependency.pending(TypeDeferred.computed_type); }
+        .symbolic_array(_, _) { return TypeDependency.pending(TypeDeferred.comptime_value); }
+        .array(element, _) { return type_dependency(table, element); }
+        .slice(element) { return type_dependency(table, element); }
+        .borrow(element, _) { return type_dependency(table, element); }
+        .pointer(element, _, _) { return type_dependency(table, element); }
+        .nominal(_, start, length) {
+            usize index = usize(0);
+            while (index < length) {
+                TypeArgument argument = table.argument(start + index);
+                match (&in argument) {
+                    .type_value(value) {
+                        TypeDependency dependency = type_dependency(table, value);
+                        match (&in dependency) {
+                            .pending(_) { return dependency; }
+                            .concrete { }
+                        }
+                    }
+                    .value(value) {
+                        TermShape term = table.terms().term(value).term_shape();
+                        match (&in term) {
+                            .integer(_) { } .boolean(_) { } .floating(_) { } .text(_) { }
+                            _ { return TypeDependency.pending(TypeDeferred.comptime_value); }
+                        }
+                    }
+                }
+                index = index + usize(1);
+            }
+        }
+        .primitive(_) { }
+    }
+    return TypeDependency.concrete;
+}
+
+pub bool type_requires_evaluation(&in TypeTables table, TypeId id)
+    raises ProjectReferenceError {
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .symbolic_array(element, extent) {
+            return term_requires_evaluation(table, extent) || type_requires_evaluation(table, element);
+        }
+        .array(element, _) { return type_requires_evaluation(table, element); }
+        .slice(element) { return type_requires_evaluation(table, element); }
+        .borrow(element, _) { return type_requires_evaluation(table, element); }
+        .pointer(element, _, _) { return type_requires_evaluation(table, element); }
+        .nominal(_, start, length) {
+            usize index = usize(0);
+            while (index < length) {
+                TypeArgument argument = table.argument(start + index);
+                match (&in argument) {
+                    .type_value(value) { if (type_requires_evaluation(table, value)) { return true; } }
+                    .value(value) { if (term_requires_evaluation(table, value)) { return true; } }
+                }
+                index = index + usize(1);
+            }
+        }
+        _ { }
+    }
+    return false;
+}
+
+pub TypeId unborrowed_type(&in TypeTables table, TypeId id)
+    raises ProjectReferenceError {
+    TypeShape shape = table.shape(id);
+    return match (&in shape) {
+        .borrow(element, _) => unborrowed_type(table, element),
+        _ => id,
+    };
+}
+
+pub TypeId read_value_type(&in TypeTables table, TypeId id)
+    raises ProjectReferenceError {
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .borrow(element, _) {
+            TypeShape referent = table.shape(element);
+            match (&in referent) {
+                .array(_, _) { return id; }
+                .slice(_) { return id; }
+                _ { return element; }
+            }
+        }
+        _ { return id; }
+    }
+}
+
+// Substitute only the supplied owner arguments; no body execution or folding.
+pub SubstitutionId owner_substitution(&in FrontendProject project,
+    &inout TypeTables table, TypeId owner_type, SymbolId owner, usize start, usize length)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    SubstitutionLink cached = table.cached_owner_environment(owner_type);
+    match (&in cached) { .present(value) { return value; } .absent { } }
+    SystemAllocator allocator;
+    Vector(SubstitutionBinding, SystemAllocator) bindings(allocator, length);
+    SymbolOrigin origin = project.symbol(owner).declaration_origin();
+    match (&in origin) {
+        .source(declaration, _) {
+            SyntaxData data = project.frontend().node(declaration).payload();
+            ChildRange parameters;
+            match (&in data) {
+                .struct_declaration(_, _, items, _) { parameters = items; }
+                .union_declaration(_, _, items, _) { parameters = items; }
+                _ { raise ProjectReferenceError {}; }
+            }
+            usize index = usize(0);
+            while (index < parameters.len() && index < length) {
+                NodeRef node = range_child(project, declaration, parameters, index);
+                bindings.push(SubstitutionBinding { parameter = project.declaration_symbol(node),
+                    argument = table.argument(start + index) });
+                index = index + usize(1);
+            }
+        }
+        .builtin { }
+    }
+    usize index = usize(0);
+    while (index < project.symbol_count()) {
+        SymbolId symbol = project.symbol_at(index);
+        if (project.symbol(symbol).symbol_kind() == SymbolKind.self_type) {
+            SymbolLink parent = project.symbol(symbol).symbol_owner();
+            match (&in parent) {
+                .present(declaration) {
+                    if (declaration.equals(owner)) {
+                        bindings.push(SubstitutionBinding { parameter = symbol, argument = TypeArgument.type_value(owner_type) });
+                    }
+                }
+                .none { }
+            }
+        }
+        index = index + usize(1);
+    }
+    SubstitutionId environment = table.terms_mut().intern_substitution(project, bindings.as_slice());
+    table.cache_owner_environment(owner_type, environment);
+    return environment;
+}
+
+pub TypeId substitute_member_type(&in FrontendProject project,
+    &inout TypeTables table, TypeId value, TypeId receiver)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError,
+        LayoutError, AllocationError, BoundsError {
+    TypeDependency dependency = type_dependency(table, value);
+    match (&in dependency) { .concrete { return value; } .pending(_) { } }
+    TypeId owner_type = unborrowed_type(table, receiver);
+    TypeShape shape = table.shape(owner_type);
+    match (&in shape) {
+        .nominal(owner, start, length) {
+            SubstitutionId environment = owner_substitution(project, table, owner_type, owner, start, length);
+            return apply_type(project, table, value, environment, usize(0));
+        }
+        _ { return value; }
+    }
+}
+
+
+
+
+
+
+
+pub u32 primitive_family(&inout ProjectBuilder builder, &inout TypeTables table,
+    TypeId id)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, NameReferenceError {
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .primitive(name) {
+            if (name.equals(builder.intern("bool"))) { return u32(1); }
+            if (name.equals(builder.intern("i8")) || name.equals(builder.intern("i16"))
+                || name.equals(builder.intern("i32")) || name.equals(builder.intern("i64"))
+                || name.equals(builder.intern("isize"))
+                || name.equals(builder.intern("be_i32")) || name.equals(builder.intern("le_i32"))) {
+                return u32(2);
+            }
+            if (name.equals(builder.intern("u8")) || name.equals(builder.intern("u16"))
+                || name.equals(builder.intern("u32")) || name.equals(builder.intern("u64"))
+                || name.equals(builder.intern("usize"))) { return u32(5); }
+            if (name.equals(builder.intern("b8")) || name.equals(builder.intern("b16"))
+                || name.equals(builder.intern("b32")) || name.equals(builder.intern("b64"))) {
+                return u32(3);
+            }
+            if (name.equals(builder.intern("f32")) || name.equals(builder.intern("f64"))) {
+                return u32(4);
+            }
+        }
+        _ { }
+    }
+    return u32(0);
+}
+
+pub bool view_accepts_type(&in FrontendProject project, &inout TypeTables table,
+    TypeId expected, TypeId actual)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    TypeShape expected_shape = table.shape(expected);
+    TypeShape actual_shape = table.shape(actual);
+    SymbolId view_owner;
+    SymbolId actual_owner;
+    match (&in expected_shape) {
+        .nominal(owner, _, _) {
+            if (project.symbol(owner).symbol_kind() != SymbolKind.view_type) { return false; }
+            view_owner = owner;
+        }
+        _ { return false; }
+    }
+    match (&in actual_shape) {
+        .nominal(owner, _, _) {
+            if (project.symbol(owner).symbol_kind() != SymbolKind.structure) { return false; }
+            actual_owner = owner;
+        }
+        _ { return false; }
+    }
+    usize index = usize(0);
+    while (index < project.inherent_member_count()) {
+        MemberRecord member = project.inherent_member(index);
+        if (member.member_owner().equals(view_owner) && project.symbol(member.member_symbol()).symbol_kind() == SymbolKind.field) {
+            SymbolId requirement = member.member_symbol();
+            SymbolLink implementation = SymbolLink.none;
+            usize candidate = usize(0);
+            while (candidate < project.inherent_member_count()) {
+                MemberRecord field = project.inherent_member(candidate);
+                if (field.member_owner().equals(actual_owner)
+                    && project.symbol(field.member_symbol()).symbol_kind() == SymbolKind.field
+                    && project.symbol(field.member_symbol()).symbol_name().equals(project.symbol(requirement).symbol_name())) {
+                    implementation = SymbolLink.present(field.member_symbol());
+                }
+                candidate = candidate + usize(1);
+            }
+            match (&in implementation) {
+                .none { return false; }
+                .present(field) {
+                    SymbolOrigin a = project.symbol(requirement).declaration_origin();
+                    SymbolOrigin b = project.symbol(field).declaration_origin();
+                    match (&in a) {
+                        .source(required_node, _) { match (&in b) {
+                            .source(actual_node, _) {
+                                TypeResult required_type = table.result_for(required_node);
+                                TypeResult actual_type = table.result_for(actual_node);
+                                match (&in required_type) {
+                                    .known(required_id) { match (&in actual_type) {
+                                        .known(actual_id) {
+                                            TypeId selected = substitute_member_type(project, table, actual_id, actual);
+                                            if (unborrowed_type(table, required_id).equals(selected) == false) { return false; }
+                                        }
+                                        _ { return false; }
+                                    } }
+                                    _ { return false; }
+                                }
+                            }
+                            .builtin { raise ProjectReferenceError { }; }
+                        } }
+                        .builtin { raise ProjectReferenceError { }; }
+                    }
+                }
+            }
+        }
+        index = index + usize(1);
+    }
+    return true;
+}
+
+pub bool type_compatible(&inout ProjectBuilder builder, &inout TypeTables table,
+    TypeId expected, TypeId actual)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, NameReferenceError, FrontendReferenceError {
+    if (expected.equals(actual)) { return true; }
+    TypeShape expected_shape = table.shape(expected);
+    TypeShape actual_shape = table.shape(actual);
+    match (&in expected_shape) {
+        .pointer(expected_element, expected_access, expected_nullable) {
+            if (is_primitive_type(builder, table, actual, "null")) { return expected_nullable; }
+            match (&in actual_shape) {
+                .pointer(actual_element, actual_access, actual_nullable) {
+                    return expected_element.equals(actual_element)
+                        && (expected_nullable || actual_nullable == false)
+                        && (expected_access == actual_access
+                            || (expected_access == TypeAccess.read && actual_access == TypeAccess.read_write));
+                }
+                _ { return false; }
+            }
+        }
+        .borrow(expected_element, expected_access) {
+            TypeId referent = unborrowed_type(table, actual);
+            if (expected_access == TypeAccess.read_write
+                && view_accepts_type(builder.project(), table, expected_element, referent)) {
+                match (&in actual_shape) { .borrow(_, access) { return access == TypeAccess.read_write; } _ { return true; } }
+            }
+            match (&in actual_shape) {
+                .borrow(actual_element, actual_access) {
+                    if ((expected_access == TypeAccess.read && actual_access == TypeAccess.read_write)
+                        || (expected_access == TypeAccess.write && actual_access == TypeAccess.read_write)) {
+                        return expected_element.equals(actual_element);
+                    }
+                    return expected_access == actual_access
+                        && expected_element.equals(actual_element);
+                }
+                _ { return expected_element.equals(actual); }
+            }
+        }
+        _ { }
+    }
+    match (&in actual_shape) {
+        .borrow(element, access) {
+            if (access == TypeAccess.write) { return false; }
+            return type_compatible(builder, table, expected, element);
+        }
+        _ { }
+    }
+    u32 target_family = primitive_family(builder, table, expected);
+    u32 source_family = primitive_family(builder, table, actual);
+    if (target_family == u32(1) || source_family == u32(1)) {
+        return target_family == u32(1) && source_family == u32(1);
+    }
+    if (target_family == u32(2) || target_family == u32(5)) {
+        return source_family == u32(2) || source_family == u32(5);
+    }
+    if (target_family == u32(3)) {
+        return source_family == u32(2) || source_family == u32(3)
+            || source_family == u32(5);
+    }
+    if (target_family == u32(4)) {
+        return source_family == u32(2) || source_family == u32(4)
+            || source_family == u32(5);
+    }
+    return false;
+}
+
+pub bool is_unsigned_type(&inout ProjectBuilder builder, &inout TypeTables table,
+    TypeId id)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, NameReferenceError {
+    return primitive_family(builder, table, id) == u32(5);
+}
+
+pub bool has_copy_override(&in FrontendProject project, SymbolId owner)
+    raises ProjectReferenceError, FrontendReferenceError, BoundsError, NameReferenceError {
+    usize module_index = usize(0);
+    while (module_index < project.module_count()) {
+        ParsedFileId file = project.module_record(project.module_at(module_index)).parsed_file();
+        usize root = usize(0);
+        while (root < project.frontend().file(file).root_count()) {
+            NodeRef node = project.frontend().root(file, root);
+            SyntaxData data = project.frontend().node(node).payload();
+            match (&in data) {
+                .implementation_declaration(target, requirement, _) {
+                    ReferenceStatus implementation = project.latest_status_for(linked_child(project, node, target));
+                    ReferenceStatus interface_status = project.latest_status_for(linked_child(project, node, requirement));
+                    match (&in implementation) {
+                        .resolved(symbol) {
+                            if (symbol.equals(owner)) {
+                                match (&in interface_status) {
+                                    .resolved(interface_symbol) {
+                                        if (project.name(project.symbol(interface_symbol).symbol_name()) == "Copyable") { return true; }
+                                    }
+                                    _ { }
+                                }
+                            }
+                        }
+                        _ { }
+                    }
+                }
+                _ { }
+            }
+            root = root + usize(1);
+        }
+        module_index = module_index + usize(1);
+    }
+    return false;
+}
+
+pub TypeCompatibility structural_copyability(&in FrontendProject project,
+    &inout TypeTables table, TypeId id, usize depth)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    if (depth >= usize(128)) { return TypeCompatibility.incompatible; }
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .primitive(name) {
+            str spelling = project.name(name);
+            if (spelling == "Allocation" || spelling == "MaybeUninit") { return TypeCompatibility.incompatible; }
+            return TypeCompatibility.compatible;
+        }
+        .pointer(_, _, _) { return TypeCompatibility.compatible; }
+        .borrow(_, access) {
+            if (access == TypeAccess.read) { return TypeCompatibility.compatible; }
+            return TypeCompatibility.incompatible;
+        }
+        .slice(_) { return TypeCompatibility.incompatible; }
+        .array(element, _) { return structural_copyability(project, table, element, depth + usize(1)); }
+        .symbolic_array(element, _) { return structural_copyability(project, table, element, depth + usize(1)); }
+        .parameter(_) { return TypeCompatibility.dependent(TypeDeferred.generic_body); }
+        .contextual_self(_) { return TypeCompatibility.dependent(TypeDeferred.interface_obligation); }
+        .computed(_) { return TypeCompatibility.dependent(TypeDeferred.computed_type); }
+        .nominal(owner, _, _) {
+            if (project.symbol(owner).symbol_kind() == SymbolKind.builtin_type) {
+                str name = project.name(project.symbol(owner).symbol_name());
+                if (name == "Allocation" || name == "MaybeUninit") { return TypeCompatibility.incompatible; }
+                return TypeCompatibility.compatible;
+            }
+            if (has_copy_override(project, owner)) { return TypeCompatibility.dependent(TypeDeferred.interface_obligation); }
+            SymbolOrigin origin = project.symbol(owner).declaration_origin();
+            match (&in origin) {
+                .source(node, _) {
+                    if (project.frontend().node(node).kind() == SyntaxKind.extern_type_declaration) { return TypeCompatibility.incompatible; }
+                }
+                .builtin { }
+            }
+            TypeCompatibility result = TypeCompatibility.compatible;
+            usize index = usize(0);
+            while (index < project.inherent_member_count()) {
+                MemberRecord member = project.inherent_member(index);
+                if (member.member_owner().equals(owner)) {
+                    SymbolId symbol = member.member_symbol();
+                    SymbolKind kind = project.symbol(symbol).symbol_kind();
+                    if (kind == SymbolKind.inherent_method && project.name(project.symbol(symbol).symbol_name()) == "deinit") {
+                        return TypeCompatibility.incompatible;
+                    }
+                    SymbolOrigin member_origin = project.symbol(symbol).declaration_origin();
+                    match (&in member_origin) {
+                        .source(node, _) {
+                            usize count = usize(0);
+                            if (kind == SymbolKind.field) { count = usize(1); }
+                            if (kind == SymbolKind.variant) { count = child_count(project.frontend().node(node)); }
+                            usize item = usize(0);
+                            while (item < count) {
+                                NodeRef stored = node;
+                                if (kind == SymbolKind.variant) { stored = project.frontend().child(node, item); }
+                                TypeResult field = table.result_for(stored);
+                                TypeCompatibility field_copy;
+                                match (&in field) {
+                                    .known(value) { field_copy = structural_copyability(project, table,
+                                        substitute_member_type(project, table, value, id), depth + usize(1)); }
+                                    .invalid(cause) { field_copy = TypeCompatibility.invalid(cause); }
+                                    .deferred(reason) { field_copy = TypeCompatibility.dependent(reason); }
+                                }
+                                match (&in field_copy) {
+                                    .incompatible { return TypeCompatibility.incompatible; }
+                                    .invalid(cause) { return TypeCompatibility.invalid(cause); }
+                                    .dependent(reason) { result = TypeCompatibility.dependent(reason); }
+                                    .compatible { }
+                                }
+                                item = item + usize(1);
+                            }
+                        }
+                        .builtin { }
+                    }
+                }
+                index = index + usize(1);
+            }
+            return result;
+        }
+    }
+}
+
+pub TypeCompatibility legal_storage(&in FrontendProject project, &inout TypeTables table,
+    TypeId id, bool indirect, bool allow_void, bool comptime_value, usize depth)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    if (depth >= usize(128)) { return TypeCompatibility.compatible; }
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .primitive(name) {
+            str value = project.name(name);
+            if (value == "void") { if (allow_void) { return TypeCompatibility.compatible; } return TypeCompatibility.incompatible; }
+            if (value == "c_void" || value == "c_char") {
+                if (indirect) { return TypeCompatibility.compatible; } return TypeCompatibility.incompatible;
+            }
+            if (value == "type" && comptime_value == false) { return TypeCompatibility.incompatible; }
+            return TypeCompatibility.compatible;
+        }
+        .borrow(element, access) {
+            TypeShape referent = table.shape(element);
+            match (&in referent) {
+                .nominal(owner, _, _) {
+                    if (project.symbol(owner).symbol_kind() == SymbolKind.view_type && access != TypeAccess.read_write) { return TypeCompatibility.incompatible; }
+                }
+                _ { }
+            }
+            return legal_storage(project, table, element, true, false, comptime_value, depth + usize(1));
+        }
+        .pointer(element, _, _) { return legal_storage(project, table, element, true, false, comptime_value, depth + usize(1)); }
+        .array(element, _) { return legal_storage(project, table, element, false, false, comptime_value, depth + usize(1)); }
+        .symbolic_array(element, _) { return legal_storage(project, table, element, false, false, comptime_value, depth + usize(1)); }
+        .slice(element) {
+            if (indirect == false) { return TypeCompatibility.incompatible; }
+            return legal_storage(project, table, element, false, false, comptime_value, depth + usize(1));
+        }
+        .parameter(_) { return TypeCompatibility.compatible; }
+        .contextual_self(_) { return TypeCompatibility.compatible; }
+        .computed(_) { return TypeCompatibility.dependent(TypeDeferred.computed_type); }
+        .nominal(owner, _, _) {
+            SymbolKind kind = project.symbol(owner).symbol_kind();
+            if (kind == SymbolKind.interface_type) { return TypeCompatibility.incompatible; }
+            if (kind == SymbolKind.view_type) {
+                if (indirect) { return TypeCompatibility.compatible; } return TypeCompatibility.incompatible;
+            }
+            SymbolOrigin origin = project.symbol(owner).declaration_origin();
+            match (&in origin) {
+                .source(node, _) {
+                    if (project.frontend().node(node).kind() == SyntaxKind.extern_type_declaration) {
+                        if (indirect) { return TypeCompatibility.compatible; } return TypeCompatibility.incompatible;
+                    }
+                }
+                .builtin { return TypeCompatibility.compatible; }
+            }
+            if (indirect) { return TypeCompatibility.compatible; }
+            TypeCompatibility result = TypeCompatibility.compatible;
+            usize index = usize(0);
+            while (index < project.inherent_member_count()) {
+                MemberRecord member = project.inherent_member(index);
+                if (member.member_owner().equals(owner)) {
+                    SymbolKind member_kind = project.symbol(member.member_symbol()).symbol_kind();
+                    SymbolOrigin field_origin = project.symbol(member.member_symbol()).declaration_origin();
+                    match (&in field_origin) {
+                        .source(field, _) {
+                            usize count = usize(0);
+                            if (member_kind == SymbolKind.field) { count = usize(1); }
+                            if (member_kind == SymbolKind.variant) { count = child_count(project.frontend().node(field)); }
+                            usize item = usize(0);
+                            while (item < count) {
+                                NodeRef storage = field;
+                                if (member_kind == SymbolKind.variant) { storage = project.frontend().child(field, item); }
+                                TypeResult stored = table.result_for(storage);
+                                match (&in stored) {
+                                    .known(value) {
+                                        TypeCompatibility check = legal_storage(project, table,
+                                            substitute_member_type(project, table, value, id), false, false, comptime_value, depth + usize(1));
+                                        match (&in check) {
+                                            .incompatible { return TypeCompatibility.incompatible; }
+                                            .invalid(cause) { return TypeCompatibility.invalid(cause); }
+                                            .dependent(reason) { result = TypeCompatibility.dependent(reason); }
+                                            .compatible { }
+                                        }
+                                    }
+                                    .invalid(cause) { return TypeCompatibility.invalid(cause); }
+                                    .deferred(reason) { result = TypeCompatibility.dependent(reason); }
+                                }
+                                item = item + usize(1);
+                            }
+                        }
+                        .builtin { }
+                    }
+                }
+                index = index + usize(1);
+            }
+            return result;
+        }
+    }
+}
+
+pub bool complete_type_application(&in FrontendProject project, &in TypeTables table,
+    TypeId id, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    if (depth >= usize(128)) { raise ProjectReferenceError { }; }
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .primitive(name) { return project.name(name) != "MaybeUninit"; }
+        .array(element, _) { return complete_type_application(project, table, element, depth + usize(1)); }
+        .symbolic_array(element, _) { return complete_type_application(project, table, element, depth + usize(1)); }
+        .slice(element) { return complete_type_application(project, table, element, depth + usize(1)); }
+        .borrow(element, _) { return complete_type_application(project, table, element, depth + usize(1)); }
+        .pointer(element, _, _) { return complete_type_application(project, table, element, depth + usize(1)); }
+        .nominal(owner, start, length) {
+            if (length != generic_arity(project, owner)) { return false; }
+            usize index = usize(0);
+            while (index < length) {
+                TypeArgument argument = table.argument(start + index);
+                match (&in argument) {
+                    .type_value(value) {
+                        if (complete_type_application(project, table, value, depth + usize(1)) == false) { return false; }
+                    }
+                    _ { }
+                }
+                index = index + usize(1);
+            }
+        }
+        _ { }
+    }
+    return true;
+}
+
+pub TypeCompatibility error_payload_legal(&in FrontendProject project, &inout TypeTables table,
+    TypeId id, &inout Vector(TypeId, SystemAllocator) seen, usize depth)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    if (depth >= usize(128)) { return TypeCompatibility.incompatible; }
+    usize prior = usize(0);
+    while (prior < seen.len()) {
+        if (seen.get(prior).equals(id)) { return TypeCompatibility.compatible; }
+        prior = prior + usize(1);
+    }
+    TypeId saved = id;
+    seen.push(saved);
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .primitive(name) {
+            str value = project.name(name);
+            if (value == "void" || value == "type" || value == "str" || value == "c_char"
+                || value == "c_void" || value == "UnionVariant" || value == "UnionField"
+                || value == "MaybeUninit" || value == "Allocation") { return TypeCompatibility.incompatible; }
+            return TypeCompatibility.compatible;
+        }
+        .borrow(_, _) { return TypeCompatibility.incompatible; }
+        .slice(_) { return TypeCompatibility.incompatible; }
+        .pointer(element, _, _) { return error_payload_legal(project, table, element, seen, depth + usize(1)); }
+        .array(element, _) { return error_payload_legal(project, table, element, seen, depth + usize(1)); }
+        .symbolic_array(_, _) { return TypeCompatibility.dependent(TypeDeferred.comptime_value); }
+        .parameter(_) { return TypeCompatibility.dependent(TypeDeferred.generic_body); }
+        .contextual_self(_) { return TypeCompatibility.dependent(TypeDeferred.interface_obligation); }
+        .computed(_) { return TypeCompatibility.dependent(TypeDeferred.computed_type); }
+        .nominal(owner, _, _) {
+            SymbolKind kind = project.symbol(owner).symbol_kind();
+            if (kind != SymbolKind.structure && kind != SymbolKind.sum_type) { return TypeCompatibility.incompatible; }
+            SymbolOrigin origin = project.symbol(owner).declaration_origin();
+            match (&in origin) {
+                .source(declaration, _) {
+                    if (project.frontend().node(declaration).kind() == SyntaxKind.extern_type_declaration) { return TypeCompatibility.incompatible; }
+                }
+                .builtin { return TypeCompatibility.incompatible; }
+            }
+            TypeCompatibility result = TypeCompatibility.compatible;
+            usize index = usize(0);
+            while (index < project.inherent_member_count()) {
+                MemberRecord member = project.inherent_member(index);
+                if (member.member_owner().equals(owner)) {
+                    SymbolId symbol = member.member_symbol();
+                    SymbolKind member_kind = project.symbol(symbol).symbol_kind();
+                    if (member_kind == SymbolKind.inherent_method && project.name(project.symbol(symbol).symbol_name()) == "deinit") { return TypeCompatibility.incompatible; }
+                    SymbolOrigin member_origin = project.symbol(symbol).declaration_origin();
+                    match (&in member_origin) {
+                        .source(declaration, _) {
+                            usize count = usize(0);
+                            if (member_kind == SymbolKind.field) { count = usize(1); }
+                            if (member_kind == SymbolKind.variant) { count = child_count(project.frontend().node(declaration)); }
+                            usize item = usize(0);
+                            while (item < count) {
+                                NodeRef node = declaration;
+                                if (member_kind == SymbolKind.variant) { node = project.frontend().child(declaration, item); }
+                                TypeResult stored = table.result_for(node);
+                                TypeCompatibility check;
+                                match (&in stored) {
+                                    .known(value) { check = error_payload_legal(project, table,
+                                        substitute_member_type(project, table, value, id), seen, depth + usize(1)); }
+                                    .invalid(cause) { check = TypeCompatibility.invalid(cause); }
+                                    .deferred(reason) { check = TypeCompatibility.dependent(reason); }
+                                }
+                                match (&in check) {
+                                    .incompatible { return TypeCompatibility.incompatible; }
+                                    .invalid(cause) { return TypeCompatibility.invalid(cause); }
+                                    .dependent(reason) { result = TypeCompatibility.dependent(reason); }
+                                    .compatible { }
+                                }
+                                item = item + usize(1);
+                            }
+                        }
+                        .builtin { }
+                    }
+                }
+                index = index + usize(1);
+            }
+            return result;
+        }
+    }
+}
+
+pub bool is_primitive_type(&inout ProjectBuilder builder, &inout TypeTables table,
+    TypeId id, str spelling)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, NameReferenceError {
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .primitive(name) { return name.equals(builder.intern(spelling)); }
+        _ { return false; }
+    }
+}
+
+pub bool fieldless_union(&in FrontendProject project, &in TypeTables table, TypeId id)
+    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .nominal(owner, _, _) {
+            if (project.symbol(owner).symbol_kind() != SymbolKind.sum_type) { return false; }
+            usize index = usize(0);
+            while (index < project.inherent_member_count()) {
+                MemberRecord member = project.inherent_member(index);
+                if (member.member_owner().equals(owner)
+                    && project.symbol(member.member_symbol()).symbol_kind() == SymbolKind.variant) {
+                    SymbolOrigin origin = project.symbol(member.member_symbol()).declaration_origin();
+                    match (&in origin) {
+                        .source(node, _) {
+                            if (child_count(project.frontend().node(node)) != usize(0)) { return false; }
+                        }
+                        .builtin { raise ProjectReferenceError { }; }
+                    }
+                }
+                index = index + usize(1);
+            }
+            return true;
+        }
+        _ { return false; }
+    }
+}

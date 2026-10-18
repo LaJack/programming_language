@@ -1,0 +1,106 @@
+module bootstrap.type_model;
+
+import bootstrap.project;
+import bootstrap.frontend;
+import bootstrap.names;
+import bootstrap.syntax;
+
+pub struct TermId {
+    usize project;
+    usize index;
+    bool equals(&in self, TermId other) { return self.project == other.project && self.index == other.index; }
+    usize term_index(&in self) { return self.index; }
+    usize project_identity(&in self) { return self.project; }
+}
+
+pub struct SubstitutionId {
+    usize project;
+    usize index;
+    bool equals(&in self, SubstitutionId other) { return self.project == other.project && self.index == other.index; }
+    usize substitution_index(&in self) { return self.index; }
+    usize project_identity(&in self) { return self.project; }
+}
+
+pub struct TypeId {
+    usize project;
+    usize index;
+
+    bool equals(&in self, TypeId other) {
+        return self.project == other.project && self.index == other.index;
+    }
+    usize type_index(&in self) { return self.index; }
+    usize project_identity(&in self) { return self.project; }
+}
+
+pub struct SignatureId {
+    usize project;
+    usize index;
+
+    bool equals(&in self, SignatureId other) {
+        return self.project == other.project && self.index == other.index;
+    }
+    usize signature_index(&in self) { return self.index; }
+    usize project_identity(&in self) { return self.project; }
+}
+
+pub union TypeAccess { read; write; read_write; }
+
+pub union TypeCategory { value; place; type_name; callable; }
+
+pub union TypeArgument {
+    type_value(TypeId value);
+    value(TermId term);
+}
+
+pub union TypeShape {
+    primitive(NameId name);
+    nominal(SymbolId symbol, usize arguments_start, usize arguments_length);
+    parameter(SymbolId symbol);
+    contextual_self(SymbolId owner);
+    computed(SymbolId symbol);
+    array(TypeId element, usize length);
+    symbolic_array(TypeId element, TermId extent);
+    slice(TypeId element);
+    borrow(TypeId element, TypeAccess access);
+    pointer(TypeId element, TypeAccess access, bool nullable);
+}
+
+
+pub union TermLink { absent; present(TermId value); }
+pub union SubstitutionLink { absent; present(SubstitutionId value); }
+pub union TermUnary { plus; negate; logical_not; bit_not; }
+
+pub union TermShape {
+    integer(usize value);
+    boolean(bool value);
+    floating(NameId spelling);
+    text(NameId value);
+    binding(SymbolId symbol);
+    type_value(TypeId value);
+    unary(TermUnary operation, TermId operand);
+    binary(SyntaxOperator operation, TermId left, TermId right);
+    conversion(TypeId target, TermId value);
+    member(TermId receiver, NameId name);
+    index(TermId receiver, TermId index);
+    slice(TermId receiver, TermLink start, TermLink end);
+    aggregate(SyntaxKind kind, usize start, usize length);
+    computation(NodeRef node, SubstitutionId environment, usize start, usize length);
+    invalid(IssueId cause);
+}
+
+pub struct SubstitutionBinding {
+    SymbolId parameter;
+    TypeArgument argument;
+    SymbolId declaration(&in self) { return self.parameter; }
+    TypeArgument value(&in self) { return self.argument; }
+}
+
+pub struct TermOrigin {
+    TermId term;
+    NodeRef node;
+    SubstitutionId environment;
+    TermId value(&in self) { return self.term; }
+    NodeRef syntax_node(&in self) { return self.node; }
+    SubstitutionId substitution(&in self) { return self.environment; }
+}
+

@@ -1470,7 +1470,8 @@ class SemanticPass:
             self._validate_statements(
                 branch.body, SemanticScope(scope), allow_return
             )
-            outcomes.append(dict(self.ownership_states))
+            if self._statements_fall_through(branch.body):
+                outcomes.append(dict(self.ownership_states))
         if statement.else_body is not None:
             self.ownership_states = dict(initial)
             self.refined_nonnull_pointers = set(previous_refinements)
@@ -1481,7 +1482,8 @@ class SemanticPass:
                     )
                 )
             self._validate_statements(statement.else_body, SemanticScope(scope), allow_return)
-            outcomes.append(dict(self.ownership_states))
+            if self._statements_fall_through(statement.else_body):
+                outcomes.append(dict(self.ownership_states))
         else:
             outcomes.append(initial)
         self.refined_nonnull_pointers = previous_refinements
@@ -1514,6 +1516,8 @@ class SemanticPass:
     def _join_ownership_states(
         self, initial: dict[object, str], outcomes: list[dict[object, str]]
     ) -> dict[object, str]:
+        if not outcomes:
+            return dict(initial)
         joined: dict[object, str] = {}
         keys = set(initial)
         for outcome in outcomes:
@@ -1523,6 +1527,30 @@ class SemanticPass:
             states = {outcome.get(key, default) for outcome in outcomes}
             joined[key] = next(iter(states)) if len(states) == 1 else 'conditional'
         return joined
+
+    def _statements_fall_through(self, statements: list[Statement]) -> bool:
+        """Exclude terminating paths from ownership joins, without guessing loops."""
+        for statement in statements:
+            if type(statement) in {Return, Raise, Rethrow}:
+                return False
+            if type(statement) in {Block, UnsafeBlock}:
+                if not self._statements_fall_through(statement.body):
+                    return False
+            elif type(statement) is If and statement.else_body is not None:
+                if (all(not self._statements_fall_through(branch.body)
+                        for branch in statement.branches)
+                        and not self._statements_fall_through(statement.else_body)):
+                    return False
+            elif type(statement) is Match and statement.arms:
+                if all(arm.body is not None and not self._statements_fall_through(arm.body)
+                       for arm in statement.arms):
+                    return False
+            elif type(statement) is Try:
+                if (not self._statements_fall_through(statement.body)
+                        and all(not self._statements_fall_through(catch.body)
+                                for catch in statement.catches)):
+                    return False
+        return True
 
     def _validate_loop_back_edge(
         self, initial: dict[object, str], outcome: dict[object, str]
@@ -1948,7 +1976,8 @@ class SemanticPass:
                 if arm.body is None:
                     raise SemanticError('Cannot mix match expression and statement arms.')
                 self._validate_statements(arm.body, arm_scope, allow_return)
-            outcomes.append(dict(self.ownership_states))
+            if expression_form or self._statements_fall_through(arm.body):
+                outcomes.append(dict(self.ownership_states))
         if not wildcard and seen != set(variants):
             missing = sorted(set(variants) - seen)
             raise SemanticError('Non-exhaustive match; missing ' + ', '.join(missing) + '.')
@@ -2255,6 +2284,8 @@ class SemanticPass:
         method = self._visible_method_for_call(type_decl, method_name, call.interface_name)
         if method is None:
             raise SemanticError(f'Type "{type_decl.name}" has no method "{method_name}".')
+        if method.name == 'deinit':
+            raise SemanticError('Destructors cannot be called explicitly.', call.span)
         if method.unsafe and self.unsafe_depth == 0:
             raise SemanticError(
                 f'Call to unsafe method "{type_decl.name}.{method_name}" requires an unsafe context.'
@@ -2372,10 +2403,14 @@ class SemanticPass:
             return borrow_accesses
 
         expression = argument
-        if parameter.passing_mode == 'move' and type(argument) is VariableExpression:
+        fieldless_variant = (type(argument) is VariableExpression
+                             and self._fieldless_enum_value_type(argument) is not None)
+        if (parameter.passing_mode == 'move' and type(argument) is VariableExpression
+                and not fieldless_variant):
             expression = MoveExpression(argument)
             expression.span = argument.span
-        elif parameter.passing_mode == 'move' and self._raw_place_paths(argument):
+        elif (parameter.passing_mode == 'move' and self._raw_place_paths(argument)
+              and not fieldless_variant):
             raise SemanticError(
                 f'Parameter "{parameter.name}" requires ownership of a whole local, '
                 'owned parameter, or temporary value.'

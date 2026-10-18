@@ -16,6 +16,55 @@ def validate_source(source: str):
 
 
 class OwnershipTests(unittest.TestCase):
+    def test_returning_branch_does_not_move_value_on_continuing_path(self):
+        validate_source('''
+            struct Resource { i32 value; deinit(move self) {} }
+            Resource choose(bool first, move Resource value) {
+                if (first) { return value; }
+                print(value.value);
+                return value;
+            }
+        ''')
+
+    def test_nested_terminating_branch_does_not_poison_continuation(self):
+        validate_source('''
+            struct Resource { i32 value; deinit(move self) {} }
+            struct Fault {}
+            Resource choose(bool first, bool second, move Resource value) raises Fault {
+                if (first) {
+                    if (second) { return value; }
+                    else { raise Fault {}; }
+                }
+                print(value.value);
+                return value;
+            }
+        ''')
+
+    def test_returning_match_arm_does_not_move_value_on_continuing_arm(self):
+        validate_source('''
+            union Flag { first; second; }
+            struct Resource { i32 value; deinit(move self) {} }
+            Resource choose(&in Flag flag, move Resource value) {
+                match (flag) {
+                    .first { return value; }
+                    .second {}
+                }
+                print(value.value);
+                return value;
+            }
+        ''')
+
+    def test_move_on_continuing_branch_is_still_conditional(self):
+        with self.assertRaisesRegex(SemanticError, 'possibly moved'):
+            validate_source('''
+                void consume(move i32 value) {}
+                void check(bool first) {
+                    i32 value = 1;
+                    if (first) { consume(value); }
+                    print(value);
+                }
+            ''')
+
     def test_parser_records_move_parameter_and_expression(self):
         ast = parse('''
             void consume(move i32 value) { }

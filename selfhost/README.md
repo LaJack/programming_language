@@ -193,12 +193,14 @@ arguments and callable signatures, and checks concrete field access,
 initializers for variables, fields, and constants, direct call arity and
 arguments, numeric literal ranges in initializers/calls/assignments/returns,
 assignment and return compatibility, boolean conditions, basic operators,
-integer indexes, and straight-line/branch return paths. Type and callable identifiers are not
+integer indexes, concrete matches and payload bindings, and straight-line/branch/match
+return paths. Type and callable identifiers are not
 misreported as deferred value expressions. A concrete typed function can
 therefore return status 0. Status 3 means diagnosed-error-free work is genuinely
-pending, such as generic/computed dependencies, unresolved members and match
-payloads, inferred error sets, comptime execution, or unsupported expression
-forms. Comptime statements are recorded as pending and are never executed.
+pending, such as generic/computed dependencies, dependent members and match
+payloads, inferred error sets, or comptime execution. Unsupported concrete rules
+are remaining implementation gaps, not legitimate reasons for deferral.
+Comptime statements are recorded as pending and are never executed.
 `--dump types` emits deterministic type, signature, source-backed occurrence,
 pending-obligation, and check-error records. Occurrences distinguish values,
 places, type names, and callables. Each pending record includes its check kind,
@@ -210,14 +212,32 @@ Stable diagnostics include deferred-work counts grouped by reason.
 This remains a partial type checker, not proof of compilation validity. Concrete
 by-value recursion through struct fields, union payloads, and fixed arrays is
 rejected; pointer, borrow, and slice edges stop layout traversal. Layouts that
-depend on generic substitution remain pending. Nullable pointer returns that
-may depend on a branch refinement are also pending until flow-sensitive
-refinement is implemented. Field access works for known struct receivers;
-concrete inherent method calls are checked, while generic and other
-receiver-dependent members still need fuller resolution.
-Constructor resolution, interface coherence, comprehensive match checking,
-unsafe access, complete error propagation, and other expression forms remain
-unfinished.
+depend on unevaluated generic arguments remain pending. Concrete instantiated
+fields use lazy substitution during layout checking. Nullable pointers use
+binding- and projection-aware non-null facts in branches and short-circuit
+conditions; mutation invalidates those facts. Unrefined concrete dereferences
+and incompatible returns are errors, not pending work. Field access works for known struct receivers;
+concrete inherent method calls are checked. Supplied owner type arguments are
+lazily substituted into field, method and function types; supplied literal
+comptime values also substitute array extents without arithmetic evaluation.
+Struct literals check field completeness, duplicates and substituted types.
+Unsafe calls and unchecked memory operations require an unsafe context; known
+explicit error sets are checked against callers and active handlers.
+Constructors validate arity, substituted arguments and explicit errors. Structural
+copyability rejects plain resource copies; custom `Copyable` behavior remains an
+interface obligation. Effective generic function, constructor and variant
+parameters are checked again after substitution: a resource argument cannot
+silently satisfy a plain-copy contract. Explicit destructor calls are rejected
+both at runtime validation and during comptime execution; cleanup alone invokes
+destructors. Interface receivers retain symbolic `Self`; implementation receivers
+and explicit `Self` types resolve to their target, including parameter-declaring
+generic patterns. Invalid and self-dependent targets are diagnosed. Implementation
+conformance remains deferred. Flow records account for falling-through paths and
+reachable handlers; non-null facts are intersected at branch joins.
+Stored types, error payloads and implementation targets require complete generic
+applications, including nested arguments and borrowed or pointer-qualified types.
+Remaining declaration rules, interface coherence, dependent match checking and
+other expression forms remain unfinished.
 Ownership dataflow, lifetime/alias validation, comptime execution,
 specialization, and HIR lowering are later passes. Status 1 means diagnosed
 errors, and 2 means invalid invocation. `--diagnostic-format stable` is
@@ -229,10 +249,28 @@ expression results are reused; contextual conversions remain separate. Pending
 checks are deduplicated with the standard-library hash map while ordered vectors
 keep dumps deterministic. See [the rule matrix and development workflow](../docs/selfhost-type-checking.md)
 for verified coverage, pass invariants, and fast versus complete test commands.
-The complete bootstrap graph passes name analysis, but is not yet expected to
-pass `--check-types`: unfinished generic substitution and concrete type rules
-can still report type errors on valid stage-0 code. Consolidation does not claim
-completion of those rules.
+The complete bootstrap graph now returns status 3 from `--check-types` without
+type diagnostics. This regression gate does not establish full type acceptance:
+exhaustive check coverage and independent full-graph type/conversion/target comparison
+remain outstanding, along with the remaining concrete rules.
+An independent syntax-classification audit now verifies required declaration,
+expression, access, signature and statement-flow records across the full graph.
+That audit proves record presence, not complete semantic-rule correctness.
+Layout queries and pointer casts now parse compound type arguments consistently
+with stage 0; their name occurrences are recorded as type uses.
+Concrete match checking now validates variants, payload arity, duplicate and
+unreachable arms, exhaustive coverage, and expression-arm types before completion.
+Provisional payload-binding obligations are removed once their types resolve.
+Focused independent stage-0 comparisons verify concrete expression types and
+concrete/type-parameter-dependent signatures using canonical declaration locations
+and UTF-8 byte spans. A separate original-source projection compares every
+bootstrap callable's parameter contracts, declared error-set shape and
+unsafe/extern markers. Full-graph symbolic signature types and full type acceptance
+remain outstanding. Symbolic array extents now use checked structural `TermId`
+values, with separate source origins and immutable substitution environments.
+Arithmetic remains unfurled and parentheses do not change identity. The symbolic
+architecture migration is still in progress; its remaining gates are listed in
+the type-checking document rather than counted as concrete-checker completion.
 
 ## Verification And Measurements
 

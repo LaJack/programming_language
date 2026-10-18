@@ -11,6 +11,7 @@ import bootstrap.source;
 import bootstrap.syntax;
 import bootstrap.typing;
 import bootstrap.types;
+import bootstrap.type_model;
 import bootstrap.typing_dump;
 import std.collections.arena;
 import std.collections.vector;

@@ -763,6 +763,10 @@ BindingLookup lookup_name(&in FrontendProject project, &in AnalysisState state,
                     visible = in_function_return_type(project, current, offset);
                 }
             }
+            SymbolKind binding_kind = project.symbol(binding.symbol).symbol_kind();
+            if (binding_kind == SymbolKind.inherent_method
+                || binding_kind == SymbolKind.interface_requirement
+                || binding_kind == SymbolKind.field || binding_kind == SymbolKind.variant) { visible = false; }
             if (visible) {
                 if (binding.poisoned || project.symbol(binding.symbol).is_poisoned()) {
                     IssueLink cause = binding.cause;

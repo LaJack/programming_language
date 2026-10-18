@@ -1,0 +1,605 @@
+module bootstrap.type_resolution;
+
+import bootstrap.project;
+import bootstrap.frontend;
+import bootstrap.names;
+import bootstrap.source;
+import bootstrap.syntax;
+import bootstrap.diagnostics;
+import bootstrap.types;
+import bootstrap.type_model;
+import std.collections.vector;
+import std.memory;
+import std.string;
+import bootstrap.type_support;
+import bootstrap.type_relations;
+import bootstrap.type_terms;
+
+pub bool implementation_target_uses_self(&in FrontendProject project, NodeRef node)
+    raises ProjectReferenceError, FrontendReferenceError {
+    SyntaxKind kind = project.frontend().node(node).kind();
+    if (kind == SyntaxKind.named_type || kind == SyntaxKind.generic_type
+        || kind == SyntaxKind.name_expression) {
+        ReferenceStatus status = project.latest_status_for(node);
+        match (&in status) {
+            .resolved(symbol) {
+                if (project.symbol(symbol).symbol_kind() == SymbolKind.self_type) { return true; }
+            }
+            _ { }
+        }
+    }
+    usize index = usize(0);
+    while (index < child_count(project.frontend().node(node))) {
+        if (implementation_target_uses_self(project, project.frontend().child(node, index))) { return true; }
+        index = index + usize(1);
+    }
+    return false;
+}
+
+pub TypeResult implementation_target_type(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, SymbolId implementation)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    SymbolOrigin origin = builder.project().symbol(implementation).declaration_origin();
+    match (&in origin) {
+        .source(declaration, _) {
+            SyntaxData data = builder.project().frontend().node(declaration).payload();
+            match (&in data) {
+                .implementation_declaration(target, _, _) {
+                    NodeRef type_node = linked_child(builder.project(), declaration, target);
+                    if (implementation_target_uses_self(builder.project(), type_node)) {
+                        return type_failure(builder, diagnostics, builder.project().frontend().node(type_node).source_span(),
+                            "type.invalid-implementation-target", "an implementation target cannot depend on its own Self");
+                    }
+                    SyntaxData target_data = builder.project().frontend().node(type_node).payload();
+                    match (&in target_data) {
+                        .generic_type(_, parameters) {
+                            usize index = usize(0);
+                            while (index < parameters.len()) {
+                                NodeRef parameter = range_child(builder.project(), type_node, parameters, index);
+                                if (builder.project().frontend().node(parameter).kind() != SyntaxKind.parameter) {
+                                    return type_failure(builder, diagnostics, builder.project().frontend().node(parameter).source_span(),
+                                        "type.invalid-implementation-target", "generic implementation targets require parameter declarations");
+                                }
+                                index = index + usize(1);
+                            }
+                        }
+                        .named_type(_) { }
+                        _ {
+                            return type_failure(builder, diagnostics, builder.project().frontend().node(type_node).source_span(),
+                                "type.invalid-implementation-target", "an implementation requires a named owned type");
+                        }
+                    }
+                    TypeResult result = resolve_type(builder, table, diagnostics, type_node);
+                    match (&in result) {
+                        .known(id) {
+                            TypeShape shape = table.shape(id);
+                            match (&in shape) {
+                                .nominal(symbol, _, length) {
+                                    SymbolKind kind = builder.project().symbol(symbol).symbol_kind();
+                                    if (kind == SymbolKind.structure || kind == SymbolKind.sum_type) {
+                                        if (length != generic_arity(builder.project(), symbol)) {
+                                            return type_failure(builder, diagnostics, builder.project().frontend().node(type_node).source_span(),
+                                                "type.generic-arity", "generic implementation targets require all parameter declarations");
+                                        }
+                                        return result;
+                                    }
+                                }
+                                .computed(_) { return result; }
+                                _ { }
+                            }
+                            return type_failure(builder, diagnostics, builder.project().frontend().node(type_node).source_span(),
+                                "type.invalid-implementation-target", "interfaces may be implemented only for owned structs or unions");
+                        }
+                        _ { return result; }
+                    }
+                }
+                _ { raise ProjectReferenceError { }; }
+            }
+        }
+        .builtin { raise ProjectReferenceError { }; }
+    }
+}
+
+pub TypeResult symbol_type(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, SymbolId symbol)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    SymbolKind kind;
+    NameId name;
+    SymbolOrigin origin;
+    {
+        &in SymbolRecord record = builder.project().symbol(symbol);
+        kind = record.symbol_kind();
+        name = record.symbol_name();
+        origin = record.declaration_origin();
+    }
+    if (kind == SymbolKind.builtin_type) {
+        return TypeResult.known(table.intern(TypeShape.primitive(name)));
+    }
+    if (kind == SymbolKind.type_parameter) {
+        return TypeResult.known(table.intern(TypeShape.parameter(symbol)));
+    }
+    if (kind == SymbolKind.self_type) {
+        SymbolLink owner = builder.project().symbol(symbol).symbol_owner();
+        match (&in owner) {
+            .present(type_symbol) {
+                SymbolKind owner_kind = builder.project().symbol(type_symbol).symbol_kind();
+                if (owner_kind == SymbolKind.structure || owner_kind == SymbolKind.sum_type) {
+                    return TypeResult.known(declared_owner_type(builder.project(), table, type_symbol));
+                }
+                if (owner_kind == SymbolKind.implementation) {
+                    return implementation_target_type(builder, table, diagnostics, type_symbol);
+                }
+            }
+            .none { }
+        }
+        return TypeResult.known(table.intern(TypeShape.contextual_self(symbol)));
+    }
+    if (kind == SymbolKind.computed_type) {
+        match (&in origin) {
+            .source(declaration, _) {
+                SyntaxData payload = builder.project().frontend().node(declaration).payload();
+                match (&in payload) {
+                    .comptime_type_declaration(_, _, initializer) {
+                        match (&in initializer) {
+                            .present(handle) {
+                                NodeRef alias = builder.project().frontend().reference(
+                                    declaration.file_id(), handle);
+                                if (is_type_syntax(builder.project().frontend().node(alias).kind())) {
+                                    return resolve_type(builder, table, diagnostics, alias);
+                                }
+                                SyntaxKind alias_kind = builder.project().frontend().node(alias).kind();
+                                if (alias_kind == SyntaxKind.name_expression || alias_kind == SyntaxKind.member_expression) {
+                                ReferenceStatus alias_status = builder.project().latest_status_for(alias);
+                                match (&in alias_status) {
+                                    .resolved(target) {
+                                        SymbolKind target_kind = builder.project().symbol(target).symbol_kind();
+                                        if (target_kind == SymbolKind.builtin_type || target_kind == SymbolKind.structure
+                                            || target_kind == SymbolKind.sum_type || target_kind == SymbolKind.view_type
+                                            || target_kind == SymbolKind.type_parameter || target_kind == SymbolKind.computed_type) {
+                                            return symbol_type(builder, table, diagnostics, alias, target);
+                                        }
+                                    }
+                                    _ { }
+                                }
+                                }
+                            }
+                            .absent { }
+                        }
+                    }
+                    _ { }
+                }
+            }
+            .builtin { }
+        }
+        table.add_obligation(node, TypeCheckKind.declaration,
+            TypeDeferred.computed_type, node);
+        return TypeResult.known(table.intern(TypeShape.computed(symbol)));
+    }
+    if (kind == SymbolKind.structure || kind == SymbolKind.sum_type
+        || kind == SymbolKind.view_type || kind == SymbolKind.interface_type) {
+        return TypeResult.known(table.intern(TypeShape.nominal(
+            symbol, table.argument_count(), usize(0))));
+    }
+    return type_failure(builder, diagnostics,
+        builder.project().frontend().node(node).source_span(),
+        "type.not-a-type", "this name does not denote a type");
+}
+
+pub TypeResult resolve_named(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    ReferenceStatus status = builder.project().latest_status_for(node);
+    return match (&in status) {
+        .resolved(symbol) => symbol_type(builder, table, diagnostics, node, symbol),
+        .deferred(_) => TypeResult.deferred(TypeDeferred.comptime_value),
+        .invalid(cause) => TypeResult.invalid(cause),
+    };
+}
+
+pub TypeResult resolve_type(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    SyntaxData data = builder.project().frontend().node(node).payload();
+    TypeResult result = match (&in data) {
+        .named_type(_) => resolve_named(builder, table, diagnostics, node),
+        .generic_type(_, arguments) => resolve_generic(
+            builder, table, diagnostics, node, arguments),
+        .array_type(element, extent) => resolve_array(
+            builder, table, diagnostics, node, element, extent),
+        .slice_type(element) => wrap_type(builder, table, diagnostics, node,
+            element, usize(1), TypeAccess.read),
+        .borrow_type(mode, element) => wrap_type(builder, table, diagnostics, node,
+            element, usize(2), access_for(mode)),
+        .raw_pointer_type(mode, element) => wrap_type(builder, table, diagnostics, node,
+            element, usize(3), access_for(mode)),
+        .nullable_pointer_type(mode, element) => wrap_type(builder, table, diagnostics, node,
+            element, usize(4), access_for(mode)),
+        .invalid_type => TypeResult.deferred(TypeDeferred.dependent_expression),
+        _ => type_failure(builder, diagnostics,
+            builder.project().frontend().node(node).source_span(),
+            "type.invalid-syntax", "expected a type expression"),
+    };
+    return finish_type(table, node, result);
+}
+
+pub TypeResult wrap_type(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, NodeLink element,
+    usize wrapper, TypeAccess access)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    match (&in element) {
+        .absent { return TypeResult.deferred(TypeDeferred.generic_body); }
+        .present(_) { }
+    }
+    TypeResult inner = resolve_type(builder, table, diagnostics,
+        linked_child(builder.project(), node, element));
+    match (&in inner) {
+        .known(value) {
+            if (wrapper == usize(1)) {
+                return TypeResult.known(table.intern(TypeShape.slice(value)));
+            }
+            if (wrapper == usize(2)) {
+                return TypeResult.known(table.intern(TypeShape.borrow(value, access)));
+            }
+            return TypeResult.known(table.intern(TypeShape.pointer(
+                value, access, wrapper == usize(4))));
+        }
+        .deferred(reason) { return TypeResult.deferred(reason); }
+        .invalid(cause) { return TypeResult.invalid(cause); }
+    }
+}
+
+pub TypeResult resolve_parameter_type(&inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node,
+    NodeLink declared_type)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    SymbolId parameter = builder.project().declaration_symbol(node);
+    NameId name = builder.project().symbol(parameter).symbol_name();
+    if (builder.project().name(name) == "self") {
+        ScopeId parameter_scope = builder.project().symbol(parameter).lexical_scope();
+        SymbolLink function_owner = builder.project().scope(parameter_scope).symbol_owner();
+        match (&in function_owner) {
+            .present(function_symbol) {
+                SymbolLink type_owner = builder.project().symbol(function_symbol).symbol_owner();
+                match (&in type_owner) {
+                    .present(owner) {
+                        SymbolKind kind = builder.project().symbol(owner).symbol_kind();
+                        if (kind == SymbolKind.structure || kind == SymbolKind.sum_type
+                            || kind == SymbolKind.interface_type || kind == SymbolKind.implementation) {
+                            TypeResult owner_type;
+                            if (kind == SymbolKind.implementation) {
+                                owner_type = implementation_target_type(builder, table, diagnostics, owner);
+                            } else {
+                                owner_type = TypeResult.known(receiver_owner_type(builder.project(), table, owner));
+                            }
+                            TypeId type_id;
+                            match (&in owner_type) {
+                                .known(id) { type_id = id; }
+                                _ { return owner_type; }
+                            }
+                            match (&in declared_type) {
+                                .present(_) {
+                                    NodeRef type_node = linked_child(builder.project(), node, declared_type);
+                                    SyntaxData payload = builder.project().frontend().node(type_node).payload();
+                                    match (&in payload) {
+                                        .borrow_type(mode, referent) {
+                                            match (&in referent) {
+                                                .absent {
+                                            TypeResult result = TypeResult.known(table.intern(
+                                                TypeShape.borrow(type_id,
+                                                    access_for(mode))));
+                                            finish_type(table, type_node, result);
+                                            return result;
+                                                }
+                                                .present(_) { }
+                                            }
+                                        }
+                                        _ { }
+                                    }
+                                }
+                                .absent { return TypeResult.known(type_id); }
+                            }
+                        }
+                    }
+                    .none { }
+                }
+            }
+            .none { }
+        }
+    }
+    match (&in declared_type) {
+        .present(_) {
+            return resolve_type(builder, table, diagnostics,
+                linked_child(builder.project(), node, declared_type));
+        }
+        .absent { return TypeResult.deferred(TypeDeferred.generic_body); }
+    }
+}
+
+pub TypeResult resolve_array(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, NodeLink element, NodeLink extent)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    TypeResult inner = resolve_type(builder, table, diagnostics, linked_child(builder.project(), node, element));
+    match (&in inner) {
+        .known(value) {
+            NodeRef source = linked_child(builder.project(), node, extent);
+            TermId size = lower_term(builder, table, diagnostics, source);
+            TermShape shape = table.terms().term(size).term_shape();
+            match (&in shape) {
+                .integer(count) { return TypeResult.known(table.intern(TypeShape.array(value, count))); }
+                .invalid(cause) { return TypeResult.invalid(cause); }
+                _ { }
+            }
+            table.add_obligation(node, TypeCheckKind.declaration, TypeDeferred.comptime_value, source);
+            return TypeResult.known(table.intern(TypeShape.symbolic_array(value, size)));
+        }
+        _ { return inner; }
+    }
+}
+
+pub TypeResult validate_storage_type(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, TypeResult result)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    match (&in result) {
+        .known(id) {
+            TypeShape shape = table.shape(id);
+            match (&in shape) {
+                .primitive(name) {
+                    if (builder.project().name(name) == "void") {
+                        return type_failure(builder, diagnostics,
+                            builder.project().frontend().node(node).source_span(),
+                            "type.invalid-storage", "void is not a storable value type");
+                    }
+                }
+                _ { }
+            }
+        }
+        _ { }
+    }
+    return result;
+}
+
+pub TypeResult resolve_generic(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, ChildRange arguments)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    ReferenceStatus status = builder.project().latest_status_for(node);
+    return resolve_generic_status(builder, table, diagnostics, node, arguments, status);
+}
+
+pub TypeResult resolve_generic_status(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, ChildRange arguments, ReferenceStatus status)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    SymbolId symbol;
+    match (&in status) {
+        .resolved(value) { symbol = value; }
+        .invalid(cause) { return TypeResult.invalid(cause); }
+        .deferred(_) { return TypeResult.deferred(TypeDeferred.comptime_value); }
+    }
+    SymbolKind kind = builder.project().symbol(symbol).symbol_kind();
+    if (kind == SymbolKind.type_parameter) { return TypeResult.deferred(TypeDeferred.generic_body); }
+    if (kind == SymbolKind.computed_type) { return TypeResult.deferred(TypeDeferred.computed_type); }
+    if (kind != SymbolKind.structure && kind != SymbolKind.sum_type && kind != SymbolKind.view_type
+        && kind != SymbolKind.interface_type && kind != SymbolKind.builtin_type) {
+        return type_failure(builder, diagnostics, builder.project().frontend().node(node).source_span(),
+            "type.not-a-type", "generic base does not denote a type");
+    }
+    if (generic_arity(builder.project(), symbol) != arguments.len()) {
+        return type_failure(builder, diagnostics, builder.project().frontend().node(node).source_span(),
+            "type.generic-arity", "incorrect number of generic arguments");
+    }
+    SystemAllocator allocator;
+    Vector(TypeArgument, SystemAllocator) resolved(allocator, arguments.len());
+    usize index = usize(0);
+    while (index < arguments.len()) {
+        NodeRef argument = unparenthesized(builder.project(), range_child(builder.project(), node, arguments, index));
+        bool expects_type = generic_expects_type(builder.project(), symbol, index);
+        SyntaxKind argument_kind = builder.project().frontend().node(argument).kind();
+        if (argument_kind == SyntaxKind.parameter) {
+            SyntaxData data = builder.project().frontend().node(argument).payload();
+            match (&in data) {
+                .parameter(_, contracts, _, _) {
+                    if (contracts.comptime_flag() == false) {
+                        return type_failure(builder, diagnostics, builder.project().frontend().node(argument).source_span(),
+                            "type.generic-category", "implementation parameters must be comptime");
+                    }
+                }
+                _ { raise ProjectReferenceError {}; }
+            }
+            SymbolId parameter = builder.project().declaration_symbol(argument);
+            bool is_type = builder.project().symbol(parameter).symbol_kind() == SymbolKind.type_parameter;
+            if (is_type != expects_type) {
+                return type_failure(builder, diagnostics, builder.project().frontend().node(argument).source_span(),
+                    "type.generic-category", "implementation parameter category does not match the target type");
+            }
+            if (is_type) { resolved.push(TypeArgument.type_value(table.intern(TypeShape.parameter(parameter)))); }
+            else { resolved.push(TypeArgument.value(intern_term(builder.project(), table, TermShape.binding(parameter)))); }
+        } elif (expects_type) {
+            TypeResult item = resolve_type_argument(builder, table, diagnostics, argument);
+            match (&in item) { .known(id) { resolved.push(TypeArgument.type_value(id)); } _ { return item; } }
+        } else {
+            if (is_type_syntax(argument_kind) || argument_kind == SyntaxKind.name_expression || argument_kind == SyntaxKind.member_expression) {
+                ReferenceStatus argument_status = builder.project().latest_status_for(argument);
+                match (&in argument_status) {
+                    .resolved(target) {
+                        SymbolKind target_kind = builder.project().symbol(target).symbol_kind();
+                        if (target_kind == SymbolKind.type_parameter || target_kind == SymbolKind.builtin_type
+                            || target_kind == SymbolKind.structure || target_kind == SymbolKind.sum_type
+                            || target_kind == SymbolKind.view_type || target_kind == SymbolKind.interface_type
+                            || target_kind == SymbolKind.computed_type) {
+                            return type_failure(builder, diagnostics, builder.project().frontend().node(argument).source_span(),
+                                "type.generic-category", "generic value parameter requires a value argument");
+                        }
+                    }
+                    .invalid(cause) { return TypeResult.invalid(cause); }
+                    .deferred(_) { }
+                }
+            }
+            TermId value = lower_term(builder, table, diagnostics, argument);
+            TermShape shape = table.terms().term(value).term_shape();
+            match (&in shape) { .invalid(cause) { return TypeResult.invalid(cause); } _ { } }
+            resolved.push(TypeArgument.value(value));
+        }
+        index = index + usize(1);
+    }
+    usize start = table.argument_count();
+    index = usize(0);
+    while (index < resolved.len()) { table.add_argument(resolved.get(index)); index = index + usize(1); }
+    return TypeResult.known(table.intern(TypeShape.nominal(symbol, start, resolved.len())));
+}
+
+pub TypeResult resolve_type_argument(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    node = unparenthesized(builder.project(), node);
+    SyntaxKind kind = builder.project().frontend().node(node).kind();
+    if (is_type_syntax(kind)) { return resolve_type(builder, table, diagnostics, node); }
+    if (kind == SyntaxKind.name_expression || kind == SyntaxKind.member_expression) {
+        return finish_type(table, node, resolve_named(builder, table, diagnostics, node));
+    }
+    SyntaxData data = builder.project().frontend().node(node).payload();
+    match (&in data) {
+        .call_expression(callee, arguments) {
+            NodeRef target = linked_child(builder.project(), node, callee);
+            ReferenceStatus status = builder.project().latest_status_for(target);
+            match (&in status) {
+                .resolved(symbol) {
+                    SymbolKind target_kind = builder.project().symbol(symbol).symbol_kind();
+                    if (target_kind == SymbolKind.structure || target_kind == SymbolKind.sum_type
+                        || target_kind == SymbolKind.builtin_type || target_kind == SymbolKind.view_type) {
+                        return finish_type(table, node, resolve_generic_status(builder, table, diagnostics, node, arguments, status));
+                    }
+                    if (target_kind == SymbolKind.function || target_kind == SymbolKind.inherent_method) {
+                        table.add_obligation(node, TypeCheckKind.declaration, TypeDeferred.comptime_value, node);
+                        return TypeResult.deferred(TypeDeferred.comptime_value);
+                    }
+                }
+                .invalid(cause) { return TypeResult.invalid(cause); }
+                .deferred(_) { return TypeResult.deferred(TypeDeferred.comptime_value); }
+            }
+        }
+        _ { }
+    }
+    return type_failure(builder, diagnostics, builder.project().frontend().node(node).source_span(),
+        "type.generic-category", "generic type parameter requires a type argument");
+}
+
+pub bool generic_expects_type(&in FrontendProject project, SymbolId owner, usize index)
+    raises ProjectReferenceError, FrontendReferenceError, SourceMapError, BoundsError {
+    SymbolOrigin origin = project.symbol(owner).declaration_origin();
+    match (&in origin) {
+        .builtin { return true; }
+        .source(declaration, _) {
+            SyntaxData data = project.frontend().node(declaration).payload();
+            ChildRange parameters;
+            match (&in data) {
+                .struct_declaration(_, _, items, _) { parameters = items; }
+                .union_declaration(_, _, items, _) { parameters = items; }
+                _ { return false; }
+            }
+            NodeRef parameter = range_child(project, declaration, parameters, index);
+            SyntaxData parameter_data = project.frontend().node(parameter).payload();
+            match (&in parameter_data) {
+                .parameter(_, _, declared_type, _) {
+                    NodeRef type_node = linked_child(project, parameter, declared_type);
+                    ReferenceStatus status = project.latest_status_for(type_node);
+                    match (&in status) {
+                        .resolved(symbol) { return project.name(project.symbol(symbol).symbol_name()) == "type"; }
+                        _ { return false; }
+                    }
+                }
+                _ { raise ProjectReferenceError { }; }
+            }
+        }
+    }
+}
+
+pub void collect_signature(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, DeclarationModifiers modifiers,
+    NodeLink return_type, ChildRange parameters, ChildRange error_types)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
+        NameReferenceError {
+    SymbolId symbol = builder.project().declaration_symbol(node);
+    TypeResult result;
+    match (&in return_type) {
+        .absent {
+            result = TypeResult.known(table.intern(
+                TypeShape.primitive(builder.intern("void"))));
+        }
+        .present(_) {
+            result = resolve_type(builder, table, diagnostics,
+                linked_child(builder.project(), node, return_type));
+        }
+    }
+    usize parameter_start = table.parameter_count();
+    SourceSpan abi_span = modifiers.abi_span();
+    usize index = usize(0);
+    while (index < parameters.len()) {
+        NodeRef parameter;
+        {
+            &in ParsedFile file = builder.project().frontend().file(node.file_id());
+            parameter = builder.project().frontend().reference(
+                node.file_id(), file.child(parameters, index));
+        }
+        SyntaxData payload = builder.project().frontend().node(parameter).payload();
+        match (&in payload) {
+            .parameter(_, contracts, declared_type, _) {
+                if (contracts.comptime_flag() && contracts.consuming_flag()) {
+                    record_check_error(builder, table, diagnostics, parameter,
+                        TypeCheckKind.declaration, "type.invalid-parameter-contract",
+                        "comptime parameters cannot consume values");
+                }
+                if (modifiers.extern_flag() && contracts.consuming_flag()
+                    && builder.project().frontend().source_map().text_equals(abi_span, "\"c\"")) {
+                    record_check_error(builder, table, diagnostics, parameter,
+                        TypeCheckKind.declaration, "type.extern-c-move",
+                        "extern C parameters cannot transfer Jack ownership");
+                }
+                TypeResult param_type = resolve_parameter_type(builder, table,
+                    diagnostics, parameter, declared_type);
+                table.add_parameter(SignatureParameter {
+                    symbol = builder.project().declaration_symbol(parameter),
+                    type_result = param_type,
+                    move_flag = contracts.consuming_flag(),
+                    comptime_flag = contracts.comptime_flag(),
+                });
+            }
+            _ { }
+        }
+        index = index + usize(1);
+    }
+    usize error_start = table.error_count();
+    index = usize(0);
+    while (index < error_types.len()) {
+        NodeRef error_type;
+        {
+            &in ParsedFile file = builder.project().frontend().file(node.file_id());
+            error_type = builder.project().frontend().reference(
+                node.file_id(), file.child(error_types, index));
+        }
+        table.add_error(resolve_type(builder, table, diagnostics, error_type));
+        index = index + usize(1);
+    }
+    table.add_signature(SignatureRecord {
+        symbol = symbol, parameter_start = parameter_start,
+        parameter_length = table.parameter_count() - parameter_start,
+        return_type = result, error_start = error_start,
+        error_length = table.error_count() - error_start,
+        inferred_errors = modifiers.raises_inferred_flag(), modifiers = modifiers,
+    });
+    if (modifiers.raises_inferred_flag()) {
+        table.add_obligation(node, TypeCheckKind.declaration,
+            TypeDeferred.inferred_errors, node);
+    }
+}
+

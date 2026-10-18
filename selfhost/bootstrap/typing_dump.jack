@@ -2,10 +2,13 @@ module bootstrap.typing_dump;
 
 import bootstrap.diagnostics;
 import bootstrap.frontend;
+import bootstrap.names;
 import bootstrap.project;
 import bootstrap.source;
 import bootstrap.syntax;
 import bootstrap.types;
+import bootstrap.type_model;
+import bootstrap.symbolic_storage;
 import std.memory;
 import std.string;
 
@@ -81,9 +84,40 @@ str category_name(TypeCategory category) {
     };
 }
 
+void result_identity(&in TypedProject typed, &inout StringBuilder(SystemAllocator) output,
+    TypeResult result) raises CapacityError, LayoutError, AllocationError,
+        ProjectReferenceError {
+    match (&in result) {
+        .known(id) { number(output, id.type_index()); }
+        .deferred(reason) { field(output, pending_name(reason)); }
+        .invalid(cause) { number(output, typed.project().issue_index(cause)); }
+    }
+}
+
+str parameter_contract(&in TypedProject typed, SignatureParameter parameter)
+    raises ProjectReferenceError {
+    if (parameter.is_move()) { return "move"; }
+    TypeResult result = parameter.declared_type();
+    match (&in result) {
+        .known(id) {
+            TypeShape shape = typed.type_record(id).type_shape();
+            match (&in shape) {
+                .borrow(_, access) {
+                    if (access == TypeAccess.read) { return "in"; }
+                    if (access == TypeAccess.write) { return "out"; }
+                    return "inout";
+                }
+                _ { }
+            }
+        }
+        _ { }
+    }
+    return "copy";
+}
+
 pub String(SystemAllocator) dump_types(&in TypedProject typed)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-        FrontendReferenceError, SourceMapError, Utf8Error {
+        FrontendReferenceError, SourceMapError, Utf8Error, NameReferenceError {
     SystemAllocator allocator;
     StringBuilder(SystemAllocator) output(allocator);
     usize index = usize(0);
@@ -96,7 +130,87 @@ pub String(SystemAllocator) dump_types(&in TypedProject typed)
         output.append("type");
         number(output, index);
         field(output, shape_name(shape));
+        match (&in shape) {
+            .primitive(name) { field(output, typed.project().name(name)); }
+            .array(element, length) { number(output, element.type_index()); number(output, length); }
+            .slice(element) { number(output, element.type_index()); }
+            .borrow(element, access) {
+                number(output, element.type_index());
+                if (access == TypeAccess.read) { field(output, "in"); }
+                elif (access == TypeAccess.write) { field(output, "out"); }
+                else { field(output, "inout"); }
+            }
+            .pointer(element, access, nullable) {
+                number(output, element.type_index());
+                if (access == TypeAccess.read) { field(output, "in"); }
+                elif (access == TypeAccess.write) { field(output, "out"); }
+                else { field(output, "inout"); }
+                if (nullable) { field(output, "nullable"); }
+                else { field(output, "nonnull"); }
+            }
+            .nominal(symbol, _, length) {
+                SymbolOrigin origin = typed.project().symbol(symbol).declaration_origin();
+                match (&in origin) {
+                    .source(_, name) {
+                        field(output, typed.project().frontend().source_map().path(name.source_id()));
+                        number(output, name.start_offset()); number(output, name.end_offset());
+                    }
+                    .builtin { field(output, "builtin"); field(output, typed.project().name(typed.project().symbol(symbol).symbol_name())); }
+                }
+                number(output, length);
+            }
+            .parameter(symbol) {
+                SymbolOrigin origin = typed.project().symbol(symbol).declaration_origin();
+                match (&in origin) {
+                    .source(_, span) {
+                        field(output, typed.project().frontend().source_map().path(span.source_id()));
+                        number(output, span.start_offset()); number(output, span.end_offset());
+                    }
+                    .builtin { field(output, "builtin"); }
+                }
+            }
+            .contextual_self(symbol) {
+                SymbolOrigin origin = typed.project().symbol(symbol).declaration_origin();
+                match (&in origin) {
+                    .source(_, span) {
+                        field(output, typed.project().frontend().source_map().path(span.source_id()));
+                        number(output, span.start_offset()); number(output, span.end_offset());
+                    }
+                    .builtin { field(output, "builtin"); }
+                }
+            }
+            .computed(symbol) {
+                SymbolOrigin origin = typed.project().symbol(symbol).declaration_origin();
+                match (&in origin) {
+                    .source(_, span) {
+                        field(output, typed.project().frontend().source_map().path(span.source_id()));
+                        number(output, span.start_offset()); number(output, span.end_offset());
+                    }
+                    .builtin { field(output, "builtin"); }
+                }
+            }
+            .symbolic_array(element, extent) {
+                number(output, element.type_index());
+                number(output, extent.term_index());
+            }
+            _ { }
+        }
         output.append("\n");
+        match (&in shape) {
+            .nominal(_, start, length) {
+                usize item = usize(0);
+                while (item < length) {
+                    TypeArgument argument = typed.argument(start + item);
+                    output.append("type-argument"); number(output, index); number(output, item);
+                    match (&in argument) {
+                        .type_value(value) { field(output, "type"); number(output, value.type_index()); }
+                        .value(term) { field(output, "value"); number(output, term.term_index()); }
+                    }
+                    output.append("\n"); item = item + usize(1);
+                }
+            }
+            _ { }
+        }
         index = index + usize(1);
     }
     index = usize(0);
@@ -111,7 +225,75 @@ pub String(SystemAllocator) dump_types(&in TypedProject typed)
         number(output, signature.raises_count());
         if (signature.raises_pending()) { field(output, "inferred"); }
         else { field(output, "explicit"); }
+        result_identity(typed, output, signature.result_type());
         output.append("\n");
+        SymbolOrigin origin = typed.project().symbol(signature.declaration()).declaration_origin();
+        match (&in origin) {
+            .source(_, span) {
+                output.append("signature-source"); number(output, index);
+                field(output, typed.project().frontend().source_map().path(span.source_id()));
+                number(output, span.start_offset()); number(output, span.end_offset());
+                DeclarationModifiers modifiers = signature.contracts();
+                if (modifiers.unsafe_flag()) { field(output, "unsafe"); } else { field(output, "safe"); }
+                if (modifiers.extern_flag()) { field(output, "extern"); } else { field(output, "jack"); }
+                output.append("\n");
+            }
+            .builtin { }
+        }
+        usize parameter_index = usize(0);
+        while (parameter_index < signature.parameter_count()) {
+            &in SignatureParameter parameter = typed.parameter(id, parameter_index);
+            output.append("parameter"); number(output, index); number(output, parameter_index);
+            field(output, type_result_name(parameter.declared_type()));
+            result_identity(typed, output, parameter.declared_type());
+            field(output, parameter_contract(typed, parameter));
+            if (parameter.is_comptime()) { field(output, "comptime"); }
+            else { field(output, "runtime"); }
+            output.append("\n");
+            parameter_index = parameter_index + usize(1);
+        }
+        usize error_index = usize(0);
+        while (error_index < signature.raises_count()) {
+            TypeResult result = typed.signature_error(id, error_index);
+            output.append("signature-error"); number(output, index); number(output, error_index);
+            field(output, type_result_name(result)); result_identity(typed, output, result);
+            output.append("\n"); error_index = error_index + usize(1);
+        }
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < typed.call_count()) {
+        &in TypeCall call = typed.call(index);
+        SourceSpan span = typed.project().frontend().node(call.syntax_node()).source_span();
+        output.append("call"); number(output, index);
+        field(output, typed.project().frontend().source_map().path(span.source_id()));
+        number(output, span.start_offset()); number(output, span.end_offset());
+        number(output, call.source_signature().signature_index());
+        field(output, type_result_name(call.result_type()));
+        result_identity(typed, output, call.result_type());
+        output.append("\n");
+        SubstitutionLink environment = typed.call_substitution(index);
+        match (&in environment) {
+            .present(id) {
+                output.append("call-substitution"); number(output, index);
+                number(output, id.substitution_index()); output.append("\n");
+            }
+            .absent { }
+        }
+        usize item = usize(0);
+        while (item < call.parameter_count()) {
+            TypeResult result = typed.call_parameter(index, item);
+            output.append("call-parameter"); number(output, index); number(output, item);
+            field(output, type_result_name(result)); result_identity(typed, output, result);
+            output.append("\n"); item = item + usize(1);
+        }
+        item = usize(0);
+        while (item < call.error_count()) {
+            TypeResult result = typed.call_error(index, item);
+            output.append("call-error"); number(output, index); number(output, item);
+            field(output, type_result_name(result)); result_identity(typed, output, result);
+            output.append("\n"); item = item + usize(1);
+        }
         index = index + usize(1);
     }
     index = usize(0);
@@ -130,6 +312,7 @@ pub String(SystemAllocator) dump_types(&in TypedProject typed)
         field(output, category_name(occurrence.expression_category()));
         if (occurrence.is_writable()) { field(output, "writable"); }
         else { field(output, "readonly"); }
+        result_identity(typed, output, occurrence.type_result());
         output.append("\n");
         index = index + usize(1);
     }
@@ -180,6 +363,41 @@ pub String(SystemAllocator) dump_types(&in TypedProject typed)
         index = index + usize(1);
     }
     index = usize(0);
+    while (index < typed.flow_count()) {
+        &in TypeFlow flow = typed.flow(index);
+        SourceSpan span = typed.project().frontend().node(flow.syntax_node()).source_span();
+        output.append("flow"); field(output, typed.project().frontend().source_map().path(span.source_id()));
+        number(output, span.start_offset()); number(output, span.end_offset());
+        if (flow.falls_through()) { field(output, "fallthrough"); } else { field(output, "terminated"); }
+        if (flow.may_return()) { field(output, "return"); } else { field(output, "-"); }
+        if (flow.may_raise()) { field(output, "raise"); } else { field(output, "-"); }
+        if (flow.is_dependent()) { field(output, "dependent"); } else { field(output, "concrete"); }
+        if (flow.fallthrough_is_dependent()) { field(output, pending_name(flow.fallthrough_dependency())); }
+        else { field(output, "-"); }
+        output.append("\n"); index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < typed.access_count()) {
+        &in TypeExpressionAccess access = typed.access(index);
+        SourceSpan span = typed.project().frontend().node(access.syntax_node()).source_span();
+        output.append("access"); field(output, typed.project().frontend().source_map().path(span.source_id()));
+        number(output, span.start_offset()); number(output, span.end_offset());
+        if (access.can_read()) { field(output, "readable"); } else { field(output, "write-only"); }
+        if (access.can_write()) { field(output, "writable"); } else { field(output, "readonly"); }
+        output.append("\n"); index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < typed.refinement_count()) {
+        &in TypeRefinement refinement = typed.refinement(index);
+        SourceSpan span = typed.project().frontend().node(refinement.syntax_node()).source_span();
+        output.append("refinement");
+        field(output, typed.project().frontend().source_map().path(span.source_id()));
+        number(output, span.start_offset()); number(output, span.end_offset());
+        number(output, typed.project().symbol_index(refinement.refined_binding()));
+        field(output, "nonnull"); output.append("\n");
+        index = index + usize(1);
+    }
+    index = usize(0);
     while (index < typed.target_count()) {
         &in TypeTarget target = typed.target(index);
         SourceSpan span = typed.project().frontend().node(target.syntax_node()).source_span();
@@ -198,5 +416,118 @@ pub String(SystemAllocator) dump_types(&in TypedProject typed)
         output.append("\n");
         index = index + usize(1);
     }
+    dump_symbolic_tables(typed, output);
     return finish_string(SystemAllocator, output);
+}
+
+void dump_source_node(&in TypedProject typed, &inout StringBuilder(SystemAllocator) output, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError, FrontendReferenceError, SourceMapError {
+    SourceSpan span = typed.project().frontend().node(node).source_span();
+    field(output, typed.project().frontend().source_map().path(span.source_id()));
+    number(output, span.start_offset()); number(output, span.end_offset());
+}
+
+void dump_symbol_identity(&in TypedProject typed, &inout StringBuilder(SystemAllocator) output, SymbolId symbol)
+    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError, SourceMapError {
+    SymbolOrigin origin = typed.project().symbol(symbol).declaration_origin();
+    match (&in origin) {
+        .source(_, span) {
+            field(output, typed.project().frontend().source_map().path(span.source_id()));
+            number(output, span.start_offset()); number(output, span.end_offset());
+        }
+        .builtin { field(output, "builtin"); field(output, typed.project().name(typed.project().symbol(symbol).symbol_name())); }
+    }
+}
+
+void dump_term_link(&inout StringBuilder(SystemAllocator) output, TermLink link)
+    raises CapacityError, LayoutError, AllocationError {
+    match (&in link) { .absent { field(output, "absent"); } .present(value) { number(output, value.term_index()); } }
+}
+
+str unary_name(TermUnary operation) {
+    return match (&in operation) { .plus => "+", .negate => "-", .logical_not => "!", .bit_not => "~", };
+}
+
+void dump_symbolic_tables(&in TypedProject typed, &inout StringBuilder(SystemAllocator) output)
+    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError, FrontendReferenceError, SourceMapError {
+    usize index = usize(0);
+    while (index < typed.terms().term_count()) {
+        TermId id = typed.terms().term_at(index);
+        TermRecord record = typed.terms().term(id);
+        TermShape shape = record.term_shape();
+        output.append("term"); number(output, index);
+        match (&in shape) {
+            .integer(value) { field(output, "integer"); number(output, value); }
+            .boolean(value) { field(output, "boolean"); if (value) { field(output, "true"); } else { field(output, "false"); } }
+            .floating(name) { field(output, "floating"); field(output, typed.project().name(name)); }
+            .text(name) { field(output, "text"); field(output, typed.project().name(name)); }
+            .binding(symbol) { field(output, "binding"); dump_symbol_identity(typed, output, symbol); }
+            .type_value(value) { field(output, "type"); number(output, value.type_index()); }
+            .unary(operation, operand) { field(output, "unary"); field(output, unary_name(operation)); number(output, operand.term_index()); }
+            .binary(operation, left, right) { field(output, "binary"); field(output, operation.spelling()); number(output, left.term_index()); number(output, right.term_index()); }
+            .conversion(target, value) { field(output, "conversion"); number(output, target.type_index()); number(output, value.term_index()); }
+            .member(receiver, name) { field(output, "member"); number(output, receiver.term_index()); field(output, typed.project().name(name)); }
+            .index(receiver, offset) { field(output, "index"); number(output, receiver.term_index()); number(output, offset.term_index()); }
+            .slice(receiver, start, end) { field(output, "slice"); number(output, receiver.term_index()); dump_term_link(output, start); dump_term_link(output, end); }
+            .aggregate(kind, start, length) {
+                field(output, "aggregate");
+                match (&in kind) {
+                    .struct_literal { field(output, "struct_literal"); }
+                    .struct_literal_field { field(output, "struct_literal_field"); }
+                    .union_variant_expression { field(output, "union_variant_expression"); }
+                    .formatted_string { field(output, "formatted_string"); }
+                    _ { raise ProjectReferenceError {}; }
+                }
+                number(output, length);
+                usize item = usize(0);
+                while (item < length) { number(output, typed.terms().operand(start + item).term_index()); item = item + usize(1); }
+            }
+            .computation(node, environment, start, length) {
+                field(output, "computation"); dump_source_node(typed, output, node);
+                number(output, environment.substitution_index()); number(output, length);
+                usize item = usize(0);
+                while (item < length) { number(output, typed.terms().operand(start + item).term_index()); item = item + usize(1); }
+            }
+            .invalid(cause) { field(output, "invalid"); number(output, typed.project().issue_index(cause)); }
+        }
+        if (record.is_stable()) { field(output, "stable"); } else { field(output, "evaluation"); }
+        output.append("\n");
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < typed.terms().substitution_count()) {
+        SubstitutionId id = typed.terms().substitution_at(index);
+        SubstitutionRecord record = typed.terms().substitution(id);
+        output.append("substitution"); number(output, index); number(output, record.binding_count()); output.append("\n");
+        usize item = usize(0);
+        while (item < record.binding_count()) {
+            SubstitutionBinding binding = typed.terms().binding(id, item);
+            output.append("substitution-binding"); number(output, index); number(output, item);
+            dump_symbol_identity(typed, output, binding.declaration());
+            TypeArgument argument = binding.value();
+            match (&in argument) {
+                .type_value(value) { field(output, "type"); number(output, value.type_index()); }
+                .value(value) { field(output, "value"); number(output, value.term_index()); }
+            }
+            output.append("\n"); item = item + usize(1);
+        }
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < typed.terms().origin_count()) {
+        TermOrigin origin = typed.terms().origin(index);
+        output.append("term-origin"); number(output, origin.value().term_index());
+        dump_source_node(typed, output, origin.syntax_node());
+        number(output, origin.substitution().substitution_index()); output.append("\n");
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < typed.terms().application_count()) {
+        TermApplication application = typed.terms().application(index);
+        output.append("term-substitution");
+        number(output, application.original().term_index());
+        number(output, application.substitution().substitution_index());
+        number(output, application.result().term_index()); output.append("\n");
+        index = index + usize(1);
+    }
 }

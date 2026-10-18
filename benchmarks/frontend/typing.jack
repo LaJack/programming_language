@@ -7,6 +7,8 @@ import bootstrap.source;
 import bootstrap.diagnostics;
 import bootstrap.names;
 import bootstrap.types;
+import bootstrap.type_model;
+import bootstrap.symbolic_storage;
 import bootstrap.typing;
 import std.collections.arena;
 import std.collections.vector;
@@ -61,6 +63,10 @@ void measure(str entry) raises {
     print(f"conversions\t{table.conversion_count()}");
     print(f"expression_checks\t{table.expression_check_count()}");
     print(f"expression_requests\t{table.expression_request_count()}");
+    print(f"terms\t{table.terms().term_count()}");
+    print(f"substitutions\t{table.terms().substitution_count()}");
+    print(f"term_applications\t{table.terms().application_count()}");
+    print(f"symbolic_intern_hits\t{table.terms().intern_hits()}");
     usize errors = usize(0);
     if (builder.project().has_errors()) { errors = usize(1); }
     print(f"errors\t{errors}");

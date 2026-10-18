@@ -14,6 +14,22 @@ from jack.semantic_pass import SemanticError, validate_runtime_ast
 
 
 class SumTypeTests(unittest.TestCase):
+    def test_fieldless_variant_is_a_temporary_for_move_parameters(self):
+        program = self.hir('''
+            union State { absent; present(i32 value); }
+            i32 consume(move State state) {
+                return match (move state) { .absent => 7, .present(value) => value, };
+            }
+            print(consume(State.absent));
+            print(consume(State.absent));
+        ''')
+        output = io.StringIO()
+        with redirect_stdout(output):
+            Interpreter().eval_hir_program(program)
+        self.assertEqual('consume(State.absent) = 7\n' * 2, output.getvalue())
+        self.assertIn('switch', emit_hir_llvm(program))
+        self.assertIn('switch', emit_hir_c(program))
+
     def test_methods_follow_reborrowed_union_payloads(self):
         program = self.hir('''
             struct Point {

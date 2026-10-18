@@ -44,6 +44,23 @@ VECTOR_PROGRAM = """
 
 
 class VectorLibraryTests(unittest.TestCase):
+    def test_initialized_vector_slice_validates_the_exposed_element_type(self):
+        for allocator in ('SystemAllocator', 'StaticAllocator(i32, 4)'):
+            with self.subTest(allocator=allocator), tempfile.TemporaryDirectory() as directory:
+                source = Path(directory) / 'main.jack'
+                source.write_text(VECTOR_PROGRAM.replace('StaticAllocator(i32, 4)', allocator).replace(
+                    'values(storage, 3);', 'values(storage, 0);').replace(
+                    'values.push(10);',
+                    '{ &in i32[] empty = values.as_slice(); print(len(empty)); } values.push(10);').replace(
+                    'usize length = values.len();',
+                    '&in i32[] exposed = values.as_slice(); print(exposed[1]); '
+                    'usize length = values.len();'))
+                output = io.StringIO()
+                with redirect_stdout(output):
+                    status = main(['-i', str(source)])
+                self.assertEqual(0, status)
+                self.assertTrue(output.getvalue().startswith('len(empty) = 0\nexposed[1] = 20\n'), output.getvalue())
+
     def test_get_uses_a_shared_self_borrow(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             source = Path(tmpdir) / 'main.jack'

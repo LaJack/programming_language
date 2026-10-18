@@ -2780,12 +2780,14 @@ class CompileTimePass:
         if not call.function_name and isinstance(call.callee, MemberExpression):
             receiver_name = None
             method_name = call.callee.member
+            if method_name == 'deinit':
+                raise CompileTimeError('Destructors cannot be called explicitly.', call.span)
             receiver = self.executor._receiver_cell(call.callee.target, scope)
         elif '.' not in call.function_name:
             return self._eval_comptime_function_call(call, scope)
         else:
             receiver_name, method_name = call.function_name.rsplit('.', 1)
-            if self.executor.lexical_depth and method_name == 'deinit' and receiver_name != '$drop':
+            if method_name == 'deinit' and receiver_name != '$drop':
                 raise CompileTimeError('Destructors cannot be called explicitly.', call.span)
             declaration = self.types.get(receiver_name)
             if isinstance(declaration, EnumDeclaration) and any(

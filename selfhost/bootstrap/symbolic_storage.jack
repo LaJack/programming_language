@@ -1,0 +1,624 @@
+module bootstrap.symbolic_storage;
+
+import bootstrap.type_model;
+import bootstrap.project;
+import bootstrap.frontend;
+import bootstrap.names;
+import bootstrap.syntax;
+import std.collections.vector;
+import std.collections.hash_map;
+import std.memory;
+
+pub struct SymbolicHash {
+    u64 bits;
+}
+SymbolicHash implements HashKey {
+    u64 hash(&in self) { return self.bits; }
+    bool equals(&in self, &in Self other) { return self.bits == other.bits; }
+}
+
+pub struct TermRecord {
+    TermShape shape;
+    u64 hash;
+    usize next;
+    bool stable;
+    TermShape term_shape(&in self) { return self.shape; }
+    bool is_stable(&in self) { return self.stable; }
+}
+
+pub struct SubstitutionRecord {
+    usize start;
+    usize length;
+    u64 hash;
+    usize next;
+    usize binding_start(&in self) { return self.start; }
+    usize binding_count(&in self) { return self.length; }
+}
+
+pub struct TermApplication {
+    TermId input;
+    SubstitutionId environment;
+    TermId output;
+    usize next;
+    TermId original(&in self) { return self.input; }
+    SubstitutionId substitution(&in self) { return self.environment; }
+    TermId result(&in self) { return self.output; }
+}
+
+pub struct SymbolicTables {
+    usize identity;
+    bool active;
+    Vector(TermRecord, SystemAllocator) terms;
+    Vector(TermId, SystemAllocator) operands;
+    Vector(SubstitutionRecord, SystemAllocator) substitutions;
+    Vector(SubstitutionBinding, SystemAllocator) bindings;
+    Vector(TermOrigin, SystemAllocator) origins;
+    HashMap(SymbolicHash, usize, SystemAllocator) term_index;
+    HashMap(SymbolicHash, usize, SystemAllocator) substitution_index;
+    Vector(TermApplication, SystemAllocator) applications;
+    HashMap(SymbolicHash, usize, SystemAllocator) application_index;
+    usize hits;
+
+    void begin(&inout self, usize identity)
+        raises ProjectReferenceError, CapacityError, LayoutError, AllocationError {
+        if (identity == usize(0) || identity != self.identity || self.active || self.substitutions.len() != usize(0)) {
+            raise ProjectReferenceError {};
+        }
+        self.active = true;
+        self.substitutions.push(SubstitutionRecord { start = usize(0), length = usize(0), hash = u64(17), next = usize(0) });
+        self.substitution_index.insert(SymbolicHash { bits = u64(17) }, usize(1));
+    }
+    void freeze(&inout self) raises ProjectReferenceError {
+        if (self.active == false) { raise ProjectReferenceError {}; }
+        self.active = false;
+    }
+    void require_active(&in self) raises ProjectReferenceError {
+        if (self.active == false) { raise ProjectReferenceError {}; }
+    }
+    usize term_count(&in self) { return self.terms.len(); }
+    usize substitution_count(&in self) { return self.substitutions.len(); }
+    usize origin_count(&in self) { return self.origins.len(); }
+    usize operand_count(&in self) { return self.operands.len(); }
+    usize intern_hits(&in self) { return self.hits; }
+    usize application_count(&in self) { return self.applications.len(); }
+    TermApplication application(&in self, usize index) raises ProjectReferenceError {
+        try { return self.applications.get(index); }
+        catch BoundsError { raise ProjectReferenceError {}; }
+    }
+    TermLink applied(&in self, TermId input, SubstitutionId environment)
+        raises ProjectReferenceError {
+        self.term(input); self.substitution(environment);
+        SymbolicHash key = SymbolicHash { bits = application_hash(input, environment) };
+        usize cursor = usize(0);
+        try { cursor = self.application_index.get(key); } catch KeyNotFoundError { }
+        while (cursor != usize(0)) {
+            TermApplication application = self.application(cursor - usize(1));
+            if (application.original().equals(input) && application.substitution().equals(environment)) {
+                return TermLink.present(application.result());
+            }
+            cursor = application.next;
+        }
+        return TermLink.absent;
+    }
+    void record_application(&inout self, TermId input, SubstitutionId environment, TermId output)
+        raises ProjectReferenceError, CapacityError, LayoutError, AllocationError {
+        self.require_active(); self.term(output);
+        TermLink existing = self.applied(input, environment);
+        match (&in existing) {
+            .present(value) {
+                if (value.equals(output) == false) { raise ProjectReferenceError {}; }
+                return;
+            }
+            .absent { }
+        }
+        self.applications.reserve(self.applications.len() + usize(1));
+        self.application_index.reserve(self.application_index.len() + usize(1));
+        SymbolicHash key = SymbolicHash { bits = application_hash(input, environment) };
+        usize head = usize(0);
+        try { head = self.application_index.get(key); } catch KeyNotFoundError { }
+        self.application_index.insert(key, self.applications.len() + usize(1));
+        self.applications.push(TermApplication { input = input, environment = environment, output = output, next = head });
+    }
+    TermId term_at(&in self, usize index) raises ProjectReferenceError {
+        if (index >= self.terms.len()) { raise ProjectReferenceError {}; }
+        return TermId { project = self.identity, index = index };
+    }
+    SubstitutionId substitution_at(&in self, usize index) raises ProjectReferenceError {
+        if (index >= self.substitutions.len()) { raise ProjectReferenceError {}; }
+        return SubstitutionId { project = self.identity, index = index };
+    }
+    TermRecord term(&in self, TermId id) raises ProjectReferenceError {
+        if (id.project_identity() != self.identity || id.term_index() >= self.terms.len()) {
+            raise ProjectReferenceError {};
+        }
+        try { return self.terms.get(id.term_index()); }
+        catch BoundsError { raise ProjectReferenceError {}; }
+    }
+    SubstitutionRecord substitution(&in self, SubstitutionId id) raises ProjectReferenceError {
+        if (id.project_identity() != self.identity || id.substitution_index() >= self.substitutions.len()) {
+            raise ProjectReferenceError {};
+        }
+        try { return self.substitutions.get(id.substitution_index()); }
+        catch BoundsError { raise ProjectReferenceError {}; }
+    }
+    TermId operand(&in self, usize index) raises ProjectReferenceError {
+        try { return self.operands.get(index); }
+        catch BoundsError { raise ProjectReferenceError {}; }
+    }
+    SubstitutionBinding binding(&in self, SubstitutionId id, usize index) raises ProjectReferenceError {
+        SubstitutionRecord record = self.substitution(id);
+        if (index >= record.binding_count()) { raise ProjectReferenceError {}; }
+        try { return self.bindings.get(record.binding_start() + index); }
+        catch BoundsError { raise ProjectReferenceError {}; }
+    }
+    TermOrigin origin(&in self, usize index) raises ProjectReferenceError {
+        try { return self.origins.get(index); }
+        catch BoundsError { raise ProjectReferenceError {}; }
+    }
+    usize add_operand(&inout self, TermId id)
+        raises ProjectReferenceError, CapacityError, LayoutError, AllocationError {
+        self.require_active();
+        self.term(id);
+        usize index = self.operands.len();
+        self.operands.push(id);
+        return index;
+    }
+    void add_origin(&inout self, &in FrontendProject project, TermId term,
+        NodeRef node, SubstitutionId environment)
+        raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+        self.require_active();
+        self.term(term);
+        self.substitution(environment);
+        project.frontend().node(node);
+        usize index = usize(0);
+        while (index < self.origins.len()) {
+            TermOrigin old = self.origins.get(index);
+            if (old.value().equals(term) && old.syntax_node().equals(node)
+                && old.substitution().equals(environment)) { return; }
+            index = index + usize(1);
+        }
+        self.origins.push(TermOrigin { term = term, node = node, environment = environment });
+    }
+    NodeRef source_for(&in self, TermId id) raises ProjectReferenceError, BoundsError {
+        return application_source(self, id, self.application_count(), usize(0));
+    }
+    NodeRef original_source(&in self, TermId id) raises ProjectReferenceError, BoundsError {
+        self.term(id);
+        usize index = usize(0);
+        while (index < self.origins.len()) {
+            TermOrigin origin = self.origins.get(index);
+            if (origin.value().equals(id)) { return origin.syntax_node(); }
+            index = index + usize(1);
+        }
+        raise ProjectReferenceError {};
+    }
+    TermId intern(&inout self, &in FrontendProject project, TermShape shape)
+        raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+        self.require_active();
+        if (project.identity_value() != self.identity) { raise ProjectReferenceError {}; }
+        u64 hash = term_fingerprint(project, self, shape);
+        SymbolicHash key = SymbolicHash { bits = hash };
+        usize head = usize(0);
+        try { head = self.term_index.get(key); } catch KeyNotFoundError { }
+        usize cursor = head;
+        while (cursor != usize(0)) {
+            TermRecord existing = self.terms.get(cursor - usize(1));
+            if (same_term_shape(self, shape, existing.term_shape())) {
+                self.hits = self.hits + usize(1);
+                return self.term_at(cursor - usize(1));
+            }
+            cursor = existing.next;
+        }
+        bool stable = stable_shape(project, self, shape);
+        self.terms.reserve(self.terms.len() + usize(1));
+        self.term_index.reserve(self.term_index.len() + usize(1));
+        usize index = self.terms.len();
+        self.term_index.insert(key, index + usize(1));
+        self.terms.push(TermRecord { shape = shape, hash = hash, next = head, stable = stable });
+        return self.term_at(index);
+    }
+    SubstitutionId intern_substitution(&inout self, &in FrontendProject project,
+        &in SubstitutionBinding[] supplied)
+        raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+        self.require_active();
+        if (project.identity_value() != self.identity) { raise ProjectReferenceError {}; }
+        SystemAllocator allocator;
+        Vector(SubstitutionBinding, SystemAllocator) ordered(allocator, usize(len(supplied)));
+        usize index = usize(0);
+        while (index < usize(len(supplied))) {
+            SubstitutionBinding binding = supplied[index];
+            SymbolKind kind = project.symbol(binding.declaration()).symbol_kind();
+            if (kind != SymbolKind.type_parameter && kind != SymbolKind.self_type && kind != SymbolKind.parameter) {
+                raise ProjectReferenceError {};
+            }
+            if (kind == SymbolKind.parameter) {
+                SymbolOrigin origin = project.symbol(binding.declaration()).declaration_origin();
+                match (&in origin) {
+                    .source(node, _) {
+                        SyntaxData data = project.frontend().node(node).payload();
+                        match (&in data) {
+                            .parameter(_, modifiers, _, _) {
+                                if (modifiers.comptime_flag() == false) { raise ProjectReferenceError {}; }
+                            }
+                            _ { raise ProjectReferenceError {}; }
+                        }
+                    }
+                    .builtin { raise ProjectReferenceError {}; }
+                }
+            }
+            validate_argument(self, binding.value());
+            TypeArgument argument = binding.value();
+            match (&in argument) {
+                .type_value(_) {
+                    if (kind == SymbolKind.parameter) { raise ProjectReferenceError {}; }
+                }
+                .value(_) {
+                    if (kind != SymbolKind.parameter) { raise ProjectReferenceError {}; }
+                }
+            }
+            ordered.push(binding);
+            usize position = index;
+            while (position > usize(0) && ordered.get(position - usize(1)).declaration().symbol_ordinal()
+                > ordered.get(position).declaration().symbol_ordinal()) {
+                SubstitutionBinding previous = ordered.get(position - usize(1));
+                ordered.replace(position - usize(1), ordered.get(position));
+                ordered.replace(position, previous);
+                position = position - usize(1);
+            }
+            index = index + usize(1);
+        }
+        u64 hash = u64(17);
+        index = usize(0);
+        while (index < ordered.len()) {
+            if (index > usize(0) && ordered.get(index - usize(1)).declaration().equals(ordered.get(index).declaration())) {
+                raise ProjectReferenceError {};
+            }
+            hash = mix_hash(hash, u64(ordered.get(index).declaration().symbol_ordinal()));
+            TypeArgument argument = ordered.get(index).value();
+            match (&in argument) {
+                .type_value(value) { hash = mix_hash(mix_hash(hash, u64(1)), u64(value.type_index())); }
+                .value(value) { hash = mix_hash(mix_hash(hash, u64(2)), u64(value.term_index())); }
+            }
+            index = index + usize(1);
+        }
+        SymbolicHash key = SymbolicHash { bits = hash };
+        usize head = usize(0);
+        try { head = self.substitution_index.get(key); } catch KeyNotFoundError { }
+        usize cursor = head;
+        while (cursor != usize(0)) {
+            SubstitutionId id = self.substitution_at(cursor - usize(1));
+            SubstitutionRecord record = self.substitution(id);
+            bool same = record.binding_count() == ordered.len();
+            index = usize(0);
+            while (same && index < ordered.len()) {
+                SubstitutionBinding a = self.binding(id, index);
+                SubstitutionBinding b = ordered.get(index);
+                same = a.declaration().equals(b.declaration()) && equal_argument(a.value(), b.value());
+                index = index + usize(1);
+            }
+            if (same) { self.hits = self.hits + usize(1); return id; }
+            cursor = record.next;
+        }
+        self.bindings.reserve(self.bindings.len() + ordered.len());
+        self.substitutions.reserve(self.substitutions.len() + usize(1));
+        self.substitution_index.reserve(self.substitution_index.len() + usize(1));
+        usize start = self.bindings.len();
+        index = usize(0);
+        while (index < ordered.len()) { self.bindings.push(ordered.get(index)); index = index + usize(1); }
+        usize result = self.substitutions.len();
+        self.substitution_index.insert(key, result + usize(1));
+        self.substitutions.push(SubstitutionRecord { start = start, length = ordered.len(), hash = hash, next = head });
+        return self.substitution_at(result);
+    }
+}
+
+NodeRef application_source(&in SymbolicTables tables, TermId id, usize before, usize depth)
+    raises ProjectReferenceError, BoundsError {
+    if (depth >= usize(128)) { raise ProjectReferenceError {}; }
+    try { return tables.original_source(id); }
+    catch ProjectReferenceError { }
+    usize index = usize(0);
+    while (index < before) {
+        TermApplication application = tables.application(index);
+        if (application.result().equals(id) && application.original().equals(id) == false) {
+            return application_source(tables, application.original(), index, depth + usize(1));
+        }
+        index = index + usize(1);
+    }
+    raise ProjectReferenceError {};
+}
+
+pub bool equal_argument(TypeArgument a, TypeArgument b) {
+    return match (&in a) {
+        .type_value(value) => match (&in b) { .type_value(other) => value.equals(other), _ => false, },
+        .value(value) => match (&in b) { .value(other) => value.equals(other), _ => false, },
+    };
+}
+
+void validate_prior(&in SymbolicTables tables, TermId value, usize parent)
+    raises ProjectReferenceError {
+    tables.term(value);
+    if (value.term_index() >= parent) { raise ProjectReferenceError {}; }
+}
+
+void validate_prior_link(&in SymbolicTables tables, TermLink link, usize parent)
+    raises ProjectReferenceError {
+    match (&in link) {
+        .absent { }
+        .present(value) { validate_prior(tables, value, parent); }
+    }
+}
+
+pub void validate_symbolic_tables(&in FrontendProject project, &in SymbolicTables tables)
+    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    if (tables.identity != project.identity_value() || tables.active
+        || tables.substitutions.len() == usize(0)) { raise ProjectReferenceError {}; }
+    usize index = usize(0);
+    while (index < tables.terms.len()) {
+        TermRecord record = tables.term(tables.term_at(index));
+        TermShape shape = record.term_shape();
+        if (term_fingerprint(project, tables, shape) != record.hash
+            || stable_shape(project, tables, shape) != record.is_stable()
+            || record.next > index) { raise ProjectReferenceError {}; }
+        usize head = usize(0);
+        SymbolicHash key = SymbolicHash { bits = record.hash };
+        try { head = tables.term_index.get(key); }
+        catch KeyNotFoundError { raise ProjectReferenceError {}; }
+        while (head > index + usize(1)) {
+            TermRecord next = tables.term(tables.term_at(head - usize(1)));
+            if (next.hash != record.hash || next.next >= head) { raise ProjectReferenceError {}; }
+            head = next.next;
+        }
+        if (head != index + usize(1)) { raise ProjectReferenceError {}; }
+        match (&in shape) {
+            .unary(_, child) { validate_prior(tables, child, index); }
+            .binary(_, left, right) { validate_prior(tables, left, index); validate_prior(tables, right, index); }
+            .conversion(_, child) { validate_prior(tables, child, index); }
+            .member(child, _) { validate_prior(tables, child, index); }
+            .index(owner, child) { validate_prior(tables, owner, index); validate_prior(tables, child, index); }
+            .slice(owner, start, end) {
+                validate_prior(tables, owner, index);
+                validate_prior_link(tables, start, index); validate_prior_link(tables, end, index);
+            }
+            .aggregate(_, start, length) {
+                usize child = usize(0);
+                while (child < length) { validate_prior(tables, tables.operand(start + child), index); child = child + usize(1); }
+            }
+            .computation(_, environment, start, length) {
+                usize child = usize(0);
+                while (child < length) { validate_prior(tables, tables.operand(start + child), index); child = child + usize(1); }
+                SubstitutionRecord captured = tables.substitution(environment);
+                child = usize(0);
+                while (child < captured.binding_count()) {
+                    TypeArgument argument = tables.binding(environment, child).value();
+                    match (&in argument) { .value(value) { validate_prior(tables, value, index); } _ { } }
+                    child = child + usize(1);
+                }
+            }
+            _ { }
+        }
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < tables.substitutions.len()) {
+        SubstitutionId id = tables.substitution_at(index);
+        SubstitutionRecord record = tables.substitution(id);
+        if (record.start > tables.bindings.len() || record.length > tables.bindings.len() - record.start
+            || record.next > index) { raise ProjectReferenceError {}; }
+        usize head = usize(0);
+        SymbolicHash key = SymbolicHash { bits = record.hash };
+        try { head = tables.substitution_index.get(key); }
+        catch KeyNotFoundError { raise ProjectReferenceError {}; }
+        while (head > index + usize(1)) {
+            SubstitutionRecord next = tables.substitution(tables.substitution_at(head - usize(1)));
+            if (next.hash != record.hash || next.next >= head) { raise ProjectReferenceError {}; }
+            head = next.next;
+        }
+        if (head != index + usize(1)) { raise ProjectReferenceError {}; }
+        usize item = usize(0);
+        while (item < record.length) {
+            SubstitutionBinding binding = tables.binding(id, item);
+            project.symbol(binding.declaration()); validate_argument(tables, binding.value());
+            if (item > usize(0) && tables.binding(id, item - usize(1)).declaration().symbol_ordinal()
+                >= binding.declaration().symbol_ordinal()) { raise ProjectReferenceError {}; }
+            item = item + usize(1);
+        }
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < tables.origin_count()) {
+        TermOrigin origin = tables.origin(index);
+        tables.term(origin.value()); tables.substitution(origin.substitution());
+        project.frontend().node(origin.syntax_node());
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < tables.application_count()) {
+        TermApplication application = tables.application(index);
+        tables.term(application.original()); tables.term(application.result());
+        tables.substitution(application.substitution());
+        SymbolicHash key = SymbolicHash { bits = application_hash(application.original(), application.substitution()) };
+        try {
+            usize cursor = tables.application_index.get(key);
+            while (cursor > index + usize(1)) {
+                TermApplication next = tables.application(cursor - usize(1));
+                if (next.next >= cursor) { raise ProjectReferenceError {}; }
+                cursor = next.next;
+            }
+            if (cursor != index + usize(1) || application.next > index) { raise ProjectReferenceError {}; }
+        } catch KeyNotFoundError { raise ProjectReferenceError {}; }
+        index = index + usize(1);
+    }
+}
+
+void validate_argument(&in SymbolicTables tables, TypeArgument argument) raises ProjectReferenceError {
+    match (&in argument) {
+        .type_value(value) {
+            if (value.project_identity() != tables.identity) { raise ProjectReferenceError {}; }
+        }
+        .value(value) { tables.term(value); }
+    }
+}
+
+u64 mix_hash(u64 hash, u64 value) { return ((hash << u32(5)) | (hash >> u32(59))) ^ value; }
+
+u64 application_hash(TermId input, SubstitutionId environment) {
+    return mix_hash(u64(input.term_index()), u64(environment.substitution_index()));
+}
+
+u64 term_hash(&in SymbolicTables tables, TermId id) raises ProjectReferenceError {
+    tables.term(id);
+    return u64(id.term_index());
+}
+
+u64 link_hash(&in SymbolicTables tables, TermLink link) raises ProjectReferenceError {
+    return match (&in link) { .absent => u64(0), .present(value) => term_hash(tables, value) + u64(1), };
+}
+
+u64 range_hash(&in SymbolicTables tables, u64 hash, usize start, usize length) raises ProjectReferenceError {
+    if (start > tables.operand_count() || length > tables.operand_count() - start) { raise ProjectReferenceError {}; }
+    usize index = usize(0);
+    while (index < length) { hash = mix_hash(hash, term_hash(tables, tables.operand(start + index))); index = index + usize(1); }
+    return mix_hash(hash, u64(length));
+}
+
+u64 term_fingerprint(&in FrontendProject project, &in SymbolicTables tables, TermShape shape)
+    raises ProjectReferenceError, FrontendReferenceError {
+    match (&in shape) {
+        .integer(value) { return mix_hash(u64(1), u64(value)); }
+        .boolean(value) { if (value) { return u64(65); } return u64(64); }
+        .floating(name) { return mix_hash(u64(3), u64(project.name_index(name))); }
+        .text(name) { return mix_hash(u64(4), u64(project.name_index(name))); }
+        .binding(symbol) { project.symbol(symbol); return mix_hash(u64(5), u64(symbol.symbol_ordinal())); }
+        .type_value(value) {
+            validate_argument(tables, TypeArgument.type_value(value));
+            return mix_hash(u64(6), u64(value.type_index()));
+        }
+        .unary(operation, operand) { return mix_hash(mix_hash(u64(7), unary_hash(operation)), term_hash(tables, operand)); }
+        .binary(operation, left, right) { return mix_hash(mix_hash(mix_hash(u64(8), operator_hash(operation)), term_hash(tables, left)), term_hash(tables, right)); }
+        .conversion(target, value) {
+            validate_argument(tables, TypeArgument.type_value(target));
+            return mix_hash(mix_hash(u64(9), u64(target.type_index())), term_hash(tables, value));
+        }
+        .member(receiver, name) { return mix_hash(mix_hash(u64(10), term_hash(tables, receiver)), u64(project.name_index(name))); }
+        .index(receiver, index) { return mix_hash(mix_hash(u64(11), term_hash(tables, receiver)), term_hash(tables, index)); }
+        .slice(receiver, start, end) { return mix_hash(mix_hash(mix_hash(u64(12), term_hash(tables, receiver)), link_hash(tables, start)), link_hash(tables, end)); }
+        .aggregate(kind, start, length) { return range_hash(tables, mix_hash(u64(13), kind_hash(kind)), start, length); }
+        .computation(node, environment, start, length) {
+            project.frontend().node(node);
+            tables.substitution(environment);
+            return range_hash(tables, mix_hash(mix_hash(mix_hash(u64(14), u64(node.file_ordinal())),
+                u64(node.node_ordinal())), u64(environment.substitution_index())), start, length);
+        }
+        .invalid(cause) { project.issue(cause); return mix_hash(u64(15), u64(project.issue_index(cause))); }
+    }
+}
+
+bool same_range(&in SymbolicTables tables, usize a, usize count, usize b, usize other)
+    raises ProjectReferenceError {
+    if (count != other) { return false; }
+    usize index = usize(0);
+    while (index < count) {
+        if (tables.operand(a + index).equals(tables.operand(b + index)) == false) { return false; }
+        index = index + usize(1);
+    }
+    return true;
+}
+
+bool equal_link(TermLink a, TermLink b) {
+    return match (&in a) { .absent => match (&in b) { .absent => true, _ => false, },
+        .present(value) => match (&in b) { .present(other) => value.equals(other), _ => false, }, };
+}
+
+bool same_term_shape(&in SymbolicTables tables, TermShape a, TermShape b) raises ProjectReferenceError {
+    return match (&in a) {
+        .integer(value) => match (&in b) { .integer(other) => value == other, _ => false, },
+        .boolean(value) => match (&in b) { .boolean(other) => value == other, _ => false, },
+        .floating(value) => match (&in b) { .floating(other) => value.equals(other), _ => false, },
+        .text(value) => match (&in b) { .text(other) => value.equals(other), _ => false, },
+        .binding(value) => match (&in b) { .binding(other) => value.equals(other), _ => false, },
+        .type_value(value) => match (&in b) { .type_value(other) => value.equals(other), _ => false, },
+        .unary(operation, value) => match (&in b) { .unary(other_op, other) => operation == other_op && value.equals(other), _ => false, },
+        .binary(operation, left, right) => match (&in b) { .binary(other_op, a, b) => operation == other_op && left.equals(a) && right.equals(b), _ => false, },
+        .conversion(target, value) => match (&in b) { .conversion(other_type, other) => target.equals(other_type) && value.equals(other), _ => false, },
+        .member(receiver, name) => match (&in b) { .member(other, other_name) => receiver.equals(other) && name.equals(other_name), _ => false, },
+        .index(receiver, index) => match (&in b) { .index(other, other_index) => receiver.equals(other) && index.equals(other_index), _ => false, },
+        .slice(receiver, start, end) => match (&in b) { .slice(other, other_start, other_end) => receiver.equals(other) && equal_link(start, other_start) && equal_link(end, other_end), _ => false, },
+        .aggregate(kind, start, length) => match (&in b) { .aggregate(other_kind, other_start, other_length) => kind == other_kind && same_range(tables, start, length, other_start, other_length), _ => false, },
+        .computation(node, environment, start, length) => match (&in b) { .computation(other, other_env, other_start, other_length) => node.equals(other) && environment.equals(other_env) && same_range(tables, start, length, other_start, other_length), _ => false, },
+        .invalid(cause) => match (&in b) { .invalid(other) => cause.equals(other), _ => false, },
+    };
+}
+
+bool stable_link(&in SymbolicTables tables, TermLink link) raises ProjectReferenceError {
+    return match (&in link) { .absent => true, .present(value) => tables.term(value).is_stable(), };
+}
+bool stable_shape(&in FrontendProject project, &in SymbolicTables tables, TermShape shape) raises ProjectReferenceError {
+    match (&in shape) {
+        .binding(symbol) {
+            SymbolKind kind = project.symbol(symbol).symbol_kind();
+            return kind != SymbolKind.local && kind != SymbolKind.global;
+        }
+        .computation(_, _, _, _) { return false; }
+        .invalid(_) { return false; }
+        .unary(_, operand) { return tables.term(operand).is_stable(); }
+        .binary(_, left, right) { return tables.term(left).is_stable() && tables.term(right).is_stable(); }
+        .conversion(_, value) { return tables.term(value).is_stable(); }
+        .member(receiver, _) { return tables.term(receiver).is_stable(); }
+        .index(receiver, index) { return tables.term(receiver).is_stable() && tables.term(index).is_stable(); }
+        .slice(receiver, start, end) { return tables.term(receiver).is_stable() && stable_link(tables, start) && stable_link(tables, end); }
+        .aggregate(_, start, length) {
+            usize index = usize(0);
+            while (index < length) {
+                if (tables.term(tables.operand(start + index)).is_stable() == false) { return false; }
+                index = index + usize(1);
+            }
+        }
+        _ { }
+    }
+    return true;
+}
+
+// Operator/kind hashes use source-independent compiler enum identities.
+u64 operator_hash(SyntaxOperator operation) {
+    return match (&in operation) {
+        .invalid => u64(0), .add => u64(1), .subtract => u64(2), .multiply => u64(3),
+        .divide => u64(4), .remainder => u64(5), .equal => u64(6), .not_equal => u64(7),
+        .less => u64(8), .less_equal => u64(9), .greater => u64(10), .greater_equal => u64(11),
+        .logical_and => u64(12), .logical_or => u64(13),
+        .bit_and => u64(15), .bit_or => u64(16), .bit_xor => u64(17),
+        .bit_not => u64(18), .shift_left => u64(19), .shift_right => u64(20),
+    };
+}
+u64 unary_hash(TermUnary operation) {
+    return match (&in operation) {
+        .plus => u64(1), .negate => u64(2), .logical_not => u64(3), .bit_not => u64(4),
+    };
+}
+u64 kind_hash(SyntaxKind kind) raises ProjectReferenceError {
+    return match (&in kind) {
+        .struct_literal => u64(1), .struct_literal_field => u64(2),
+        .union_variant_expression => u64(3), .formatted_string => u64(4),
+        _ => invalid_aggregate_kind(),
+    };
+}
+u64 invalid_aggregate_kind() raises ProjectReferenceError {
+    raise ProjectReferenceError {};
+}
+
+pub SymbolicTables symbolic_tables(usize identity) raises CapacityError, LayoutError, AllocationError {
+    SystemAllocator a; Vector(TermRecord, SystemAllocator) terms(a, usize(0));
+    SystemAllocator b; Vector(TermId, SystemAllocator) operands(b, usize(0));
+    SystemAllocator c; Vector(SubstitutionRecord, SystemAllocator) substitutions(c, usize(0));
+    SystemAllocator d; Vector(SubstitutionBinding, SystemAllocator) bindings(d, usize(0));
+    SystemAllocator e; Vector(TermOrigin, SystemAllocator) origins(e, usize(0));
+    SystemAllocator f; HashMap(SymbolicHash, usize, SystemAllocator) term_index(f, usize(0));
+    SystemAllocator g; HashMap(SymbolicHash, usize, SystemAllocator) substitution_index(g, usize(0));
+    SystemAllocator h; Vector(TermApplication, SystemAllocator) applications(h, usize(0));
+    SystemAllocator i; HashMap(SymbolicHash, usize, SystemAllocator) application_index(i, usize(0));
+    return SymbolicTables { identity = identity, active = false, terms = move terms,
+        operands = move operands, substitutions = move substitutions, bindings = move bindings,
+        origins = move origins, term_index = move term_index, substitution_index = move substitution_index,
+        applications = move applications, application_index = move application_index, hits = usize(0) };
+}
+

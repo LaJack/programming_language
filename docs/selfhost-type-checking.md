@@ -27,34 +27,165 @@ Borrow and pointer qualifiers carry a `SyntaxAccess` value plus the exact mode
 token span. Only the parser decodes spelling. Recovery produces invalid syntax
 for invalid qualifiers; syntax validation checks the typed value against source.
 
+## Symbolic Architecture (In Progress)
+
+The symbolic-model migration separates these responsibilities:
+
+- `type_model.jack`: shared type, term, and substitution identities and shapes.
+- `symbolic_storage.jack`: checked storage, structural hash interning with
+  collision checks, immutable substitution bindings, and separate source origins.
+- `type_terms.jack`: symbolic lowering and simultaneous substitution. Each term
+  application is recorded once by input/environment/result. Composition never
+  expands source origins: shared source occurrences and substitution applications
+  remain independently queryable, without a cross-product of their locations.
+- `type_support.jack`: shared source/declaration helpers, without body inference.
+- `type_resolution.jack`: declared types, generic applications, and signatures.
+- `type_relations.jack`: substitution of members, compatibility, storage legality,
+  error-payload rules, and structural copyability.
+- `typing.jack`: body traversal, contextual checks, flow, and refinement.
+
+`TypeTables` owns symbolic storage. Value arguments and dependent extents now
+refer to checked `TermId` values, not syntax-node identities. Parentheses and
+integer spelling do not affect structural identity; arithmetic is not folded or
+reordered. Separate source occurrences can share a term. Unevaluated computations
+retain syntax and substitution dependencies, but sharing their identity is not
+evidence that executing them twice yields equal values.
+Computation operands retain their original symbolic dependencies. Applying a
+substitution composes the captured environment instead of rewriting that basis;
+only bindings needed by its free dependencies are retained. This preserves
+composition through nested computations and avoids capturing unrelated receiver
+or generic parameters.
+Member substitution skips closed types and reuses a checked environment per
+nominal type. This cache depends only on immutable canonical arguments and the
+owning declaration, not body context, flow, or refinement. The typing benchmark
+reports term, substitution, application, and structural-interning reuse counts
+alongside its existing phase timings.
+
+Primitive conversions retain their target type and operand without executing the
+conversion. Struct literals retain their declaration identity and ordered fields;
+each field includes its name and value. Equivalent expressions at different
+locations share terms, while different field names or order remain distinct.
+Aggregate dumps include the aggregate kind. Focused parsed-source projections
+independently compare these representations with stage 0.
+
+Each successfully resolved call stores one immutable environment for its supplied
+comptime arguments in the checked file/node index. Parameters, results, and
+explicit error types reuse that environment, alongside the canonical owner
+environment for methods. Runtime parameters are not substitution bindings.
+`call-substitution` records expose the environment in type dumps. Final validation
+checks environment ownership and requires its indexed node to be a call with an
+intrinsic expression result. Contextual conversions and refinement are not cached
+in this environment.
+
+This foundation is not yet accepted as complete. Remaining work includes fully
+typed operator terms, the remaining conversion and aggregate forms, located
+substitution-limit diagnostics, runtime-dependency validation,
+dependency-linked obligation/dump integration,
+and complete independent graph and cross-runtime acceptance. The concrete-checker
+closure checklist below remains separate; this refactor does not close it.
+
 ## Rule Matrix
 
 | Rule | Stage 0 contract | Bootstrap coverage | Regression |
 | --- | --- | --- | --- |
 | Declared names and types | Resolve to original declarations | Primitive/nominal identities; symbolic generic/computed types | `test_invalid_declared_type_takes_precedence`, `test_std_memory_generic_value_arguments` |
-| Stored layouts | Reject infinite inline recursion | Concrete struct/union/array cycles; indirection stops traversal | `test_concrete_stored_layout_cycles_are_rejected`, `test_pointer_indirection_breaks_stored_layout_recursion` |
+| Stored layouts | Reject infinite inline recursion | Substituted concrete struct/union/array cycles; indirection stops traversal; expansion bounded at 128 | `test_concrete_stored_layout_cycles_are_rejected`, `test_instantiated_layouts_substitute_fields_before_cycle_detection` |
 | Initializers | Validate destination compatibility and literal range | Variables, fields, constants; declared types survive errors | `test_field_and_constant_initializers_are_checked`, `test_integer_literal_range_boundaries` |
 | Calls | Signature fixes arity and ownership/borrow contracts | Direct calls and concrete inherent methods; generic substitution remains partial | `test_concrete_call_arguments_and_arity_are_checked`, `test_concrete_methods_check_receiver_and_explicit_arguments` |
 | Access | Immutable places cannot be written or mutably borrowed | Known names, fields, indexes, dereferences and receivers | `test_immutable_fields_and_constants_reject_assignment`, `test_mutable_methods_and_implicit_borrows_require_writable_places` |
 | Numeric context | Intrinsic type is distinct from conversion | Literal range checks and separate initializer/call/assignment/return conversions | `test_contextual_conversions_preserve_intrinsic_literal_types` |
-| Statements | Conditions are boolean; returns match signatures | Basic operators, assignments, conditions and conservative return paths | `test_conditions_returns_assignments_and_operators_are_checked`, `test_nonvoid_fallthrough_is_reported` |
+| Statements | Conditions are boolean; returns match signatures | Basic operators, assignments, conditions and conservative return paths, including unsafe blocks | `test_conditions_returns_assignments_and_operators_are_checked`, `test_nonvoid_fallthrough_is_reported`, `test_unsafe_block_preserves_return_flow` |
 | Qualifiers | Mode follows syntax, regardless of trivia | Typed modes with exact source spans | `test_qualifier_comments_and_whitespace_do_not_change_access` |
 | Analysis effects | Checking does not execute source | Comptime execution remains pending | `test_comptime_body_is_not_executed` |
-| Match expressions | Concrete matching is exhaustive and typed | Explicit `dependent_match` result until the remaining match rules are implemented | `test_match_return_has_an_explicit_pending_result` |
+| Symbolic compatibility | Dependencies are not concrete mismatches | Four-way compatible/incompatible/dependent/invalid checks; independent concrete errors remain visible | `test_symbolic_checks_defer_without_hiding_concrete_errors` |
+| Generic members | Supplied owner arguments determine field/method types | Lazy type-argument substitution through nested nominal, array, slice, borrow, and pointer types; no body specialization | `test_generic_field_and_method_types_use_supplied_arguments`, `test_substituted_generic_members_reject_concrete_mismatches` |
+| Slices | Result refers to the container's element type | Array and slice receivers, including borrowed receivers; concrete non-containers are errors | `test_slice_uses_element_type_not_container_type`, `test_non_container_slice_is_an_error_not_pending` |
+| Index operands | Read integer values through readable borrows | Borrowed integer counts are not mistaken for non-integers | `test_borrowed_integer_index_is_read_as_a_value` |
+| Union comparisons | Only fieldless unions support equality | Concrete equality and rejection of payload equality/ordering | `test_fieldless_union_equality_is_concrete`, `test_payload_union_equality_and_fieldless_ordering_are_rejected` |
+| Union construction | Variant results have the owning union type | Fieldless values and payload construction with argument count/type checks | `test_union_variant_values_and_construction_are_concrete`, `test_union_variant_construction_checks_payloads` |
+| Matches | Concrete matching is exhaustive and typed | Variant lookup, payload bindings, duplicate/unknown/unreachable arms, exhaustiveness, exact expression results, statement return paths | `test_concrete_match_validation`, `test_match_payload_bindings_are_typed_before_arm_bodies`, `test_statement_match_return_paths_are_checked` |
+| Bare calls | Inherent members require a receiver | Ordinary functions and builtins retain lexical precedence over inherent fields/methods | `test_bare_calls_do_not_bind_inherent_members`, `test_member_fields_do_not_shadow_bare_function_calls` in `test_bootstrap_analysis.py` |
+| Call capabilities | Writable borrows may weaken, never strengthen | `inout` to `in`/`out`; writable slice arguments preserve their storage capability | `test_borrow_capabilities_can_weaken_but_not_upgrade`, `test_writable_slice_arguments_preserve_container_access` |
+| Intrinsics | Contracts determine types without executing operations | `len`, `sizeof`, `alignof`, raw pointers and `MaybeUninit`; scalar conversion arity and range checks | `test_builtin_length_contract_and_result_types`, `test_builtin_conversions_validate_arity_categories_and_ranges` |
+| Type-query arguments | Layout queries and pointer casts parse type syntax, not ordinary values | Borrow/pointer/array query syntax matches stage 0; reject incomplete generic queries, direct layoutless types and non-value `len` arguments | `test_layout_query_type_syntax_matches_stage0`, `test_layout_queries_reject_values_callables_and_incomplete_types`, `test_length_rejects_types_and_callables_without_generic_deferral` |
+| Generic calls | Supplied arguments substitute signatures, not bodies | Type arguments and literal comptime array extents; arithmetic remains symbolic | `test_generic_function_calls_substitute_type_arguments_without_specializing_bodies`, `test_literal_comptime_arguments_substitute_array_extents` |
+| Unsafe contexts | Unsafe calls and raw memory operations require permission | Unsafe functions/blocks, dereference, pointer and storage operations | `test_unsafe_calls_and_pointer_reads_require_unsafe_context` |
+| Nullability | Nullable pointers require evidence before use | Contextual null; binding/projection-aware branch and short-circuit facts; mutation invalidates facts | `test_nullable_pointer_refinement_is_binding_and_branch_local`, `test_field_refinement_distinguishes_owners_and_mutating_calls` |
+| Explicit errors | Calls, raises and rethrows must be handled or propagated | Explicit sets and nested catch contexts; inferred sets remain pending | `test_explicit_errors_are_caught_or_propagated`, `test_generic_bodies_still_check_independent_explicit_error_contracts` |
+| Struct literals | Every field is initialized exactly once with a compatible value | Completeness, duplicates, contextual literal ranges and substituted field types | `test_struct_literal_fields_are_complete_and_contextually_checked`, `test_generic_struct_literals_check_substituted_field_types` |
+| Copyability | Plain contracts copy; resource values require moves | Structural primitive/aggregate copyability, consuming destructors, explicit override obligations | `test_plain_parameters_and_copies_reject_resource_types`, `test_union_payload_contracts_are_validated_at_declaration` |
+| Instantiated copy contracts | Substitution cannot change a plain parameter into a move | Recheck effective function, constructor and variant parameter types; move/comptime/borrow contracts are not plain runtime copies | `test_substituted_plain_parameters_require_copyable_arguments`, `test_substituted_move_and_borrow_contracts_do_not_require_copyability` |
+| Destructor calls | Only ownership cleanup invokes destructors | Explicit runtime and comptime calls are rejected in stage 0 and bootstrap | `test_destructors_cannot_be_called_explicitly`; stage-0 `test_rejects_explicit_destructor_calls`, `test_comptime_destructors_cannot_be_called_explicitly` |
+| Constructors | Initialization obeys the inherent constructor signature | Arity, contextual arguments and explicit error propagation | `test_constructor_contracts_and_explicit_errors` |
+| Views | Field modes restrict access without changing intrinsic field types | Concrete structural view compatibility, readable/writable field projections | `test_concrete_views_preserve_field_modes` |
+| Symbolic extents | Identity follows resolved names and expression structure | Parentheses ignored; repeated bound names/operators reuse identities; no arithmetic folding or commutativity | `test_symbolic_array_identity_uses_bindings_and_ignores_parentheses`, `test_array_extents_have_intrinsic_integer_types` |
+| Contextual receivers | Interface `Self` is symbolic; implementation `Self` names its target | Implicit receivers and explicit `Self` resolve concrete targets or generic patterns, preserving the implementation's parameter identities | `test_interface_receivers_have_contextual_self_types`, `test_implementation_self_resolves_to_its_concrete_target`, `test_implementation_signatures_match_independent_projection` |
+| Implementation targets | Patterns declare comptime parameters; targets are owned nominal types | Concrete-target field checking, generic parameter categories, invalid storage targets and self-dependent target rejection; conformance remains deferred | `test_implementation_self_substitutes_generic_target_arguments`, `test_invalid_implementation_targets_are_not_deferred`, `test_implementation_self_is_not_a_valid_recursive_target` |
+| Generic arity in concrete positions | Generic templates require arguments before use as stored or error types | Validate implementation targets, nested nominal arguments, qualifiers, arrays, returns, explicit error sets and catches; bare qualifier names remain usable for complete applications | `test_bare_generic_implementation_targets_require_parameters`, `test_stored_types_require_complete_generic_applications`, `test_error_types_require_complete_generic_applications` |
 
-All named regressions are in `tests/test_bootstrap_typing.py`. The matrix describes
+Except where noted, named regressions are in `tests/test_bootstrap_typing.py`. The matrix describes
 verified coverage rather than promising every expression form in these families.
 
 Pending reasons retain their existing meanings: `computed_type`, `comptime_value`,
 `generic_body`, `inferred_errors`, `interface_obligation`, `dependent_member`,
 `dependent_match`, and `dependent_expression`. Each obligation names its source,
-check category, and dependency. In particular, generic substitution, computed
-members, comprehensive matches, inferred error sets, and nullable refinement
-remain unfinished. Unknown internal state is not a legitimate pending reason.
-The bootstrap graph currently passes name checking, not type checking: some
-valid stage-0 programs still receive type errors from unfinished generic and
-concrete rules. The focused rule matrix is the coverage contract for this
-consolidation milestone.
+check category, and dependency. Resolving a provisional binding removes its
+expression obligations and updates the deduplication index. In particular,
+non-literal symbolic value substitution, computed members, inferred error sets,
+and interface satisfaction remain unfinished. Remaining concrete declaration and
+intrinsic gaps are implementation work, not legitimate deferrals.
+
+### Closure Checklist
+
+- Finish non-literal value substitution through nominal applications and array
+  extents, preserving symbolic expressions without folding or executing them.
+- Finish the concrete contract audit, including nominal generic-parameter
+  modifiers, compound layout queries (arrays, views and `MaybeUninit`), and the
+  documented intrinsic/call-category matrix. Unsupported concrete checks are
+  errors or implementation gaps, never generic deferrals.
+- Extend independent projections from focused fixtures to full-project
+  signature types, conversions and resolved targets. Establish semantic-check
+  coverage beyond record presence and justify every pending category by its
+  actual dependency and focused regression.
+- Freeze the resulting code and run clean full Python discovery, complete
+  bootstrap/runtime acceptance, Node and packaging checks. Refresh measurements
+  on that final snapshot. Earlier passing subsets do not close this gate.
+
+Ownership/lifetime analysis, interface conformance, inferred-error computation,
+comptime execution, specialization and HIR lowering remain outside this checklist.
+Unknown internal state is not a legitimate pending reason.
+The bootstrap graph now returns status 3 without type diagnostics. Its computed
+and generic dependencies still require later phases. This is a regression gate,
+not full acceptance: exhaustive check coverage, remaining declaration contracts,
+and independent full-graph type/conversion/target comparisons remain outstanding.
+Structural copyability, effective call records and recorded control-flow outcomes
+are implemented. Non-null facts remain separate from intrinsic types; branch
+joins intersect facts on falling-through paths, including guard-return patterns.
+Known nested errors already handled by an inner catch do not make unrelated
+outer handlers reachable.
+Flow records separately track whether fallthrough itself is dependent. An
+inferred error set does not hide an otherwise known missing return. Unknown
+handler reachability produces an `inferred_errors` flow obligation; a wildcard
+match can establish return coverage even while its scrutinee type remains pending.
+See `test_inferred_errors_do_not_hide_known_fallthrough`,
+`test_unknown_handler_reachability_has_a_precise_flow_dependency`, and
+`test_generic_wildcard_match_has_known_return_coverage`.
+Implementation bodies now resolve `Self` to their target rather than keeping it
+opaque. Generic target patterns retain their own parameter identities, even when
+the parameter names differ from those on the struct. Independent signature
+projection distinguishes those instances from symbolic interface requirements.
+Direct specialized headers such as `Box(i32) implements ...` are rejected:
+stage 0 accepts parameter-declaring patterns, not that syntax. Implementation
+targets now require every generic parameter, including when no method mentions
+`Self`. Storage and error checks also reject incomplete applications nested
+inside other arguments or qualifiers. Bare generic names remain available as
+qualifiers for complete applications; this is not a global ban on template names.
+Implementation conformance and the broader intrinsic/call-category audit remain
+unfinished.
+
+The explicit-error audit also corrected `parse_spec` in the lexer generator to
+declare `BoundsError` from vector reads. This was a source contract omission,
+not a reason to suppress independently known errors in generic bodies.
 
 ## Development And Acceptance
 
@@ -70,16 +201,141 @@ The fast suite runs artifact-registry and focused LLVM `-O0` typing cases.
 Acceptance retains complete bootstrap corpus and interpreter/native coverage.
 `tests/test_bootstrap_typing_acceptance.py` also exercises required-result
 failures, phase misuse, foreign identities, table movement, and obligation
-deduplication through the interpreter and both native backends.
+deduplication/removal through the interpreter and both native backends. Focused
+concrete and dependent checking also compares the native backends at `-O2`.
 Builds are reused across test classes within a process, for immutable inputs and
 identical entry/root/stub/backend/optimization/debug/toolchain/extern settings.
 Fixture files and interpreter snapshots remain isolated. Builds that assert
 saved-artifact behavior own their directories and bypass the shared registry.
 Failed builds propagate and are never cached; artifacts are deleted at exit.
 
-Type dumps include `checking` counters and separate `conversion` records.
+Type dumps include `checking` counters and separate `conversion`, `refinement`,
+`flow`, and `access` records. `call`, `call-parameter`, and `call-error` expose
+effective substituted contracts while retaining the original signature identity.
+Type records now include primitive names, structural components, or nominal
+declaration locations. Typed occurrences and signatures include result type IDs;
+ordered `parameter` records expose type and move/comptime contracts, and
+`signature-error` records expose declared error types. These IDs
+are local to the dump, not persistent semantic identities.
+Final validation checks structural type components, nominal argument ranges,
+symbol kinds, source references and signature-parameter identities. Type
+interning is restricted to the declaration/body builder phases. The native and
+interpreter invariant fixture rejects a foreign type embedded inside an array,
+not only a foreign top-level lookup.
+
+`tests/bootstrap_type_coverage.py` independently classifies every syntax variant
+and audits reachable syntax against required declaration types, intrinsic
+expression results, value/place access, callable signatures and statement-flow
+records. The complete bootstrap graph passes this presence audit. Namespace
+qualifiers are explicitly exempt from runtime value results. A negative fixture
+removes intrinsic records to verify that the audit detects missing work.
+This is not yet exhaustive semantic-rule coverage or an independent correctness
+comparison of the recorded types. Dump-based matching uses source byte spans;
+distinct nodes sharing a span cannot be distinguished by this audit. Compiler
+table validation checks node identities separately.
+
+The type-query audit found a bootstrap parser defect: `sizeof`, `alignof` and
+pointer `cast` arguments used ordinary expression parsing, rejecting compound
+types that stage 0 accepts. These calls now parse type syntax. The independent
+binding adapter records their arguments as type uses while preserving ordinary
+generic-call argument roles. Focused binding comparisons and the full-graph
+binding/identifier audit pass with these roles; no language syntax was added.
+
+`tests/bootstrap_type_projection.py` independently validates concrete fixtures
+with stage 0 and compares expression types by UTF-8 byte range, including
+non-ASCII string literals. It also projects concrete and type-parameter-dependent
+signatures without executing bodies, and compares every bootstrap source
+signature's parameter contracts, error-set declaration, and unsafe/extern markers.
+This contract comparison is not a full symbolic-type comparison: value-dependent
+generic arguments and full-graph signature types remain outstanding acceptance work.
+Focused concrete fixtures also compare contextual initializer, assignment, return
+and plain-call conversions against stage 0's validated compatibility checks.
+Source types come from intrinsic results, not destination types. A separate
+observer compares concrete function/method/field targets and match-pattern variants
+against stage 0's semantic decisions, including chained receivers and intermediate
+field projections. Both comparisons use original declaration locations and UTF-8
+byte spans; neither executes comptime. They are not yet full-project comparisons.
+
+The destructor audit exposed a stage-0 defect: explicit runtime calls were accepted,
+and the comptime guard missed top-level and structured-receiver calls. Focused
+regressions now enforce the existing consuming-destructor contract. Internal
+comptime cleanup remains permitted; no new ownership syntax or ABI is introduced.
+The audit also found an existing grammar discrepancy: bootstrap accepts unary
+minus, while stage 0's strict parser rejects it. This milestone has not changed
+either parser. Bootstrap-only negative-literal checks are not evidence of
+stage-0 grammar parity; that discrepancy requires a separate parser regression
+and an explicit compatibility decision.
 `test_intrinsic_expression_checks_are_once_per_node` asserts structure, not time.
 Use `benchmarks/frontend/run.py --mode typing` for separate loading, indexing,
 resolution, declaration, body, and validation measurements. Clocks live in the
 benchmark harness, and build time is reported separately. Reports are written
 under ignored `benchmarks/results/`; timings are informational.
+
+### Current Measurements
+
+The current C `-O2` three-run benchmark analyzed 28 bootstrap modules (962,490
+source bytes, 108,162 syntax nodes) with zero type diagnostics. It recorded 654
+types, 1,045 signatures, 80,926 results, 300 obligations and 7,057 conversions.
+There were 62,681 expression checks and 237,597 analysis requests. Median CPU
+times were 0.158s loading, 0.064s indexing, 0.121s resolving, 0.524s collecting
+declarations, 1.311s checking bodies and 0.018s validating. The separate build
+took 89.69s. The report is in ignored
+`benchmarks/results/frontend/typing-c.json`. Counts and timings are informational;
+they do not justify every obligation or establish milestone completion. The
+different backend and source snapshot make this unsuitable for a direct speed
+comparison with the previous LLVM measurement below.
+
+The previous optimized Linux benchmark, before the instantiated-call audit,
+analyzed 28 bootstrap modules (947,299 source
+bytes, 106,755 syntax nodes) with no type diagnostics. It recorded 671 types,
+1,040 signatures, 79,864 results and 350 outstanding obligations. Three-run
+median CPU times were 0.435s loading, 0.086s indexing, 0.165s resolving,
+0.999s collecting declarations, 1.098s checking bodies and 0.030s validating.
+These measurements do not establish semantic completion or timing guarantees.
+The benchmark executable took 197.16s to build, independently of those analysis
+times. Reports are in ignored `benchmarks/results/frontend/typing-llvm.json` and
+`typing-graph-llvm.json`.
+
+### Verification Status
+
+The latest clean consolidated run passed 388 tests in 245.09s against an unchanged,
+previously built LLVM executable: 125 focused typing cases, 261 neighboring
+semantic/compiler/editor regressions, and two independent binding tests. It
+includes complete bootstrap required-record coverage and the full-graph
+binding/identifier comparison. All six runtime acceptance tests also passed in
+1,248.39s, including builds: table invariants, 16 contextual fixtures, generic
+arity, implementation `Self`, intrinsic categories, and optimized concrete
+checking. They retain interpreter/C/LLVM parity at `-O0` and representative
+native `-O2` comparisons. Optimized C and LLVM checker builds took 102.51s and
+202.44s respectively. A separate four-test parser run passed checked-in
+source normalization, focused grammar, deterministic malformed-input mutations
+and recovery. Node tests, VSIX packaging and Python source/wheel packaging also
+passed, as did the five artifact-registry unit tests. VSIX packaging required
+network permission and retains the existing
+missing-license warning. These results are not a full Python discovery run.
+
+The preceding clean consolidated run passed 382 tests in 346.20s, including builds:
+120 focused typing cases, 261 semantic/compiler/editor regressions, and a
+four-fixture generic-arity comparison through interpreter, C and LLVM at `-O0`.
+The new storage check was additionally rerun with slice and raw-pointer cases
+against both frozen native executables; all three new test methods passed in C.
+The preceding 379-test snapshot included six implementation-`Self` parity
+fixtures. The bootstrap graph still returns status 3 without type diagnostics.
+Independent comparisons cover implementation signatures, concrete targets and
+contextual conversions as well as the earlier focused type/signature fixtures.
+
+Before the implementation-`Self` audit, the three broader acceptance tests
+passed interpreter/C/LLVM parity and representative native `-O2` cases. The five
+new call-contract/comparison tests also passed against a frozen C executable.
+Node tests, VSIX packaging and Python source/wheel packaging passed in the
+preceding continuation. The previous full-graph name-binding/identifier-coverage comparison
+and frontend benchmark passed. Optimized and full acceptance must be rerun on
+the final snapshot; these checks do not establish milestone completion.
+
+The long Python discovery run completed 750 tests with one failure and one skip.
+It had imported an earlier signature adapter before the variable-expression
+type-argument fix. That failure and the subsequent flow regressions pass in
+the clean focused runs. The skip was the optional LLDB
+smoke test because LLDB was unavailable. A single clean discovery run of the
+final snapshot is still outstanding; the earlier run is not reported as green.
+Logs are retained under ignored `benchmarks/results/frontend/`.

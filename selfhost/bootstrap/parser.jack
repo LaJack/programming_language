@@ -475,6 +475,18 @@ ArenaHandle(SyntaxNode) parse_prefix(
     return parse_primary(parser, context, diagnostics);
 }
 
+bool type_query_callee(&in ParserState parser, &in SourceMap context,
+    ArenaHandle(SyntaxNode) callee) raises BoundsError, SourceMapError, ArenaHandleError {
+    SyntaxData data = parser.file.node(callee).payload();
+    match (&in data) {
+        .name_expression(name) {
+            return context.text_equals(name, "sizeof") || context.text_equals(name, "alignof");
+        }
+        .member_expression(name, _) { return context.text_equals(name, "cast"); }
+        _ { return false; }
+    }
+}
+
 ArenaHandle(SyntaxNode) parse_expression_inner(
     &inout ParserState parser,
     &in SourceMap context,
@@ -489,7 +501,9 @@ ArenaHandle(SyntaxNode) parse_expression_inner(
             SourceSpan first = node_span(parser, left);
             usize children = child_list(parser);
             push_child(parser, children, left);
-            if (token_is(parser, context, ")") == false) {
+            if (type_query_callee(parser, context, left)) {
+                push_child(parser, children, parse_type_syntax(parser, context, diagnostics));
+            } elif (token_is(parser, context, ")") == false) {
                 bool arguments = true;
                 while (arguments) {
                     push_child(parser, children, parse_expression(parser, context, diagnostics, u32(1)));

@@ -80,6 +80,74 @@ pub i32 add(i32 left, i32 right) { return left + right; }
                                   if reference.role in comparable)
             self.assertEqual(expected_refs, actual_refs)
 
+    def test_type_query_arguments_are_type_uses_in_independent_bindings(self):
+        from tests.bootstrap_binding_normalization import StageZeroBindings, bootstrap_projection
+
+        entry = self.directory / "type-queries.jack"
+        entry.write_text("module app; struct Record { i32 value; } "
+                         "usize size() { return sizeof(&in Record) + alignof(i32[4]); } "
+                         "unsafe *in Record cast(*in i32 pointer) { return pointer.cast(Record); }")
+        expected = StageZeroBindings(entry)
+        result = subprocess.run([str(self.executable), "--dump", "symbols", str(entry)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual((0, ""), (result.returncode, result.stderr))
+        _, actual = bootstrap_projection(result.stdout)
+        self.assertEqual(Counter(expected.references),
+                         Counter(reference for reference in actual if reference.role != "declaration"))
+        text = entry.read_bytes()
+        record_uses = [reference for reference in actual if reference.role == "type_use"
+                       and text[reference.start:reference.end] == b"Record"]
+        self.assertEqual(3, len(record_uses))
+
+    def test_bare_calls_do_not_bind_inherent_members(self):
+        from tests.bootstrap_binding_normalization import StageZeroBindings, bootstrap_projection
+
+        with tempfile.TemporaryDirectory(dir=self.directory) as directory:
+            root = Path(directory)
+            entry = root / "entry.jack"
+            entry.write_text('''module app;
+import api.{factory};
+struct Wrapper {
+    i32 factory(&in self) { return 2; }
+    usize len(&in self) { return 3; }
+    i32 build(&in self, str text) {
+        usize length = len(text);
+        return factory();
+    }
+}
+''')
+            (root / "api.jack").write_text("module api; pub i32 factory() { return 1; }")
+            expected = StageZeroBindings(entry)
+            result = subprocess.run(
+                [str(self.executable), "--dump", "symbols", str(entry)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            _, actual = bootstrap_projection(result.stdout)
+            roles = {"read", "call", "type_use"}
+            self.assertEqual(Counter(item for item in expected.references if item.role in roles),
+                             Counter(item for item in actual if item.role in roles))
+
+    def test_inherent_calls_require_a_receiver(self):
+        result = self.run_project({"entry.jack": '''module app;
+struct Wrapper {
+    i32 only_member(&in self) { return 1; }
+    i32 wrong(&in self) { return only_member(); }
+}
+'''}, "--check-names")
+        self.assertEqual(1, result.returncode, result.stderr)
+        self.assertIn("resolve.unknown-name", result.stderr)
+
+    def test_member_fields_do_not_shadow_bare_function_calls(self):
+        result = self.run_project({"entry.jack": '''module app;
+i32 factory() { return 1; }
+struct Wrapper {
+    i32 factory;
+    i32 call(&in self) { return factory(); }
+}
+'''}, "--check-names")
+        self.assertEqual(0, result.returncode, result.stderr)
+
     def test_formatted_expression_targets_use_absolute_utf8_byte_spans(self):
         from tests.bootstrap_binding_normalization import (
             StageZeroBindings, bootstrap_projection,

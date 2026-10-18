@@ -1,0 +1,154 @@
+module bootstrap.type_support;
+
+import bootstrap.project;
+import bootstrap.frontend;
+import bootstrap.names;
+import bootstrap.source;
+import bootstrap.syntax;
+import bootstrap.diagnostics;
+import bootstrap.types;
+import bootstrap.type_model;
+import std.collections.vector;
+import std.memory;
+import std.string;
+
+pub usize generic_arity(&in FrontendProject project, SymbolId symbol)
+    raises ProjectReferenceError, FrontendReferenceError {
+    &in SymbolRecord record = project.symbol(symbol);
+    SymbolOrigin origin = record.declaration_origin();
+    SymbolKind kind = record.symbol_kind();
+    NameId name = record.symbol_name();
+    match (&in origin) {
+        .source(declaration, _) {
+            SyntaxData data = project.frontend().node(declaration).payload();
+            return match (&in data) {
+                .struct_declaration(_, _, parameters, _) => parameters.len(),
+                .union_declaration(_, _, parameters, _) => parameters.len(),
+                .function_declaration(_, _, _, parameters, _, _) => parameters.len(),
+                _ => usize(0),
+            };
+        }
+        .builtin {
+            if (kind == SymbolKind.builtin_type
+                && project.name(name) == "MaybeUninit") { return usize(1); }
+        }
+    }
+    return usize(0);
+}
+
+pub IssueId typing_error(&inout ProjectBuilder builder, &inout DiagnosticBag diagnostics,
+    SourceSpan span, str code, str message)
+    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    Diagnostic diagnostic = source_diagnostic(DiagnosticSeverity.error, code, span, message);
+    return builder.report_issue(diagnostics, diagnostic);
+}
+
+pub TypeResult type_failure(&inout ProjectBuilder builder, &inout DiagnosticBag diagnostics,
+    SourceSpan span, str code, str message)
+    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    return TypeResult.invalid(typing_error(builder, diagnostics, span, code, message));
+}
+
+pub NodeRef linked_child(&in FrontendProject project, NodeRef owner, NodeLink link)
+    raises ProjectReferenceError, FrontendReferenceError {
+    match (&in link) {
+        .present(handle) {
+            return project.frontend().reference(owner.file_id(), handle);
+        }
+        .absent { raise ProjectReferenceError { }; }
+    }
+}
+
+pub TypeAccess access_for(SyntaxQualifier qualifier) raises ProjectReferenceError {
+    SyntaxAccess access = qualifier.access_mode();
+    return match (&in access) {
+        .read => TypeAccess.read, .write => TypeAccess.write,
+        .read_write => TypeAccess.read_write,
+        .invalid => invalid_access(),
+    };
+}
+
+pub TypeAccess invalid_access() raises ProjectReferenceError {
+    raise ProjectReferenceError { };
+}
+
+pub bool is_type_syntax(SyntaxKind kind) {
+    return kind == SyntaxKind.named_type || kind == SyntaxKind.generic_type
+        || kind == SyntaxKind.array_type || kind == SyntaxKind.slice_type
+        || kind == SyntaxKind.borrow_type || kind == SyntaxKind.raw_pointer_type
+        || kind == SyntaxKind.nullable_pointer_type || kind == SyntaxKind.invalid_type;
+}
+
+pub TypeResult finish_type(&inout TypeTables table, NodeRef node, TypeResult result)
+    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    table.record_category(node, result, TypeCategory.type_name, false);
+    return result;
+}
+
+pub NodeRef unparenthesized(&in FrontendProject project, NodeRef node)
+    raises FrontendReferenceError, ProjectReferenceError {
+    while (project.frontend().node(node).kind() == SyntaxKind.parenthesized_expression) {
+        SyntaxData data = project.frontend().node(node).payload();
+        match (&in data) {
+            .parenthesized_expression(inner) { node = linked_child(project, node, inner); }
+            _ { raise ProjectReferenceError { }; }
+        }
+    }
+    return node;
+}
+
+pub usize decimal_extent(&in FrontendProject project, SourceSpan span)
+    raises SourceMapError, ParseIntError, CapacityError, LayoutError, AllocationError,
+        Utf8Error {
+    SystemAllocator allocator;
+    StringBuilder(SystemAllocator) builder(allocator);
+    usize offset = span.start_offset();
+    while (offset < span.end_offset()) {
+        builder.append_byte(project.frontend().source_map().byte_at(span.source_id(), offset));
+        offset = offset + usize(1);
+    }
+    String(SystemAllocator) text = finish_string(SystemAllocator, builder);
+    return parse_usize(text.as_str());
+}
+
+pub u64 parse_integer_spelling(&in FrontendProject project, SourceSpan span)
+    raises SourceMapError, ParseIntError, CapacityError, LayoutError,
+        AllocationError, Utf8Error {
+    SystemAllocator allocator;
+    StringBuilder(SystemAllocator) builder(allocator);
+    usize offset = span.start_offset();
+    while (offset < span.end_offset()) {
+        builder.append_byte(project.frontend().source_map().byte_at(span.source_id(), offset));
+        offset = offset + usize(1);
+    }
+    String(SystemAllocator) text = finish_string(SystemAllocator, builder);
+    return parse_u64(text.as_str());
+}
+
+pub NodeRef range_child(&in FrontendProject project, NodeRef owner,
+    ChildRange range, usize index) raises FrontendReferenceError, BoundsError {
+    &in ParsedFile file = project.frontend().file(owner.file_id());
+    return project.frontend().reference(owner.file_id(), file.child(range, index));
+}
+
+pub void record_check_error(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, TypeCheckKind kind,
+    str code, str message)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        FrontendReferenceError {
+    TypeResult failure = type_failure(builder, diagnostics,
+        builder.project().frontend().node(node).source_span(), code, message);
+    match (&in failure) {
+        .invalid(cause) { table.add_failure(node, kind, cause); }
+        _ { }
+    }
+}
+
+pub TypeResult primitive_result(&inout ProjectBuilder builder, &inout TypeTables table,
+    str spelling)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        NameReferenceError {
+    return TypeResult.known(table.intern(
+        TypeShape.primitive(builder.intern(spelling))));
+}
+

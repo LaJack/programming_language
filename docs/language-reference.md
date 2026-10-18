@@ -337,7 +337,8 @@ Counter counter(3);
 ```
 
 Destructors are named `deinit`. A destructor may only take the explicit `self`
-receiver and may not raise errors.
+receiver and may not raise errors. Destructors cannot be called explicitly;
+ownership cleanup invokes them automatically, including during comptime execution.
 
 ## Generic Structs
 
@@ -726,7 +727,7 @@ Storage allocation, object initialization, ownership, borrowing, destruction,
 and storage deallocation are separate operations. A consuming destructor is
 declared as `deinit(move self)`. It may move fields from `self`; after its body,
 the compiler destroys each field that remains initialized in reverse
-declaration order. Callers invoke the destructor exactly once and do not
+declaration order. Compiler-generated cleanup invokes the destructor exactly once and does not
 recursively destroy its fields again.
 
 Partial moves are tracked for fields and constant fixed-array indexes. They are

@@ -1112,6 +1112,8 @@ class Interpreter:
             if not isinstance(pointer, JackRawPointer):
                 raise EvaluationError('initialized_slice requires a raw pointer.')
             pointer._require_live()
+            if length == 0:
+                return JackSlice(JackArray(self._element_type(expression.type_ref), []), 0, 0, mode='in')
             if not isinstance(pointer.target, JackArrayElementBorrow):
                 raise EvaluationError('initialized_slice requires array provenance.')
             start = pointer.target.index
@@ -2077,7 +2079,14 @@ class Interpreter:
     def _check_slice_element_type(
         self, value: JackSlice, expected_type: TypeReference, type_name: str
     ) -> None:
-        if self._type_name(value.array.element_type) != self._type_name(expected_type):
+        element_type = value.array.element_type
+        if value.unwrap_storage:
+            storage = self.hir_types_by_name.get(element_type.name)
+            if storage is not None and storage.language_item == 'MaybeUninit':
+                element_type = storage.language_item_type
+                if element_type is None:
+                    raise EvaluationError('MaybeUninit storage has no element type.')
+        if self._type_name(element_type) != self._type_name(expected_type):
             raise EvaluationError(f'Cannot convert slice to type "{type_name}".')
 
     def _resolve_hir_assignment_target(

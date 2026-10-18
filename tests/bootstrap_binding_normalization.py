@@ -331,9 +331,6 @@ class StageZeroBindings:
             member_scope.generic_owner = owner
             member_scope.bind(Target(owner.path, owner.start, owner.end,
                                      "self_type", "Self", owner.identity))
-            for member in self.members[owner.identity].values():
-                if member.kind in {"inherent_method", "interface_requirement"}:
-                    member_scope.bind(member)
             self._visit(source, getattr(node, "parameters", ()),
                         member_scope, aliases, "generic_parameter")
             self._visit(source, getattr(node, "fields", ()), member_scope, aliases)
@@ -433,7 +430,15 @@ class StageZeroBindings:
             return None
         if isinstance(node, ast.FunctionCall):
             self._visit(source, node.callee, scope, aliases, "call")
-            self._visit(source, node.parameters, scope, aliases)
+            type_query = (node.function_name in {"sizeof", "alignof"}
+                          or node.function_name.endswith(".cast")
+                          or isinstance(node.callee, ast.MemberExpression)
+                          and node.callee.member == "cast")
+            for argument in node.parameters:
+                if type_query and isinstance(argument, ast.TypeExpression):
+                    self._type(source, argument.type_ref, scope, aliases)
+                else:
+                    self._visit(source, argument, scope, aliases)
             return
         if isinstance(node, ast.Assignment):
             self._visit(source, node.target, scope, aliases, "write")

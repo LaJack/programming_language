@@ -43,6 +43,17 @@ def assert_no_comptime(test_case: unittest.TestCase, nodes):
 
 
 class CompileTimePassTests(unittest.TestCase):
+    def test_comptime_destructors_cannot_be_called_explicitly(self):
+        prefix = 'struct Resource { deinit(move self) {} } '
+        for body in (
+            'comptime Resource value; comptime value.deinit();',
+            'comptime { Resource value; value.deinit(); }',
+            'comptime { Resource value; (value).deinit(); }',
+        ):
+            with self.subTest(body=body):
+                with self.assertRaisesRegex(CompileTimeError, 'Destructors cannot be called explicitly'):
+                    apply_compile_time_pass(parse(prefix + body), print_handler=None)
+
     def test_comptime_statements_are_consumed_and_values_are_substituted(self):
         ast = parse('''
             comptime i32 offset;

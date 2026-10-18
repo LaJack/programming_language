@@ -1,6 +1,8 @@
 module bootstrap.types;
 
 import bootstrap.project;
+import bootstrap.type_model;
+import bootstrap.symbolic_storage;
 import bootstrap.frontend;
 import bootstrap.names;
 import bootstrap.syntax;
@@ -8,48 +10,6 @@ import std.collections.vector;
 import std.collections.hash_map;
 import std.memory;
 
-pub struct TypeId {
-    usize project;
-    usize index;
-
-    bool equals(&in self, TypeId other) {
-        return self.project == other.project && self.index == other.index;
-    }
-    usize type_index(&in self) { return self.index; }
-}
-
-pub struct SignatureId {
-    usize project;
-    usize index;
-
-    bool equals(&in self, SignatureId other) {
-        return self.project == other.project && self.index == other.index;
-    }
-}
-
-pub union TypeAccess { read; write; read_write; }
-
-pub union TypeCategory { value; place; type_name; callable; }
-
-pub union TypeArgument {
-    type_value(TypeId value);
-    integer(usize value);
-    symbolic(SymbolId symbol);
-    expression(NodeRef node);
-}
-
-pub union TypeShape {
-    primitive(NameId name);
-    nominal(SymbolId symbol, usize arguments_start, usize arguments_length);
-    parameter(SymbolId symbol);
-    contextual_self(SymbolId owner);
-    computed(SymbolId symbol);
-    array(TypeId element, usize length);
-    symbolic_array(TypeId element, NodeRef extent);
-    slice(TypeId element);
-    borrow(TypeId element, TypeAccess access);
-    pointer(TypeId element, TypeAccess access, bool nullable);
-}
 
 pub union TypeDeferred {
     computed_type;
@@ -67,6 +27,15 @@ pub union TypeResult {
     deferred(TypeDeferred reason);
     invalid(IssueId cause);
 }
+
+pub union TypeCompatibility {
+    compatible;
+    incompatible;
+    dependent(TypeDeferred reason);
+    invalid(IssueId cause);
+}
+
+pub union TypeDependency { concrete; pending(TypeDeferred reason); }
 
 pub union TypeStatus { complete; incomplete; invalid; }
 
@@ -98,6 +67,7 @@ bool same_type_deferred(TypeDeferred left, TypeDeferred right) {
 
 pub struct TypeRecord {
     TypeShape shape;
+    SubstitutionLink owner_environment;
     TypeShape type_shape(&in self) { return self.shape; }
 }
 
@@ -188,6 +158,67 @@ pub struct TypeTarget {
     SymbolId declaration(&in self) { return self.symbol; }
 }
 
+pub struct TypeRefinement {
+    NodeRef node;
+    SymbolId binding;
+    NodeRef syntax_node(&in self) { return self.node; }
+    SymbolId refined_binding(&in self) { return self.binding; }
+}
+
+pub struct NonNullFact {
+    SymbolId binding;
+    NodeRef place;
+    SymbolId root_binding(&in self) { return self.binding; }
+    NodeRef checked_place(&in self) { return self.place; }
+}
+
+pub struct TypeFlow {
+    NodeRef node;
+    bool fallthrough;
+    bool returns;
+    bool can_raise;
+    bool dependent;
+    bool dependent_fallthrough;
+    TypeDeferred fallthrough_reason;
+    usize errors_start;
+    usize errors_length;
+    bool unknown_errors;
+    NodeRef syntax_node(&in self) { return self.node; }
+    bool falls_through(&in self) { return self.fallthrough; }
+    bool may_return(&in self) { return self.returns; }
+    bool may_raise(&in self) { return self.can_raise; }
+    bool is_dependent(&in self) { return self.dependent; }
+    bool fallthrough_is_dependent(&in self) { return self.dependent_fallthrough; }
+    TypeDeferred fallthrough_dependency(&in self) { return self.fallthrough_reason; }
+    usize error_start(&in self) { return self.errors_start; }
+    usize error_count(&in self) { return self.errors_length; }
+    bool has_unknown_errors(&in self) { return self.unknown_errors; }
+}
+
+pub struct TypeExpressionAccess {
+    NodeRef node;
+    bool readable;
+    bool writable;
+    NodeRef syntax_node(&in self) { return self.node; }
+    bool can_read(&in self) { return self.readable; }
+    bool can_write(&in self) { return self.writable; }
+}
+
+pub struct TypeCall {
+    NodeRef node;
+    SignatureId original;
+    TypeResult result;
+    usize parameters_start;
+    usize parameters_length;
+    usize errors_start;
+    usize errors_length;
+    NodeRef syntax_node(&in self) { return self.node; }
+    SignatureId source_signature(&in self) { return self.original; }
+    TypeResult result_type(&in self) { return self.result; }
+    usize parameter_count(&in self) { return self.parameters_length; }
+    usize error_count(&in self) { return self.errors_length; }
+}
+
 pub struct PendingKey {
     NodeRef node;
     TypeCheckKind kind;
@@ -211,12 +242,16 @@ PendingKey implements HashKey {
 pub struct TypeFileIndex {
     Vector(usize, SystemAllocator) results;
     Vector(usize, SystemAllocator) targets;
+    Vector(usize, SystemAllocator) flows;
+    Vector(usize, SystemAllocator) calls;
+    Vector(SubstitutionLink, SystemAllocator) call_environments;
 }
 
 pub union TypePhase { unprepared; declarations; bodies; checked; validated; }
 
 pub struct TypeTables {
     usize identity;
+    SymbolicTables symbolic;
     Vector(TypeRecord, SystemAllocator) types;
     Vector(TypeArgument, SystemAllocator) arguments;
     Vector(SignatureRecord, SystemAllocator) signatures;
@@ -227,6 +262,13 @@ pub struct TypeTables {
     Vector(TypeCheckFailure, SystemAllocator) failures;
     Vector(TypeConversion, SystemAllocator) conversions;
     Vector(TypeTarget, SystemAllocator) targets;
+    Vector(TypeRefinement, SystemAllocator) refinements;
+    Vector(NonNullFact, SystemAllocator) nonnull_facts;
+    Vector(TypeFlow, SystemAllocator) flows;
+    Vector(TypeId, SystemAllocator) flow_errors;
+    Vector(TypeExpressionAccess, SystemAllocator) accesses;
+    Vector(TypeCall, SystemAllocator) calls;
+    Vector(TypeResult, SystemAllocator) call_types;
     HashMap(PendingKey, usize, SystemAllocator) pending_index;
     Vector(TypeFileIndex, SystemAllocator) files;
     Vector(usize, SystemAllocator) signature_index;
@@ -245,6 +287,7 @@ pub struct TypeTables {
             raise ProjectReferenceError { };
         }
         self.phase = TypePhase.checked;
+        self.symbolic.freeze();
     }
 
     void prepare(&inout self, &in FrontendProject project)
@@ -261,11 +304,19 @@ pub struct TypeTables {
             Vector(usize, SystemAllocator) results(allocator, count);
             SystemAllocator target_allocator;
             Vector(usize, SystemAllocator) targets(target_allocator, count);
+            SystemAllocator flow_allocator;
+            Vector(usize, SystemAllocator) flows(flow_allocator, count);
+            SystemAllocator call_allocator;
+            Vector(usize, SystemAllocator) calls(call_allocator, count);
+            SystemAllocator environment_allocator;
+            Vector(SubstitutionLink, SystemAllocator) call_environments(environment_allocator, count);
             usize node = usize(0);
             while (node < count) {
-                results.push(usize(0)); targets.push(usize(0)); node = node + usize(1);
+                results.push(usize(0)); targets.push(usize(0)); flows.push(usize(0)); calls.push(usize(0)); node = node + usize(1);
+                call_environments.push(SubstitutionLink.absent);
             }
-            self.files.push(TypeFileIndex { results = move results, targets = move targets });
+            self.files.push(TypeFileIndex { results = move results, targets = move targets,
+                flows = move flows, calls = move calls, call_environments = move call_environments });
             index = index + usize(1);
         }
         index = usize(0);
@@ -273,6 +324,15 @@ pub struct TypeTables {
             self.signature_index.push(usize(0)); index = index + usize(1);
         }
         self.phase = TypePhase.declarations;
+        self.symbolic.begin(self.identity);
+    }
+
+    &in SymbolicTables terms(&in self) { return &in self.symbolic; }
+    &inout SymbolicTables terms_mut(&inout self) raises ProjectReferenceError {
+        if (self.phase != TypePhase.declarations && self.phase != TypePhase.bodies) {
+            raise ProjectReferenceError {};
+        }
+        return &inout self.symbolic;
     }
 
     usize result_index(&in self, NodeRef node) raises BoundsError {
@@ -326,10 +386,136 @@ pub struct TypeTables {
         file.targets.replace(node.node_ordinal(), self.targets.len());
     }
     usize argument_count(&in self) { return self.arguments.len(); }
+    usize flow_error_count(&in self) { return self.flow_errors.len(); }
+    void add_flow_error(&inout self, TypeId id) raises CapacityError, LayoutError, AllocationError { self.flow_errors.push(id); }
+    TypeId flow_error(&in self, usize index) raises ProjectReferenceError {
+        try { return self.flow_errors.get(index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    usize call_type_count(&in self) { return self.call_types.len(); }
+    SubstitutionLink call_environment(&in self, NodeRef node) raises ProjectReferenceError {
+        try {
+            self.result_index(node);
+            return self.files.get(node.file_ordinal()).call_environments.get(node.node_ordinal());
+        } catch BoundsError { raise ProjectReferenceError {}; }
+    }
+    void record_call_environment(&inout self, NodeRef node, SubstitutionId environment)
+        raises ProjectReferenceError, BoundsError {
+        if (self.phase != TypePhase.declarations && self.phase != TypePhase.bodies) {
+            raise ProjectReferenceError {};
+        }
+        self.symbolic.substitution(environment);
+        SubstitutionLink previous = self.call_environment(node);
+        match (&in previous) {
+            .present(id) {
+                if (id.equals(environment) == false) { raise ProjectReferenceError {}; }
+                return;
+            }
+            .absent { }
+        }
+        self.files.get_mut(node.file_ordinal()).call_environments.replace(
+            node.node_ordinal(), SubstitutionLink.present(environment));
+    }
+    void add_call_type(&inout self, TypeResult result) raises CapacityError, LayoutError, AllocationError {
+        self.call_types.push(result);
+    }
+    void record_call(&inout self, TypeCall call) raises CapacityError, LayoutError, AllocationError, BoundsError {
+        if (self.phase != TypePhase.bodies) { raise BoundsError { }; }
+        NodeRef node = call.syntax_node();
+        self.result_index(node);
+        if (self.has_call(node)) { raise BoundsError { }; }
+        self.calls.push(call);
+        self.files.get_mut(node.file_ordinal()).calls.replace(node.node_ordinal(), self.calls.len());
+    }
+    bool has_call(&in self, NodeRef node) raises BoundsError {
+        self.result_index(node);
+        return self.files.get(node.file_ordinal()).calls.get(node.node_ordinal()) != usize(0);
+    }
+    TypeCall call_for(&in self, NodeRef node) raises ProjectReferenceError {
+        try {
+            if (self.has_call(node) == false) { raise ProjectReferenceError { }; }
+            usize index = self.files.get(node.file_ordinal()).calls.get(node.node_ordinal());
+            return self.calls.get(index - usize(1));
+        } catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    TypeResult effective_parameter(&in self, NodeRef node, usize index) raises ProjectReferenceError {
+        TypeCall call = self.call_for(node);
+        if (index >= call.parameter_count()) { raise ProjectReferenceError { }; }
+        try { return self.call_types.get(call.parameters_start + index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    TypeResult effective_error(&in self, NodeRef node, usize index) raises ProjectReferenceError {
+        TypeCall call = self.call_for(node);
+        if (index >= call.error_count()) { raise ProjectReferenceError { }; }
+        try { return self.call_types.get(call.errors_start + index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    void record_access(&inout self, NodeRef node, bool readable, bool writable)
+        raises CapacityError, LayoutError, AllocationError, BoundsError {
+        if (self.phase != TypePhase.bodies) { raise BoundsError { }; }
+        self.result_index(node);
+        self.accesses.push(TypeExpressionAccess { node = node, readable = readable, writable = writable });
+    }
+    void record_flow(&inout self, TypeFlow flow)
+        raises CapacityError, LayoutError, AllocationError, BoundsError {
+        if (self.phase != TypePhase.bodies) { raise BoundsError { }; }
+        NodeRef node = flow.syntax_node();
+        self.result_index(node);
+        if (self.files.get(node.file_ordinal()).flows.get(node.node_ordinal()) != usize(0)) { raise BoundsError { }; }
+        self.flows.push(flow);
+        self.files.get_mut(node.file_ordinal()).flows.replace(node.node_ordinal(), self.flows.len());
+    }
+    TypeFlow flow_for(&in self, NodeRef node) raises ProjectReferenceError {
+        try {
+            self.result_index(node);
+            usize index = self.files.get(node.file_ordinal()).flows.get(node.node_ordinal());
+            if (index == usize(0)) { raise ProjectReferenceError { }; }
+            return self.flows.get(index - usize(1));
+        } catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    bool has_flow(&in self, NodeRef node) raises BoundsError {
+        self.result_index(node);
+        return self.files.get(node.file_ordinal()).flows.get(node.node_ordinal()) != usize(0);
+    }
+    usize fact_count(&in self) { return self.nonnull_facts.len(); }
+    NonNullFact fact(&in self, usize index) raises BoundsError { return self.nonnull_facts.get(index); }
+    void add_fact(&inout self, NonNullFact fact)
+        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+        if (fact.root_binding().project_identity() != self.identity) { raise ProjectReferenceError { }; }
+        self.nonnull_facts.push(fact);
+    }
+    void record_nonnull(&inout self, NodeRef node, SymbolId binding)
+        raises CapacityError, LayoutError, AllocationError, BoundsError {
+        self.result_index(node);
+        if (binding.project_identity() != self.identity) { raise BoundsError { }; }
+        if (self.is_nonnull(node)) { return; }
+        self.refinements.push(TypeRefinement { node = node, binding = binding });
+    }
+    bool is_nonnull(&in self, NodeRef node) raises BoundsError {
+        self.result_index(node);
+        usize index = usize(0);
+        while (index < self.refinements.len()) {
+            if (self.refinements.get(index).syntax_node().equals(node)) { return true; }
+            index = index + usize(1);
+        }
+        return false;
+    }
+    TypeArgument argument(&in self, usize index) raises ProjectReferenceError {
+        try { return self.arguments.get(index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
     usize type_count(&in self) { return self.types.len(); }
+    TypeId type_at(&in self, usize index) raises ProjectReferenceError {
+        if (index >= self.types.len()) { raise ProjectReferenceError { }; }
+        return TypeId { project = self.identity, index = index };
+    }
     usize parameter_count(&in self) { return self.parameters.len(); }
     usize error_count(&in self) { return self.errors.len(); }
     usize signature_count(&in self) { return self.signatures.len(); }
+    SignatureId signature_at(&in self, usize index) raises ProjectReferenceError {
+        if (index >= self.signatures.len()) { raise ProjectReferenceError { }; }
+        return SignatureId { project = self.identity, index = index };
+    }
     usize occurrence_count(&in self) { return self.occurrences.len(); }
     usize pending_count(&in self) { return self.pending.len(); }
     usize conversion_count(&in self) { return self.conversions.len(); }
@@ -360,6 +546,34 @@ pub struct TypeTables {
             node = node, kind = kind, reason = reason, dependency = dependency,
         });
     }
+    void resolve_obligations(&inout self, NodeRef node, TypeCheckKind kind)
+        raises CapacityError, LayoutError, AllocationError, BoundsError {
+        if (self.phase != TypePhase.declarations && self.phase != TypePhase.bodies) {
+            raise BoundsError { };
+        }
+        self.result_index(node);
+        usize read = usize(0);
+        usize write = usize(0);
+        while (read < self.pending.len()) {
+            PendingType pending = self.pending.get(read);
+            PendingKey key = PendingKey {
+                node = pending.syntax_node(), kind = pending.check_kind(),
+                reason = pending.deferred_reason(), dependency = pending.depends_on()
+            };
+            if (pending.syntax_node().equals(node) && pending.check_kind() == kind) {
+                self.pending_index.remove(key);
+            } else {
+                if (write != read) {
+                    self.pending.replace(write, pending);
+                    usize position = write;
+                    self.pending_index.insert(key, position);
+                }
+                write = write + usize(1);
+            }
+            read = read + usize(1);
+        }
+        while (self.pending.len() > write) { self.pending.pop(); }
+    }
     usize add_argument(&inout self, TypeArgument value)
         raises CapacityError, LayoutError, AllocationError {
         usize result = self.arguments.len();
@@ -368,6 +582,9 @@ pub struct TypeTables {
     }
     TypeId intern(&inout self, TypeShape shape)
         raises CapacityError, LayoutError, AllocationError, BoundsError {
+        if (self.phase != TypePhase.declarations && self.phase != TypePhase.bodies) {
+            raise BoundsError { };
+        }
         usize index = usize(0);
         while (index < self.types.len()) {
             if (same_shape(self, self.types.get(index).type_shape(), shape)) {
@@ -375,8 +592,33 @@ pub struct TypeTables {
             }
             index = index + usize(1);
         }
-        self.types.push(TypeRecord { shape = shape });
+        self.types.push(TypeRecord { shape = shape, owner_environment = SubstitutionLink.absent });
         return TypeId { project = self.identity, index = index };
+    }
+    SubstitutionLink cached_owner_environment(&in self, TypeId owner)
+        raises ProjectReferenceError {
+        self.shape(owner);
+        try { return self.types.get(owner.type_index()).owner_environment; }
+        catch BoundsError { raise ProjectReferenceError {}; }
+    }
+    void cache_owner_environment(&inout self, TypeId owner, SubstitutionId environment)
+        raises ProjectReferenceError {
+        if (self.phase != TypePhase.declarations && self.phase != TypePhase.bodies) {
+            raise ProjectReferenceError {};
+        }
+        TypeShape shape = self.shape(owner);
+        match (&in shape) { .nominal(_, _, _) { } _ { raise ProjectReferenceError {}; } }
+        self.terms().substitution(environment);
+        SubstitutionLink previous = self.cached_owner_environment(owner);
+        match (&in previous) {
+            .present(value) {
+                if (value.equals(environment) == false) { raise ProjectReferenceError {}; }
+                return;
+            }
+            .absent { }
+        }
+        try { self.types.get_mut(owner.type_index()).owner_environment = SubstitutionLink.present(environment); }
+        catch BoundsError { raise ProjectReferenceError {}; }
     }
     void record(&inout self, NodeRef node, TypeResult result, bool place, bool writable)
         raises CapacityError, LayoutError, AllocationError, BoundsError {
@@ -401,6 +643,17 @@ pub struct TypeTables {
         }
         usize index = self.result_index(node);
         if (index != usize(0)) {
+            TypeResult previous = self.occurrences.get(index - usize(1)).result;
+            match (&in previous) {
+                .deferred(_) {
+                    match (&in result) {
+                        .known(_) { self.resolve_obligations(node, TypeCheckKind.expression); }
+                        .invalid(_) { self.resolve_obligations(node, TypeCheckKind.expression); }
+                        .deferred(_) { }
+                    }
+                }
+                _ { }
+            }
             self.occurrences.replace(index - usize(1), TypedOccurrence {
                 node = node, result = result, category = category,
                 place = place, writable = writable,
@@ -429,18 +682,18 @@ pub struct TypeTables {
         self.failures.push(TypeCheckFailure { node = node, kind = kind, cause = cause });
     }
     TypeShape shape(&in self, TypeId id) raises ProjectReferenceError {
-        if (id.project != self.identity || id.index >= self.types.len()) {
+        if (id.project_identity() != self.identity || id.type_index() >= self.types.len()) {
             raise ProjectReferenceError { };
         }
-        try { return self.types.get(id.index).type_shape(); }
+        try { return self.types.get(id.type_index()).type_shape(); }
         catch BoundsError { raise ProjectReferenceError { }; }
     }
     &in SignatureRecord signature(&in self, SignatureId id)
         raises ProjectReferenceError {
-        if (id.project != self.identity || id.index >= self.signatures.len()) {
+        if (id.project_identity() != self.identity || id.signature_index() >= self.signatures.len()) {
             raise ProjectReferenceError { };
         }
-        try { return self.signatures.get(id.index); }
+        try { return self.signatures.get(id.signature_index()); }
         catch BoundsError { raise ProjectReferenceError { }; }
     }
     &in SignatureParameter parameter(&in self, SignatureId id, usize index)
@@ -482,6 +735,12 @@ pub struct TypeTables {
         try { return self.errors.get(index); }
         catch BoundsError { raise ProjectReferenceError { }; }
     }
+    TypeResult signature_error(&in self, SignatureId id, usize index)
+        raises ProjectReferenceError {
+        &in SignatureRecord record = self.signature(id);
+        if (index >= record.error_length) { raise ProjectReferenceError { }; }
+        return self.error_at(record.error_start + index);
+    }
     SignatureId signature_for(&in self, SymbolId symbol) raises ProjectReferenceError {
         if (symbol.project_identity() != self.identity) { raise ProjectReferenceError { }; }
         try {
@@ -506,14 +765,8 @@ bool same_argument(TypeArgument left, TypeArgument right) {
         .type_value(value) => match (&in right) {
             .type_value(other) => value.equals(other), _ => false,
         },
-        .integer(value) => match (&in right) {
-            .integer(other) => value == other, _ => false,
-        },
-        .symbolic(value) => match (&in right) {
-            .symbolic(other) => value.equals(other), _ => false,
-        },
-        .expression(value) => match (&in right) {
-            .expression(other) => value.equals(other), _ => false,
+        .value(value) => match (&in right) {
+            .value(other) => value.equals(other), _ => false,
         },
     };
 }
@@ -579,6 +832,7 @@ bool same_shape(&in TypeTables table, TypeShape left, TypeShape right)
 
 pub TypeTables type_tables(usize identity)
     raises CapacityError, LayoutError, AllocationError {
+    SymbolicTables symbolic = symbolic_tables(identity);
     SystemAllocator type_allocator;
     Vector(TypeRecord, SystemAllocator) types(type_allocator, usize(0));
     SystemAllocator argument_allocator;
@@ -599,6 +853,20 @@ pub TypeTables type_tables(usize identity)
     Vector(TypeConversion, SystemAllocator) conversions(conversion_allocator, usize(0));
     SystemAllocator target_allocator;
     Vector(TypeTarget, SystemAllocator) targets(target_allocator, usize(0));
+    SystemAllocator refinement_allocator;
+    Vector(TypeRefinement, SystemAllocator) refinements(refinement_allocator, usize(0));
+    SystemAllocator fact_allocator;
+    Vector(NonNullFact, SystemAllocator) nonnull_facts(fact_allocator, usize(0));
+    SystemAllocator flow_allocator;
+    Vector(TypeFlow, SystemAllocator) flows(flow_allocator, usize(0));
+    SystemAllocator flow_error_allocator;
+    Vector(TypeId, SystemAllocator) flow_errors(flow_error_allocator, usize(0));
+    SystemAllocator access_allocator;
+    Vector(TypeExpressionAccess, SystemAllocator) accesses(access_allocator, usize(0));
+    SystemAllocator call_allocator;
+    Vector(TypeCall, SystemAllocator) calls(call_allocator, usize(0));
+    SystemAllocator call_type_allocator;
+    Vector(TypeResult, SystemAllocator) call_types(call_type_allocator, usize(0));
     SystemAllocator pending_index_allocator;
     HashMap(PendingKey, usize, SystemAllocator) pending_index(pending_index_allocator, usize(0));
     SystemAllocator files_allocator;
@@ -606,10 +874,15 @@ pub TypeTables type_tables(usize identity)
     SystemAllocator signature_index_allocator;
     Vector(usize, SystemAllocator) signature_index(signature_index_allocator, usize(0));
     return TypeTables {
-        identity = identity, types = move types, arguments = move arguments,
+        identity = identity, symbolic = move symbolic, types = move types, arguments = move arguments,
         signatures = move signatures, parameters = move parameters,
         errors = move errors, occurrences = move occurrences, pending = move pending,
         failures = move failures, conversions = move conversions, targets = move targets,
+        refinements = move refinements, nonnull_facts = move nonnull_facts,
+        flows = move flows,
+        flow_errors = move flow_errors,
+        accesses = move accesses,
+        calls = move calls, call_types = move call_types,
         pending_index = move pending_index,
         files = move files, signature_index = move signature_index,
         expression_checks = usize(0), expression_requests = usize(0), phase = TypePhase.unprepared,
@@ -659,8 +932,8 @@ pub struct TypedProject {
         return TypeId { project = self.source.identity_value(), index = index };
     }
     &in TypeRecord type_record(&in self, TypeId id) raises ProjectReferenceError {
-        if (id.equals(self.type_at(id.index)) == false) { raise ProjectReferenceError { }; }
-        try { return self.types.types.get(id.index); }
+        if (id.equals(self.type_at(id.type_index())) == false) { raise ProjectReferenceError { }; }
+        try { return self.types.types.get(id.type_index()); }
         catch BoundsError { raise ProjectReferenceError { }; }
     }
     SignatureId signature_at(&in self, usize index) raises ProjectReferenceError {
@@ -672,6 +945,10 @@ pub struct TypedProject {
         raises ProjectReferenceError {
         return self.types.signature_for(symbol);
     }
+    TypeResult signature_error(&in self, SignatureId id, usize index)
+        raises ProjectReferenceError {
+        return self.types.signature_error(id, index);
+    }
     TypeResult result_for(&in self, NodeRef node)
         raises ProjectReferenceError, FrontendReferenceError {
         {
@@ -679,10 +956,51 @@ pub struct TypedProject {
         }
         return self.types.result_for(node);
     }
+    usize refinement_count(&in self) { return self.types.refinements.len(); }
+    usize flow_count(&in self) { return self.types.flows.len(); }
+    TypeArgument argument(&in self, usize index) raises ProjectReferenceError { return self.types.argument(index); }
+    &in SymbolicTables terms(&in self) { return self.types.terms(); }
+    usize access_count(&in self) { return self.types.accesses.len(); }
+    usize call_count(&in self) { return self.types.calls.len(); }
+    &in TypeCall call(&in self, usize index) raises ProjectReferenceError {
+        try { return self.types.calls.get(index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    SubstitutionLink call_substitution(&in self, usize index) raises ProjectReferenceError {
+        return self.types.call_environment(self.call(index).syntax_node());
+    }
+    TypeResult call_parameter(&in self, usize call_index, usize index) raises ProjectReferenceError {
+        &in TypeCall call = self.call(call_index);
+        if (index >= call.parameter_count()) { raise ProjectReferenceError { }; }
+        try { return self.types.call_types.get(call.parameters_start + index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    TypeResult call_error(&in self, usize call_index, usize index) raises ProjectReferenceError {
+        &in TypeCall call = self.call(call_index);
+        if (index >= call.error_count()) { raise ProjectReferenceError { }; }
+        try { return self.types.call_types.get(call.errors_start + index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    &in TypeExpressionAccess access(&in self, usize index) raises ProjectReferenceError {
+        try { return self.types.accesses.get(index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    TypeFlow flow_for(&in self, NodeRef node) raises ProjectReferenceError, FrontendReferenceError {
+        self.source.frontend().node(node);
+        return self.types.flow_for(node);
+    }
+    &in TypeFlow flow(&in self, usize index) raises ProjectReferenceError {
+        try { return self.types.flows.get(index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    &in TypeRefinement refinement(&in self, usize index) raises ProjectReferenceError {
+        try { return self.types.refinements.get(index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
     &in SignatureRecord signature(&in self, SignatureId id)
         raises ProjectReferenceError {
-        if (id.equals(self.signature_at(id.index)) == false) { raise ProjectReferenceError { }; }
-        try { return self.types.signatures.get(id.index); }
+        if (id.equals(self.signature_at(id.signature_index())) == false) { raise ProjectReferenceError { }; }
+        try { return self.types.signatures.get(id.signature_index()); }
         catch BoundsError { raise ProjectReferenceError { }; }
     }
     &in SignatureParameter parameter(&in self, SignatureId id, usize index)
@@ -724,7 +1042,7 @@ void validate_type_result(&in FrontendProject project, &in TypeTables tables,
     TypeResult result) raises ProjectReferenceError {
     match (&in result) {
         .known(id) {
-            if (id.project != tables.identity || id.index >= tables.types.len()) {
+            if (id.project_identity() != tables.identity || id.type_index() >= tables.types.len()) {
                 raise ProjectReferenceError { };
             }
         }
@@ -733,15 +1051,119 @@ void validate_type_result(&in FrontendProject project, &in TypeTables tables,
     }
 }
 
+void validate_type_shape(&in FrontendProject project, &in TypeTables tables,
+    TypeShape shape) raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    match (&in shape) {
+        .primitive(name) {
+            try { project.name(name); }
+            catch NameReferenceError { raise ProjectReferenceError { }; }
+        }
+        .nominal(owner, start, length) {
+            SymbolKind kind = project.symbol(owner).symbol_kind();
+            if (kind != SymbolKind.structure && kind != SymbolKind.sum_type
+                && kind != SymbolKind.view_type && kind != SymbolKind.interface_type
+                && kind != SymbolKind.builtin_type) { raise ProjectReferenceError { }; }
+            if (start > tables.arguments.len() || length > tables.arguments.len() - start) {
+                raise ProjectReferenceError { };
+            }
+            usize index = usize(0);
+            while (index < length) {
+                TypeArgument argument = tables.argument(start + index);
+                match (&in argument) {
+                    .type_value(value) { tables.shape(value); }
+                    .value(term) { tables.terms().term(term); }
+                }
+                index = index + usize(1);
+            }
+        }
+        .parameter(symbol) {
+            if (project.symbol(symbol).symbol_kind() != SymbolKind.type_parameter) { raise ProjectReferenceError { }; }
+        }
+        .contextual_self(symbol) {
+            if (project.symbol(symbol).symbol_kind() != SymbolKind.self_type) { raise ProjectReferenceError { }; }
+        }
+        .computed(symbol) {
+            if (project.symbol(symbol).symbol_kind() != SymbolKind.computed_type) { raise ProjectReferenceError { }; }
+        }
+        .array(element, _) { tables.shape(element); }
+        .symbolic_array(element, extent) { tables.shape(element); tables.terms().term(extent); }
+        .slice(element) { tables.shape(element); }
+        .borrow(element, _) { tables.shape(element); }
+        .pointer(element, _, _) { tables.shape(element); }
+    }
+}
+
 pub void validate_typed_tables(&in FrontendProject project, &in TypeTables tables)
     raises ProjectReferenceError, FrontendReferenceError, BoundsError {
     if (project.identity_value() != tables.identity || tables.phase != TypePhase.checked) {
         raise ProjectReferenceError { };
     }
+    validate_symbolic_tables(project, tables.terms());
+    usize symbolic_index = usize(0);
+    while (symbolic_index < tables.terms().term_count()) {
+        TermShape shape = tables.terms().term(tables.terms().term_at(symbolic_index)).term_shape();
+        match (&in shape) {
+            .type_value(value) { tables.shape(value); }
+            .conversion(value, _) { tables.shape(value); }
+            _ { }
+        }
+        symbolic_index = symbolic_index + usize(1);
+    }
+    symbolic_index = usize(0);
+    while (symbolic_index < tables.terms().substitution_count()) {
+        SubstitutionId environment = tables.terms().substitution_at(symbolic_index);
+        usize item = usize(0);
+        while (item < tables.terms().substitution(environment).binding_count()) {
+            TypeArgument argument = tables.terms().binding(environment, item).value();
+            match (&in argument) { .type_value(value) { tables.shape(value); } _ { } }
+            item = item + usize(1);
+        }
+        symbolic_index = symbolic_index + usize(1);
+    }
     if (tables.files.len() != project.frontend().file_count()
         || tables.signature_index.len() != project.symbol_count()
         || tables.pending_index.len() != tables.pending.len()) { raise ProjectReferenceError { }; }
     usize index = usize(0);
+    while (index < tables.types.len()) {
+        validate_type_shape(project, tables, tables.types.get(index).type_shape());
+        SubstitutionLink environment = tables.types.get(index).owner_environment;
+        match (&in environment) {
+            .present(value) {
+                tables.terms().substitution(value);
+                TypeShape shape = tables.types.get(index).type_shape();
+                match (&in shape) { .nominal(_, _, _) { } _ { raise ProjectReferenceError {}; } }
+            }
+            .absent { }
+        }
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < tables.files.len()) {
+        usize count = project.frontend().file(project.frontend().file_at(index)).node_count();
+        &in TypeFileIndex file = tables.files.get(index);
+        if (file.results.len() != count || file.targets.len() != count
+            || file.flows.len() != count || file.calls.len() != count
+            || file.call_environments.len() != count) { raise ProjectReferenceError { }; }
+        usize ordinal = usize(0);
+        while (ordinal < count) {
+            SubstitutionLink environment = file.call_environments.get(ordinal);
+            match (&in environment) {
+                .present(id) {
+                    tables.terms().substitution(id);
+                    usize result = file.results.get(ordinal);
+                    if (result == usize(0)) { raise ProjectReferenceError {}; }
+                    NodeRef node = tables.occurrences.get(result - usize(1)).syntax_node();
+                    if (project.frontend().node(node).kind() != SyntaxKind.call_expression) {
+                        raise ProjectReferenceError {};
+                    }
+                }
+                .absent { }
+            }
+            ordinal = ordinal + usize(1);
+        }
+        index = index + usize(1);
+    }
+    index = usize(0);
     while (index < tables.occurrences.len()) {
         TypedOccurrence occurrence = tables.occurrences.get(index);
         project.frontend().node(occurrence.syntax_node());
@@ -781,6 +1203,7 @@ pub void validate_typed_tables(&in FrontendProject project, &in TypeTables table
         validate_type_result(project, tables, signature.result_type());
         usize part = usize(0);
         while (part < signature.parameter_length) {
+            project.symbol(tables.parameters.get(signature.parameter_start + part).parameter_symbol());
             validate_type_result(project, tables,
                 tables.parameters.get(signature.parameter_start + part).declared_type());
             part = part + usize(1);
@@ -791,6 +1214,60 @@ pub void validate_typed_tables(&in FrontendProject project, &in TypeTables table
                 tables.errors.get(signature.error_start + part));
             part = part + usize(1);
         }
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < tables.calls.len()) {
+        &in TypeCall call = tables.calls.get(index);
+        project.frontend().node(call.syntax_node());
+        NodeRef node = call.syntax_node();
+        if (tables.files.get(node.file_ordinal()).calls.get(node.node_ordinal()) != index + usize(1)) {
+            raise ProjectReferenceError { };
+        }
+        tables.signature(call.source_signature());
+        validate_type_result(project, tables, call.result_type());
+        if (call.parameters_start > tables.call_types.len()
+            || call.parameters_length > tables.call_types.len() - call.parameters_start
+            || call.errors_start > tables.call_types.len()
+            || call.errors_length > tables.call_types.len() - call.errors_start) { raise ProjectReferenceError { }; }
+        usize item = call.parameters_start;
+        while (item < call.parameters_start + call.parameters_length) {
+            validate_type_result(project, tables, tables.call_types.get(item)); item = item + usize(1);
+        }
+        item = call.errors_start;
+        while (item < call.errors_start + call.errors_length) {
+            validate_type_result(project, tables, tables.call_types.get(item)); item = item + usize(1);
+        }
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < tables.accesses.len()) {
+        &in TypeExpressionAccess access = tables.accesses.get(index);
+        project.frontend().node(access.syntax_node());
+        if (tables.has_result(access.syntax_node()) == false) { raise ProjectReferenceError { }; }
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < tables.flows.len()) {
+        &in TypeFlow flow = tables.flows.get(index);
+        project.frontend().node(flow.syntax_node());
+        NodeRef node = flow.syntax_node();
+        if (tables.files.get(node.file_ordinal()).flows.get(node.node_ordinal()) != index + usize(1)) {
+            raise ProjectReferenceError { };
+        }
+        if (flow.error_start() > tables.flow_errors.len()
+            || flow.error_count() > tables.flow_errors.len() - flow.error_start()) { raise ProjectReferenceError { }; }
+        usize item = usize(0);
+        while (item < flow.error_count()) { tables.shape(tables.flow_error(flow.error_start() + item)); item = item + usize(1); }
+        if (tables.flow_for(flow.syntax_node()).syntax_node().equals(flow.syntax_node()) == false) { raise ProjectReferenceError { }; }
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < tables.refinements.len()) {
+        &in TypeRefinement refinement = tables.refinements.get(index);
+        project.frontend().node(refinement.syntax_node());
+        project.symbol(refinement.refined_binding());
+        if (tables.has_result(refinement.syntax_node()) == false) { raise ProjectReferenceError { }; }
         index = index + usize(1);
     }
     index = usize(0);

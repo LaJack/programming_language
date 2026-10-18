@@ -50,6 +50,13 @@ class SemanticPassTests(unittest.TestCase):
         with self.assertRaisesRegex(SemanticError, 'Unknown name "missing"'):
             validate_source('i32 y = missing;')
 
+    def test_rejects_explicit_destructor_calls(self):
+        for receiver in ('value', '(value)'):
+            with self.subTest(receiver=receiver):
+                with self.assertRaisesRegex(SemanticError, 'Destructors cannot be called explicitly'):
+                    validate_source('struct Resource { deinit(move self) {} } '
+                                    'void check() { Resource value; ' + receiver + '.deinit(); }')
+
     def test_rejects_function_arity_mismatch(self):
         with self.assertRaisesRegex(SemanticError, 'expects 2 argument'):
             validate_source('''

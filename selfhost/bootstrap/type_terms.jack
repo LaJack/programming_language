@@ -1,0 +1,515 @@
+module bootstrap.type_terms;
+
+import bootstrap.project;
+import bootstrap.frontend;
+import bootstrap.names;
+import bootstrap.source;
+import bootstrap.syntax;
+import bootstrap.diagnostics;
+import bootstrap.type_model;
+import bootstrap.types;
+import bootstrap.type_support;
+import bootstrap.symbolic_storage;
+import std.collections.vector;
+import std.memory;
+import std.string;
+
+pub NameId term_text(&inout ProjectBuilder builder, SourceSpan span, bool quoted)
+    raises ProjectReferenceError, CapacityError, LayoutError, AllocationError, SourceMapError, Utf8Error {
+    SystemAllocator allocator;
+    StringBuilder(SystemAllocator) text(allocator);
+    usize index = span.start_offset();
+    usize end = span.end_offset();
+    if (quoted && end > index + usize(1)) { index = index + usize(1); end = end - usize(1); }
+    while (index < end) {
+        u8 byte = builder.project().frontend().source_map().byte_at(span.source_id(), index);
+        if (quoted && byte == u8(92) && index + usize(1) < end) {
+            index = index + usize(1);
+            byte = builder.project().frontend().source_map().byte_at(span.source_id(), index);
+            if (byte == u8(110)) { byte = u8(10); }
+            elif (byte == u8(114)) { byte = u8(13); }
+            elif (byte == u8(116)) { byte = u8(9); }
+            elif (byte == u8(48)) { byte = u8(0); }
+        }
+        text.append_byte(byte);
+        index = index + usize(1);
+    }
+    String(SystemAllocator) owned = finish_string(SystemAllocator, text);
+    try { return builder.intern(owned.as_str()); }
+    catch NameReferenceError { raise ProjectReferenceError {}; }
+}
+
+pub TermId intern_term(&in FrontendProject project, &inout TypeTables table, TermShape shape)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    return table.terms_mut().intern(project, shape);
+}
+
+pub TermId lower_term(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
+        AllocationError, BoundsError, SourceMapError, Utf8Error {
+    return lower_term_at(builder, table, diagnostics, node, usize(0));
+}
+
+TermLink lower_link(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, NodeLink link, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
+        AllocationError, BoundsError, SourceMapError, Utf8Error {
+    return match (&in link) {
+        .absent => TermLink.absent,
+        .present(_) => TermLink.present(lower_term_at(builder, table, diagnostics,
+            linked_child(builder.project(), node, link), depth)),
+    };
+}
+
+TermId lower_term_at(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
+        AllocationError, BoundsError, SourceMapError, Utf8Error {
+    SubstitutionId empty = table.terms().substitution_at(usize(0));
+    TermShape shape = TermShape.computation(node, empty, usize(0), usize(0));
+    SyntaxData data = builder.project().frontend().node(node).payload();
+    if (depth >= usize(128)) {
+        shape = TermShape.invalid(typing_error(builder, diagnostics,
+            builder.project().frontend().node(node).source_span(),
+            "type.substitution-limit", "symbolic expression exceeds the supported nesting limit"));
+    } else {
+        match (&in data) {
+            .parenthesized_expression(inner) {
+                TermId term = lower_term_at(builder, table, diagnostics,
+                    linked_child(builder.project(), node, inner), depth + usize(1));
+                table.terms_mut().add_origin(builder.project(), term, node, empty);
+                return term;
+            }
+            .integer_literal(span) {
+                try { shape = TermShape.integer(usize(parse_integer_spelling(builder.project(), span))); }
+                catch ParseIntError {
+                    shape = TermShape.invalid(typing_error(builder, diagnostics, span,
+                        "type.invalid-extent", "integer symbolic value is out of range"));
+                }
+            }
+            .boolean_literal(span) {
+                shape = TermShape.boolean(builder.project().frontend().source_map().text_equals(span, "true"));
+            }
+            .floating_literal(span) { shape = TermShape.floating(term_text(builder, span, false)); }
+            .string_literal(span) { shape = TermShape.text(term_text(builder, span, true)); }
+            .name_expression(_) {
+                ReferenceStatus status = builder.project().latest_status_for(node);
+                match (&in status) {
+                    .resolved(symbol) { shape = TermShape.binding(symbol); }
+                    .invalid(cause) { shape = TermShape.invalid(cause); }
+                    .deferred(_) { }
+                }
+            }
+            .named_type(_) {
+                ReferenceStatus status = builder.project().latest_status_for(node);
+                match (&in status) {
+                    .resolved(symbol) { shape = TermShape.binding(symbol); }
+                    .invalid(cause) { shape = TermShape.invalid(cause); }
+                    .deferred(_) { }
+                }
+            }
+            .unary_expression(span, operation, operand) {
+                TermUnary unary = TermUnary.logical_not;
+                if (operation == SyntaxOperator.add) { unary = TermUnary.plus; }
+                elif (operation == SyntaxOperator.subtract) { unary = TermUnary.negate; }
+                elif (operation == SyntaxOperator.bit_not) { unary = TermUnary.bit_not; }
+                elif (builder.project().frontend().source_map().text_equals(span, "!") == false) {
+                    raise ProjectReferenceError {};
+                }
+                shape = TermShape.unary(unary, lower_term_at(builder, table, diagnostics,
+                    linked_child(builder.project(), node, operand), depth + usize(1)));
+            }
+            .binary_expression(_, operation, left, right) {
+                TermId a = lower_term_at(builder, table, diagnostics,
+                    linked_child(builder.project(), node, left), depth + usize(1));
+                TermId b = lower_term_at(builder, table, diagnostics,
+                    linked_child(builder.project(), node, right), depth + usize(1));
+                shape = TermShape.binary(operation, a, b);
+            }
+            .member_expression(name, receiver) {
+                TermId owner = lower_term_at(builder, table, diagnostics,
+                    linked_child(builder.project(), node, receiver), depth + usize(1));
+                shape = TermShape.member(owner, term_text(builder, name, false));
+            }
+            .index_expression(receiver, index) {
+                TermId owner = lower_term_at(builder, table, diagnostics,
+                    linked_child(builder.project(), node, receiver), depth + usize(1));
+                TermId offset = lower_term_at(builder, table, diagnostics,
+                    linked_child(builder.project(), node, index), depth + usize(1));
+                shape = TermShape.index(owner, offset);
+            }
+            .slice_expression(receiver, start, end) {
+                TermId owner = lower_term_at(builder, table, diagnostics,
+                    linked_child(builder.project(), node, receiver), depth + usize(1));
+                TermLink first = lower_link(builder, table, diagnostics, node, start, depth + usize(1));
+                TermLink last = lower_link(builder, table, diagnostics, node, end, depth + usize(1));
+                shape = TermShape.slice(owner, first, last);
+            }
+            .call_expression(callee, arguments) {
+                NodeRef target = unparenthesized(builder.project(), linked_child(builder.project(), node, callee));
+                ReferenceStatus status = builder.project().latest_status_for(target);
+                bool conversion = false;
+                match (&in status) {
+                    .resolved(symbol) {
+                        if (builder.project().symbol(symbol).symbol_kind() == SymbolKind.builtin_type
+                            && generic_arity(builder.project(), symbol) == usize(0)
+                            && arguments.len() == usize(1)) {
+                            TypeId type = table.intern(TypeShape.primitive(builder.project().symbol(symbol).symbol_name()));
+                            TermId operand = lower_term_at(builder, table, diagnostics,
+                                range_child(builder.project(), node, arguments, usize(0)), depth + usize(1));
+                            shape = TermShape.conversion(type, operand);
+                            conversion = true;
+                        }
+                    }
+                    _ { }
+                }
+                if (conversion == false) {
+                    shape = lower_compound_term(builder, table, diagnostics, node, depth);
+                }
+            }
+            _ {
+                shape = lower_compound_term(builder, table, diagnostics, node, depth);
+            }
+        }
+    }
+    TermId result = intern_term(builder.project(), table, shape);
+    table.terms_mut().add_origin(builder.project(), result, node, empty);
+    return result;
+}
+
+TermShape lower_compound_term(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
+        AllocationError, BoundsError, SourceMapError, Utf8Error {
+    SystemAllocator allocator;
+    Vector(TermId, SystemAllocator) operands(allocator, usize(0));
+    SyntaxData data = builder.project().frontend().node(node).payload();
+    bool aggregate = false;
+    match (&in data) {
+        .struct_literal(_, _) { aggregate = true; }
+        .struct_literal_field(name, _) {
+            aggregate = true;
+            operands.push(intern_term(builder.project(), table, TermShape.text(term_text(builder, name, false))));
+        }
+        _ { }
+    }
+    usize index = usize(0);
+    usize count = child_count(builder.project().frontend().node(node));
+    while (index < count) {
+        operands.push(lower_term_at(builder, table, diagnostics,
+            builder.project().frontend().child(node, index), depth + usize(1)));
+        index = index + usize(1);
+    }
+    // Append only after descendants: each operand range must remain contiguous.
+    usize start = table.terms().operand_count();
+    index = usize(0);
+    while (index < operands.len()) {
+        table.terms_mut().add_operand(operands.get(index));
+        index = index + usize(1);
+    }
+    if (aggregate) {
+        return TermShape.aggregate(builder.project().frontend().node(node).kind(), start, operands.len());
+    }
+    return TermShape.computation(node, table.terms().substitution_at(usize(0)), start, operands.len());
+}
+
+pub bool term_requires_evaluation(&in TypeTables table, TermId term) raises ProjectReferenceError {
+    return table.terms().term(term).is_stable() == false;
+}
+
+pub TypeArgument substitution_lookup(&in TypeTables table, SubstitutionId environment,
+    SymbolId symbol, TypeArgument fallback) raises ProjectReferenceError {
+    SubstitutionRecord record = table.terms().substitution(environment);
+    usize index = usize(0);
+    while (index < record.binding_count()) {
+        SubstitutionBinding binding = table.terms().binding(environment, index);
+        if (binding.declaration().equals(symbol)) { return binding.value(); }
+        index = index + usize(1);
+    }
+    return fallback;
+}
+
+pub TypeArgument apply_argument(&in FrontendProject project, &inout TypeTables table,
+    TypeArgument argument, SubstitutionId environment, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    return match (&in argument) {
+        .type_value(value) => TypeArgument.type_value(apply_type(project, table, value, environment, depth)),
+        .value(value) => TypeArgument.value(apply_term(project, table, value, environment, depth)),
+    };
+}
+
+pub SubstitutionId compose_substitutions(&in FrontendProject project, &inout TypeTables table,
+    SubstitutionId outer, SubstitutionId inner, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    if (depth >= usize(128)) { raise ProjectReferenceError {}; }
+    SubstitutionRecord a = table.terms().substitution(outer);
+    SubstitutionRecord b = table.terms().substitution(inner);
+    if (a.binding_count() == usize(0)) { return inner; }
+    if (b.binding_count() == usize(0)) { return outer; }
+    SystemAllocator allocator;
+    Vector(SubstitutionBinding, SystemAllocator) bindings(allocator, a.binding_count() + b.binding_count());
+    usize index = usize(0);
+    while (index < b.binding_count()) {
+        SubstitutionBinding original = table.terms().binding(inner, index);
+        TypeArgument supplied = apply_argument(project, table, original.value(), outer, depth + usize(1));
+        bindings.push(SubstitutionBinding { parameter = original.declaration(), argument = supplied });
+        index = index + usize(1);
+    }
+    index = usize(0);
+    while (index < a.binding_count()) {
+        SubstitutionBinding original = table.terms().binding(outer, index);
+        bool present = false;
+        usize candidate = usize(0);
+        while (candidate < b.binding_count()) {
+            if (table.terms().binding(inner, candidate).declaration().equals(original.declaration())) { present = true; }
+            candidate = candidate + usize(1);
+        }
+        if (present == false) { bindings.push(original); }
+        index = index + usize(1);
+    }
+    return table.terms_mut().intern_substitution(project, bindings.as_slice());
+}
+
+TermLink apply_link(&in FrontendProject project, &inout TypeTables table,
+    TermLink link, SubstitutionId environment, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    return match (&in link) {
+        .absent => TermLink.absent,
+        .present(value) => TermLink.present(apply_term(project, table, value, environment, depth)),
+    };
+}
+
+pub TermId apply_term(&in FrontendProject project, &inout TypeTables table,
+    TermId term, SubstitutionId environment, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    if (depth >= usize(128)) { raise ProjectReferenceError {}; }
+    if (table.terms().substitution(environment).binding_count() == usize(0)) {
+        table.terms().term(term);
+        return term;
+    }
+    TermLink applied = table.terms().applied(term, environment);
+    match (&in applied) {
+        .present(value) { return value; }
+        .absent { }
+    }
+    TermShape shape = table.terms().term(term).term_shape();
+    TermShape result = shape;
+    match (&in shape) {
+        .binding(symbol) {
+            TypeArgument argument = substitution_lookup(table, environment, symbol, TypeArgument.value(term));
+            match (&in argument) {
+                .value(value) { result = table.terms().term(value).term_shape(); }
+                .type_value(value) { result = TermShape.type_value(value); }
+            }
+        }
+        .type_value(value) { result = TermShape.type_value(apply_type(project, table, value, environment, depth + usize(1))); }
+        .unary(operation, operand) { result = TermShape.unary(operation, apply_term(project, table, operand, environment, depth + usize(1))); }
+        .binary(operation, left, right) {
+            TermId a = apply_term(project, table, left, environment, depth + usize(1));
+            TermId b = apply_term(project, table, right, environment, depth + usize(1));
+            result = TermShape.binary(operation, a, b);
+        }
+        .conversion(target, value) {
+            TypeId type_id = apply_type(project, table, target, environment, depth + usize(1));
+            result = TermShape.conversion(type_id, apply_term(project, table, value, environment, depth + usize(1)));
+        }
+        .member(receiver, name) { result = TermShape.member(apply_term(project, table, receiver, environment, depth + usize(1)), name); }
+        .index(receiver, index) {
+            TermId owner = apply_term(project, table, receiver, environment, depth + usize(1));
+            result = TermShape.index(owner, apply_term(project, table, index, environment, depth + usize(1)));
+        }
+        .slice(receiver, start, end) {
+            TermId owner = apply_term(project, table, receiver, environment, depth + usize(1));
+            TermLink first = apply_link(project, table, start, environment, depth + usize(1));
+            TermLink last = apply_link(project, table, end, environment, depth + usize(1));
+            result = TermShape.slice(owner, first, last);
+        }
+        .aggregate(kind, start, length) {
+            usize new_start = apply_operands(project, table, start, length, environment, depth + usize(1));
+            result = TermShape.aggregate(kind, new_start, length);
+        }
+        .computation(node, captured, start, length) {
+            SubstitutionId effective = computation_environment(project, table, captured,
+                start, length, environment, depth + usize(1));
+            result = TermShape.computation(node, effective, start, length);
+        }
+        _ { }
+    }
+    TermId value = intern_term(project, table, result);
+    table.terms_mut().record_application(term, environment, value);
+    return value;
+}
+
+usize apply_operands(&in FrontendProject project, &inout TypeTables table,
+    usize start, usize length, SubstitutionId environment, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    SystemAllocator allocator;
+    Vector(TermId, SystemAllocator) values(allocator, length);
+    usize index = usize(0);
+    while (index < length) {
+        values.push(apply_term(project, table, table.terms().operand(start + index), environment, depth));
+        index = index + usize(1);
+    }
+    usize result = table.terms().operand_count();
+    index = usize(0);
+    while (index < length) { table.terms_mut().add_operand(values.get(index)); index = index + usize(1); }
+    return result;
+}
+
+pub TypeId apply_type(&in FrontendProject project, &inout TypeTables table,
+    TypeId value, SubstitutionId environment, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    if (depth >= usize(128)) { raise ProjectReferenceError {}; }
+    if (table.terms().substitution(environment).binding_count() == usize(0)) {
+        table.shape(value);
+        return value;
+    }
+    TypeShape shape = table.shape(value);
+    match (&in shape) {
+        .parameter(symbol) {
+            TypeArgument argument = substitution_lookup(table, environment, symbol, TypeArgument.type_value(value));
+            return match (&in argument) { .type_value(type_id) => type_id, _ => invalid_substitution(), };
+        }
+        .contextual_self(symbol) {
+            TypeArgument argument = substitution_lookup(table, environment, symbol, TypeArgument.type_value(value));
+            return match (&in argument) { .type_value(type_id) => type_id, _ => invalid_substitution(), };
+        }
+        .array(element, count) { return table.intern(TypeShape.array(apply_type(project, table, element, environment, depth + usize(1)), count)); }
+        .symbolic_array(element, extent) {
+            TypeId item = apply_type(project, table, element, environment, depth + usize(1));
+            TermId term = apply_term(project, table, extent, environment, depth + usize(1));
+            TermShape result = table.terms().term(term).term_shape();
+            match (&in result) { .integer(count) { return table.intern(TypeShape.array(item, count)); } _ { } }
+            return table.intern(TypeShape.symbolic_array(item, term));
+        }
+        .slice(element) { return table.intern(TypeShape.slice(apply_type(project, table, element, environment, depth + usize(1)))); }
+        .borrow(element, access) { return table.intern(TypeShape.borrow(apply_type(project, table, element, environment, depth + usize(1)), access)); }
+        .pointer(element, access, nullable) { return table.intern(TypeShape.pointer(apply_type(project, table, element, environment, depth + usize(1)), access, nullable)); }
+        .nominal(symbol, start, length) {
+            SystemAllocator allocator;
+            Vector(TypeArgument, SystemAllocator) arguments(allocator, length);
+            usize index = usize(0);
+            while (index < length) {
+                arguments.push(apply_argument(project, table, table.argument(start + index), environment, depth + usize(1)));
+                index = index + usize(1);
+            }
+            usize new_start = table.argument_count();
+            index = usize(0);
+            while (index < length) { table.add_argument(arguments.get(index)); index = index + usize(1); }
+            return table.intern(TypeShape.nominal(symbol, new_start, length));
+        }
+        _ { return value; }
+    }
+}
+
+TypeId invalid_substitution() raises ProjectReferenceError { raise ProjectReferenceError {}; }
+
+bool argument_mentions(&in FrontendProject project, &inout TypeTables table, TypeArgument argument, SymbolId symbol, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    return match (&in argument) {
+        .type_value(value) => type_mentions(project, table, value, symbol, depth),
+        .value(value) => term_mentions(project, table, value, symbol, depth),
+    };
+}
+
+bool type_mentions(&in FrontendProject project, &inout TypeTables table, TypeId type_id, SymbolId symbol, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    if (depth >= usize(128)) { raise ProjectReferenceError {}; }
+    TypeShape shape = table.shape(type_id);
+    match (&in shape) {
+        .parameter(parameter) { return parameter.equals(symbol); }
+        .contextual_self(parameter) { return parameter.equals(symbol); }
+        .array(element, _) { return type_mentions(project, table, element, symbol, depth + usize(1)); }
+        .symbolic_array(element, extent) { return type_mentions(project, table, element, symbol, depth + usize(1)) || term_mentions(project, table, extent, symbol, depth + usize(1)); }
+        .slice(element) { return type_mentions(project, table, element, symbol, depth + usize(1)); }
+        .borrow(element, _) { return type_mentions(project, table, element, symbol, depth + usize(1)); }
+        .pointer(element, _, _) { return type_mentions(project, table, element, symbol, depth + usize(1)); }
+        .nominal(_, start, length) {
+            usize index = usize(0);
+            while (index < length) {
+                if (argument_mentions(project, table, table.argument(start + index), symbol, depth + usize(1))) { return true; }
+                index = index + usize(1);
+            }
+        }
+        _ { }
+    }
+    return false;
+}
+
+bool link_mentions(&in FrontendProject project, &inout TypeTables table, TermLink link, SymbolId symbol, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    return match (&in link) { .absent => false, .present(value) => term_mentions(project, table, value, symbol, depth), };
+}
+
+bool operands_mention(&in FrontendProject project, &inout TypeTables table, usize start, usize length, SymbolId symbol, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    usize index = usize(0);
+    while (index < length) {
+        if (term_mentions(project, table, table.terms().operand(start + index), symbol, depth)) { return true; }
+        index = index + usize(1);
+    }
+    return false;
+}
+
+bool term_mentions(&in FrontendProject project, &inout TypeTables table, TermId term, SymbolId symbol, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    if (depth >= usize(128)) { raise ProjectReferenceError {}; }
+    TermShape shape = table.terms().term(term).term_shape();
+    match (&in shape) {
+        .binding(parameter) { return parameter.equals(symbol); }
+        .type_value(value) { return type_mentions(project, table, value, symbol, depth + usize(1)); }
+        .unary(_, child) { return term_mentions(project, table, child, symbol, depth + usize(1)); }
+        .binary(_, left, right) { return term_mentions(project, table, left, symbol, depth + usize(1)) || term_mentions(project, table, right, symbol, depth + usize(1)); }
+        .conversion(target, value) { return type_mentions(project, table, target, symbol, depth + usize(1)) || term_mentions(project, table, value, symbol, depth + usize(1)); }
+        .member(receiver, _) { return term_mentions(project, table, receiver, symbol, depth + usize(1)); }
+        .index(receiver, index) { return term_mentions(project, table, receiver, symbol, depth + usize(1)) || term_mentions(project, table, index, symbol, depth + usize(1)); }
+        .slice(receiver, start, end) { return term_mentions(project, table, receiver, symbol, depth + usize(1)) || link_mentions(project, table, start, symbol, depth + usize(1)) || link_mentions(project, table, end, symbol, depth + usize(1)); }
+        .aggregate(_, start, length) { return operands_mention(project, table, start, length, symbol, depth + usize(1)); }
+        .computation(_, captured, start, length) {
+            usize index = usize(0);
+            while (index < length) {
+                TermId effective = apply_term(project, table, table.terms().operand(start + index),
+                    captured, depth + usize(1));
+                if (term_mentions(project, table, effective, symbol, depth + usize(1))) { return true; }
+                index = index + usize(1);
+            }
+        }
+        _ { }
+    }
+    return false;
+}
+
+SubstitutionId computation_environment(&in FrontendProject project, &inout TypeTables table,
+    SubstitutionId captured, usize start, usize length, SubstitutionId environment, usize depth)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    SystemAllocator allocator;
+    Vector(SubstitutionBinding, SystemAllocator) relevant(allocator, usize(0));
+    usize index = usize(0);
+    while (index < table.terms().substitution(environment).binding_count()) {
+        SubstitutionBinding binding = table.terms().binding(environment, index);
+        bool needed = false;
+        usize dependency = usize(0);
+        while (dependency < length && needed == false) {
+            TermId effective = apply_term(project, table, table.terms().operand(start + dependency),
+                captured, depth + usize(1));
+            needed = term_mentions(project, table, effective, binding.declaration(), depth + usize(1));
+            dependency = dependency + usize(1);
+        }
+        if (needed) { relevant.push(binding); }
+        index = index + usize(1);
+    }
+    SubstitutionId outer = table.terms_mut().intern_substitution(project, relevant.as_slice());
+    SubstitutionId composed = compose_substitutions(project, table, outer, captured, depth + usize(1));
+    relevant.clear();
+    index = usize(0);
+    while (index < table.terms().substitution(composed).binding_count()) {
+        SubstitutionBinding binding = table.terms().binding(composed, index);
+        if (operands_mention(project, table, start, length, binding.declaration(), depth + usize(1))) {
+            relevant.push(binding);
+        }
+        index = index + usize(1);
+    }
+    return table.terms_mut().intern_substitution(project, relevant.as_slice());
+}
+

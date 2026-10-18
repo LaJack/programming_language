@@ -65,7 +65,8 @@ def main():
         report['counts'] = {
             key: samples[0][key] for key in
             (('modules', 'nodes', 'types', 'signatures', 'results', 'obligations',
-              'conversions', 'expression_checks', 'expression_requests', 'errors')
+              'conversions', 'expression_checks', 'expression_requests',
+              'terms', 'substitutions', 'term_applications', 'symbolic_intern_hits', 'errors')
              if args.mode == 'typing' else
              ('modules', 'nodes', 'symbols', 'occurrences', 'receiver_type',
              'generic_type', 'computed_type', 'pattern_type', 'comptime_selection',

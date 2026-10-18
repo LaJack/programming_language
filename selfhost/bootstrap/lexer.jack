@@ -24,9 +24,11 @@ comptime CompiledLexer compiled_lexer = compile_lexer(
     token_variants
 );
 pub comptime type TokenKind = Union(token_variants.as_slice());
-const LexerTables(compiled_lexer.states, compiled_lexer.rule_count) lexer_tables =
+comptime usize lexer_state_count = compiled_lexer.state_count();
+comptime usize lexer_rule_count = compiled_lexer.rules_count();
+const LexerTables(lexer_state_count, lexer_rule_count) lexer_tables =
     comptime freeze_lexer(
-        compiled_lexer.states, compiled_lexer.rule_count, true, compiled_lexer
+        lexer_state_count, lexer_rule_count, true, compiled_lexer
     );
 
 pub struct Token {

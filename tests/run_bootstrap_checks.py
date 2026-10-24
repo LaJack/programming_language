@@ -8,6 +8,7 @@ import unittest
 FAST = (
     "tests.test_bootstrap_artifacts",
     "tests.test_bootstrap_typing",
+    "tests.test_bootstrap_differential",
 )
 ACCEPTANCE = (
     *FAST,

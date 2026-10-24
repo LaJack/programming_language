@@ -196,7 +196,9 @@ assignment and return compatibility, boolean conditions, basic operators,
 integer indexes, concrete matches and payload bindings, and straight-line/branch/match
 return paths. Type and callable identifiers are not
 misreported as deferred value expressions. A concrete typed function can
-therefore return status 0. Status 3 means diagnosed-error-free work is genuinely
+therefore return status 0. Some concrete rules are still missing, so status 0
+does not yet prove that stage 0 would accept the program; the known cases are
+listed in `tests/bootstrap_differential_cases.py`. Status 3 means diagnosed-error-free work is genuinely
 pending, such as generic/computed dependencies, dependent members and match
 payloads, inferred error sets, or comptime execution. Unsupported concrete rules
 are remaining implementation gaps, not legitimate reasons for deferral.

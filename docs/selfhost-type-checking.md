@@ -84,6 +84,115 @@ dependency-linked obligation/dump integration,
 and complete independent graph and cross-runtime acceptance. The concrete-checker
 closure checklist below remains separate; this refactor does not close it.
 
+## Differential Checking And Work Plan
+
+This section is the handoff point between agents. Update the plan status and
+findings whenever a step lands, in the same commit as the change.
+
+### Differential Harness
+
+Record-presence audits cannot show that the checker reaches the right verdict:
+a missing rule leaves every required record in place. The differential harness
+uses stage 0 as the oracle for language rules instead.
+
+- `tests/bootstrap_differential_cases.py` holds curated single-file programs.
+  Each states stage 0's static verdict (accept, or a rejection message) and the
+  bootstrap contract: `Reject(code)`, or `Check(pending)` with the exact
+  deferral reasons. A program stage 0 rejects may only complete in the bootstrap
+  checker when `later_pass` names the stage-0 pass that owns the rule, such as
+  ownership dataflow or comptime execution.
+- `tests/test_bootstrap_differential.py` generates two tests per case. The
+  stage-0 test always runs, through `CompilerDriver.backend_hir`, which performs
+  every static stage-0 pass and executes only comptime code. The bootstrap test
+  runs `--check-types`. A case with `gap` is a strict expected failure: fixing
+  it reports an unexpected success until the marker is removed. A case with
+  `decision` is skipped until the maintainer decides the language rule. The
+  suite is part of `tests.run_bootstrap_checks fast`.
+- `python -m tests.survey_bootstrap_differential REPORT [--executable PATH]`
+  replays every single-file program that the stage-0 unit tests validate,
+  accepted or rejected, through the bootstrap checker, and lists disagreements.
+  It is an investigation tool, not a gate. Classify each disagreement by hand
+  before adding a minimized case. It compares exit status only: also check the
+  report for rejections that agree for the wrong reason, such as
+  `syntax.invalid-tree` on a program stage 0 rejects semantically.
+
+To retire a gap: implement the rule, remove `gap`, run the differential suite,
+and add focused regressions to `test_bootstrap_typing.py` for variants the
+corpus does not cover. Proposed diagnostic codes in gap cases are design
+proposals; change them in the case if implementation shows a better name, since
+codes become stable tooling identifiers once released.
+
+### Findings (2026-10-24, snapshot `e7bcc86`)
+
+The first survey replayed 226 accepted and 146 rejected stage-0 programs. Stage 0
+accepted 15 programs that the bootstrap checker rejected, and rejected 60 that
+the bootstrap checker reported as complete or pending. Most of the latter are
+ownership, borrow and comptime-execution rules owned by later passes. The
+remainder are recorded as gap cases:
+
+- Missed rejections, where status 0 or 3 is currently wrong: borrow-typed
+  initializers that accept plain values; explicit `&inout` borrows of read-only
+  borrows and constants; runtime names in comptime positions (generic value
+  arguments, array extents, comptime initializers and blocks); comptime-only and
+  runtime-only callables used in the other phase; comptime values used at
+  runtime; unmarked runtime assignments to comptime variables; extern variables
+  without an ABI; module-level declarations in lexical blocks.
+- Missed obligations: generic constraint satisfaction and implementation
+  conformance report completion instead of an `interface_obligation` deferral.
+- False rejections: endian builtin types (`be_i32`, `le_i32`) are absent from
+  name resolution; comptime `print` of a struct uses the runtime printability
+  rule; places do not implicitly borrow as `&in c_void` extern arguments.
+- Parser defects: a function named `use` (a stage-0 contextual keyword) and
+  types nested about 127 levels deep produce an unlocated `syntax.invalid-tree`;
+  statements that start with `(`, such as `(value).method();`, are parsed as
+  declarations.
+- Awaiting decisions: stage 0 restricts runtime formatted strings to `print`
+  arguments and rejects comptime method parameters as unimplemented. The
+  language reference states neither rule.
+
+The runtime-dependency gaps have a common cause. `stable_shape` in
+`symbolic_storage.jack` treats every `parameter` binding as stable without
+checking its `comptime` modifier, and none of the term-lowering sites rejects
+runtime names: `resolve_array` and generic value arguments in
+`type_resolution.jack`, and comptime call arguments in `typing.jack`.
+
+### Plan
+
+Steps are dependency-ordered. Each lands as its own commit with focused
+regressions and an update to this section.
+
+1. **Done.** Differential harness, survey tool and initial corpus.
+2. **Next.** Fix the concrete gaps listed above, starting with runtime-dependency
+   validation (a located error rather than a `comptime_value` deferral), access
+   checks for explicit writable borrows, and the borrow-initializer rule. Record
+   `interface_obligation` deferrals for constraint satisfaction and
+   implementation conformance rather than reporting completion. Resolve the
+   false rejections. Re-run the survey afterwards; new disagreements become cases.
+3. Parser recovery and located limit diagnostics. Fix the `use` and
+   parenthesized-statement parses, and make the nesting limit report
+   `parse.nesting-limit` at a source location instead of failing tree
+   validation. The `depth >= 128` checks in `type_terms.jack` raise
+   `ProjectReferenceError`, an invariant failure, for user-controlled depth;
+   report `type.substitution-limit` at the originating source instead. That
+   needs an origin index: `add_origin`, `original_source` and
+   `application_source` in `symbolic_storage.jack` currently scan linearly,
+   which also makes origin recording quadratic.
+4. Fully typed operator terms.
+5. Dependency-linked obligation and dump integration.
+6. Full acceptance on a frozen snapshot, as described in the closure checklist.
+
+Separate stage-0 defects, deliberately kept out of these commits:
+
+- `_validate_try` in `jack/semantic_pass.py` starts every catch handler from the
+  ownership state before the `try`, not from the states at raising points. A
+  value moved and then followed by a raising call is readable in the handler.
+  The interpreter reports a moved value at runtime; C and LLVM read the value
+  after its destructor ran. The reference does not specify catch-entry
+  ownership either.
+- `_statements_fall_through` in the same file duplicates return-path reasoning
+  syntactically. Treating `raise` as leaving the function is only correct when
+  no enclosing handler catches it, which interacts with the defect above.
+
 ## Rule Matrix
 
 | Rule | Stage 0 contract | Bootstrap coverage | Regression |
@@ -92,7 +201,7 @@ closure checklist below remains separate; this refactor does not close it.
 | Stored layouts | Reject infinite inline recursion | Substituted concrete struct/union/array cycles; indirection stops traversal; expansion bounded at 128 | `test_concrete_stored_layout_cycles_are_rejected`, `test_instantiated_layouts_substitute_fields_before_cycle_detection` |
 | Initializers | Validate destination compatibility and literal range | Variables, fields, constants; declared types survive errors | `test_field_and_constant_initializers_are_checked`, `test_integer_literal_range_boundaries` |
 | Calls | Signature fixes arity and ownership/borrow contracts | Direct calls and concrete inherent methods; generic substitution remains partial | `test_concrete_call_arguments_and_arity_are_checked`, `test_concrete_methods_check_receiver_and_explicit_arguments` |
-| Access | Immutable places cannot be written or mutably borrowed | Known names, fields, indexes, dereferences and receivers | `test_immutable_fields_and_constants_reject_assignment`, `test_mutable_methods_and_implicit_borrows_require_writable_places` |
+| Access | Immutable places cannot be written or mutably borrowed | Assignment, mutating receivers and implicit call borrows on known names, fields, indexes and dereferences; explicit `&inout` borrow expressions are not yet checked (differential gaps) | `test_immutable_fields_and_constants_reject_assignment`, `test_mutable_methods_and_implicit_borrows_require_writable_places` |
 | Numeric context | Intrinsic type is distinct from conversion | Literal range checks and separate initializer/call/assignment/return conversions | `test_contextual_conversions_preserve_intrinsic_literal_types` |
 | Statements | Conditions are boolean; returns match signatures | Basic operators, assignments, conditions and conservative return paths, including unsafe blocks | `test_conditions_returns_assignments_and_operators_are_checked`, `test_nonvoid_fallthrough_is_reported`, `test_unsafe_block_preserves_return_flow` |
 | Qualifiers | Mode follows syntax, regardless of trivia | Typed modes with exact source spans | `test_qualifier_comments_and_whitespace_do_not_change_access` |
@@ -197,7 +306,8 @@ npm --prefix vscode-jack test
 npm --prefix vscode-jack run package:vsix
 ```
 
-The fast suite runs artifact-registry and focused LLVM `-O0` typing cases.
+The fast suite runs artifact-registry, focused LLVM `-O0` typing cases and the
+stage-0 differential corpus.
 Acceptance retains complete bootstrap corpus and interpreter/native coverage.
 `tests/test_bootstrap_typing_acceptance.py` also exercises required-result
 failures, phase misuse, foreign identities, table movement, and obligation

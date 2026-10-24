@@ -1,3 +1,4 @@
+from copy import deepcopy
 import io
 import subprocess
 import tempfile
@@ -46,10 +47,11 @@ class CleanupErrorTraversalTests(unittest.TestCase):
             entry = Path(directory) / 'cleanup.jack'
             entry.write_text(SOURCE)
             driver = CompilerDriver(print_handler=None)
-            program = driver.compile_hir(entry, CompilationOptions())
+            # One frontend serves the interpreter and every native build.
+            frontend = driver.compile_frontend(entry, CompilationOptions())
             output = io.StringIO()
             with redirect_stdout(output):
-                Interpreter().eval_hir_program(program)
+                Interpreter().eval_hir_program(deepcopy(frontend.program))
             expected = output.getvalue()
             self.assertEqual(3, expected.count('self.tag = 7'))
             self.assertEqual(3, sum(line.endswith('= caught') for line in expected.splitlines()))
@@ -57,9 +59,10 @@ class CleanupErrorTraversalTests(unittest.TestCase):
                 for optimization in (0, 2):
                     with self.subTest(backend=backend, optimization=optimization):
                         executable = Path(directory) / f'{backend}-{optimization}'
-                        driver.compile_executable(entry, CompilationOptions(
-                            backend=backend, optimization=optimization, output=executable,
-                        ))
+                        driver.emit_executable(
+                            driver.lower_backend_program(deepcopy(frontend)), entry,
+                            CompilationOptions(backend=backend, optimization=optimization,
+                                               output=executable))
                         result = subprocess.run([str(executable)], capture_output=True, text=True, timeout=10)
                         self.assertEqual(0, result.returncode, result.stderr)
                         self.assertEqual(expected, result.stdout)

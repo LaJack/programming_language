@@ -91,6 +91,26 @@ class CompilationOptions:
 
 
 @dataclass(frozen=True)
+class FrontendProgram:
+    """Comptime-evaluated HIR, as the interpreter runs it, and its file dependencies."""
+
+    program: HIRProgram
+    comptime_dependencies: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class BackendProgram:
+    """Validated backend HIR and the comptime file dependencies that produced it.
+
+    The frontend does not depend on the backend, optimization, or debug settings,
+    so one program can be emitted for several of them.
+    """
+
+    program: HIRProgram
+    comptime_dependencies: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
 class CompilationResult:
     output_path: Path
     backend: str
@@ -200,10 +220,34 @@ class CompilerDriver:
             lower_hir_static_cleanups(self.compile_hir(entry, options, effects=effects))
         )
 
+    def compile_frontend(
+        self, entry: Path, options: CompilationOptions | None = None
+    ) -> FrontendProgram:
+        effects = ComptimeEffects()
+        program = self.compile_hir(entry, options, effects=effects)
+        return FrontendProgram(program, tuple(sorted(effects.dependencies)))
+
+    @staticmethod
+    def lower_backend_program(frontend: FrontendProgram) -> BackendProgram:
+        """Lower cleanups and validate for native backends; consumes `frontend.program`."""
+        return BackendProgram(
+            validate_backend_hir(lower_hir_static_cleanups(frontend.program)),
+            frontend.comptime_dependencies,
+        )
+
+    def compile_backend_program(
+        self, entry: Path, options: CompilationOptions | None = None
+    ) -> BackendProgram:
+        return self.lower_backend_program(self.compile_frontend(entry, options))
+
     def compile_executable(
         self, entry: Path, options: CompilationOptions | None = None
     ) -> CompilationResult:
         options = options or CompilationOptions()
+        self._backend_for(options)
+        return self.emit_executable(self.compile_backend_program(entry, options), entry, options)
+
+    def _backend_for(self, options: CompilationOptions) -> CompilerBackend:
         backend = self.backends.get(options.backend)
         if backend is None:
             choices = ', '.join(sorted(self.backends)) or 'none'
@@ -212,9 +256,15 @@ class CompilerDriver:
             )
         if type(options.optimization) is not int or options.optimization not in range(4):
             raise CompilerDriverError('Optimization level must be an integer from 0 to 3.')
+        return backend
 
-        effects = ComptimeEffects()
-        program = self.backend_hir(entry, options, effects=effects)
+    def emit_executable(
+        self, frontend: BackendProgram, entry: Path, options: CompilationOptions | None = None
+    ) -> CompilationResult:
+        """Emit and link a frontend result; `entry` names the default output."""
+        options = options or CompilationOptions()
+        backend = self._backend_for(options)
+        program = frontend.program
         artifacts = backend.emit(
             program,
             BackendEmissionOptions(
@@ -232,7 +282,7 @@ class CompilerDriver:
             saved = self._materialize_artifacts(build_dir, artifacts)
             self._link_atomically(build_dir, artifacts, output, options)
             return CompilationResult(
-                output, backend.name, saved, tuple(sorted(effects.dependencies))
+                output, backend.name, saved, frontend.comptime_dependencies
             )
 
         with tempfile.TemporaryDirectory(prefix='jack-build-') as tmpdir:
@@ -241,7 +291,7 @@ class CompilerDriver:
             self._link_atomically(build_dir, artifacts, output, options)
         return CompilationResult(
             output, backend.name,
-            comptime_dependencies=tuple(sorted(effects.dependencies)),
+            comptime_dependencies=frontend.comptime_dependencies,
         )
 
     @staticmethod

@@ -453,6 +453,34 @@ Fixture files and interpreter snapshots remain isolated. Builds that assert
 saved-artifact behavior own their directories and bypass the shared registry.
 Failed builds propagate and are never cached; artifacts are deleted at exit.
 
+### Test Cost
+
+The frontend (loading, comptime evaluation, HIR lowering) does not depend on
+the backend, optimization level, debug information or toolchain.
+`CompilerDriver.compile_frontend` returns it with its comptime dependencies;
+`lower_backend_program` and `emit_executable` produce each native build from a
+copy, and `compile_executable` composes them. The bootstrap artifact registry,
+`test_symbolic_types`, `test_bootstrap_frontend`, `test_hash_map_library` and
+`test_cleanup_error_traversal` lower each program once and share it between the
+interpreter and every native configuration, removing about a minute of
+duplicated frontend work per extra build of a program that imports the
+bootstrap stack. Coverage and assertions are unchanged.
+
+The dominant remaining cost is native optimization of oversized functions, not
+the tests themselves. On 2026-10-24 the symbolic-storage fixture took 1,355 s
+to build with LLVM at `-O2` and 109 s with C. The bootstrap executable's IR is
+32 MB in 2,239 functions; `run_project_mode`, 69 source lines, lowers to 42,599
+IR lines with 3,486 calls, mostly field destructors of the project tables
+repeated at every cleanup site. `cleanup_lowering_pass.py` expands the
+destruction of an aggregate without its own `deinit` field by field, inline, at
+each exit (`_hir_cleanup_value`, `_hir_cleanup_place`), so code size grows with
+exits times fields. `clang -O2 -ftime-report` on that IR spends 110 s in
+optimization (LoopRotate and LICM 43%) and 93 s in code generation, all in
+size-dependent passes. Synthesized per-type drop functions, called wherever a
+value is dropped whole and expanded only where partial moves need per-field
+flags, would address the cause for every backend and for user builds. That is
+a stage-0 code-generation change proposed to the maintainer, not yet started.
+
 Type dumps include `checking` counters and separate `conversion`, `refinement`,
 `flow`, and `access` records. `call`, `call-parameter`, and `call-error` expose
 effective substituted contracts while retaining the original signature identity.

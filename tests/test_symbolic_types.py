@@ -1,5 +1,6 @@
 """Checked symbolic storage and capture-free substitution conformance."""
 
+from copy import deepcopy
 from pathlib import Path
 import subprocess
 import sys
@@ -221,8 +222,9 @@ class SymbolicTypesTests(unittest.TestCase):
             entry = Path(directory) / "symbolic.jack"
             entry.write_text(PROGRAM)
             driver = CompilerDriver(print_handler=None)
-            program = driver.compile_hir(entry, CompilationOptions(module_roots=ROOTS))
-            expected = run_hir_isolated(program, ["symbolic"], timeout=180,
+            # One frontend serves the interpreter and every native build.
+            frontend = driver.compile_frontend(entry, CompilationOptions(module_roots=ROOTS))
+            expected = run_hir_isolated(deepcopy(frontend.program), ["symbolic"], timeout=180,
                                         label="symbolic storage and substitution")
             self.assertEqual((0, "", ""), expected)
             for backend in ("llvm", "c"):
@@ -231,9 +233,10 @@ class SymbolicTypesTests(unittest.TestCase):
                         started = time.perf_counter()
                         print(f"symbolic {backend} -O{optimization} build started", file=sys.stderr, flush=True)
                         executable = Path(directory) / f"{backend}-{optimization}"
-                        driver.compile_executable(entry, CompilationOptions(
-                            backend=backend, optimization=optimization,
-                            output=executable, module_roots=ROOTS))
+                        driver.emit_executable(
+                            driver.lower_backend_program(deepcopy(frontend)), entry,
+                            CompilationOptions(backend=backend, optimization=optimization,
+                                               output=executable, module_roots=ROOTS))
                         result = subprocess.run([executable], capture_output=True,
                                                 text=True, timeout=30)
                         self.assertEqual(expected, (result.returncode, result.stdout, result.stderr))

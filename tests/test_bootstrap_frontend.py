@@ -1,3 +1,4 @@
+from copy import deepcopy
 import io
 import subprocess
 import tempfile
@@ -183,7 +184,8 @@ class BootstrapFrontendTests(unittest.TestCase):
         cls.entry.write_text(PRELUDE + IDENTITIES + MAIN)
         cls.driver = CompilerDriver(print_handler=None)
         cls.options = CompilationOptions(module_roots=(SELFHOST,))
-        cls.program = cls.driver.compile_hir(cls.entry, cls.options)
+        # One frontend serves the interpreter and every native build.
+        cls.frontend = cls.driver.compile_frontend(cls.entry, cls.options)
         failure = cls.root / 'failure.jack'
         failure.write_text(PRELUDE + ALLOCATION_FAILURE + MAIN)
         cls.failure_program = cls.driver.compile_hir(failure, cls.options)
@@ -194,15 +196,16 @@ class BootstrapFrontendTests(unittest.TestCase):
 
     def test_context_identity_movement_reparse_and_strict_diagnostics(self):
         with redirect_stdout(io.StringIO()):
-            status = Interpreter(externs=default_runtime_externs()).eval_hir_program(self.program, ['fixture'])
+            status = Interpreter(externs=default_runtime_externs()).eval_hir_program(
+                deepcopy(self.frontend.program), ['fixture'])
         self.assertEqual(0, status)
         for backend, optimization in [('c', 0), ('llvm', 0), ('c', 2), ('llvm', 2)]:
             with self.subTest(backend=backend, optimization=optimization):
                 executable = self.root / f'identity-{backend}-{optimization}'
-                self.driver.compile_executable(self.entry, CompilationOptions(
-                    backend=backend, optimization=optimization, output=executable,
-                    module_roots=(SELFHOST,),
-                ))
+                self.driver.emit_executable(
+                    self.driver.lower_backend_program(deepcopy(self.frontend)), self.entry,
+                    CompilationOptions(backend=backend, optimization=optimization,
+                                       output=executable, module_roots=(SELFHOST,)))
                 result = subprocess.run([executable], capture_output=True, text=True, timeout=20)
                 self.assertEqual((0, '', ''), (result.returncode, result.stdout, result.stderr))
 

@@ -1,3 +1,4 @@
+from copy import deepcopy
 import io
 from pathlib import Path
 import subprocess
@@ -99,18 +100,21 @@ class HashMapLibraryTests(unittest.TestCase):
             entry = Path(directory) / "main.jack"
             entry.write_text(source)
             driver = CompilerDriver(print_handler=None)
-            program = driver.compile_hir(entry)
+            # One frontend serves the interpreter and every native build.
+            frontend = driver.compile_frontend(entry)
             output = io.StringIO()
             with redirect_stdout(output):
                 status = Interpreter(externs=default_runtime_externs()).eval_hir_program(
-                    program, ["map-test"])
+                    deepcopy(frontend.program), ["map-test"])
             self.assertEqual(0, status, output.getvalue())
             if native:
                 for backend, optimization in (("c", 0), ("llvm", 0), ("c", 2), ("llvm", 2)):
                     with self.subTest(backend=backend, optimization=optimization):
                         executable = Path(directory) / f"{backend}-{optimization}"
-                        driver.compile_executable(entry, CompilationOptions(
-                            backend=backend, optimization=optimization, output=executable))
+                        driver.emit_executable(
+                            driver.lower_backend_program(deepcopy(frontend)), entry,
+                            CompilationOptions(backend=backend, optimization=optimization,
+                                               output=executable))
                         result = subprocess.run([executable], capture_output=True, text=True, timeout=30)
                         self.assertEqual((0, output.getvalue(), ""),
                                          (result.returncode, result.stdout, result.stderr))

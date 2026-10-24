@@ -328,10 +328,19 @@ pub String(SystemAllocator) dump_types(&in TypedProject typed)
         number(output, span.end_offset());
         field(output, pending_name(pending.deferred_reason()));
         field(output, check_kind_name(pending.check_kind()));
-        SourceSpan dependency_span = typed.project().frontend().node(
-            pending.depends_on()).source_span();
-        number(output, dependency_span.start_offset());
-        number(output, dependency_span.end_offset());
+        // The dependency: unresolved syntax by source range, or a term or type by dump id.
+        PendingDependency dependency = pending.depends_on();
+        match (&in dependency) {
+            .syntax(node) {
+                SourceSpan dependency_span = typed.project().frontend().node(node).source_span();
+                field(output, "syntax");
+                number(output, dependency_span.start_offset());
+                number(output, dependency_span.end_offset());
+            }
+            .term(term) { field(output, "term"); number(output, term.term_index()); }
+            .type_value(id) { field(output, "type"); number(output, id.type_index()); }
+            .unlinked { raise ProjectReferenceError { }; }
+        }
         output.append("\n");
         index = index + usize(1);
     }

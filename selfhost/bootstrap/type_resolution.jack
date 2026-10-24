@@ -343,7 +343,8 @@ pub TypeResult resolve_array(&inout ProjectBuilder builder, &inout TypeTables ta
                 }
                 .absent { }
             }
-            table.add_obligation(node, TypeCheckKind.declaration, TypeDeferred.comptime_value, source);
+            table.add_linked_obligation(node, TypeCheckKind.declaration, TypeDeferred.comptime_value,
+                PendingDependency.term(size));
             return TypeResult.known(table.intern(TypeShape.symbolic_array(value, size)));
         }
         _ { return inner; }

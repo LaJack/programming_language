@@ -28,14 +28,37 @@ pub union TypeResult {
     invalid(IssueId cause);
 }
 
+// What a pending check waits for: unresolved syntax, an unevaluated term, or a
+// type that depends on generic, computed or interface information. Results may
+// leave it unlinked; their obligations then depend on the checked syntax itself.
+pub union PendingDependency { unlinked; syntax(NodeRef node); term(TermId term); type_value(TypeId type); }
+
+pub bool same_pending_dependency(PendingDependency left, PendingDependency right) {
+    return match (&in left) {
+        .unlinked => match (&in right) { .unlinked => true, _ => false, },
+        .syntax(node) => match (&in right) { .syntax(other) => node.equals(other), _ => false, },
+        .term(term) => match (&in right) { .term(other) => term.equals(other), _ => false, },
+        .type_value(id) => match (&in right) { .type_value(other) => id.equals(other), _ => false, },
+    };
+}
+
+u64 pending_dependency_hash(PendingDependency dependency) {
+    return match (&in dependency) {
+        .unlinked => u64(0),
+        .syntax(node) => (u64(node.file_ordinal()) << u32(32)) ^ (u64(node.node_ordinal()) << u32(1)) ^ u64(1),
+        .term(term) => (u64(term.term_index()) << u32(2)) ^ u64(2),
+        .type_value(id) => (u64(id.type_index()) << u32(2)) ^ u64(3),
+    };
+}
+
 pub union TypeCompatibility {
     compatible;
     incompatible;
-    dependent(TypeDeferred reason);
+    dependent(TypeDeferred reason, PendingDependency dependency);
     invalid(IssueId cause);
 }
 
-pub union TypeDependency { concrete; pending(TypeDeferred reason); }
+pub union TypeDependency { concrete; pending(TypeDeferred reason, PendingDependency dependency); }
 
 pub union TypeStatus { complete; incomplete; invalid; }
 
@@ -124,11 +147,11 @@ pub struct PendingType {
     NodeRef node;
     TypeCheckKind kind;
     TypeDeferred reason;
-    NodeRef dependency;
+    PendingDependency dependency;
     NodeRef syntax_node(&in self) { return self.node; }
     TypeCheckKind check_kind(&in self) { return self.kind; }
     TypeDeferred deferred_reason(&in self) { return self.reason; }
-    NodeRef depends_on(&in self) { return self.dependency; }
+    PendingDependency depends_on(&in self) { return self.dependency; }
 }
 
 pub struct TypeCheckFailure {
@@ -223,19 +246,18 @@ pub struct PendingKey {
     NodeRef node;
     TypeCheckKind kind;
     TypeDeferred reason;
-    NodeRef dependency;
+    PendingDependency dependency;
 }
 
 PendingKey implements HashKey {
     u64 hash(&in self) {
         return u64(self.node.file_ordinal()) ^ (u64(self.node.node_ordinal()) << u32(16))
-            ^ (u64(self.dependency.file_ordinal()) << u32(32))
-            ^ (u64(self.dependency.node_ordinal()) << u32(1));
+            ^ pending_dependency_hash(self.dependency);
     }
     bool equals(&in self, &in Self other) {
         return self.node.equals(other.node) && self.kind == other.kind
             && same_type_deferred(self.reason, other.reason)
-            && self.dependency.equals(other.dependency);
+            && same_pending_dependency(self.dependency, other.dependency);
     }
 }
 
@@ -557,8 +579,24 @@ pub struct TypeTables {
     void add_obligation(&inout self, NodeRef node, TypeCheckKind kind,
         TypeDeferred reason, NodeRef dependency)
         raises CapacityError, LayoutError, AllocationError, BoundsError {
-        self.result_index(node);
         self.result_index(dependency);
+        self.add_linked_obligation(node, kind, reason, PendingDependency.syntax(dependency));
+    }
+    // An unlinked dependency means the check waits on the checked node itself.
+    void add_linked_obligation(&inout self, NodeRef node, TypeCheckKind kind,
+        TypeDeferred reason, PendingDependency dependency)
+        raises CapacityError, LayoutError, AllocationError, BoundsError {
+        self.result_index(node);
+        match (&in dependency) {
+            .unlinked { dependency = PendingDependency.syntax(node); }
+            .syntax(other) { self.result_index(other); }
+            .term(term) {
+                try { self.symbolic.term(term); } catch ProjectReferenceError { raise BoundsError { }; }
+            }
+            .type_value(id) {
+                try { self.shape(id); } catch ProjectReferenceError { raise BoundsError { }; }
+            }
+        }
         PendingKey key = PendingKey { node = node, kind = kind, reason = reason, dependency = dependency };
         if (self.pending_index.contains(key)) { return; }
         self.pending_index.insert(key, self.pending.len());
@@ -1198,7 +1236,13 @@ pub void validate_typed_tables(&in FrontendProject project, &in TypeTables table
     while (index < tables.pending.len()) {
         PendingType pending = tables.pending.get(index);
         project.frontend().node(pending.syntax_node());
-        project.frontend().node(pending.depends_on());
+        PendingDependency dependency = pending.depends_on();
+        match (&in dependency) {
+            .unlinked { raise ProjectReferenceError { }; }
+            .syntax(node) { project.frontend().node(node); }
+            .term(term) { tables.terms().term(term); }
+            .type_value(id) { tables.shape(id); }
+        }
         PendingKey key = PendingKey {
             node = pending.syntax_node(), kind = pending.check_kind(),
             reason = pending.deferred_reason(), dependency = pending.depends_on()

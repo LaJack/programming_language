@@ -87,10 +87,10 @@ pub TypeDependency type_dependency(&in TypeTables table, TypeId id)
     raises ProjectReferenceError {
     TypeShape shape = table.shape(id);
     match (&in shape) {
-        .parameter(_) { return TypeDependency.pending(TypeDeferred.generic_body); }
-        .contextual_self(_) { return TypeDependency.pending(TypeDeferred.generic_body); }
-        .computed(_) { return TypeDependency.pending(TypeDeferred.computed_type); }
-        .symbolic_array(_, _) { return TypeDependency.pending(TypeDeferred.comptime_value); }
+        .parameter(_) { return TypeDependency.pending(TypeDeferred.generic_body, PendingDependency.type_value(id)); }
+        .contextual_self(_) { return TypeDependency.pending(TypeDeferred.generic_body, PendingDependency.type_value(id)); }
+        .computed(_) { return TypeDependency.pending(TypeDeferred.computed_type, PendingDependency.type_value(id)); }
+        .symbolic_array(_, extent) { return TypeDependency.pending(TypeDeferred.comptime_value, PendingDependency.term(extent)); }
         .array(element, _) { return type_dependency(table, element); }
         .slice(element) { return type_dependency(table, element); }
         .borrow(element, _) { return type_dependency(table, element); }
@@ -103,13 +103,13 @@ pub TypeDependency type_dependency(&in TypeTables table, TypeId id)
                     .type_value(value) {
                         TypeDependency dependency = type_dependency(table, value);
                         match (&in dependency) {
-                            .pending(_) { return dependency; }
+                            .pending(_, _) { return dependency; }
                             .concrete { }
                         }
                     }
                     .value(value) {
                         if (literal_value(table, value) == false) {
-                            return TypeDependency.pending(TypeDeferred.comptime_value);
+                            return TypeDependency.pending(TypeDeferred.comptime_value, PendingDependency.term(value));
                         }
                     }
                 }
@@ -119,6 +119,39 @@ pub TypeDependency type_dependency(&in TypeTables table, TypeId id)
         .primitive(_) { }
     }
     return TypeDependency.concrete;
+}
+
+// The first term a type depends on that requires evaluation, matching
+// type_requires_evaluation; unlinked when there is none.
+pub PendingDependency evaluation_dependency(&in TypeTables table, TypeId id)
+    raises ProjectReferenceError {
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .symbolic_array(element, extent) {
+            if (term_requires_evaluation(table, extent)) { return PendingDependency.term(extent); }
+            return evaluation_dependency(table, element);
+        }
+        .array(element, _) { return evaluation_dependency(table, element); }
+        .slice(element) { return evaluation_dependency(table, element); }
+        .borrow(element, _) { return evaluation_dependency(table, element); }
+        .pointer(element, _, _) { return evaluation_dependency(table, element); }
+        .nominal(_, start, length) {
+            usize index = usize(0);
+            while (index < length) {
+                TypeArgument argument = table.argument(start + index);
+                match (&in argument) {
+                    .type_value(value) {
+                        PendingDependency nested = evaluation_dependency(table, value);
+                        match (&in nested) { .unlinked { } _ { return nested; } }
+                    }
+                    .value(value) { if (term_requires_evaluation(table, value)) { return PendingDependency.term(value); } }
+                }
+                index = index + usize(1);
+            }
+        }
+        _ { }
+    }
+    return PendingDependency.unlinked;
 }
 
 pub bool type_requires_evaluation(&in TypeTables table, TypeId id)
@@ -227,7 +260,7 @@ pub TypeId substitute_member_type(&in FrontendProject project,
     raises ProjectReferenceError, FrontendReferenceError, CapacityError,
         LayoutError, AllocationError, BoundsError {
     TypeDependency dependency = type_dependency(table, value);
-    match (&in dependency) { .concrete { return value; } .pending(_) { } }
+    match (&in dependency) { .concrete { return value; } .pending(_, _) { } }
     TypeId owner_type = unborrowed_type(table, receiver);
     TypeShape shape = table.shape(owner_type);
     match (&in shape) {
@@ -468,16 +501,16 @@ pub TypeCompatibility structural_copyability(&in FrontendProject project,
         .slice(_) { return TypeCompatibility.incompatible; }
         .array(element, _) { return structural_copyability(project, table, element, depth + usize(1)); }
         .symbolic_array(element, _) { return structural_copyability(project, table, element, depth + usize(1)); }
-        .parameter(_) { return TypeCompatibility.dependent(TypeDeferred.generic_body); }
-        .contextual_self(_) { return TypeCompatibility.dependent(TypeDeferred.interface_obligation); }
-        .computed(_) { return TypeCompatibility.dependent(TypeDeferred.computed_type); }
+        .parameter(_) { return TypeCompatibility.dependent(TypeDeferred.generic_body, PendingDependency.type_value(id)); }
+        .contextual_self(_) { return TypeCompatibility.dependent(TypeDeferred.interface_obligation, PendingDependency.type_value(id)); }
+        .computed(_) { return TypeCompatibility.dependent(TypeDeferred.computed_type, PendingDependency.type_value(id)); }
         .nominal(owner, _, _) {
             if (project.symbol(owner).symbol_kind() == SymbolKind.builtin_type) {
                 str name = project.name(project.symbol(owner).symbol_name());
                 if (name == "Allocation" || name == "MaybeUninit") { return TypeCompatibility.incompatible; }
                 return TypeCompatibility.compatible;
             }
-            if (has_copy_override(project, owner)) { return TypeCompatibility.dependent(TypeDeferred.interface_obligation); }
+            if (has_copy_override(project, owner)) { return TypeCompatibility.dependent(TypeDeferred.interface_obligation, PendingDependency.type_value(id)); }
             SymbolOrigin origin = project.symbol(owner).declaration_origin();
             match (&in origin) {
                 .source(node, _) {
@@ -511,12 +544,12 @@ pub TypeCompatibility structural_copyability(&in FrontendProject project,
                                     .known(value) { field_copy = structural_copyability(project, table,
                                         substitute_member_type(project, table, value, id), depth + usize(1)); }
                                     .invalid(cause) { field_copy = TypeCompatibility.invalid(cause); }
-                                    .deferred(reason) { field_copy = TypeCompatibility.dependent(reason); }
+                                    .deferred(reason) { field_copy = TypeCompatibility.dependent(reason, PendingDependency.unlinked); }
                                 }
                                 match (&in field_copy) {
                                     .incompatible { return TypeCompatibility.incompatible; }
                                     .invalid(cause) { return TypeCompatibility.invalid(cause); }
-                                    .dependent(reason) { result = TypeCompatibility.dependent(reason); }
+                                    .dependent(reason, dependency) { result = TypeCompatibility.dependent(reason, dependency); }
                                     .compatible { }
                                 }
                                 item = item + usize(1);
@@ -567,7 +600,7 @@ pub TypeCompatibility legal_storage(&in FrontendProject project, &inout TypeTabl
         }
         .parameter(_) { return TypeCompatibility.compatible; }
         .contextual_self(_) { return TypeCompatibility.compatible; }
-        .computed(_) { return TypeCompatibility.dependent(TypeDeferred.computed_type); }
+        .computed(_) { return TypeCompatibility.dependent(TypeDeferred.computed_type, PendingDependency.type_value(id)); }
         .nominal(owner, _, _) {
             SymbolKind kind = project.symbol(owner).symbol_kind();
             if (kind == SymbolKind.interface_type) { return TypeCompatibility.incompatible; }
@@ -608,12 +641,12 @@ pub TypeCompatibility legal_storage(&in FrontendProject project, &inout TypeTabl
                                         match (&in check) {
                                             .incompatible { return TypeCompatibility.incompatible; }
                                             .invalid(cause) { return TypeCompatibility.invalid(cause); }
-                                            .dependent(reason) { result = TypeCompatibility.dependent(reason); }
+                                            .dependent(reason, dependency) { result = TypeCompatibility.dependent(reason, dependency); }
                                             .compatible { }
                                         }
                                     }
                                     .invalid(cause) { return TypeCompatibility.invalid(cause); }
-                                    .deferred(reason) { result = TypeCompatibility.dependent(reason); }
+                                    .deferred(reason) { result = TypeCompatibility.dependent(reason, PendingDependency.unlinked); }
                                 }
                                 item = item + usize(1);
                             }
@@ -684,10 +717,10 @@ pub TypeCompatibility error_payload_legal(&in FrontendProject project, &inout Ty
         .slice(_) { return TypeCompatibility.incompatible; }
         .pointer(element, _, _) { return error_payload_legal(project, table, element, seen, depth + usize(1)); }
         .array(element, _) { return error_payload_legal(project, table, element, seen, depth + usize(1)); }
-        .symbolic_array(_, _) { return TypeCompatibility.dependent(TypeDeferred.comptime_value); }
-        .parameter(_) { return TypeCompatibility.dependent(TypeDeferred.generic_body); }
-        .contextual_self(_) { return TypeCompatibility.dependent(TypeDeferred.interface_obligation); }
-        .computed(_) { return TypeCompatibility.dependent(TypeDeferred.computed_type); }
+        .symbolic_array(_, extent) { return TypeCompatibility.dependent(TypeDeferred.comptime_value, PendingDependency.term(extent)); }
+        .parameter(_) { return TypeCompatibility.dependent(TypeDeferred.generic_body, PendingDependency.type_value(id)); }
+        .contextual_self(_) { return TypeCompatibility.dependent(TypeDeferred.interface_obligation, PendingDependency.type_value(id)); }
+        .computed(_) { return TypeCompatibility.dependent(TypeDeferred.computed_type, PendingDependency.type_value(id)); }
         .nominal(owner, _, _) {
             SymbolKind kind = project.symbol(owner).symbol_kind();
             if (kind != SymbolKind.structure && kind != SymbolKind.sum_type) { return TypeCompatibility.incompatible; }
@@ -722,12 +755,12 @@ pub TypeCompatibility error_payload_legal(&in FrontendProject project, &inout Ty
                                     .known(value) { check = error_payload_legal(project, table,
                                         substitute_member_type(project, table, value, id), seen, depth + usize(1)); }
                                     .invalid(cause) { check = TypeCompatibility.invalid(cause); }
-                                    .deferred(reason) { check = TypeCompatibility.dependent(reason); }
+                                    .deferred(reason) { check = TypeCompatibility.dependent(reason, PendingDependency.unlinked); }
                                 }
                                 match (&in check) {
                                     .incompatible { return TypeCompatibility.incompatible; }
                                     .invalid(cause) { return TypeCompatibility.invalid(cause); }
-                                    .dependent(reason) { result = TypeCompatibility.dependent(reason); }
+                                    .dependent(reason, dependency) { result = TypeCompatibility.dependent(reason, dependency); }
                                     .compatible { }
                                 }
                                 item = item + usize(1);

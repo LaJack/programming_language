@@ -235,6 +235,33 @@ class BootstrapTypingTests(unittest.TestCase):
         self.assertEqual(target, value)
         self.assertFalse(pending)
 
+    def test_obligations_link_to_the_terms_they_wait_for(self):
+        source = ("module app; struct A(comptime u8 N) { i32[N + N] items; } "
+                  "void f(&in A(100) a, &in A(200) b) { "
+                  "&in i32[200] x = &in a.items; &in i32[200] y = &in b.items; }")
+        result = self.run_source(source, "--dump", "types", "--diagnostic-format", "stable")
+        self.assertEqual(3, result.returncode, result.stderr)
+        rows = [row.split("\t") for row in result.stdout.splitlines()]
+        terms = {row[1]: row[2:] for row in rows if row[0] == "term"}
+        pending = {(int(row[2]), int(row[3]), row[5]): row[6:] for row in rows if row[0] == "pending"}
+        def initializer(value):
+            start = source.index(value)
+            return pending[(start, start + len(value), "initializer")]
+        first, second = initializer("&in a.items"), initializer("&in b.items")
+        # Each instantiation waits for its own substituted extent, not the template syntax.
+        self.assertEqual("term", first[0])
+        self.assertEqual("term", second[0])
+        self.assertNotEqual(first[1], second[1])
+        for link in (first, second):
+            shape = terms[link[1]]
+            self.assertEqual(["binary", "+"], shape[:2])
+            operand = terms[shape[2]]
+            self.assertEqual("integer", operand[0])
+        self.assertEqual(["100", "200"], [terms[terms[link[1]][2]][1] for link in (first, second)])
+        declared = [link for (start, end, kind), link in pending.items() if kind == "declaration"]
+        self.assertEqual([["term", declared[0][1]]], declared)
+        self.assertEqual("binding", terms[terms[declared[0][1]][2]][0])
+
     def test_bound_literals_give_concrete_extents(self):
         # A literal bound to a comptime parameter, bare or converted to its type, is a
         # literal of that type, so substituted extents are concrete. Explicit

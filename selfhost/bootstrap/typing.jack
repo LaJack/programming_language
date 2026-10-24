@@ -247,9 +247,9 @@ TypeResult infer_expression_inner(&inout ProjectBuilder builder, &inout TypeTabl
                                 return TypeResult.known(left_value);
                             }
                             TypeDependency dependency = type_dependency(table, left_value);
-                            match (&in dependency) { .pending(reason) { return TypeResult.deferred(reason); } .concrete { } }
+                            match (&in dependency) { .pending(reason, _) { return TypeResult.deferred(reason); } .concrete { } }
                             dependency = type_dependency(table, right_value);
-                            match (&in dependency) { .pending(reason) { return TypeResult.deferred(reason); } .concrete { } }
+                            match (&in dependency) { .pending(reason, _) { return TypeResult.deferred(reason); } .concrete { } }
                             return type_failure(builder, diagnostics, builder.project().frontend().node(node).source_span(),
                                 "type.invalid-operator", "operator requires compatible concrete operand types");
                         }
@@ -338,7 +338,7 @@ TypeResult infer_expression_inner(&inout ProjectBuilder builder, &inout TypeTabl
                                 .slice(item) { return TypeResult.known(item); }
                                 _ {
                                     TypeDependency dependency = type_dependency(table, element);
-                                    match (&in dependency) { .pending(reason) { return TypeResult.deferred(reason); } .concrete { } }
+                                    match (&in dependency) { .pending(reason, _) { return TypeResult.deferred(reason); } .concrete { } }
                                     return type_failure(builder, diagnostics, builder.project().frontend().node(node).source_span(),
                                         "type.invalid-index", "indexing requires an array or slice");
                                 }
@@ -346,7 +346,7 @@ TypeResult infer_expression_inner(&inout ProjectBuilder builder, &inout TypeTabl
                         }
                         _ {
                             TypeDependency dependency = type_dependency(table, id);
-                            match (&in dependency) { .pending(reason) { return TypeResult.deferred(reason); } .concrete { } }
+                            match (&in dependency) { .pending(reason, _) { return TypeResult.deferred(reason); } .concrete { } }
                             return type_failure(builder, diagnostics, builder.project().frontend().node(node).source_span(),
                                 "type.invalid-index", "indexing requires an array or slice");
                         }
@@ -458,7 +458,7 @@ TypeResult infer_expression_inner(&inout ProjectBuilder builder, &inout TypeTabl
                         _ {
                             TypeDependency dependency = type_dependency(table, container);
                             match (&in dependency) {
-                                .pending(reason) { return TypeResult.deferred(reason); }
+                                .pending(reason, _) { return TypeResult.deferred(reason); }
                                 .concrete {
                                     return type_failure(builder, diagnostics,
                                         builder.project().frontend().node(node).source_span(),
@@ -496,7 +496,7 @@ TypeResult infer_expression_inner(&inout ProjectBuilder builder, &inout TypeTabl
                         .borrow(element, _) { return TypeResult.known(element); }
                         _ {
                             TypeDependency dependency = type_dependency(table, id);
-                            match (&in dependency) { .pending(reason) { return TypeResult.deferred(reason); } .concrete { } }
+                            match (&in dependency) { .pending(reason, _) { return TypeResult.deferred(reason); } .concrete { } }
                             return type_failure(builder, diagnostics, builder.project().frontend().node(node).source_span(),
                                 "type.invalid-dereference", "dereference requires a raw pointer or borrow");
                         }
@@ -1026,29 +1026,30 @@ TypeCompatibility value_compatibility(&inout ProjectBuilder builder,
                     if (expected_id.equals(actual_id)
                         && literal_range_candidate(builder, table, value, expected_id) == false) {
                         if (type_requires_evaluation(table, expected_id)) {
-                            return TypeCompatibility.dependent(TypeDeferred.comptime_value);
+                            return TypeCompatibility.dependent(TypeDeferred.comptime_value,
+                                evaluation_dependency(table, expected_id));
                         }
                         return TypeCompatibility.compatible;
                     }
                     TypeDependency dependency = type_dependency(table, expected_id);
                     match (&in dependency) {
-                        .pending(reason) { return TypeCompatibility.dependent(reason); }
+                        .pending(reason, link) { return TypeCompatibility.dependent(reason, link); }
                         .concrete { }
                     }
                     dependency = type_dependency(table, actual_id);
                     match (&in dependency) {
-                        .pending(reason) { return TypeCompatibility.dependent(reason); }
+                        .pending(reason, link) { return TypeCompatibility.dependent(reason, link); }
                         .concrete { }
                     }
                     if (contextual_value_compatible(builder, table, value,
                         expected_id, actual_id)) { return TypeCompatibility.compatible; }
                     return TypeCompatibility.incompatible;
                 }
-                .deferred(reason) { return TypeCompatibility.dependent(reason); }
+                .deferred(reason) { return TypeCompatibility.dependent(reason, PendingDependency.unlinked); }
                 .invalid(cause) { return TypeCompatibility.invalid(cause); }
             }
         }
-        .deferred(reason) { return TypeCompatibility.dependent(reason); }
+        .deferred(reason) { return TypeCompatibility.dependent(reason, PendingDependency.unlinked); }
         .invalid(cause) { return TypeCompatibility.invalid(cause); }
     }
 }
@@ -1126,7 +1127,7 @@ void check_value_compatibility(&inout ProjectBuilder builder,
             }
             record_check_error(builder, table, diagnostics, value, kind, code, message);
         }
-        .dependent(reason) { table.add_obligation(value, kind, reason, value); }
+        .dependent(reason, link) { table.add_linked_obligation(value, kind, reason, link); }
         .invalid(cause) { table.add_failure(value, kind, cause); }
     }
 }
@@ -1151,7 +1152,7 @@ void require_copyable(&inout ProjectBuilder builder, &inout TypeTables table,
                     record_check_error(builder, table, diagnostics, node, TypeCheckKind.copyability,
                         "type.non-copyable", "this contract requires a copyable type; use an explicit move or borrow");
                 }
-                .dependent(reason) { table.add_obligation(node, TypeCheckKind.copyability, reason, node); }
+                .dependent(reason, link) { table.add_linked_obligation(node, TypeCheckKind.copyability, reason, link); }
                 .invalid(cause) { table.add_failure(node, TypeCheckKind.copyability, cause); }
             }
         }
@@ -1178,7 +1179,7 @@ void require_storage(&inout ProjectBuilder builder, &inout TypeTables table,
             match (&in check) {
                 .incompatible { record_check_error(builder, table, diagnostics, node, TypeCheckKind.declaration,
                     "type.invalid-storage", "type cannot be used in this storage or result position"); }
-                .dependent(reason) { table.add_obligation(node, TypeCheckKind.declaration, reason, node); }
+                .dependent(reason, link) { table.add_linked_obligation(node, TypeCheckKind.declaration, reason, link); }
                 .invalid(cause) { table.add_failure(node, TypeCheckKind.declaration, cause); }
                 .compatible { }
             }
@@ -1213,7 +1214,7 @@ void validate_error_payload(&inout ProjectBuilder builder, &inout TypeTables tab
                 .compatible { }
                 .incompatible { record_check_error(builder, table, diagnostics, node, TypeCheckKind.declaration,
                     "type.invalid-error-payload", "error payloads require fixed, copyable values without borrows, text or destructors"); }
-                .dependent(reason) { table.add_obligation(node, TypeCheckKind.declaration, reason, node); }
+                .dependent(reason, link) { table.add_linked_obligation(node, TypeCheckKind.declaration, reason, link); }
                 .invalid(cause) { table.add_failure(node, TypeCheckKind.declaration, cause); }
             }
         }
@@ -1396,8 +1397,8 @@ bool visit_stored_layout(&inout ProjectBuilder builder, &inout TypeTables table,
                 element, origin, depth + usize(1));
         }
         .symbolic_array(_, extent) {
-            table.add_obligation(origin, TypeCheckKind.layout,
-                TypeDeferred.comptime_value, table.terms().source_for(extent));
+            table.add_linked_obligation(origin, TypeCheckKind.layout,
+                TypeDeferred.comptime_value, PendingDependency.term(extent));
         }
         .parameter(symbol) {
             table.add_obligation(origin, TypeCheckKind.layout,
@@ -1414,8 +1415,8 @@ bool visit_stored_layout(&inout ProjectBuilder builder, &inout TypeTables table,
         .nominal(owner, _, argument_length) {
             TypeDependency dependency = type_dependency(table, id);
             match (&in dependency) {
-                .pending(reason) {
-                    table.add_obligation(origin, TypeCheckKind.layout, reason, origin);
+                .pending(reason, link) {
+                    table.add_linked_obligation(origin, TypeCheckKind.layout, reason, link);
                     marks.replace(type_index, u8(2));
                     return false;
                 }
@@ -1699,7 +1700,7 @@ TypeResult intrinsic_result(&inout ProjectBuilder builder, &inout TypeTables tab
                     _ {
                         TypeDependency dependency = type_dependency(table, value);
                         match (&in dependency) {
-                            .pending(reason) { return TypeResult.deferred(reason); }
+                            .pending(reason, _) { return TypeResult.deferred(reason); }
                             .concrete { }
                         }
                     }
@@ -1733,7 +1734,7 @@ TypeResult intrinsic_result(&inout ProjectBuilder builder, &inout TypeTables tab
                 if (layout_available) {
                     TypeDependency dependency = type_dependency(table, id);
                     match (&in dependency) {
-                        .pending(reason) { table.add_obligation(node, TypeCheckKind.layout, reason, argument); }
+                        .pending(reason, link) { table.add_linked_obligation(node, TypeCheckKind.layout, reason, link); }
                         .concrete { }
                     }
                     return primitive_result(builder, table, "usize");
@@ -2340,7 +2341,7 @@ void validate_constructor(&inout ProjectBuilder builder, &inout TypeTables table
         .nominal(symbol, _, _) { owner = symbol; }
         _ {
             match (&in dependency) {
-                .pending(reason) { table.add_obligation(node, TypeCheckKind.call, reason, node); return; }
+                .pending(reason, link) { table.add_linked_obligation(node, TypeCheckKind.call, reason, link); return; }
                 .concrete { }
             }
             record_check_error(builder, table, diagnostics, node, TypeCheckKind.call,
@@ -2463,8 +2464,8 @@ bool defer_dependent_check(&inout TypeTables table, NodeRef node,
         CapacityError, LayoutError, AllocationError, BoundsError {
     TypeDependency dependency = type_dependency(table, type_id);
     match (&in dependency) {
-        .pending(reason) {
-            table.add_obligation(node, kind, reason, node);
+        .pending(reason, link) {
+            table.add_linked_obligation(node, kind, reason, link);
             return true;
         }
         .concrete { return false; }
@@ -3039,7 +3040,7 @@ void require_error(&inout ProjectBuilder builder, &inout TypeTables table,
             }
             TypeDependency dependency = type_dependency(table, id);
             match (&in dependency) {
-                .pending(reason) { table.add_obligation(node, TypeCheckKind.call, reason, node); return; }
+                .pending(reason, link) { table.add_linked_obligation(node, TypeCheckKind.call, reason, link); return; }
                 .concrete { }
             }
             usize index = usize(0);
@@ -3050,7 +3051,7 @@ void require_error(&inout ProjectBuilder builder, &inout TypeTables table,
                         if (id.equals(caught_id)) { return; }
                         TypeDependency caught_dependency = type_dependency(table, caught_id);
                         match (&in caught_dependency) {
-                            .pending(reason) { table.add_obligation(node, TypeCheckKind.call, reason, node); return; }
+                            .pending(reason, link) { table.add_linked_obligation(node, TypeCheckKind.call, reason, link); return; }
                             .concrete { }
                         }
                     }
@@ -3690,12 +3691,12 @@ TypeResult match_expression_result(&inout ProjectBuilder builder, &inout TypeTab
                                             if (previous.equals(value_type) == false) {
                                                 TypeDependency dependency = type_dependency(table, previous);
                                                 match (&in dependency) {
-                                                    .pending(reason) { return TypeResult.deferred(reason); }
+                                                    .pending(reason, _) { return TypeResult.deferred(reason); }
                                                     .concrete { }
                                                 }
                                                 dependency = type_dependency(table, value_type);
                                                 match (&in dependency) {
-                                                    .pending(reason) { return TypeResult.deferred(reason); }
+                                                    .pending(reason, _) { return TypeResult.deferred(reason); }
                                                     .concrete { }
                                                 }
                                                 return type_failure(builder, diagnostics,
@@ -3862,7 +3863,7 @@ void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, No
             match (&in scrutinee_type) {
                 .known(id) {
                     TypeDependency dependency = type_dependency(table, id);
-                    match (&in dependency) { .pending(_) {
+                    match (&in dependency) { .pending(_, _) {
                         if (wildcard == false) { falls = true; dependent_fallthrough = true; fallthrough_reason = TypeDeferred.dependent_match; }
                         dependent = true;
                     } .concrete { } }

@@ -284,7 +284,23 @@ regressions and an update to this section.
    compared the value with the borrow type instead of its referent, rejecting
    `a = b` for `&inout P a` and `&in P b` (differential
    `assignment_through_writable_borrow_*`).
-5. **Next.** Dependency-linked obligation and dump integration.
+5. **Done.** Dependency-linked obligations. An obligation's dependency is a
+   `PendingDependency`: unresolved syntax, an unevaluated term, or a type that
+   depends on generic, computed or interface information. Dependent results
+   (`TypeDependency.pending`, `TypeCompatibility.dependent`) carry the term or
+   type that caused the deferral from the point where it is detected, so
+   obligations no longer map terms back to template syntax through
+   `source_for`. Previously an initializer waiting on a substituted extent
+   recorded itself as its dependency, and layout obligations named the
+   template expression shared by every instantiation; now each names its own
+   term, which comptime evaluation can later use to resolve exactly the checks
+   waiting on a value. Results converted from a deferred `TypeResult` carry no
+   link (`unlinked`) and depend on the checked syntax, as before; validation
+   rejects unlinked or foreign stored dependencies. Dumps print
+   `syntax START END`, `term ID` or `type ID`. Statuses, reasons and
+   deferral counts are unchanged on the corpus, the harvested programs and the
+   bootstrap graph. Regression: `test_obligations_link_to_the_terms_they_wait_for`.
+   `source_for` remains as a tested capability for locating substituted terms.
 6. Full acceptance on a frozen snapshot, as described in the closure checklist.
 
 Notes for later steps: bit widths of builtin integer and raw types are still

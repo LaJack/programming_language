@@ -206,7 +206,9 @@ Comptime statements are recorded as pending and are never executed.
 `--dump types` emits deterministic type, signature, source-backed occurrence,
 pending-obligation, and check-error records. Occurrences distinguish values,
 places, type names, and callables. Each pending record includes its check kind,
-source range, dependency range, and deferral reason. A deferred expression is
+source range, deferral reason and dependency: a syntax range
+(`syntax START END`), an unevaluated term (`term ID`) or a dependent type
+(`type ID`), with IDs referring to the dump's `term` and `type` records. A deferred expression is
 represented by one deduplicated obligation; completeness is computed from that
 obligation table rather than separately recounting deferred occurrences.
 Stable diagnostics include deferred-work counts grouped by reason.

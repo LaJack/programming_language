@@ -289,10 +289,13 @@ pub struct FrontendProject {
     Vector(MemberRecord, SystemAllocator) implementation_members;
     Vector(ImportBindingRecord, SystemAllocator) import_bindings;
     Vector(IssueRecord, SystemAllocator) issues;
+    // The module loaded from the requested entry path; absent for projects built directly.
+    ModuleLink entry;
     bool errors;
     usize deferred;
 
     &in FrontendContext frontend(&in self) { return &in self.context; }
+    ModuleLink entry_module(&in self) { return self.entry; }
     usize identity_value(&in self) { return self.context.identity_value(); }
     usize issue_count(&in self) { return self.issues.len(); }
     usize token_lower_bound(&in self, ParsedFileId file, usize offset)
@@ -539,7 +542,7 @@ pub FrontendProject frontend_project()
         inherent_members = move inherent_members, interface_members = move interface_members,
         implementation_members = move implementation_members,
         import_bindings = move import_bindings,
-        issues = move issues,
+        issues = move issues, entry = ModuleLink.none,
         errors = false, deferred = usize(0),
     };
 }
@@ -642,6 +645,14 @@ pub struct ProjectBuilder {
         self.value.modules.push(ModuleRecord { name = NameLink.present(name), path = path, file = file, state = state });
         if (state == ModuleState.incomplete) { self.value.errors = true; }
         return self.value.module_at(index);
+    }
+
+    void set_entry_module(&inout self, ModuleId id) raises ProjectReferenceError {
+        check_module_link(self.value, ModuleLink.present(id));
+        match (&in self.value.entry) {
+            .present(existing) { if (existing.equals(id) == false) { raise ProjectReferenceError { }; } }
+            .none { self.value.entry = ModuleLink.present(id); }
+        }
     }
 
     ModuleId add_incomplete_module(&inout self, NameId path, ParsedFileId file)

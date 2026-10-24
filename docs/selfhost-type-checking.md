@@ -134,7 +134,6 @@ the differential corpus.
 
 Open gaps:
 
-- Entry-point rules (step 2 follow-up), listed below.
 - Parser defects (step 3): a function named `use` (a stage-0 contextual keyword) and
   types nested about 127 levels deep produce an unlocated `syntax.invalid-tree`;
   statements that start with `(`, such as `(value).method();`, are parsed as
@@ -159,9 +158,9 @@ fixed-size. The full stage-0 pipeline and the bootstrap checker both reject it.
 The survey on the step-2 build reports one program stage 0 accepts that the
 bootstrap rejects: the `use` parser defect. Re-checking harvested acceptances
 through every static stage-0 pass exposed entry-point rules the bootstrap does
-not yet enforce: an entry module's `main` must be `i32 main(&in str[] arguments)`
+enforce: an entry module's `main` must be `i32 main(&in str[] arguments)`
 without explicit errors, and a typed `main` cannot coexist with runtime
-top-level statements. They are open gap cases (`entry_point_*`). The remaining
+top-level statements. The step-2 follow-up implements them. The remaining
 disagreements are ownership, comptime-execution and interface-conformance rules
 owned by later phases.
 
@@ -204,10 +203,23 @@ regressions and an update to this section.
      whose dependency is the interface reference, and arguments for constrained
      generic parameters record one at the argument. The complete bootstrap graph
      now reports these (435 at the step-2 commit) instead of completing silently.
-   Follow-up, next: entry-point rules. They need an explicit entry-module
-   identity on the project, recorded by `load_module_graph_into`, rather than
-   relying on module load order.
-3. Parser recovery and located limit diagnostics. Fix the `use` and
+   - Entry point (follow-up). `FrontendProject.entry_module()` records the
+     module loaded from the requested path, set once by
+     `load_module_graph_into` rather than inferred from load order.
+     `validate_entry_point` checks that module's `main` signature
+     (`type.invalid-entry-point`; a bare `raises` defers as `inferred_errors`)
+     and rejects runtime top-level statements beside it
+     (`type.entry-runtime-statement`). Other modules may declare `main`.
+   Verification of step 2 and its follow-up: the complete acceptance suite
+   (343 tests, 55 minutes) reported four failures, all diagnosed. Two fixtures
+   expected completion for valid implementations, which now carry a
+   conformance obligation; `test_concrete_body_is_complete` declared an invalid
+   entry-point `main`; and the full-graph binding comparison exposed a
+   pre-existing harness defect, where the stage-0 projection located repeated
+   dotted segments such as `next.next` at their first occurrence. The fixtures
+   and `bootstrap_binding_normalization.py` were corrected and the affected tests
+   re-ran green (133 tests). The full Python discovery run remains outstanding.
+3. **Next.** Parser recovery and located limit diagnostics. Fix the `use` and
    parenthesized-statement parses, and make the nesting limit report
    `parse.nesting-limit` at a source location instead of failing tree
    validation. The `depth >= 128` checks in `type_terms.jack` raise
@@ -251,6 +263,7 @@ Separate stage-0 defects, deliberately kept out of these commits:
 | Comptime positions | Comptime code and type arguments cannot depend on runtime bindings | Syntactic comptime region index; runtime variables, parameters and pattern bindings report `type.runtime-dependency` in terms and comptime regions | Differential `runtime_*`, `comptime_parameter_as_array_extent`, `local_declared_in_comptime_block` |
 | Phases | Comptime-only values and callables stay at comptime, runtime externs at runtime | Comptime extern calls, host extern calls, whole aggregate comptime values and unmarked comptime assignments in the wrong phase | Differential `comptime_*`, `runtime_extern_called_at_comptime`, `unmarked_assignment_to_comptime_variable` |
 | Declaration placement | Module-level declarations, constants and computed types only at module level | Indexing reports nested forms in bodies and blocks; member bodies are exempt | Differential `*_declared_in_*`, `constant_declared_in_function` |
+| Entry point | An entry module's `main` is `i32 main(&in str[] arguments)` and excludes runtime top-level statements | Signature, explicit errors and top-level statements of the entry module only; inferred errors defer | `test_entry_point_rules_apply_only_to_the_entry_module`; differential `entry_point_*`, `legacy_top_level_program` |
 | Interface obligations | Implementations conform; constrained arguments satisfy their interfaces | Recorded as `interface_obligation` deferrals; conformance checking is a later phase | Differential `implementation_conformance`, `*constraint*`, `*constrained_type_application` |
 | Numeric context | Intrinsic type is distinct from conversion | Literal range checks and separate initializer/call/assignment/return conversions | `test_contextual_conversions_preserve_intrinsic_literal_types` |
 | Statements | Conditions are boolean; returns match signatures | Basic operators, assignments, conditions and conservative return paths, including unsafe blocks | `test_conditions_returns_assignments_and_operators_are_checked`, `test_nonvoid_fallthrough_is_reported`, `test_unsafe_block_preserves_return_flow` |

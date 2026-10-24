@@ -4545,6 +4545,85 @@ pub TypeTables collect_project_types(&inout ProjectBuilder builder,
     return table;
 }
 
+// An entry module may declare `i32 main(&in str[] arguments)`; it then cannot
+// also contain runtime top-level statements. Without a main, it is a top-level program.
+void validate_entry_point(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics)
+    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
+        FrontendReferenceError, ProjectReferenceError, NameReferenceError {
+    ModuleLink entry = builder.project().entry_module();
+    ParsedFileId file;
+    match (&in entry) {
+        .present(id) { file = builder.project().module_record(id).parsed_file(); }
+        .none { return; }
+    }
+    usize count = builder.project().frontend().file(file).root_count();
+    NodeRef main;
+    bool found = false;
+    usize index = usize(0);
+    while (index < count && found == false) {
+        NodeRef root = builder.project().frontend().root(file, index);
+        SyntaxData data = builder.project().frontend().node(root).payload();
+        match (&in data) {
+            .function_declaration(name, _, _, _, _, _) {
+                if (builder.project().frontend().source_map().text_equals(name, "main")) { main = root; found = true; }
+            }
+            _ { }
+        }
+        index = index + usize(1);
+    }
+    if (found == false) { return; }
+    SymbolId symbol = builder.project().declaration_symbol(main);
+    if (table.has_signature(symbol) == false) { return; }
+    SignatureId signature = table.signature_for(symbol);
+    DeclarationModifiers contracts = table.signature(signature).contracts();
+    TypeId i32_type = table.intern(TypeShape.primitive(builder.intern("i32")));
+    TypeId arguments_type = table.intern(TypeShape.borrow(table.intern(TypeShape.slice(
+        table.intern(TypeShape.primitive(builder.intern("str"))))), TypeAccess.read));
+    bool valid = contracts.extern_flag() == false && contracts.comptime_flag() == false
+        && table.signature(signature).raises_count() == usize(0)
+        && known_type_equals(table.signature(signature).result_type(), i32_type)
+        && table.signature(signature).parameter_count() == usize(1);
+    if (valid) {
+        SignatureParameter parameter = table.parameter(signature, usize(0));
+        valid = parameter.is_move() == false && parameter.is_comptime() == false
+            && known_type_equals(parameter.declared_type(), arguments_type);
+    }
+    if (valid == false) {
+        record_check_error(builder, table, diagnostics, main, TypeCheckKind.declaration,
+            "type.invalid-entry-point", "the entry point must be `i32 main(&in str[] arguments)` without errors");
+        return;
+    }
+    if (table.signature(signature).raises_pending()) {
+        // The entry point is valid only if inference finds no errors.
+        table.add_obligation(main, TypeCheckKind.declaration, TypeDeferred.inferred_errors, main);
+    }
+    index = usize(0);
+    while (index < count) {
+        NodeRef root = builder.project().frontend().root(file, index);
+        if (is_top_level_declaration(builder.project().frontend().node(root).kind()) == false) {
+            record_check_error(builder, table, diagnostics, root, TypeCheckKind.declaration,
+                "type.entry-runtime-statement", "a module with a typed main cannot contain runtime top-level statements");
+        }
+        index = index + usize(1);
+    }
+}
+
+// Comptime statements are evaluated during compilation, so they are not runtime statements.
+bool is_top_level_declaration(SyntaxKind kind) {
+    return kind == SyntaxKind.module_declaration || kind == SyntaxKind.import_declaration
+        || kind == SyntaxKind.interface_declaration || kind == SyntaxKind.implementation_declaration
+        || kind == SyntaxKind.struct_declaration || kind == SyntaxKind.union_declaration
+        || kind == SyntaxKind.view_declaration || kind == SyntaxKind.function_declaration
+        || kind == SyntaxKind.variable_declaration || kind == SyntaxKind.constant_declaration
+        || kind == SyntaxKind.extern_type_declaration || kind == SyntaxKind.comptime_type_declaration
+        || kind == SyntaxKind.comptime_statement;
+}
+
+bool known_type_equals(TypeResult result, TypeId expected) {
+    return match (&in result) { .known(id) => id.equals(expected), _ => false, };
+}
+
 pub void check_project_bodies(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics)
     raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
@@ -4571,6 +4650,7 @@ pub void check_project_bodies(&inout ProjectBuilder builder, &inout TypeTables t
         }
         module_index = module_index + usize(1);
     }
+    validate_entry_point(builder, table, diagnostics);
     table.finish_bodies(builder.project().identity_value());
 }
 

@@ -112,6 +112,11 @@ class Source:
                 self.byte_offsets[base + span.end_offset])
 
     def name_range(self, span, name, after=None, last=False):
+        token_start, token_end = self.name_token(span, name, after, last)
+        return self.byte_offsets[token_start], self.byte_offsets[token_end]
+
+    def name_token(self, span, name, after=None, last=False):
+        """Character range of a name token; `after` is a character index."""
         if span is None and after is None:
             raise AssertionError(f"Missing source span for {name!r} in {self.path}")
         base = 0 if span is None else self.span_bases.get(id(span), 0)
@@ -125,8 +130,7 @@ class Source:
                       and token_end <= end]
         if not candidates:
             raise AssertionError(f"No token {name!r} in {self.path}:{span}")
-        token_start, token_end = candidates[-1 if last else 0]
-        return self.byte_offsets[token_start], self.byte_offsets[token_end]
+        return candidates[-1 if last else 0]
 
     def target(self, node, name, kind, owner=None, after=None):
         start, end = self.name_range(node.span, name, after=after)
@@ -258,8 +262,8 @@ class StageZeroBindings:
             for node in source.nodes:
                 self._visit(source, node, scope, aliases)
 
-    def _record(self, source, span, name, role, symbol=None, reason=None):
-        start, end = source.name_range(span, name)
+    def _record(self, source, span, name, role, symbol=None, reason=None, after=None):
+        start, end = source.name_range(span, name, after=after)
         if symbol is not None:
             status, target = "resolved", symbol
         elif reason is not None:
@@ -394,20 +398,23 @@ class StageZeroBindings:
             symbol = scope.lookup(parts[0])
             self._record(source, node.span, parts[0],
                          role if len(parts) == 1 else "read", symbol)
+            # Segments may repeat (`next.next`), so each is located after the previous one.
+            cursor = source.name_token(node.span, parts[0])[1]
             for name in parts[1:]:
                 if parts[0] in aliases:
                     symbol = self.module_symbols[aliases[parts[0]]].get(name)
-                    self._record(source, node.span, name, "member", symbol)
+                    self._record(source, node.span, name, "member", symbol, after=cursor)
                 elif symbol is not None and symbol.identity in self.members:
                     symbol = self.members[symbol.identity].get(name)
-                    self._record(source, node.span, name, "member", symbol)
+                    self._record(source, node.span, name, "member", symbol, after=cursor)
                 else:
                     reason = ("generic_type" if symbol is not None and
                               symbol.kind in {"type_parameter", "self_type"} else
                               "computed_type" if symbol is not None and
                               symbol.kind == "computed_type" else "receiver_type")
                     symbol = None
-                    self._record(source, node.span, name, "member", reason=reason)
+                    self._record(source, node.span, name, "member", reason=reason, after=cursor)
+                cursor = source.name_token(node.span, name, after=cursor)[1]
             return symbol
         if isinstance(node, ast.MemberExpression):
             owner = self._visit(source, node.target, scope, aliases)

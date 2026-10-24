@@ -244,19 +244,16 @@ CASES = (
     DifferentialCase(
         "entry_point_signature",
         "void main() { }",
-        'Program entry point must have signature', Reject("type.invalid-entry-point"),
-        gap="Entry-module main signatures are not checked. " + STEP2),
+        'Program entry point must have signature', Reject("type.invalid-entry-point")),
     DifferentialCase(
         "entry_point_with_explicit_raises",
         "struct Fault { } i32 main(&in str[] arguments) raises Fault { return 0; }",
-        'Program entry point must have signature', Reject("type.invalid-entry-point"),
-        gap="Entry-module main signatures are not checked. " + STEP2),
+        'Program entry point must have signature', Reject("type.invalid-entry-point")),
     DifferentialCase(
         "entry_point_with_runtime_statement",
         "{} i32 main(&in str[] arguments) { return 0; }",
         "A typed main cannot coexist with runtime top-level statements",
-        Reject("type.entry-runtime-statement"),
-        gap="Runtime top-level statements beside a typed main are not checked. " + STEP2),
+        Reject("type.entry-runtime-statement")),
     DifferentialCase(
         "entry_point_with_inferred_raises",
         "i32 main(&in str[] arguments) raises { return 0; }",

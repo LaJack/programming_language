@@ -95,6 +95,26 @@ class BootstrapTypingTests(unittest.TestCase):
             "--check-types", "--diagnostic-format", "stable")
         self.assertEqual((3, "deferred\tinterface_obligation\t1\n"), (result.returncode, result.stderr))
 
+    def test_entry_point_rules_apply_only_to_the_entry_module(self):
+        with tempfile.TemporaryDirectory(dir=self.directory) as directory:
+            root = Path(directory)
+            (root / "helper.jack").write_text("module helper; void main() { } print(1);")
+            entry = root / "app.jack"
+            entry.write_text("module app; import helper; i32 main(&in str[] arguments) { return 0; }")
+            result = subprocess.run(
+                [str(self.executable), "--check-types", "--diagnostic-format", "stable", str(entry)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual((0, ""), (result.returncode, result.stderr))
+            entry.write_text("module app; import helper; void main() { }")
+            result = subprocess.run(
+                [str(self.executable), "--check-types", "--diagnostic-format", "stable", str(entry)],
+                capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(1, result.returncode, result.stderr)
+            self.assertEqual(["type.invalid-entry-point"], [
+                row.split("\t")[3] for row in result.stderr.splitlines() if row.startswith("diagnostic\t")])
+
     def test_implementation_self_substitutes_generic_target_arguments(self):
         result = self.run_source("module app; interface Reader { i32 read(&in self); } "
             "struct Box(comptime type T) { T item; i32 value; } "
@@ -1034,7 +1054,7 @@ class BootstrapTypingTests(unittest.TestCase):
 
     def test_concrete_body_is_complete(self):
         result = self.run_source(
-            "module app; i32 main() { return 1; }",
+            "module app; i32 answer() { return 1; }",
             "--check-types", "--diagnostic-format", "stable",
         )
         self.assertEqual(0, result.returncode)

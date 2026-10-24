@@ -599,8 +599,12 @@ pub void load_module_graph_into(&inout ProjectBuilder builder, str entry,
     try {
         String(SystemAllocator) path = canonical_path(entry);
         String(SystemAllocator) directory = entry_directory(path.as_str());
-        load_canonical_module(builder, path.as_str(), NameLink.none, directory.as_str(), options,
-            diagnostics, DiagnosticOrigin.none);
+        ModuleResolution entry_module = load_canonical_module(builder, path.as_str(), NameLink.none,
+            directory.as_str(), options, diagnostics, DiagnosticOrigin.none);
+        match (&in entry_module) {
+            .resolved(id) { builder.set_entry_module(id); }
+            .failed(_) { }
+        }
     } catch IoError {
         graph_error(builder, diagnostics, DiagnosticOrigin.none, "module.entry", entry);
     }

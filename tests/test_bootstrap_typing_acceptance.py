@@ -186,16 +186,17 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
                         self.assertEqual(expected, (result.returncode, result.stdout, result.stderr))
 
     def test_implementation_self_matches_interpreter_c_and_llvm(self):
+        # Conformance is a later phase, so valid implementations report status 3.
         fixtures = (
             ("module app; interface Reader { i32 read(&in self); } "
              "struct Record { i32 value; } Record implements Reader { "
-             "i32 read(&in self) { return self.value; } }", 0),
+             "i32 read(&in self) { return self.value; } }", 3),
             ("module app; interface Reader { i32 read(&in self); } "
              "struct Record { i32 value; } Record implements Reader { "
              "i32 read(&in self) { self.value = 1; return self.value; } }", 1),
             ("module app; interface Equal { bool equals(&in self, &in Self other); } "
              "struct Record { i32 value; } Record implements Equal { "
-             "bool equals(&in self, &in Self other) { return self.value == other.value; } }", 0),
+             "bool equals(&in self, &in Self other) { return self.value == other.value; } }", 3),
             ("module app; interface Reader { &in Self identity(&in self); } "
              "struct Box(comptime type T) { T item; } "
              "Box(comptime type U) implements Reader { "

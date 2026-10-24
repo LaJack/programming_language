@@ -780,8 +780,11 @@ void collect_declaration(&inout ProjectBuilder builder, &inout TypeTables table,
         NameReferenceError {
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
-        .implementation_declaration(_, _, _) {
+        .implementation_declaration(_, interface_type, _) {
             implementation_target_type(builder, table, diagnostics, builder.project().declaration_symbol(node));
+            // Conformance to the implemented interface is checked by a later phase.
+            table.add_obligation(node, TypeCheckKind.declaration, TypeDeferred.interface_obligation,
+                linked_child(builder.project(), node, interface_type));
         }
         .function_declaration(_, modifiers, return_type, parameters, error_types, _) {
             collect_signature(builder, table, diagnostics, node,
@@ -1060,6 +1063,16 @@ TypeCompatibility value_compatibility(&inout ProjectBuilder builder,
     }
 }
 
+bool is_borrow_result(&in TypeTables table, TypeResult result) raises ProjectReferenceError {
+    match (&in result) {
+        .known(id) {
+            TypeShape shape = table.shape(id);
+            return match (&in shape) { .borrow(_, _) => true, _ => false, };
+        }
+        _ { return false; }
+    }
+}
+
 void check_value_compatibility(&inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef value,
     TypeResult expected, TypeCheckKind kind, str code, str message)
@@ -1079,6 +1092,14 @@ void check_value_compatibility(&inout ProjectBuilder builder,
         record_check_error(builder, table, diagnostics, value, kind,
             "type.unreadable-value", "cannot read a value through a write-only borrow");
         return;
+    }
+    // Only call arguments borrow implicitly; stored and returned borrows are explicit.
+    if ((kind == TypeCheckKind.initializer || kind == TypeCheckKind.return_value)
+        && is_borrow_result(table, expected) && is_borrow_result(table, actual) == false) {
+        match (&in actual) {
+            .known(_) { record_check_error(builder, table, diagnostics, value, kind, code, message); return; }
+            _ { }
+        }
     }
     if (kind == TypeCheckKind.initializer || kind == TypeCheckKind.assignment) {
         if (is_place_expression(builder.project(), value)) {
@@ -1882,6 +1903,9 @@ TypeResult apply_call_type(&inout ProjectBuilder builder, &inout TypeTables tabl
                             }
                         } else { value = TypeArgument.value(lower_term(builder, table, diagnostics, argument)); }
                         supplied.push(SubstitutionBinding { parameter = parameter.parameter_symbol(), argument = value });
+                        if (symbol_has_constraints(builder.project(), parameter.parameter_symbol())) {
+                            table.add_obligation(argument, TypeCheckKind.call, TypeDeferred.interface_obligation, argument);
+                        }
                     }
                     argument_index = argument_index + usize(1);
                 }
@@ -2405,6 +2429,12 @@ void validate_initializer_types(&inout ProjectBuilder builder,
                     record_check_error(builder, table, diagnostics, node, TypeCheckKind.declaration,
                         "type.invalid-extern", "extern variables must be top-level runtime declarations without initialization");
                 }
+                SourceSpan abi = modifiers.abi_span();
+                if (abi.end_offset() == abi.start_offset()
+                    || builder.project().frontend().source_map().text_equals(abi, "\"c\"") == false) {
+                    record_check_error(builder, table, diagnostics, node, TypeCheckKind.declaration,
+                        "type.invalid-abi", "extern variables must declare the C ABI");
+                }
             }
         }
         .field_declaration(_, _, _, initializer) {
@@ -2711,6 +2741,9 @@ pub struct CheckingContext {
     bool unsafe_context;
     bool generic_region;
     bool comptime_region;
+    // The node is not read as a whole runtime value: it is a place (a projection
+    // receiver or assignment target) or an argument bound to a comptime parameter.
+    bool runtime_value_exempt;
     usize caught_start;
     usize caught_count;
     bool in_catch;
@@ -3199,7 +3232,9 @@ void validate_printable_value(&inout ProjectBuilder builder, &inout TypeTables t
             if (reject_unreadable_value(builder, table, diagnostics, value, id, TypeCheckKind.expression)) { return; }
             if (defer_dependent_check(table, value, TypeCheckKind.expression, id)) { return; }
             TypeId type_id = read_value_type(table, id);
-            if (primitive_family(builder, table, type_id) == u32(0)
+            // Comptime printing renders any value; runtime printing is limited to scalars and str.
+            if (table.in_comptime_region(value) == false
+                && primitive_family(builder, table, type_id) == u32(0)
                 && is_primitive_type(builder, table, type_id, "str") == false) {
                 record_check_error(builder, table, diagnostics, value, TypeCheckKind.expression,
                     "type.not-printable", "this type cannot be printed or formatted");
@@ -3937,6 +3972,7 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
         NameReferenceError {
     SyntaxData data = builder.project().frontend().node(node).payload();
     CheckingContext child_context = context;
+    child_context.runtime_value_exempt = false;
     match (&in data) {
         .call_expression(callee, _) { callable_status(builder, table, diagnostics, linked_child(builder.project(), node, callee), true); }
         .if_statement(branches) {
@@ -4072,7 +4108,6 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
             child_context.expected_return = table.signature(signature).result_type();
             child_context.in_function = true;
             child_context.unsafe_context = modifiers.unsafe_flag();
-            child_context.comptime_region = modifiers.comptime_flag();
             child_context.caught_start = usize(0);
             child_context.caught_count = usize(0);
             child_context.in_catch = false;
@@ -4087,22 +4122,19 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
             }
         }
         .unsafe_block(_) { child_context.unsafe_context = true; }
-        .comptime_statement(_) { child_context.comptime_region = true; }
-        .comptime_type_declaration(_, _, _) { child_context.comptime_region = true; }
-        .variable_declaration(_, modifiers, _, _, _) {
-            if (modifiers.comptime_flag()) { child_context.comptime_region = true; }
-        }
-        .constant_declaration(_, modifiers, _, _) {
-            if (modifiers.comptime_initializer_flag()) { child_context.comptime_region = true; }
-        }
         _ { }
     }
+    // Children of a node share its comptime region; see opens_comptime_region.
+    child_context.comptime_region = table.in_comptime_region(node);
     usize children;
     { &in SyntaxNode syntax = builder.project().frontend().node(node); children = child_count(syntax); }
     usize index = usize(0);
     while (index < children) {
         NodeRef child = builder.project().frontend().child(node, index);
-        check_body(builder, table, diagnostics, child, child_context);
+        CheckingContext visit = child_context;
+        visit.runtime_value_exempt = is_place_child(builder.project(), node, child)
+            || binds_comptime_parameter(builder.project(), table, node, child);
+        check_body(builder, table, diagnostics, child, visit);
         child_context = after_effects(builder.project(), table, child, child_context);
         index = index + usize(1);
     }
@@ -4125,6 +4157,11 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
         }
     }
     validate_call_types(builder, table, diagnostics, node);
+    validate_comptime_name(builder, table, diagnostics, node);
+    validate_comptime_value_use(builder, table, diagnostics, node, context);
+    validate_call_phase(builder, table, diagnostics, node);
+    validate_comptime_assignment(builder, table, diagnostics, node);
+    validate_borrow_access(builder, table, diagnostics, node);
     match (&in data) {
         .struct_literal(_, fields) { validate_struct_literal(builder, table, diagnostics, node, fields); }
         _ { }
@@ -4187,12 +4224,256 @@ void validate_boolean_condition(&inout ProjectBuilder builder,
     }
 }
 
+void validate_borrow_access(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
+        NameReferenceError {
+    SyntaxData data = builder.project().frontend().node(node).payload();
+    match (&in data) {
+        .borrow_expression(mode, operand) {
+            if (access_for(mode) == TypeAccess.read) { return; }
+            NodeRef place = linked_child(builder.project(), node, operand);
+            if (writable_projection(builder, table, diagnostics, place) == false) {
+                record_check_error(builder, table, diagnostics, place, TypeCheckKind.expression,
+                    "type.mutable-borrow-required", "a writable borrow requires a writable place");
+            }
+        }
+        _ { }
+    }
+}
+
+bool is_place_child(&in FrontendProject project, NodeRef owner, NodeRef child)
+    raises ProjectReferenceError, FrontendReferenceError {
+    SyntaxData data = project.frontend().node(owner).payload();
+    return match (&in data) {
+        .member_expression(_, receiver) => linked_child(project, owner, receiver).equals(child),
+        .index_expression(target, _) => linked_child(project, owner, target).equals(child),
+        .assignment_statement(target, _) => linked_child(project, owner, target).equals(child),
+        _ => false,
+    };
+}
+
+bool binds_comptime_parameter(&in FrontendProject project, &in TypeTables table, NodeRef call, NodeRef child)
+    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    SyntaxData data = project.frontend().node(call).payload();
+    match (&in data) {
+        .call_expression(callee, arguments) {
+            SymbolLink target = table.target_for(linked_child(project, call, callee));
+            match (&in target) {
+                .present(symbol) {
+                    if (table.has_signature(symbol) == false) { return false; }
+                    SignatureId signature = table.signature_for(symbol);
+                    usize argument_index = usize(0);
+                    usize index = usize(0);
+                    while (index < table.signature(signature).parameter_count()) {
+                        SignatureParameter parameter = table.parameter(signature, index);
+                        if (project.name(project.symbol(parameter.parameter_symbol()).symbol_name()) != "self") {
+                            if (argument_index >= arguments.len()) { return false; }
+                            if (range_child(project, call, arguments, argument_index).equals(child)) {
+                                return parameter.is_comptime();
+                            }
+                            argument_index = argument_index + usize(1);
+                        }
+                        index = index + usize(1);
+                    }
+                }
+                .none { }
+            }
+        }
+        _ { }
+    }
+    return false;
+}
+
+// Comptime variables and parameters, as opposed to runtime value bindings.
+bool is_comptime_binding(&in FrontendProject project, &in TypeTables table, SymbolId symbol)
+    raises ProjectReferenceError, FrontendReferenceError {
+    SymbolKind kind = project.symbol(symbol).symbol_kind();
+    return (kind == SymbolKind.global || kind == SymbolKind.local || kind == SymbolKind.parameter
+        || kind == SymbolKind.catch_binding || kind == SymbolKind.match_binding)
+        && symbol_is_runtime_value(project, table, symbol) == false;
+}
+
+SymbolLink resolved_name(&in FrontendProject project, NodeRef node)
+    raises ProjectReferenceError, FrontendReferenceError {
+    if (project.frontend().node(node).kind() != SyntaxKind.name_expression) { return SymbolLink.none; }
+    ReferenceStatus status = project.latest_status_for(node);
+    return match (&in status) { .resolved(symbol) => SymbolLink.present(symbol), _ => SymbolLink.none, };
+}
+
+// Runtime code can read comptime scalars, which materialize as constants, and
+// project fields or elements, but aggregate, opaque and memory values stay at comptime.
+void validate_comptime_value_use(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, CheckingContext context)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    if (context.runtime_value_exempt || table.in_comptime_region(node)) { return; }
+    SymbolLink link = resolved_name(builder.project(), node);
+    match (&in link) {
+        .present(symbol) {
+            if (is_comptime_binding(builder.project(), table, symbol) == false
+                || table.has_result(node) == false) { return; }
+            TypeResult result = table.result_for(node);
+            match (&in result) {
+                .known(id) {
+                    if (runtime_materializable(builder.project(), table, id) == false) {
+                        record_check_error(builder, table, diagnostics, node, TypeCheckKind.expression,
+                            "type.comptime-value-at-runtime",
+                            "this comptime value cannot be used at runtime; access a field or element instead");
+                    }
+                }
+                _ { }
+            }
+        }
+        .none { }
+    }
+}
+
+bool runtime_materializable(&in FrontendProject project, &in TypeTables table, TypeId id)
+    raises ProjectReferenceError {
+    TypeShape shape = table.shape(id);
+    return match (&in shape) {
+        .nominal(symbol, _, _) => project.symbol(symbol).symbol_kind() != SymbolKind.structure,
+        .array(_, _) => false,
+        .symbolic_array(_, _) => false,
+        .slice(_) => false,
+        .borrow(_, _) => false,
+        _ => true,
+    };
+}
+
+// Comptime externs run only during compilation; host externs without the C ABI
+// run only at runtime. C externs at comptime depend on host bindings, which
+// comptime execution checks.
+void validate_call_phase(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError {
+    SyntaxData data = builder.project().frontend().node(node).payload();
+    match (&in data) {
+        .call_expression(callee, _) {
+            SymbolLink link = resolved_name(builder.project(),
+                unparenthesized(builder.project(), linked_child(builder.project(), node, callee)));
+            match (&in link) {
+                .present(symbol) {
+                    if (builder.project().symbol(symbol).symbol_kind() != SymbolKind.function) { return; }
+                    DeclarationModifiers modifiers = builder.project().symbol(symbol).contracts();
+                    if (modifiers.extern_flag() == false) { return; }
+                    bool comptime_call = table.in_comptime_region(node);
+                    SourceSpan abi = modifiers.abi_span();
+                    bool c_abi = abi.end_offset() > abi.start_offset()
+                        && builder.project().frontend().source_map().text_equals(abi, "\"c\"");
+                    if (modifiers.comptime_flag() && comptime_call == false) {
+                        record_check_error(builder, table, diagnostics, node, TypeCheckKind.call,
+                            "type.comptime-only-call", "a comptime extern can only be called at comptime");
+                    } elif (modifiers.comptime_flag() == false && comptime_call && c_abi == false) {
+                        record_check_error(builder, table, diagnostics, node, TypeCheckKind.call,
+                            "type.runtime-only-call", "a runtime extern cannot be called at comptime");
+                    }
+                }
+                .none { }
+            }
+        }
+        _ { }
+    }
+}
+
+// Runtime statements cannot assign comptime storage; the assignment must be marked comptime.
+void validate_comptime_assignment(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    if (table.in_comptime_region(node)) { return; }
+    SyntaxData data = builder.project().frontend().node(node).payload();
+    match (&in data) {
+        .assignment_statement(target, _) {
+            NodeRef root = projection_root(builder.project(), linked_child(builder.project(), node, target));
+            SymbolLink link = resolved_name(builder.project(), root);
+            match (&in link) {
+                .present(symbol) {
+                    if (is_comptime_binding(builder.project(), table, symbol)) {
+                        record_check_error(builder, table, diagnostics, root, TypeCheckKind.assignment,
+                            "type.unmarked-comptime-assignment",
+                            "an assignment to comptime storage must be marked comptime");
+                    }
+                }
+                .none { }
+            }
+        }
+        _ { }
+    }
+}
+
+NodeRef projection_root(&in FrontendProject project, NodeRef node)
+    raises ProjectReferenceError, FrontendReferenceError {
+    SyntaxData data = project.frontend().node(node).payload();
+    return match (&in data) {
+        .member_expression(_, receiver) => projection_root(project, linked_child(project, node, receiver)),
+        .index_expression(target, _) => projection_root(project, linked_child(project, node, target)),
+        .parenthesized_expression(inner) => projection_root(project, linked_child(project, node, inner)),
+        _ => node,
+    };
+}
+
+void validate_comptime_name(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    if (table.in_comptime_region(node) == false
+        || builder.project().frontend().node(node).kind() != SyntaxKind.name_expression) { return; }
+    ReferenceStatus status = builder.project().latest_status_for(node);
+    match (&in status) {
+        .resolved(symbol) {
+            if (symbol_is_runtime_value(builder.project(), table, symbol)) {
+                record_check_error(builder, table, diagnostics, node, TypeCheckKind.expression,
+                    "type.runtime-dependency", "a comptime value cannot depend on a runtime binding");
+            }
+        }
+        _ { }
+    }
+}
+
+void mark_comptime_regions(&in FrontendProject project, &inout TypeTables table)
+    raises BoundsError, ProjectReferenceError, FrontendReferenceError {
+    usize module_index = usize(0);
+    while (module_index < project.module_count()) {
+        ParsedFileId file = project.module_record(project.module_at(module_index)).parsed_file();
+        usize root_index = usize(0);
+        while (root_index < project.frontend().file(file).root_count()) {
+            mark_comptime_node(project, table, project.frontend().root(file, root_index), false);
+            root_index = root_index + usize(1);
+        }
+        module_index = module_index + usize(1);
+    }
+}
+
+void mark_comptime_node(&in FrontendProject project, &inout TypeTables table, NodeRef node, bool inside)
+    raises BoundsError, ProjectReferenceError, FrontendReferenceError {
+    bool region = inside;
+    {
+        &in SyntaxNode syntax = project.frontend().node(node);
+        SyntaxData data = syntax.payload();
+        if (opens_comptime_region(data)) { region = true; }
+    }
+    if (region) { table.mark_comptime_region(node); }
+    usize children;
+    { &in SyntaxNode syntax = project.frontend().node(node); children = child_count(syntax); }
+    usize index = usize(0);
+    while (index < children) {
+        NodeRef child = project.frontend().child(node, index);
+        mark_comptime_node(project, table, child, region || opens_comptime_child(project, node, child));
+        index = index + usize(1);
+    }
+}
+
 pub TypeTables collect_project_types(&inout ProjectBuilder builder,
     &inout DiagnosticBag diagnostics)
     raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
         FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
     TypeTables table = type_tables(builder.project().identity_value());
     table.prepare(builder.project());
+    mark_comptime_regions(builder.project(), table);
     usize module_index = usize(0);
     while (module_index < builder.project().module_count()) {
         ModuleId module_id = builder.project().module_at(module_index);
@@ -4273,7 +4554,7 @@ pub void check_project_bodies(&inout ProjectBuilder builder, &inout TypeTables t
         signature = CheckingSignature.none,
         expected_return = TypeResult.deferred(TypeDeferred.generic_body),
         in_function = false, unsafe_context = false,
-        generic_region = false, comptime_region = false,
+        generic_region = false, comptime_region = false, runtime_value_exempt = false,
         caught_start = usize(0), caught_count = usize(0), in_catch = false,
         rethrow_type = TypeResult.deferred(TypeDeferred.inferred_errors),
         fact_start = usize(0), fact_count = usize(0)

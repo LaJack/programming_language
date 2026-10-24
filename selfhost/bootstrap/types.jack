@@ -245,6 +245,8 @@ pub struct TypeFileIndex {
     Vector(usize, SystemAllocator) flows;
     Vector(usize, SystemAllocator) calls;
     Vector(SubstitutionLink, SystemAllocator) call_environments;
+    // Nodes inside a syntactic comptime region, including the opening node.
+    Vector(bool, SystemAllocator) comptime_regions;
 }
 
 pub union TypePhase { unprepared; declarations; bodies; checked; validated; }
@@ -310,13 +312,17 @@ pub struct TypeTables {
             Vector(usize, SystemAllocator) calls(call_allocator, count);
             SystemAllocator environment_allocator;
             Vector(SubstitutionLink, SystemAllocator) call_environments(environment_allocator, count);
+            SystemAllocator region_allocator;
+            Vector(bool, SystemAllocator) comptime_regions(region_allocator, count);
             usize node = usize(0);
             while (node < count) {
                 results.push(usize(0)); targets.push(usize(0)); flows.push(usize(0)); calls.push(usize(0)); node = node + usize(1);
                 call_environments.push(SubstitutionLink.absent);
+                comptime_regions.push(false);
             }
             self.files.push(TypeFileIndex { results = move results, targets = move targets,
-                flows = move flows, calls = move calls, call_environments = move call_environments });
+                flows = move flows, calls = move calls, call_environments = move call_environments,
+                comptime_regions = move comptime_regions });
             index = index + usize(1);
         }
         index = usize(0);
@@ -415,6 +421,20 @@ pub struct TypeTables {
         }
         self.files.get_mut(node.file_ordinal()).call_environments.replace(
             node.node_ordinal(), SubstitutionLink.present(environment));
+    }
+    bool in_comptime_region(&in self, NodeRef node) raises ProjectReferenceError {
+        if (node.project_identity() != self.identity) { raise ProjectReferenceError {}; }
+        try { return self.files.get(node.file_ordinal()).comptime_regions.get(node.node_ordinal()); }
+        catch BoundsError { raise ProjectReferenceError {}; }
+    }
+    void mark_comptime_region(&inout self, NodeRef node) raises ProjectReferenceError {
+        // Regions are syntactic facts, fixed before any declaration is resolved.
+        if (self.phase != TypePhase.declarations || self.symbolic.term_count() != usize(0)) {
+            raise ProjectReferenceError {};
+        }
+        self.in_comptime_region(node);
+        try { self.files.get_mut(node.file_ordinal()).comptime_regions.replace(node.node_ordinal(), true); }
+        catch BoundsError { raise ProjectReferenceError {}; }
     }
     void add_call_type(&inout self, TypeResult result) raises CapacityError, LayoutError, AllocationError {
         self.call_types.push(result);
@@ -1143,7 +1163,8 @@ pub void validate_typed_tables(&in FrontendProject project, &in TypeTables table
         &in TypeFileIndex file = tables.files.get(index);
         if (file.results.len() != count || file.targets.len() != count
             || file.flows.len() != count || file.calls.len() != count
-            || file.call_environments.len() != count) { raise ProjectReferenceError { }; }
+            || file.call_environments.len() != count
+            || file.comptime_regions.len() != count) { raise ProjectReferenceError { }; }
         usize ordinal = usize(0);
         while (ordinal < count) {
             SubstitutionLink environment = file.call_environments.get(ordinal);

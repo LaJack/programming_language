@@ -103,113 +103,213 @@ CASES = (
         "comptime i32 result = host_add(2, 3);",
         "No comptime extern binding registered", Check(), later_pass=COMPTIME_EXECUTION),
 
-    # Missed rejections: concrete rules the bootstrap checker must enforce.
+    # Concrete rules: runtime dependencies, comptime/runtime phases, explicit borrows,
+    # access, extern ABIs and declaration placement, with accepted neighbours.
     DifferentialCase(
         "borrow_initializer_requires_explicit_borrow",
         "void f() { i32 value = 1; &in i32 borrowed = value; }",
-        'Cannot assign value of type "i32" to initializer', Reject("type.incompatible-initializer"),
-        gap="Borrow-typed initializers accept a plain value. " + STEP2),
+        'Cannot assign value of type "i32" to initializer', Reject("type.incompatible-initializer")),
     DifferentialCase(
         "writable_borrow_of_read_only_borrow",
         "void f(&in i32 value) { &inout i32 writer = &inout value; }",
         "Cannot create a writable borrow from a read-only borrow",
-        Reject("type.mutable-borrow-required"),
-        gap="Explicit writable borrows do not check the place's access. " + STEP2),
+        Reject("type.mutable-borrow-required")),
     DifferentialCase(
         "writable_borrow_of_constant",
         "const i32 answer = comptime i32(1); &inout i32 value = &inout answer;",
-        "Cannot create writable borrow of constant", Reject("type.mutable-borrow-required"),
-        gap="Explicit writable borrows do not check the place's access. " + STEP2),
+        "Cannot create writable borrow of constant", Reject("type.mutable-borrow-required")),
     DifferentialCase(
         "runtime_parameter_as_generic_value_argument",
         "struct Buffer(comptime usize N) { i32[N] items; } void f(usize n) { Buffer(n) b; }",
-        'Comptime expression references runtime name "n"', Reject("type.runtime-dependency"),
-        gap="Runtime names in comptime positions are deferred as comptime_value. " + STEP2),
+        'Comptime expression references runtime name "n"', Reject("type.runtime-dependency")),
     DifferentialCase(
         "runtime_parameter_as_array_extent",
         "void f(usize n) { i32[n] values; }",
-        "require a compile-time constant size", Reject("type.runtime-dependency"),
-        gap="Runtime names in comptime positions are deferred as comptime_value. " + STEP2),
+        "require a compile-time constant size", Reject("type.runtime-dependency")),
     DifferentialCase(
         "runtime_global_in_comptime_initializer",
         "i32 add(i32 left, i32 right) { return left + right; } "
         "i32 runtime; comptime i32 result = add(2, runtime);",
-        'Comptime expression references runtime name "runtime"', Reject("type.runtime-dependency"),
-        gap="Comptime initializers do not check for runtime names. " + STEP2),
+        'Comptime expression references runtime name "runtime"', Reject("type.runtime-dependency")),
     DifferentialCase(
         "runtime_global_in_comptime_block",
         "i32 runtime = 2; comptime { print(runtime); }",
-        'Comptime expression references runtime name "runtime"', Reject("type.runtime-dependency"),
-        gap="Comptime blocks are deferred without checking for runtime names. " + STEP2),
+        'Comptime expression references runtime name "runtime"', Reject("type.runtime-dependency")),
+    DifferentialCase(
+        "runtime_name_in_compound_array_extent",
+        "void f(usize n) { i32[n + usize(1)] values; }",
+        "require a compile-time constant size", Reject("type.runtime-dependency")),
+    DifferentialCase(
+        "runtime_name_as_comptime_call_argument",
+        "void make(comptime usize N) { } void f(usize n) { make(n); }",
+        'Comptime expression references runtime name "n"', Reject("type.runtime-dependency")),
+    DifferentialCase(
+        "runtime_global_assigned_in_comptime_block",
+        "i32 g = 1; comptime { g = 2; }",
+        'Comptime assignment targets unknown variable "g"', Reject("type.runtime-dependency")),
+    DifferentialCase(
+        "comptime_parameter_as_array_extent",
+        "void f(comptime usize N) { i32[N] values; } void g() { f(usize(2)); }",
+        None, Check(("comptime_value",))),
+    DifferentialCase(
+        "comptime_local_as_array_extent",
+        "void f() { comptime usize n = usize(3); i32[n] values; }",
+        None, Check(("comptime_value",))),
+    DifferentialCase(
+        "local_declared_in_comptime_block",
+        "comptime { usize n = usize(3); print(n); }",
+        None, Check(("comptime_value",))),
+    DifferentialCase(
+        "constant_in_comptime_initializer",
+        "const i32 answer = comptime i32(42); comptime i32 next = answer + 1;",
+        None, Check()),
+    DifferentialCase(
+        "constant_as_generic_value_argument",
+        "struct Box(comptime i32 N) { i32 v; } const i32 answer = comptime i32(42); Box(answer) b;",
+        None, Check(("comptime_value",))),
     DifferentialCase(
         "comptime_extern_called_at_runtime",
         "comptime extern i32 host_add(i32 left, i32 right); i32 y = host_add(2, 3);",
-        "cannot be called at runtime", Reject("type.comptime-only-call"),
-        gap="Comptime-only callables are not checked in runtime contexts. " + STEP2),
+        "cannot be called at runtime", Reject("type.comptime-only-call")),
     DifferentialCase(
         "runtime_extern_called_at_comptime",
         "extern i32 host_add(i32 left, i32 right); comptime i32 result = host_add(2, 3);",
-        "cannot be called at comptime", Reject("type.runtime-only-call"),
-        gap="Runtime-only externs are not checked in comptime contexts. " + STEP2),
+        "cannot be called at comptime", Reject("type.runtime-only-call")),
     DifferentialCase(
         "comptime_struct_as_runtime_value",
         "struct Point { i32 x; } comptime Point point; Point runtime = point;",
-        "as a runtime value", Reject("type.comptime-value-at-runtime"),
-        gap="Comptime values are not checked in runtime contexts. " + STEP2),
+        "as a runtime value", Reject("type.comptime-value-at-runtime")),
     DifferentialCase(
         "unmarked_assignment_to_comptime_variable",
         "comptime i32 offset; offset = 2;",
-        "must be marked comptime", Reject("type.unmarked-comptime-assignment"),
-        gap="Runtime assignments to comptime variables are accepted. " + STEP2),
+        "must be marked comptime", Reject("type.unmarked-comptime-assignment")),
     DifferentialCase(
         "extern_variable_requires_abi",
         "extern i32 value;",
-        "must declare an ABI", Reject("type.invalid-abi"),
-        gap="Extern variables without an ABI are accepted. " + STEP2),
+        "must declare an ABI", Reject("type.invalid-abi")),
     DifferentialCase(
         "function_declared_in_block",
         "{ void nested() { } }",
         "Module-level declarations are not allowed in lexical blocks",
-        Reject("resolve.nested-declaration"),
-        gap="Module-level declarations inside blocks are accepted. " + STEP2),
+        Reject("resolve.nested-declaration")),
     DifferentialCase(
         "struct_declared_in_block",
         "{ struct Nested { } }",
         "Module-level declarations are not allowed in lexical blocks",
-        Reject("resolve.nested-declaration"),
-        gap="Module-level declarations inside blocks are accepted. " + STEP2),
+        Reject("resolve.nested-declaration")),
 
-    # Missed obligations: documented deferrals that report completion instead.
+    DifferentialCase(
+        "comptime_scalar_read_at_runtime",
+        "comptime i32 n = 3; i32 y = n;", None, Check()),
+    DifferentialCase(
+        "comptime_struct_field_read_at_runtime",
+        "struct P { i32 x; } comptime P p; i32 y = p.x;", None, Check()),
+    DifferentialCase(
+        "comptime_array_element_read_at_runtime",
+        "comptime i32[2] a; i32 y = a[0];", None, Check()),
+    DifferentialCase(
+        "comptime_union_value_at_runtime",
+        "union U { a; b; } comptime U u = U.a; U v = u;", None, Check()),
+    DifferentialCase(
+        "marked_assignment_to_comptime_variable",
+        "comptime i32 offset; comptime offset = 2;", None, Check(("comptime_value",))),
+    DifferentialCase(
+        "comptime_struct_passed_to_runtime_call",
+        "struct P { i32 x; } comptime P p; void show(&in P q) { } show(p);",
+        "cannot receive a comptime st", Reject("type.comptime-value-at-runtime")),
+    DifferentialCase(
+        "comptime_struct_as_generic_value_argument",
+        "struct P { i32 x; } struct D(comptime P cfg) { i32 v; } comptime P p; D(p) d;",
+        None, Check(("comptime_value",))),
+    DifferentialCase(
+        "comptime_struct_for_comptime_parameter",
+        "struct P { i32 x; } void configure(comptime P cfg) { } comptime P p; configure(p);",
+        None, Check()),
+    DifferentialCase(
+        "comptime_struct_for_runtime_parameter",
+        "struct P { i32 x; } void configure(comptime P cfg, &in P other) { } "
+        "comptime P p; configure(p, p);",
+        "cannot rec", Reject("type.comptime-value-at-runtime")),
+    DifferentialCase(
+        "constant_declared_in_function",
+        "void f() { const i32 x = comptime i32(1); }",
+        "Const declarations must be top-level", Reject("resolve.nested-declaration")),
+    DifferentialCase(
+        "writable_borrow_of_writable_borrow",
+        "void f(&inout i32 p) { &inout i32 w = &inout p; }", None, Check()),
+    DifferentialCase(
+        "implicit_borrow_to_inout_c_void_parameter",
+        'extern "c" void fill(&inout c_void d); u8[2] m; fill(m);', None, Check()),
+
+    DifferentialCase(
+        "entry_point_signature",
+        "void main() { }",
+        'Program entry point must have signature', Reject("type.invalid-entry-point"),
+        gap="Entry-module main signatures are not checked. " + STEP2),
+    DifferentialCase(
+        "entry_point_with_explicit_raises",
+        "struct Fault { } i32 main(&in str[] arguments) raises Fault { return 0; }",
+        'Program entry point must have signature', Reject("type.invalid-entry-point"),
+        gap="Entry-module main signatures are not checked. " + STEP2),
+    DifferentialCase(
+        "entry_point_with_runtime_statement",
+        "{} i32 main(&in str[] arguments) { return 0; }",
+        "A typed main cannot coexist with runtime top-level statements",
+        Reject("type.entry-runtime-statement"),
+        gap="Runtime top-level statements beside a typed main are not checked. " + STEP2),
+    DifferentialCase(
+        "entry_point_with_inferred_raises",
+        "i32 main(&in str[] arguments) raises { return 0; }",
+        None, Check(("inferred_errors",))),
+    DifferentialCase(
+        "entry_point_with_global",
+        "i32 g = 1; i32 main(&in str[] arguments) { return g; }", None, Check()),
+    DifferentialCase(
+        "entry_point_with_comptime_block",
+        "comptime { print(1); } i32 main(&in str[] arguments) { return 0; }",
+        None, Check(("comptime_value",))),
+    DifferentialCase(
+        "legacy_top_level_program",
+        "print(1);", None, Check()),
+
+    # Interface obligations: conformance and constraint satisfaction are deferred.
     DifferentialCase(
         "generic_constraint_satisfaction",
         "interface Sized { usize size(&in self); } struct Message { } "
         "void inspect(comptime type T: Sized, &in T value) { } "
         "Message value; inspect(Message, value);",
-        'does not implement "Sized"', Check(("interface_obligation",)),
-        gap="Constraint satisfaction is neither checked nor recorded as pending. " + STEP2),
+        'does not implement "Sized"', Check(("interface_obligation",))),
     DifferentialCase(
         "implementation_conformance",
         "interface Sized { usize size(&in self); } struct Message { } "
         "Message implements Sized { }",
-        'is missing method "size"', Check(("interface_obligation",)),
-        gap="Implementation conformance is neither checked nor recorded as pending. " + STEP2),
+        'is missing method "size"', Check(("interface_obligation",))),
 
-    # False rejections: programs stage 0 accepts.
+    DifferentialCase(
+        "constrained_type_application",
+        "interface Sized { usize size(&in self); } struct M { } "
+        "struct Box(comptime type T: Sized) { usize n; } Box(M) b;",
+        'does not implement "Sized"', Check(("interface_obligation",))),
+    DifferentialCase(
+        "conforming_constrained_type_application",
+        "interface Sized { usize size(&in self); } struct M { } "
+        "M implements Sized { usize size(&in self) { return usize(1); } } "
+        "struct Box(comptime type T: Sized) { usize n; } Box(M) b;",
+        None, Check(("interface_obligation",))),
+
+    # Programs stage 0 accepts that the bootstrap once rejected; parser gaps remain open.
     DifferentialCase(
         "endian_builtin_types",
         "be_i32 big = be_i32(1234); le_i32 little = le_i32(1); b32 raw = b32(little);",
-        None, Check(),
-        gap="Endian builtin types are missing from name resolution. " + STEP2),
+        None, Check()),
     DifferentialCase(
         "comptime_print_of_struct",
         "struct Point { i32 x; } comptime Point point; comptime print(point);",
-        None, Check(None),
-        gap="Comptime printing uses the runtime printability rule. " + STEP2),
+        None, Check(("comptime_value",))),
     DifferentialCase(
         "implicit_borrow_to_c_void_parameter",
         FWRITE + "u8[2] message; usize written = fwrite(message[0], 1, len(message), stdout);",
-        None, Check(),
-        gap="Places do not implicitly borrow as &in c_void extern arguments. " + STEP2),
+        None, Check()),
     DifferentialCase(
         "function_named_use",
         "void use(i32 value) { } i32 value = 1; use(value);",
@@ -234,6 +334,24 @@ CASES = (
         "Runtime formatted strings are only supported directly in print statements",
         Check(), decision=("Stage 0 restricts runtime formatted strings to print; "
                            "the language reference does not state this rule.")),
+    DifferentialCase(
+        "constant_as_array_extent",
+        "const usize N = comptime usize(4); i32[N] values;",
+        "require a compile-time constant size",
+        Check(("comptime_value",)), decision=(
+            "Stage 0 accepts constants as generic value arguments and in comptime "
+            "expressions, but HIR lowering rejects them as array extents.")),
+    DifferentialCase(
+        "c_char_borrow_erasure",
+        'extern "c" void put(&in c_char c); i64 v = 1; put(v);',
+        None, Reject("type.incompatible-argument"), decision=(
+            "Stage 0 erases the referent of c_char borrows as it does for c_void, so any "
+            "borrow converts to &in c_char; the bootstrap erases only c_void.")),
+    DifferentialCase(
+        "unary_minus_expression",
+        'extern "c" i32 abs(i32 v); i32 y = abs(-3);',
+        "Expected expression", Check(), decision=(
+            "Stage 0's parser rejects unary minus; the bootstrap parser accepts it.")),
     DifferentialCase(
         "comptime_method_parameter",
         "struct Offset { i32 value; i32 add(&inout self, comptime i32 delta) "

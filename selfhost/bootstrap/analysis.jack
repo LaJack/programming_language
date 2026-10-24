@@ -385,6 +385,57 @@ SymbolKind top_level_kind(&in SyntaxData data) {
     };
 }
 
+// Declarations that stage 0 accepts only at module level, never in a body or block.
+bool module_level_only(&in SyntaxData data) {
+    return match (data) {
+        .module_declaration(_) => true,
+        .import_declaration(_, _, _) => true,
+        .function_declaration(_, _, _, _, _, _) => true,
+        .struct_declaration(_, _, _, _) => true,
+        .union_declaration(_, _, _, _) => true,
+        .interface_declaration(_, _, _) => true,
+        .implementation_declaration(_, _, _) => true,
+        .view_declaration(_, _, _) => true,
+        .extern_type_declaration(_, _) => true,
+        .constant_declaration(_, _, _, _) => true,
+        .comptime_type_declaration(_, _, _) => true,
+        .variable_declaration(_, modifiers, _, _, _) => modifiers.public_flag() || modifiers.extern_flag(),
+        _ => false,
+    };
+}
+
+// Function bodies and statement blocks. Type and implementation bodies, which
+// the parser represents as blocks directly inside the declaration, declare members.
+bool body_scope(&in FrontendProject project, ScopeId scope)
+    raises ProjectReferenceError, FrontendReferenceError {
+    SyntaxKind kind = scope_syntax_kind(project, scope);
+    if (kind == SyntaxKind.block_statement) {
+        ScopeLink parent = project.scope(scope).parent_scope();
+        match (&in parent) {
+            .present(owner) { if (member_scope_kind(scope_syntax_kind(project, owner))) { return false; } }
+            _ { }
+        }
+        return true;
+    }
+    return kind != SyntaxKind.absent && member_scope_kind(kind) == false;
+}
+
+bool member_scope_kind(SyntaxKind kind) {
+    return kind == SyntaxKind.struct_declaration || kind == SyntaxKind.union_declaration
+        || kind == SyntaxKind.interface_declaration || kind == SyntaxKind.view_declaration
+        || kind == SyntaxKind.implementation_declaration || kind == SyntaxKind.union_variant;
+}
+
+// Module and builtin scopes have no syntax node.
+SyntaxKind scope_syntax_kind(&in FrontendProject project, ScopeId scope)
+    raises ProjectReferenceError, FrontendReferenceError {
+    ScopeLocation location = project.scope(scope).source_location();
+    return match (&in location) {
+        .source(node) => project.frontend().node(node).kind(),
+        _ => SyntaxKind.absent,
+    };
+}
+
 bool is_named_declaration(&in SyntaxData data) {
     return match (data) {
         .function_declaration(_, _, _, _, _, _) => true,
@@ -519,6 +570,12 @@ void index_node(&inout ProjectBuilder builder, &inout AnalysisState state,
         children = child_count(source_node);
     }
     builder.record_node_scope(node, scope);
+    if (module_level_only(data) && body_scope(builder.project(), scope)) {
+        Diagnostic diagnostic = source_diagnostic(DiagnosticSeverity.error,
+            "resolve.nested-declaration", extent,
+            "this declaration is only allowed at module level");
+        builder.report_issue(diagnostics, diagnostic);
+    }
 
     SymbolLink declaration = predeclared_symbol(builder.project(), node);
     SymbolLink child_owner = owner_symbol(member_context);
@@ -680,6 +737,11 @@ void add_builtins(&inout ProjectBuilder builder, &inout AnalysisState state,
     add_builtin(builder, state, scope, "void", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "bool", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "b8", SymbolKind.builtin_type);
+    add_builtin(builder, state, scope, "b16", SymbolKind.builtin_type);
+    add_builtin(builder, state, scope, "b32", SymbolKind.builtin_type);
+    add_builtin(builder, state, scope, "b64", SymbolKind.builtin_type);
+    add_builtin(builder, state, scope, "be_i32", SymbolKind.builtin_type);
+    add_builtin(builder, state, scope, "le_i32", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "i8", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "i16", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "i32", SymbolKind.builtin_type);

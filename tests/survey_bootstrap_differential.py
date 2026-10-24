@@ -10,9 +10,12 @@ bootstrap gap, a rule owned by a later pass, or a language decision.
     .venv/bin/python -m tests.survey_bootstrap_differential report.json \
         --executable path/to/jack-bootstrap
 
-The survey is an investigation tool, not a test: harvested programs carry only
-the verdicts stage 0 reached while its own tests ran, and multi-file programs
-are skipped because they cannot be replayed from one source.
+The survey is an investigation tool, not a test. Harvested rejections carry the
+verdict stage 0 reached under its own test's configuration, such as registered
+comptime externs. Harvested acceptances only passed the semantic pass, so they
+are re-checked through every static stage-0 pass with the default
+configuration. Multi-file programs are skipped because they cannot be replayed
+from one source.
 """
 
 import argparse
@@ -96,10 +99,14 @@ def harvest():
 
 
 def compare(records, executable):
+    from tests.test_bootstrap_differential import stage0_verdict
     with tempfile.TemporaryDirectory() as directory:
         for index, record in enumerate(records):
             entry = Path(directory) / f"case{index}.jack"
             entry.write_text(record["source"])
+            if record["stage0"] is None:
+                # The harvest sees the semantic pass; later static passes may still reject.
+                record["stage0"] = stage0_verdict(entry)
             result = subprocess.run(
                 [str(executable), "--check-types", "--diagnostic-format", "stable",
                  "--module-root", str(ROOT / "jack"), str(entry)],

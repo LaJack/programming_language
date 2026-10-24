@@ -152,3 +152,95 @@ pub TypeResult primitive_result(&inout ProjectBuilder builder, &inout TypeTables
         TypeShape.primitive(builder.intern(spelling))));
 }
 
+
+// The single syntactic rule for comptime regions: these nodes and their
+// descendants are evaluated during compilation.
+pub bool opens_comptime_region(&in SyntaxData data) {
+    return match (&in data) {
+        .comptime_statement(_) => true,
+        .comptime_type_declaration(_, _, _) => true,
+        .function_declaration(_, modifiers, _, _, _, _) => modifiers.comptime_flag(),
+        .variable_declaration(_, modifiers, _, _, _) => modifiers.comptime_flag(),
+        .constant_declaration(_, modifiers, _, _) => modifiers.comptime_initializer_flag(),
+        _ => false,
+    };
+}
+
+// Children of type syntax that are evaluated during compilation: generic
+// arguments and array extents. Their owners are not regions themselves.
+pub bool opens_comptime_child(&in FrontendProject project, NodeRef owner, NodeRef child)
+    raises ProjectReferenceError, FrontendReferenceError {
+    SyntaxData data = project.frontend().node(owner).payload();
+    return match (&in data) {
+        .generic_type(_, _) => true,
+        .array_type(_, extent) => linked_child(project, owner, extent).equals(child),
+        _ => false,
+    };
+}
+
+// A runtime value binding cannot supply a comptime position. Constants, types,
+// callables and variants are always available; variables, parameters and
+// pattern bindings are available only when marked comptime or declared inside
+// a comptime region.
+pub bool symbol_is_runtime_value(&in FrontendProject project, &in TypeTables table, SymbolId symbol)
+    raises ProjectReferenceError, FrontendReferenceError {
+    &in SymbolRecord record = project.symbol(symbol);
+    SymbolKind kind = record.symbol_kind();
+    if (kind != SymbolKind.global && kind != SymbolKind.local && kind != SymbolKind.parameter
+        && kind != SymbolKind.catch_binding && kind != SymbolKind.match_binding) {
+        return false;
+    }
+    SymbolOrigin origin = record.declaration_origin();
+    match (&in origin) {
+        .source(declaration, _) {
+            if (table.in_comptime_region(declaration)) { return false; }
+            SyntaxData data = project.frontend().node(declaration).payload();
+            return match (&in data) {
+                .variable_declaration(_, modifiers, _, _, _) => modifiers.comptime_flag() == false,
+                .parameter(_, modifiers, _, _) => modifiers.comptime_flag() == false,
+                _ => true,
+            };
+        }
+        .builtin { return false; }
+    }
+}
+
+// Interface constraints are satisfied through conformance, which a later phase checks;
+// supplying an argument for a constrained parameter therefore records an obligation.
+pub bool parameter_has_constraints(&in FrontendProject project, NodeRef parameter)
+    raises ProjectReferenceError, FrontendReferenceError {
+    SyntaxData data = project.frontend().node(parameter).payload();
+    return match (&in data) {
+        .parameter(_, _, _, constraints) => constraints.len() > usize(0),
+        _ => false,
+    };
+}
+
+pub bool symbol_has_constraints(&in FrontendProject project, SymbolId parameter)
+    raises ProjectReferenceError, FrontendReferenceError {
+    SymbolOrigin origin = project.symbol(parameter).declaration_origin();
+    return match (&in origin) {
+        .source(node, _) => parameter_has_constraints(project, node),
+        .builtin => false,
+    };
+}
+
+pub bool generic_parameter_constrained(&in FrontendProject project, SymbolId owner, usize index)
+    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    SymbolOrigin origin = project.symbol(owner).declaration_origin();
+    match (&in origin) {
+        .source(declaration, _) {
+            SyntaxData data = project.frontend().node(declaration).payload();
+            match (&in data) {
+                .struct_declaration(_, _, parameters, _) {
+                    return parameter_has_constraints(project, range_child(project, declaration, parameters, index));
+                }
+                .union_declaration(_, _, parameters, _) {
+                    return parameter_has_constraints(project, range_child(project, declaration, parameters, index));
+                }
+                _ { return false; }
+            }
+        }
+        .builtin { return false; }
+    }
+}

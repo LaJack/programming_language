@@ -374,16 +374,18 @@ pub bool type_compatible(&inout ProjectBuilder builder, &inout TypeTables table,
                 && view_accepts_type(builder.project(), table, expected_element, referent)) {
                 match (&in actual_shape) { .borrow(_, access) { return access == TypeAccess.read_write; } _ { return true; } }
             }
+            // A c_void borrow erases its referent type, as C's `void *` does.
+            bool erased = is_primitive_type(builder, table, expected_element, "c_void");
             match (&in actual_shape) {
                 .borrow(actual_element, actual_access) {
+                    bool element = erased || expected_element.equals(actual_element);
                     if ((expected_access == TypeAccess.read && actual_access == TypeAccess.read_write)
                         || (expected_access == TypeAccess.write && actual_access == TypeAccess.read_write)) {
-                        return expected_element.equals(actual_element);
+                        return element;
                     }
-                    return expected_access == actual_access
-                        && expected_element.equals(actual_element);
+                    return expected_access == actual_access && element;
                 }
-                _ { return expected_element.equals(actual); }
+                _ { return erased || expected_element.equals(actual); }
             }
         }
         _ { }

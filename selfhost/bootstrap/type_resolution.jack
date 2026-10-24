@@ -425,6 +425,9 @@ pub TypeResult resolve_generic_status(&inout ProjectBuilder builder, &inout Type
         } elif (expects_type) {
             TypeResult item = resolve_type_argument(builder, table, diagnostics, argument);
             match (&in item) { .known(id) { resolved.push(TypeArgument.type_value(id)); } _ { return item; } }
+            if (generic_parameter_constrained(builder.project(), symbol, index)) {
+                table.add_obligation(argument, TypeCheckKind.declaration, TypeDeferred.interface_obligation, argument);
+            }
         } else {
             if (is_type_syntax(argument_kind) || argument_kind == SyntaxKind.name_expression || argument_kind == SyntaxKind.member_expression) {
                 ReferenceStatus argument_status = builder.project().latest_status_for(argument);

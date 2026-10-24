@@ -76,8 +76,10 @@ class BootstrapTypingTests(unittest.TestCase):
                   "i32 read(&in self) { return self.value; } "
                   "}")
         result = self.run_source(source, "--dump", "types", "--diagnostic-format", "stable")
-        self.assertEqual(0, result.returncode, result.stderr)
-        self.assertNotIn("pending\t", result.stdout)
+        # Conformance to Reader is a later phase; the body itself is fully checked.
+        self.assertEqual(3, result.returncode, result.stderr)
+        self.assertEqual(["interface_obligation"], [
+            row.split("\t")[4] for row in result.stdout.splitlines() if row.startswith("pending\t")])
         for body, code in (("return true;", "type.incompatible-return"),
                            ("return self.missing;", "type.missing-member"),
                            ("self.value = 1; return self.value;", "type.invalid-assignment-target")):
@@ -91,7 +93,7 @@ class BootstrapTypingTests(unittest.TestCase):
             "Record implements Equal { bool equals(&in self, &in Self other) { "
             "return self.value == other.value; } }",
             "--check-types", "--diagnostic-format", "stable")
-        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual((3, "deferred\tinterface_obligation\t1\n"), (result.returncode, result.stderr))
 
     def test_implementation_self_substitutes_generic_target_arguments(self):
         result = self.run_source("module app; interface Reader { i32 read(&in self); } "
@@ -190,7 +192,7 @@ class BootstrapTypingTests(unittest.TestCase):
 
     def test_symbolic_signatures_match_independent_source_projection(self):
         source = ("module app; struct Box(comptime type T) { T value; "
-                  "&in T get(&in self) { return self.value; } } "
+                  "&in T get(&in self) { return &in self.value; } } "
                   "T identity(comptime type T, T value) { return value; } "
                   "Box(T) wrap(comptime type T, move Box(T) value) { return value; }")
         entry = self.directory / "symbolic-signatures.jack"

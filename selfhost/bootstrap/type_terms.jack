@@ -93,22 +93,8 @@ TermId lower_term_at(&inout ProjectBuilder builder, &inout TypeTables table,
             }
             .floating_literal(span) { shape = TermShape.floating(term_text(builder, span, false)); }
             .string_literal(span) { shape = TermShape.text(term_text(builder, span, true)); }
-            .name_expression(_) {
-                ReferenceStatus status = builder.project().latest_status_for(node);
-                match (&in status) {
-                    .resolved(symbol) { shape = TermShape.binding(symbol); }
-                    .invalid(cause) { shape = TermShape.invalid(cause); }
-                    .deferred(_) { }
-                }
-            }
-            .named_type(_) {
-                ReferenceStatus status = builder.project().latest_status_for(node);
-                match (&in status) {
-                    .resolved(symbol) { shape = TermShape.binding(symbol); }
-                    .invalid(cause) { shape = TermShape.invalid(cause); }
-                    .deferred(_) { }
-                }
-            }
+            .name_expression(_) { shape = lower_binding(builder, table, diagnostics, node, shape); }
+            .named_type(_) { shape = lower_binding(builder, table, diagnostics, node, shape); }
             .unary_expression(span, operation, operand) {
                 TermUnary unary = TermUnary.logical_not;
                 if (operation == SyntaxOperator.add) { unary = TermUnary.plus; }
@@ -176,6 +162,31 @@ TermId lower_term_at(&inout ProjectBuilder builder, &inout TypeTables table,
     TermId result = intern_term(builder.project(), table, shape);
     table.terms_mut().add_origin(builder.project(), result, node, empty);
     return result;
+}
+
+// Every name in a term occupies a comptime position.
+TermShape lower_binding(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, TermShape deferred)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
+        AllocationError, BoundsError {
+    ReferenceStatus status = builder.project().latest_status_for(node);
+    return match (&in status) {
+        .resolved(symbol) => runtime_checked_binding(builder, table, diagnostics, node, symbol),
+        .invalid(cause) => TermShape.invalid(cause),
+        .deferred(_) => deferred,
+    };
+}
+
+TermShape runtime_checked_binding(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, SymbolId symbol)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
+        AllocationError, BoundsError {
+    if (symbol_is_runtime_value(builder.project(), table, symbol)) {
+        return TermShape.invalid(typing_error(builder, diagnostics,
+            builder.project().frontend().node(node).source_span(),
+            "type.runtime-dependency", "a comptime value cannot depend on a runtime binding"));
+    }
+    return TermShape.binding(symbol);
 }
 
 TermShape lower_compound_term(&inout ProjectBuilder builder, &inout TypeTables table,

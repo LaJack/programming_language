@@ -122,39 +122,48 @@ corpus does not cover. Proposed diagnostic codes in gap cases are design
 proposals; change them in the case if implementation shows a better name, since
 codes become stable tooling identifiers once released.
 
-### Findings (2026-10-24, snapshot `e7bcc86`)
+### Findings
 
-The first survey replayed 226 accepted and 146 rejected stage-0 programs. Stage 0
-accepted 15 programs that the bootstrap checker rejected, and rejected 60 that
-the bootstrap checker reported as complete or pending. Most of the latter are
-ownership, borrow and comptime-execution rules owned by later passes. The
-remainder are recorded as gap cases:
+The first survey (2026-10-24, snapshot `e7bcc86`) replayed 226 accepted and 146
+rejected stage-0 programs. Stage 0 accepted 15 programs that the bootstrap
+checker rejected, and rejected 60 that the bootstrap checker reported as
+complete or pending. Most of the latter are ownership, borrow and
+comptime-execution rules owned by later passes. Step 2 closed every concrete
+gap the survey found; the rules are summarized in the rule matrix and pinned by
+the differential corpus.
 
-- Missed rejections, where status 0 or 3 is currently wrong: borrow-typed
-  initializers that accept plain values; explicit `&inout` borrows of read-only
-  borrows and constants; runtime names in comptime positions (generic value
-  arguments, array extents, comptime initializers and blocks); comptime-only and
-  runtime-only callables used in the other phase; comptime values used at
-  runtime; unmarked runtime assignments to comptime variables; extern variables
-  without an ABI; module-level declarations in lexical blocks.
-- Missed obligations: generic constraint satisfaction and implementation
-  conformance report completion instead of an `interface_obligation` deferral.
-- False rejections: endian builtin types (`be_i32`, `le_i32`) are absent from
-  name resolution; comptime `print` of a struct uses the runtime printability
-  rule; places do not implicitly borrow as `&in c_void` extern arguments.
-- Parser defects: a function named `use` (a stage-0 contextual keyword) and
+Open gaps:
+
+- Entry-point rules (step 2 follow-up), listed below.
+- Parser defects (step 3): a function named `use` (a stage-0 contextual keyword) and
   types nested about 127 levels deep produce an unlocated `syntax.invalid-tree`;
   statements that start with `(`, such as `(value).method();`, are parsed as
   declarations.
-- Awaiting decisions: stage 0 restricts runtime formatted strings to `print`
-  arguments and rejects comptime method parameters as unimplemented. The
-  language reference states neither rule.
 
-The runtime-dependency gaps have a common cause. `stable_shape` in
-`symbolic_storage.jack` treats every `parameter` binding as stable without
-checking its `comptime` modifier, and none of the term-lowering sites rejects
-runtime names: `resolve_array` and generic value arguments in
-`type_resolution.jack`, and comptime call arguments in `typing.jack`.
+Awaiting decisions, each a skipped `decision` case:
+
+- Stage 0 restricts runtime formatted strings to `print` arguments and rejects
+  comptime method parameters as unimplemented. The reference states neither.
+- Stage 0 accepts constants as generic value arguments and in comptime
+  expressions, but its HIR lowering rejects them as array extents.
+- Stage 0 erases the referent type of `c_char` borrows as well as `c_void`
+  borrows, so any borrow converts to `&in c_char`. The bootstrap erases only
+  `c_void`, which matches C's `void *`; the `c_char` rule looks accidental.
+- Stage 0's parser rejects unary minus; the bootstrap parser accepts it.
+
+Stage-0 inconsistency, not a bootstrap gap: `test_allows_local_runtime_sized_arrays`
+in `tests/test_semantic_pass.py` accepts `u8[n]` with a runtime `n` in the
+semantic pass, but HIR lowering rejects it and the reference describes arrays as
+fixed-size. The full stage-0 pipeline and the bootstrap checker both reject it.
+
+The survey on the step-2 build reports one program stage 0 accepts that the
+bootstrap rejects: the `use` parser defect. Re-checking harvested acceptances
+through every static stage-0 pass exposed entry-point rules the bootstrap does
+not yet enforce: an entry module's `main` must be `i32 main(&in str[] arguments)`
+without explicit errors, and a typed `main` cannot coexist with runtime
+top-level statements. They are open gap cases (`entry_point_*`). The remaining
+disagreements are ownership, comptime-execution and interface-conformance rules
+owned by later phases.
 
 ### Plan
 
@@ -162,12 +171,42 @@ Steps are dependency-ordered. Each lands as its own commit with focused
 regressions and an update to this section.
 
 1. **Done.** Differential harness, survey tool and initial corpus.
-2. **Next.** Fix the concrete gaps listed above, starting with runtime-dependency
-   validation (a located error rather than a `comptime_value` deferral), access
-   checks for explicit writable borrows, and the borrow-initializer rule. Record
-   `interface_obligation` deferrals for constraint satisfaction and
-   implementation conformance rather than reporting completion. Resolve the
-   false rejections. Re-run the survey afterwards; new disagreements become cases.
+2. **Done.** Concrete rules found by the survey:
+   - Runtime dependencies. A per-node comptime region index in `TypeTables`,
+     filled once from syntax by `mark_comptime_regions` using
+     `opens_comptime_region` and `opens_comptime_child`, is the single source
+     for comptime positions: comptime statements, declarations and functions,
+     generic arguments and array extents. `CheckingContext.comptime_region`
+     derives from it. `symbol_is_runtime_value` treats variables, parameters and
+     pattern bindings as runtime unless marked `comptime` or declared in a
+     region. Term lowering and `validate_comptime_name` report
+     `type.runtime-dependency` instead of deferring as `comptime_value`.
+   - Phases. `validate_call_phase` reports `type.comptime-only-call` and
+     `type.runtime-only-call`; C externs at comptime remain a comptime-execution
+     concern. `validate_comptime_value_use` reports
+     `type.comptime-value-at-runtime` for aggregate, opaque and memory comptime
+     values read whole in runtime code; projections, assignment targets and
+     arguments bound to comptime parameters are exempt through
+     `CheckingContext.runtime_value_exempt`. `validate_comptime_assignment`
+     reports `type.unmarked-comptime-assignment`. Comptime `print` accepts any
+     value.
+   - Borrows. Initializers, struct-literal fields and returns of borrow type
+     need a value whose intrinsic type is a borrow; only call arguments borrow
+     implicitly. Explicit `&inout`/`&out` borrows require a writable place
+     (`type.mutable-borrow-required`). `c_void` borrows erase their referent.
+   - Declarations. Extern variables must declare the C ABI. Module-level
+     declarations, constants and computed types inside function bodies or
+     blocks report `resolve.nested-declaration` during indexing. Type bodies are
+     blocks in the syntax tree; `body_scope` treats a block directly inside a
+     type or implementation as a member body. The endian and raw builtin types
+     are registered for name resolution.
+   - Interface obligations. Implementations record an `interface_obligation`
+     whose dependency is the interface reference, and arguments for constrained
+     generic parameters record one at the argument. The complete bootstrap graph
+     now reports these (435 at the step-2 commit) instead of completing silently.
+   Follow-up, next: entry-point rules. They need an explicit entry-module
+   identity on the project, recorded by `load_module_graph_into`, rather than
+   relying on module load order.
 3. Parser recovery and located limit diagnostics. Fix the `use` and
    parenthesized-statement parses, and make the nesting limit report
    `parse.nesting-limit` at a source location instead of failing tree
@@ -180,6 +219,12 @@ regressions and an update to this section.
 4. Fully typed operator terms.
 5. Dependency-linked obligation and dump integration.
 6. Full acceptance on a frozen snapshot, as described in the closure checklist.
+
+Notes for later steps: bit widths of builtin integer and raw types are still
+classified by spelling in both `typing.jack` and `type_relations.jack`; a single
+builtin-type table would remove that duplication. Interface conformance itself
+remains outside this checklist, so the `interface_obligation` count is expected
+to stay until that phase exists.
 
 Separate stage-0 defects, deliberately kept out of these commits:
 
@@ -201,7 +246,12 @@ Separate stage-0 defects, deliberately kept out of these commits:
 | Stored layouts | Reject infinite inline recursion | Substituted concrete struct/union/array cycles; indirection stops traversal; expansion bounded at 128 | `test_concrete_stored_layout_cycles_are_rejected`, `test_instantiated_layouts_substitute_fields_before_cycle_detection` |
 | Initializers | Validate destination compatibility and literal range | Variables, fields, constants; declared types survive errors | `test_field_and_constant_initializers_are_checked`, `test_integer_literal_range_boundaries` |
 | Calls | Signature fixes arity and ownership/borrow contracts | Direct calls and concrete inherent methods; generic substitution remains partial | `test_concrete_call_arguments_and_arity_are_checked`, `test_concrete_methods_check_receiver_and_explicit_arguments` |
-| Access | Immutable places cannot be written or mutably borrowed | Assignment, mutating receivers and implicit call borrows on known names, fields, indexes and dereferences; explicit `&inout` borrow expressions are not yet checked (differential gaps) | `test_immutable_fields_and_constants_reject_assignment`, `test_mutable_methods_and_implicit_borrows_require_writable_places` |
+| Access | Immutable places cannot be written or mutably borrowed | Assignment, mutating receivers, implicit call borrows and explicit `&inout`/`&out` borrows on known names, fields, indexes and dereferences | `test_immutable_fields_and_constants_reject_assignment`, `test_mutable_methods_and_implicit_borrows_require_writable_places`; differential `writable_borrow_of_*` |
+| Explicit borrows | Stored and returned borrows are explicit; calls borrow implicitly | Initializers, struct-literal fields and returns of borrow type need a borrow-typed value; `c_void` borrows erase their referent | Differential `borrow_initializer_requires_explicit_borrow`, `implicit_borrow_to_*_c_void_parameter` |
+| Comptime positions | Comptime code and type arguments cannot depend on runtime bindings | Syntactic comptime region index; runtime variables, parameters and pattern bindings report `type.runtime-dependency` in terms and comptime regions | Differential `runtime_*`, `comptime_parameter_as_array_extent`, `local_declared_in_comptime_block` |
+| Phases | Comptime-only values and callables stay at comptime, runtime externs at runtime | Comptime extern calls, host extern calls, whole aggregate comptime values and unmarked comptime assignments in the wrong phase | Differential `comptime_*`, `runtime_extern_called_at_comptime`, `unmarked_assignment_to_comptime_variable` |
+| Declaration placement | Module-level declarations, constants and computed types only at module level | Indexing reports nested forms in bodies and blocks; member bodies are exempt | Differential `*_declared_in_*`, `constant_declared_in_function` |
+| Interface obligations | Implementations conform; constrained arguments satisfy their interfaces | Recorded as `interface_obligation` deferrals; conformance checking is a later phase | Differential `implementation_conformance`, `*constraint*`, `*constrained_type_application` |
 | Numeric context | Intrinsic type is distinct from conversion | Literal range checks and separate initializer/call/assignment/return conversions | `test_contextual_conversions_preserve_intrinsic_literal_types` |
 | Statements | Conditions are boolean; returns match signatures | Basic operators, assignments, conditions and conservative return paths, including unsafe blocks | `test_conditions_returns_assignments_and_operators_are_checked`, `test_nonvoid_fallthrough_is_reported`, `test_unsafe_block_preserves_return_flow` |
 | Qualifiers | Mode follows syntax, regardless of trivia | Typed modes with exact source spans | `test_qualifier_comments_and_whitespace_do_not_change_access` |

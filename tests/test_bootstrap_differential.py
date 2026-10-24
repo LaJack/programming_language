@@ -102,7 +102,11 @@ class BootstrapDifferentialTests(unittest.TestCase):
         self.assertEqual(len(names), len(set(names)))
         for case in CASES:
             with self.subTest(case=case.name):
-                self.assertFalse(case.gap and case.decision)
+                markers = [marker for marker in (case.gap, case.decision, case.divergence) if marker]
+                self.assertLessEqual(len(markers), 1)
+                # Rejecting a program stage 0 accepts needs an explicit justification.
+                if case.stage0 is None and isinstance(case.bootstrap, Reject):
+                    self.assertEqual(1, len(markers))
                 # Completion despite a stage-0 rejection needs a named later owner;
                 # an expected deferral already names its own dependency.
                 completes_rejected = (case.stage0 is not None

@@ -14,6 +14,8 @@ the bootstrap contract states how far its checker is expected to go:
 failure, so fixing the defect fails the suite until the marker is removed.
 `decision` marks a disagreement that needs a language decision before either
 implementation is changed; its bootstrap test is skipped with that reason.
+`divergence` documents an intended difference from stage 0, such as a resource
+bound stage 0 lacks; its bootstrap contract is enforced like any other.
 Stage-0 verdicts are always enforced, including for gaps and decisions.
 
 New candidates come from `python -m tests.survey_bootstrap_differential`.
@@ -42,13 +44,11 @@ class DifferentialCase:
     later_pass: str | None = None
     gap: str | None = None
     decision: str | None = None
+    divergence: str | None = None
 
 
 OWNERSHIP = "ownership and borrow dataflow (stage-0 semantic pass)"
 COMPTIME_EXECUTION = "comptime execution (stage-0 compile-time pass)"
-
-STEP2 = "Plan step 2: fix concrete rules found by the differential harness."
-STEP3 = "Plan step 3: parser recovery and located limit diagnostics."
 
 FWRITE = ('extern "c" type FILE; extern "c" &inout FILE stdout; '
           'extern "c" usize fwrite(&in c_void data, usize size, usize count, '
@@ -310,19 +310,18 @@ CASES = (
     DifferentialCase(
         "function_named_use",
         "void use(i32 value) { } i32 value = 1; use(value);",
-        None, Check(),
-        gap="Contextual keyword `use` produces an invalid syntax tree. " + STEP3),
+        None, Check()),
     DifferentialCase(
         "statement_starting_with_parenthesis",
         "struct R { i32 x; i32 get(&in self) { return self.x; } } "
         "void f() { R r = R { x = 1 }; (r).get(); }",
-        None, Check(),
-        gap="Statements starting with `(` are parsed as declarations. " + STEP3),
+        None, Check()),
     DifferentialCase(
         "deeply_nested_type",
         nested_box(130),
-        None, Check(),
-        gap="The parser nesting limit yields an unlocated invalid syntax tree. " + STEP3),
+        None, Reject("parse.nesting-limit"), divergence=(
+            "The bootstrap parser bounds recursion at 128 levels (ParserOptions) and "
+            "reports the limit at its source location; stage 0 has no explicit bound.")),
 
     # Disagreements awaiting a language decision.
     DifferentialCase(

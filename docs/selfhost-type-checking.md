@@ -132,12 +132,7 @@ comptime-execution rules owned by later passes. Step 2 closed every concrete
 gap the survey found; the rules are summarized in the rule matrix and pinned by
 the differential corpus.
 
-Open gaps:
-
-- Parser defects (step 3): a function named `use` (a stage-0 contextual keyword) and
-  types nested about 127 levels deep produce an unlocated `syntax.invalid-tree`;
-  statements that start with `(`, such as `(value).method();`, are parsed as
-  declarations.
+No corpus gaps remain open. Step 3 closed the parser defects; see the plan.
 
 Awaiting decisions, each a skipped `decision` case:
 
@@ -219,16 +214,40 @@ regressions and an update to this section.
    dotted segments such as `next.next` at their first occurrence. The fixtures
    and `bootstrap_binding_normalization.py` were corrected and the affected tests
    re-ran green (133 tests). The full Python discovery run remains outstanding.
-3. **Next.** Parser recovery and located limit diagnostics. Fix the `use` and
-   parenthesized-statement parses, and make the nesting limit report
-   `parse.nesting-limit` at a source location instead of failing tree
-   validation. The `depth >= 128` checks in `type_terms.jack` raise
-   `ProjectReferenceError`, an invariant failure, for user-controlled depth;
-   report `type.substitution-limit` at the originating source instead. That
-   needs an origin index: `add_origin`, `original_source` and
-   `application_source` in `symbolic_storage.jack` currently scan linearly,
-   which also makes origin recording quadratic.
-4. Fully typed operator terms.
+3. **Done (parser part).** Parser recovery:
+   - `use` is an implementation-body entry only, parsed by the implementation
+     entry loop (`parse_guarded_block` with `implementation_entries`); elsewhere
+     it is an ordinary identifier, as in stage 0.
+   - Statements starting with `(` are assignment or call statements, since no
+     type starts with `(`.
+   - Recovered nodes stay inside their parents. A missing token has an empty
+     `missing_span` immediately after the previous token, with line and column
+     computed from the source map; `node_extent` gives nodes that consumed no
+     tokens that span, and `expect_identifier` owns the identifier-or-missing
+     pattern. Before this, any recovery at end of input after trailing
+     whitespace failed tree validation with an unlocated `syntax.invalid-tree`:
+     330 of 1,856 truncated prefixes of five checked-in sources, none after.
+     The nesting limit therefore reports a located `parse.nesting-limit`.
+     `test_truncated_sources_with_trailing_whitespace_recover_with_locations`
+     covers this. The bootstrap's 128-level bound is a documented `divergence`
+     case: stage 0 has no explicit bound.
+
+   Deferred, with analysis:
+   - Substitution limits. The `depth >= 128` checks in `type_terms.jack` raise
+     `ProjectReferenceError`, an invariant failure. With default options they
+     are unreachable from source: substitution depth tracks syntactic nesting,
+     which the parser bounds first (verified with nested generic templates and
+     nested calls in array extents up to the parser limit). They become
+     reachable only when `ProjectOptions.set_parser_options` raises the parser
+     limit above 128, because the two bounds are independent constants. Decide
+     between deriving the checker's bound from the configured parser limit and
+     reporting `type.substitution-limit` as a recoverable, located diagnostic;
+     the latter changes the error contract of every substitution entry point.
+   - Origin index. `add_origin`, `original_source` and `application_source` in
+     `symbolic_storage.jack` scan linearly, making origin recording quadratic.
+     Measure origin counts and time on the bootstrap graph before replacing them
+     with an index keyed by term, node and environment.
+4. **Next.** Fully typed operator terms.
 5. Dependency-linked obligation and dump integration.
 6. Full acceptance on a frozen snapshot, as described in the closure checklist.
 

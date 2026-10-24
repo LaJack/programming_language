@@ -107,6 +107,36 @@ SourceSpan previous_span(&in ParserState parser) raises BoundsError {
     return token.source_location();
 }
 
+// Where a missing token belongs: an empty span immediately after the previous
+// token, so recovered nodes still cover every span they record.
+SourceSpan missing_span(&in ParserState parser, &in SourceMap context)
+    raises BoundsError, SourceMapError {
+    SourceSpan anchor = current_span(parser);
+    usize offset = anchor.start_offset();
+    if (parser.current > usize(0)) {
+        anchor = previous_span(parser);
+        offset = anchor.end_offset();
+    }
+    SourceId source = anchor.source_id();
+    usize line = context.line_for_offset(source, offset);
+    return source_span(source, offset, offset, line,
+        offset - context.line_start(source, line) + usize(1));
+}
+
+// Consumes an identifier and returns its span; otherwise reports `message` at
+// the current token and returns the missing name's empty span.
+SourceSpan expect_identifier(&inout ParserState parser, &in SourceMap context,
+    &inout DiagnosticBag diagnostics, str message)
+    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError {
+    SourceSpan span = current_span(parser);
+    if (current_is_identifier(parser)) {
+        parser.current = parser.current + usize(1);
+        return span;
+    }
+    record_error(parser, diagnostics, "parse.expected-token", span, message);
+    return missing_span(parser, context);
+}
+
 SourceSpan node_span(
     &in ParserState parser, ArenaHandle(SyntaxNode) handle
 ) raises ArenaHandleError {
@@ -140,6 +170,17 @@ SourceSpan cover_spans(SourceSpan start, SourceSpan end) {
         start.source_id(), start.start_offset(), end_offset,
         start.line_number(), start.column_number()
     );
+}
+
+// The extent of a node that started at `first`. A node that consumed no
+// tokens sits at the insertion point after the previous token, inside its parent.
+SourceSpan node_extent(&in ParserState parser, &in SourceMap context, SourceSpan first)
+    raises BoundsError, SourceMapError {
+    SourceSpan last = previous_span(parser);
+    if (parser.current == usize(0) || last.end_offset() <= first.start_offset()) {
+        return missing_span(parser, context);
+    }
+    return cover_spans(first, last);
 }
 
 void record_error(
@@ -259,14 +300,17 @@ ArenaHandle(SyntaxNode) invalid_expression(
     &inout ParserState parser, &in SourceMap context, &inout DiagnosticBag diagnostics
 ) raises CapacityError, LayoutError, AllocationError, BoundsError, ArenaHandleError, SourceMapError {
     SourceSpan span = current_span(parser);
-    if (expression_boundary(parser, context) || at_end(parser)) {
-        span = source_span(span.source_id(), span.start_offset(), span.start_offset(),
+    bool missing = expression_boundary(parser, context) || at_end(parser);
+    SourceSpan reported = span;
+    if (missing) {
+        reported = source_span(span.source_id(), span.start_offset(), span.start_offset(),
             span.line_number(), span.column_number());
+        span = missing_span(parser, context);
     }
     record_error(
-        parser, diagnostics, "parse.expected-expression", span, "expected expression"
+        parser, diagnostics, "parse.expected-expression", reported, "expected expression"
     );
-    if (at_end(parser) == false && expression_boundary(parser, context) == false) {
+    if (missing == false) {
         parser.current = parser.current + usize(1);
     }
     return insert_node(
@@ -274,12 +318,9 @@ ArenaHandle(SyntaxNode) invalid_expression(
     );
 }
 
-ArenaHandle(SyntaxNode) absent_node(&inout ParserState parser)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ArenaHandleError {
-    SourceSpan span = current_span(parser);
-    span = source_span(span.source_id(), span.start_offset(), span.start_offset(),
-        span.line_number(), span.column_number());
-    return insert_node(parser, SyntaxKind.absent, span, NodeDraft.none);
+ArenaHandle(SyntaxNode) absent_node(&inout ParserState parser, &in SourceMap context)
+    raises CapacityError, LayoutError, AllocationError, BoundsError, ArenaHandleError, SourceMapError {
+    return insert_node(parser, SyntaxKind.absent, missing_span(parser, context), NodeDraft.none);
 }
 
 ArenaHandle(SyntaxNode) parse_pattern(
@@ -317,7 +358,7 @@ ArenaHandle(SyntaxNode) parse_pattern(
     }
     SyntaxKind kind = SyntaxKind.variant_pattern;
     if (valid == false) { kind = SyntaxKind.invalid_pattern; }
-    return insert_text_children_node(parser, kind, cover_spans(first, previous_span(parser)),
+    return insert_text_children_node(parser, kind, node_extent(parser, context, first),
         name, u32(0), bindings);
 }
 
@@ -362,7 +403,7 @@ ArenaHandle(SyntaxNode) parse_match_construct(
         }
     }
     expect(parser, context, diagnostics, "}", "expected } after match arms");
-    return insert_children_node(parser, kind, cover_spans(first, previous_span(parser)), children);
+    return insert_children_node(parser, kind, node_extent(parser, context, first), children);
 }
 
 ArenaHandle(SyntaxNode) parse_primary(
@@ -414,7 +455,7 @@ ArenaHandle(SyntaxNode) parse_primary(
         push_child(parser, children, value);
         return insert_children_node(
             parser, SyntaxKind.parenthesized_expression,
-            cover_spans(first, previous_span(parser)), children
+            node_extent(parser, context, first), children
         );
     }
     return invalid_expression(parser, context, diagnostics);
@@ -460,7 +501,7 @@ ArenaHandle(SyntaxNode) parse_prefix(
         push_child(parser, children, operand);
         if (kind == SyntaxKind.borrow_expression) {
             return insert_qualified_node(parser, kind,
-                cover_spans(first, previous_span(parser)), mode_span, access, children);
+                node_extent(parser, context, first), mode_span, access, children);
         }
         if (kind == SyntaxKind.unary_expression) {
             return insert_operator_children_node(parser, kind,
@@ -468,7 +509,7 @@ ArenaHandle(SyntaxNode) parse_prefix(
                 syntax_operator(context, operator), children);
         }
         return insert_text_children_node(
-            parser, kind, cover_spans(first, previous_span(parser)), operator,
+            parser, kind, node_extent(parser, context, first), operator,
             u32(0), children
         );
     }
@@ -513,13 +554,11 @@ ArenaHandle(SyntaxNode) parse_expression_inner(
             expect(parser, context, diagnostics, ")", "expected ) after arguments");
             left = insert_children_node(
                 parser, SyntaxKind.call_expression,
-                cover_spans(first, previous_span(parser)), children
+                node_extent(parser, context, first), children
             );
         } elif (advance_if(parser, context, ".")) {
             SourceSpan expression_start = node_span(parser, left);
-            SourceSpan name = current_span(parser);
-            if (current_is_identifier(parser)) { parser.current = parser.current + usize(1); }
-            else { record_error(parser, diagnostics, "parse.expected-token", name, "expected member name"); }
+            SourceSpan name = expect_identifier(parser, context, diagnostics, "expected member name");
             usize children = child_list(parser);
             push_child(parser, children, left);
             left = insert_text_children_node(
@@ -534,18 +573,18 @@ ArenaHandle(SyntaxNode) parse_expression_inner(
             bool slice = false;
             if (token_is(parser, context, "..") == false && token_is(parser, context, "]") == false) {
                 push_child(parser, children, parse_expression(parser, context, diagnostics, u32(1)));
-            } else { push_child(parser, children, absent_node(parser)); }
+            } else { push_child(parser, children, absent_node(parser, context)); }
             if (advance_if(parser, context, "..")) {
                 slice = true;
                 if (token_is(parser, context, "]") == false) {
                     push_child(parser, children, parse_expression(parser, context, diagnostics, u32(1)));
-                } else { push_child(parser, children, absent_node(parser)); }
+                } else { push_child(parser, children, absent_node(parser, context)); }
             }
             expect(parser, context, diagnostics, "]", "expected ] after index");
             SyntaxKind kind = SyntaxKind.index_expression;
             if (slice) { kind = SyntaxKind.slice_expression; }
             left = insert_children_node(
-                parser, kind, cover_spans(first, previous_span(parser)), children
+                parser, kind, node_extent(parser, context, first), children
             );
         } elif (advance_if(parser, context, "{")) {
             SourceSpan expression_start = node_span(parser, left);
@@ -695,7 +734,7 @@ ArenaHandle(SyntaxNode) parse_statement(
         }
         return insert_children_node(
             parser, SyntaxKind.if_statement,
-            cover_spans(first, previous_span(parser)), branches
+            node_extent(parser, context, first), branches
         );
     }
     if (advance_if(parser, context, "while")) {
@@ -706,25 +745,25 @@ ArenaHandle(SyntaxNode) parse_statement(
         push_child(parser, children, parse_block(parser, context, diagnostics, SyntaxKind.block_statement));
         return insert_children_node(
             parser, SyntaxKind.while_statement,
-            cover_spans(first, previous_span(parser)), children
+            node_extent(parser, context, first), children
         );
     }
     if (advance_if(parser, context, "for")) {
         expect(parser, context, diagnostics, "(", "expected ( after for");
         usize children = child_list(parser);
         if (advance_if(parser, context, ";")) {
-            push_child(parser, children, absent_node(parser));
+            push_child(parser, children, absent_node(parser, context));
         } else {
             push_child(parser, children, parse_declaration(parser, context, diagnostics, true));
         }
         if (token_is(parser, context, ";")) {
-            push_child(parser, children, absent_node(parser));
+            push_child(parser, children, absent_node(parser, context));
         } else {
             push_child(parser, children, parse_expression(parser, context, diagnostics, u32(1)));
         }
         expect(parser, context, diagnostics, ";", "expected ; after for condition");
         if (token_is(parser, context, ")")) {
-            push_child(parser, children, absent_node(parser));
+            push_child(parser, children, absent_node(parser, context));
         } else {
             SourceSpan update_start = current_span(parser);
             bool update_comptime = advance_if(parser, context, "comptime");
@@ -746,7 +785,7 @@ ArenaHandle(SyntaxNode) parse_statement(
         expect(parser, context, diagnostics, ")", "expected ) after for header");
         push_child(parser, children, parse_block(parser, context, diagnostics, SyntaxKind.block_statement));
         return insert_children_node(parser, SyntaxKind.for_statement,
-            cover_spans(first, previous_span(parser)), children);
+            node_extent(parser, context, first), children);
     }
     if (advance_if(parser, context, "try")) {
         usize children = child_list(parser);
@@ -771,7 +810,7 @@ ArenaHandle(SyntaxNode) parse_statement(
         }
         return insert_children_node(
             parser, SyntaxKind.try_statement,
-            cover_spans(first, previous_span(parser)), children
+            node_extent(parser, context, first), children
         );
     }
     if (token_is(parser, context, "match")) {
@@ -801,7 +840,7 @@ ArenaHandle(SyntaxNode) parse_statement(
         }
         expect(parser, context, diagnostics, ";", "expected ; after statement");
         return insert_children_node(
-            parser, simple_kind, cover_spans(first, previous_span(parser)), children
+            parser, simple_kind, node_extent(parser, context, first), children
         );
     }
     ArenaHandle(SyntaxNode) expression = parse_expression(
@@ -823,7 +862,7 @@ ArenaHandle(SyntaxNode) parse_statement(
     }
     expect(parser, context, diagnostics, ";", "expected ; after statement");
     return insert_children_node(
-        parser, kind, cover_spans(first, previous_span(parser)), children
+        parser, kind, node_extent(parser, context, first), children
     );
 }
 
@@ -837,7 +876,8 @@ ArenaHandle(SyntaxNode) parse_block_inner(
     &inout ParserState parser,
     &in SourceMap context,
     &inout DiagnosticBag diagnostics,
-    SyntaxKind kind
+    SyntaxKind kind,
+    bool implementation_entries
 ) raises CapacityError, LayoutError, AllocationError, BoundsError,
          SourceMapError, ArenaHandleError {
     SourceSpan first = current_span(parser);
@@ -845,12 +885,29 @@ ArenaHandle(SyntaxNode) parse_block_inner(
     usize children = child_list(parser);
     while (at_end(parser) == false && token_is(parser, context, "}") == false) {
         usize before = parser.current;
-        push_child(parser, children, parse_declaration(parser, context, diagnostics, true));
+        if (implementation_entries && token_is(parser, context, "use")) {
+            push_child(parser, children, parse_implementation_use(parser, context, diagnostics));
+        } else {
+            push_child(parser, children, parse_declaration(parser, context, diagnostics, true));
+        }
         if (parser.current == before) { synchronize(parser, context, true); }
     }
     expect(parser, context, diagnostics, "}", "expected } after block");
     return insert_children_node(
-        parser, kind, cover_spans(first, previous_span(parser)), children
+        parser, kind, node_extent(parser, context, first), children
+    );
+}
+
+ArenaHandle(SyntaxNode) parse_implementation_use(
+    &inout ParserState parser, &in SourceMap context, &inout DiagnosticBag diagnostics
+) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+    SourceSpan first = current_span(parser);
+    advance_if(parser, context, "use");
+    SourceSpan name = expect_identifier(parser, context, diagnostics, "expected method name after use");
+    expect(parser, context, diagnostics, ";", "expected ; after use declaration");
+    return insert_node(
+        parser, SyntaxKind.implementation_use,
+        node_extent(parser, context, first), NodeDraft.text(name)
     );
 }
 
@@ -1010,7 +1067,7 @@ ArenaHandle(SyntaxNode) parse_type_syntax_inner(
             record_error(parser, diagnostics, "parse.invalid-type", current_span(parser), "expected raw pointer mode");
         }
     }
-    if (wrapped) { prefix = cover_spans(first, previous_span(parser)); }
+    if (wrapped) { prefix = node_extent(parser, context, first); }
     SourceSpan name = current_span(parser);
     if (current_is_identifier(parser)) {
         parser.current = parser.current + usize(1);
@@ -1027,8 +1084,7 @@ ArenaHandle(SyntaxNode) parse_type_syntax_inner(
         if (at_end(parser) == false && expression_boundary(parser, context) == false) {
             parser.current = parser.current + usize(1);
         } else {
-            name = source_span(name.source_id(), name.start_offset(), name.start_offset(),
-                name.line_number(), name.column_number());
+            name = missing_span(parser, context);
         }
         return insert_node(parser, SyntaxKind.invalid_type, name, NodeDraft.none);
     }
@@ -1074,14 +1130,14 @@ ArenaHandle(SyntaxNode) parse_type_syntax_inner(
         }
         expect(parser, context, diagnostics, "]", "expected ] after type suffix");
         result = insert_children_node(
-            parser, suffix, cover_spans(first, previous_span(parser)), child
+            parser, suffix, node_extent(parser, context, first), child
         );
     }
     if (wrapped) {
         usize child = child_list(parser);
         push_child(parser, child, result);
         result = insert_qualified_node(
-            parser, wrapper, cover_spans(first, previous_span(parser)), mode_span,
+            parser, wrapper, node_extent(parser, context, first), mode_span,
             access, child
         );
     }
@@ -1145,7 +1201,7 @@ ArenaHandle(SyntaxNode) parse_parameter_syntax(
         }
     }
     return insert_text_children_node(
-        parser, SyntaxKind.parameter, cover_spans(first, previous_span(parser)),
+        parser, SyntaxKind.parameter, node_extent(parser, context, first),
         name, flags, children
     );
 }
@@ -1203,7 +1259,7 @@ ArenaHandle(SyntaxNode) parse_union_body(
     expect(parser, context, diagnostics, "}", "expected } after union declaration");
     return insert_children_node(
         parser, SyntaxKind.block_statement,
-        cover_spans(first, previous_span(parser)), children
+        node_extent(parser, context, first), children
     );
 }
 
@@ -1228,9 +1284,7 @@ ArenaHandle(SyntaxNode) parse_view_body(
         ArenaHandle(SyntaxNode) field_type = parse_type_syntax(
             parser, context, diagnostics
         );
-        SourceSpan name = current_span(parser);
-        if (current_is_identifier(parser)) { parser.current = parser.current + usize(1); }
-        else { record_error(parser, diagnostics, "parse.expected-token", name, "expected view field name"); }
+        SourceSpan name = expect_identifier(parser, context, diagnostics, "expected view field name");
         expect(parser, context, diagnostics, ";", "expected ; after view field");
         usize children = child_list(parser);
         push_child(parser, children, field_type);
@@ -1242,7 +1296,7 @@ ArenaHandle(SyntaxNode) parse_view_body(
     expect(parser, context, diagnostics, "}", "expected } after view fields");
     return insert_children_node(
         parser, SyntaxKind.block_statement,
-        cover_spans(first, previous_span(parser)), fields
+        node_extent(parser, context, first), fields
     );
 }
 
@@ -1322,7 +1376,7 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
         SourceSpan name = parse_path(parser, context, diagnostics);
         expect(parser, context, diagnostics, ";", "expected ; after module declaration");
         return insert_node(parser, SyntaxKind.module_declaration,
-            cover_spans(first, previous_span(parser)), NodeDraft.text(name));
+            node_extent(parser, context, first), NodeDraft.text(name));
     }
     if (advance_if(parser, context, "import")) {
         if (flags != u32(0)) { record_error(parser, diagnostics, "parse.invalid-modifier", first, "import cannot have modifiers"); }
@@ -1356,7 +1410,7 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
         expect(parser, context, diagnostics, ";", "expected ; after import");
         ChildRange range = finish_list(parser, symbols);
         return parser.file.insert(make_syntax_node(
-            cover_spans(first, previous_span(parser)),
+            node_extent(parser, context, first),
             SyntaxData.import_declaration(path, alias, range)
         ));
     }
@@ -1390,7 +1444,7 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
         }
         advance_if(parser, context, ";");
         return insert_metadata_children_node(
-            parser, kind, cover_spans(first, previous_span(parser)), name,
+            parser, kind, node_extent(parser, context, first), name,
             flags, abi, children
         );
     }
@@ -1402,38 +1456,24 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
         || token_is(parser, context, "{")) {
         return parse_modified_statement(parser, context, diagnostics, first, flags);
     }
-    if (advance_if(parser, context, "use")) {
-        SourceSpan name = current_span(parser);
-        if (current_is_identifier(parser)) { parser.current = parser.current + usize(1); }
-        else { record_error(parser, diagnostics, "parse.expected-token", name, "expected method name after use"); }
-        expect(parser, context, diagnostics, ";", "expected ; after use declaration");
-        return insert_node(
-            parser, SyntaxKind.implementation_use,
-            cover_spans(first, previous_span(parser)), NodeDraft.text(name)
-        );
-    }
     if ((flags & u32(2)) != u32(0) && advance_if(parser, context, "type")) {
-        SourceSpan name = current_span(parser);
-        if (current_is_identifier(parser)) { parser.current = parser.current + usize(1); }
-        else { record_error(parser, diagnostics, "parse.expected-token", name, "expected type binding name"); }
+        SourceSpan name = expect_identifier(parser, context, diagnostics, "expected type binding name");
         expect(parser, context, diagnostics, "=", "expected = in computed type declaration");
         usize children = child_list(parser);
         push_child(parser, children, parse_expression(parser, context, diagnostics, u32(1)));
         expect(parser, context, diagnostics, ";", "expected ; after computed type declaration");
         return insert_metadata_children_node(
             parser, SyntaxKind.comptime_type_declaration,
-            cover_spans(first, previous_span(parser)), name, flags, abi, children
+            node_extent(parser, context, first), name, flags, abi, children
         );
     }
     if ((flags & u32(16)) != u32(0) && advance_if(parser, context, "type")) {
-        SourceSpan name = current_span(parser);
-        if (current_is_identifier(parser)) { parser.current = parser.current + usize(1); }
-        else { record_error(parser, diagnostics, "parse.expected-token", name, "expected extern type name"); }
+        SourceSpan name = expect_identifier(parser, context, diagnostics, "expected extern type name");
         expect(parser, context, diagnostics, ";", "expected ; after extern type declaration");
         usize children = child_list(parser);
         return insert_metadata_children_node(
             parser, SyntaxKind.extern_type_declaration,
-            cover_spans(first, previous_span(parser)), name, flags, abi, children
+            node_extent(parser, context, first), name, flags, abi, children
         );
     }
     if (token_is(parser, context, "init") || token_is(parser, context, "deinit")) {
@@ -1456,7 +1496,7 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
         }
         return insert_metadata_children_node(
             parser, SyntaxKind.function_declaration,
-            cover_spans(first, previous_span(parser)), name, flags, abi, children
+            node_extent(parser, context, first), name, flags, abi, children
         );
     }
     if ((flags == u32(0) || flags == u32(2))
@@ -1470,6 +1510,10 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
     if ((flags == u32(0) || flags == u32(2))
         && dotted_header_is_call(parser, context)) {
         parser.current = content_start;
+        return parse_modified_statement(parser, context, diagnostics, first, flags);
+    }
+    if ((flags == u32(0) || flags == u32(2)) && token_is(parser, context, "(")) {
+        // No type starts with `(`: this is an assignment or call statement.
         return parse_modified_statement(parser, context, diagnostics, first, flags);
     }
     if ((flags == u32(0) || flags == u32(2)) && token_is(parser, context, "*")
@@ -1486,10 +1530,11 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
         ArenaHandle(SyntaxNode) implementation_type = declared_type;
         push_child(parser, children, implementation_type);
         push_child(parser, children, parse_type_syntax(parser, context, diagnostics));
-        push_child(parser, children, parse_block(parser, context, diagnostics, SyntaxKind.block_statement));
+        push_child(parser, children, parse_guarded_block(parser, context, diagnostics,
+            SyntaxKind.block_statement, true));
         return insert_children_node(
             parser, SyntaxKind.implementation_declaration,
-            cover_spans(first, previous_span(parser)), children
+            node_extent(parser, context, first), children
         );
     }
     SourceSpan name = current_span(parser);
@@ -1507,7 +1552,7 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
             synchronize(parser, context, in_block);
             return insert_node(
                 parser, SyntaxKind.invalid_declaration,
-                cover_spans(first, previous_span(parser)), NodeDraft.none
+                node_extent(parser, context, first), NodeDraft.none
             );
         }
     }
@@ -1538,7 +1583,7 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
         }
         return insert_metadata_children_node(
             parser, SyntaxKind.function_declaration,
-            cover_spans(first, previous_span(parser)), name, flags, abi, children
+            node_extent(parser, context, first), name, flags, abi, children
         );
     }
     if (advance_if(parser, context, "(")) {
@@ -1571,7 +1616,7 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
         }
     }
     return insert_metadata_children_node(
-        parser, kind, cover_spans(first, previous_span(parser)), name, flags, abi, children
+        parser, kind, node_extent(parser, context, first), name, flags, abi, children
     );
 }
 
@@ -1798,6 +1843,15 @@ ArenaHandle(SyntaxNode) parse_block(
     &inout ParserState parser, &in SourceMap context,
     &inout DiagnosticBag diagnostics, SyntaxKind kind
 ) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+    return parse_guarded_block(parser, context, diagnostics, kind, false);
+}
+
+// Implementation bodies additionally accept `use name;` entries, as in stage 0;
+// elsewhere `use` is an ordinary identifier.
+ArenaHandle(SyntaxNode) parse_guarded_block(
+    &inout ParserState parser, &in SourceMap context,
+    &inout DiagnosticBag diagnostics, SyntaxKind kind, bool implementation_entries
+) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
     if (parser.nesting >= parser.maximum_nesting) {
         SourceSpan span = current_span(parser);
         record_error(parser, diagnostics, "parse.nesting-limit", span, "parser nesting limit exceeded");
@@ -1805,7 +1859,8 @@ ArenaHandle(SyntaxNode) parse_block(
         return insert_node(parser, SyntaxKind.invalid_statement, span, NodeDraft.none);
     }
     parser.nesting = parser.nesting + usize(1);
-    ArenaHandle(SyntaxNode) result = parse_block_inner(parser, context, diagnostics, kind);
+    ArenaHandle(SyntaxNode) result = parse_block_inner(parser, context, diagnostics, kind,
+        implementation_entries);
     parser.nesting = parser.nesting - usize(1);
     return result;
 }
@@ -1858,8 +1913,7 @@ SourceSpan require_name(&inout ParserState parser, &in SourceMap context,
         if (at_end(parser) == false && expression_boundary(parser, context) == false) {
             parser.current = parser.current + usize(1);
         } else {
-            span = source_span(span.source_id(), span.start_offset(), span.start_offset(),
-                span.line_number(), span.column_number());
+            span = missing_span(parser, context);
         }
     }
     return span;

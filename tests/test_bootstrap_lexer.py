@@ -382,6 +382,37 @@ i32 later = 2;
                 self.assertNotIn('syntax.invalid-tree', errors)
                 self.assertTrue(output)
 
+    def test_truncated_sources_with_trailing_whitespace_recover_with_locations(self):
+        # Missing tokens at end of input belong after the last token, inside their
+        # nodes, even when whitespace separates that token from the end of the file.
+        source = ('struct Box(comptime type T) { *in T value; i32 get(&in self) { return 1; } } '
+                  'interface Reader { i32 read(&in self); } '
+                  'Box(comptime type U) implements Reader { i32 read(&in self) { return 0; } } '
+                  'union Flag { on; off(i32 code); } '
+                  'void f(&in Box(i32) box, i32 n) { if (n > 0) { (box).get(); } i32[2] a; a[0] = n; }')
+        cuts = [index + 1 for index, character in enumerate(source) if character == ' ']
+        for cut in cuts:
+            with self.subTest(prefix=source[:cut]):
+                path = self.root / 'truncated.jack'
+                path.write_text(source[:cut] + '\n')
+                status, _, errors = self.run_native(
+                    'llvm', '--dump', 'syntax', '--diagnostic-format', 'stable', str(path))
+                self.assertIn(status, (0, 1), errors)
+                self.assertNotIn('syntax.invalid-tree', errors)
+                self.assertNotIn('source.invalid-span', errors)
+        path = self.root / 'deep-type.jack'
+        nested = 'i32'
+        for _ in range(130):
+            nested = f'Box({nested})'
+        path.write_text(f'struct Box(comptime type T) {{ *in T value; }}\nvoid f(&in {nested} value) {{ }}\n')
+        status, _, errors = self.run_native(
+            'llvm', '--dump', 'syntax', '--diagnostic-format', 'stable', str(path))
+        records = [row.split('\t') for row in errors.splitlines() if row.startswith('diagnostic\t')]
+        self.assertEqual(1, status, errors)
+        self.assertIn('parse.nesting-limit', [row[3] for row in records])
+        self.assertNotIn('syntax.invalid-tree', errors)
+        self.assertTrue(all(row[4] for row in records), errors)
+
     def test_nested_formatted_strings_have_absolute_utf8_spans(self):
         source = '// heading\r\n\tprint(f"cafe\u00e9 {len("hi")} {{ok}}");\n'
         path = self.root / 'formatted-utf8.jack'

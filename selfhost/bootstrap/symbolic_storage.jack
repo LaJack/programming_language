@@ -485,7 +485,7 @@ u64 range_hash(&in SymbolicTables tables, u64 hash, usize start, usize length) r
 u64 term_fingerprint(&in FrontendProject project, &in SymbolicTables tables, TermShape shape)
     raises ProjectReferenceError, FrontendReferenceError {
     match (&in shape) {
-        .integer(value) { return mix_hash(u64(1), u64(value)); }
+        .integer(value, value_type) { return mix_hash(mix_hash(u64(1), u64(value)), u64(value_type.type_index())); }
         .boolean(value) { if (value) { return u64(65); } return u64(64); }
         .floating(name) { return mix_hash(u64(3), u64(project.name_index(name))); }
         .text(name) { return mix_hash(u64(4), u64(project.name_index(name))); }
@@ -532,7 +532,7 @@ bool equal_link(TermLink a, TermLink b) {
 
 bool same_term_shape(&in SymbolicTables tables, TermShape a, TermShape b) raises ProjectReferenceError {
     return match (&in a) {
-        .integer(value) => match (&in b) { .integer(other) => value == other, _ => false, },
+        .integer(value, value_type) => match (&in b) { .integer(other, other_type) => value == other && value_type.equals(other_type), _ => false, },
         .boolean(value) => match (&in b) { .boolean(other) => value == other, _ => false, },
         .floating(value) => match (&in b) { .floating(other) => value.equals(other), _ => false, },
         .text(value) => match (&in b) { .text(other) => value.equals(other), _ => false, },

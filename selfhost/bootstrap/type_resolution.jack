@@ -331,10 +331,17 @@ pub TypeResult resolve_array(&inout ProjectBuilder builder, &inout TypeTables ta
             NodeRef source = linked_child(builder.project(), node, extent);
             TermId size = lower_term(builder, table, diagnostics, source);
             TermShape shape = table.terms().term(size).term_shape();
-            match (&in shape) {
-                .integer(count) { return TypeResult.known(table.intern(TypeShape.array(value, count))); }
-                .invalid(cause) { return TypeResult.invalid(cause); }
-                _ { }
+            match (&in shape) { .invalid(cause) { return TypeResult.invalid(cause); } _ { } }
+            TermLink count = literal_extent(builder.project(), table, size);
+            match (&in count) {
+                .present(literal) {
+                    TermShape literal_shape = table.terms().term(literal).term_shape();
+                    match (&in literal_shape) {
+                        .integer(length, _) { return TypeResult.known(table.intern(TypeShape.array(value, length))); }
+                        _ { }
+                    }
+                }
+                .absent { }
             }
             table.add_obligation(node, TypeCheckKind.declaration, TypeDeferred.comptime_value, source);
             return TypeResult.known(table.intern(TypeShape.symbolic_array(value, size)));
@@ -398,6 +405,9 @@ pub TypeResult resolve_generic_status(&inout ProjectBuilder builder, &inout Type
     }
     SystemAllocator allocator;
     Vector(TypeArgument, SystemAllocator) resolved(allocator, arguments.len());
+    // Arguments bound so far, for value parameters whose types depend on earlier ones.
+    SystemAllocator bound_allocator;
+    Vector(SubstitutionBinding, SystemAllocator) bound(bound_allocator, arguments.len());
     usize index = usize(0);
     while (index < arguments.len()) {
         NodeRef argument = unparenthesized(builder.project(), range_child(builder.project(), node, arguments, index));
@@ -449,7 +459,18 @@ pub TypeResult resolve_generic_status(&inout ProjectBuilder builder, &inout Type
             TermId value = lower_term(builder, table, diagnostics, argument);
             TermShape shape = table.terms().term(value).term_shape();
             match (&in shape) { .invalid(cause) { return TypeResult.invalid(cause); } _ { } }
+            if (index < generic_parameter_count(builder.project(), symbol)) {
+                value = typed_value_argument(builder, table, diagnostics,
+                    builder.project().declaration_symbol(generic_parameter(builder.project(), symbol, index)),
+                    value, bound.as_slice());
+            }
             resolved.push(TypeArgument.value(value));
+        }
+        if (index < generic_parameter_count(builder.project(), symbol)) {
+            bound.push(SubstitutionBinding {
+                parameter = builder.project().declaration_symbol(generic_parameter(builder.project(), symbol, index)),
+                argument = resolved.get(resolved.len() - usize(1)),
+            });
         }
         index = index + usize(1);
     }
@@ -606,3 +627,151 @@ pub void collect_signature(&inout ProjectBuilder builder, &inout TypeTables tabl
     }
 }
 
+
+// A value argument bound to a comptime parameter is converted to the parameter's
+// type, as stage 0 converts and range-checks it. The conversion is explicit in
+// the term unless the value already has exactly that type, so substituting a
+// typed binding never erases the arithmetic domain of the operators that use it.
+// `earlier` binds the preceding arguments for parameter types that depend on them.
+pub TermId typed_value_argument(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, SymbolId parameter, TermId value,
+    &in SubstitutionBinding[] earlier)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    TypeResult declared = value_parameter_type(builder, table, diagnostics, parameter);
+    TypeId target;
+    match (&in declared) {
+        .known(id) { target = id; }
+        _ { return value; }
+    }
+    if (usize(len(earlier)) > usize(0)) {
+        SubstitutionId environment = table.terms_mut().intern_substitution(builder.project(), earlier);
+        target = apply_type(builder.project(), table, target, environment, usize(0));
+    }
+    TermLink literal = bound_literal(builder.project(), table, value, target);
+    match (&in literal) {
+        .present(typed) { return typed; }
+        .absent { }
+    }
+    TypeResult own = term_value_type(builder, table, diagnostics, value);
+    match (&in own) {
+        .known(id) { if (id.equals(target)) { return value; } }
+        _ { }
+    }
+    return intern_term(builder.project(), table, TermShape.conversion(target, value));
+}
+
+// Binding evaluates the conversion of an integer literal, as stage 0 does for
+// comptime arguments: a bare literal, or one explicitly converted to the target
+// type, becomes a literal of the target type when it fits. Out-of-range literals
+// keep their conversion; the contextual range check reports them.
+TermLink bound_literal(&in FrontendProject project, &inout TypeTables table, TermId value, TypeId target)
+    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    TermShape shape = table.terms().term(value).term_shape();
+    TermId literal = value;
+    match (&in shape) {
+        .conversion(converted, operand) {
+            if (converted.equals(target) == false) { return TermLink.absent; }
+            literal = operand;
+        }
+        _ { }
+    }
+    TermShape literal_shape = table.terms().term(literal).term_shape();
+    TypeShape target_shape = table.shape(target);
+    match (&in literal_shape) {
+        .integer(magnitude, _) {
+            match (&in target_shape) {
+                .primitive(name) {
+                    str spelling = project.name(name);
+                    if (integer_raw(spelling) == false && integer_fits(spelling, u64(magnitude))) {
+                        return TermLink.present(intern_term(project, table, TermShape.integer(magnitude, target)));
+                    }
+                }
+                _ { }
+            }
+        }
+        _ { }
+    }
+    return TermLink.absent;
+}
+
+pub TypeResult value_parameter_type(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, SymbolId parameter)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    SymbolOrigin origin = builder.project().symbol(parameter).declaration_origin();
+    match (&in origin) {
+        .source(node, _) {
+            if (table.has_result(node)) { return table.result_for(node); }
+            SyntaxData data = builder.project().frontend().node(node).payload();
+            match (&in data) {
+                .parameter(_, _, declared_type, _) {
+                    return resolve_parameter_type(builder, table, diagnostics, node, declared_type);
+                }
+                _ { }
+            }
+        }
+        .builtin { }
+    }
+    return TypeResult.deferred(TypeDeferred.comptime_value);
+}
+
+// Builtin names are interned with the project; failing to intern one is an invariant failure.
+TypeResult builtin_value_type(&inout ProjectBuilder builder, &inout TypeTables table, str spelling)
+    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError {
+    try { return primitive_result(builder, table, spelling); }
+    catch NameReferenceError { raise ProjectReferenceError { }; }
+}
+
+// The type a term denotes when it is determined by its structure: literals are
+// i32, bool or str; operator operands share one type; comparisons and logical
+// operators produce bool. Other terms are not typed structurally.
+TypeResult term_value_type(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, TermId term)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    TermShape shape = table.terms().term(term).term_shape();
+    match (&in shape) {
+        .integer(_, value_type) { return TypeResult.known(value_type); }
+        .boolean(_) { return builtin_value_type(builder, table, "bool"); }
+        .text(_) { return builtin_value_type(builder, table, "str"); }
+        .conversion(target, _) { return TypeResult.known(target); }
+        .binding(symbol) {
+            if (builder.project().symbol(symbol).symbol_kind() == SymbolKind.parameter) {
+                return value_parameter_type(builder, table, diagnostics, symbol);
+            }
+        }
+        .unary(operation, operand) {
+            if (operation == TermUnary.logical_not) {
+                return builtin_value_type(builder, table, "bool");
+            }
+            return term_value_type(builder, table, diagnostics, operand);
+        }
+        .aggregate(kind, start, length) {
+            // A struct literal names its struct first; generic literals are not typed here.
+            if (kind == SyntaxKind.struct_literal && length > usize(0)) {
+                TermShape owner = table.terms().term(table.terms().operand(start)).term_shape();
+                match (&in owner) {
+                    .binding(symbol) {
+                        if (builder.project().symbol(symbol).symbol_kind() == SymbolKind.structure
+                            && generic_parameter_count(builder.project(), symbol) == usize(0)) {
+                            return TypeResult.known(declared_owner_type(builder.project(), table, symbol));
+                        }
+                    }
+                    _ { }
+                }
+            }
+        }
+        .binary(operation, left, _) {
+            if (operation == SyntaxOperator.equal || operation == SyntaxOperator.not_equal
+                || operation == SyntaxOperator.less || operation == SyntaxOperator.less_equal
+                || operation == SyntaxOperator.greater || operation == SyntaxOperator.greater_equal
+                || operation == SyntaxOperator.logical_and || operation == SyntaxOperator.logical_or) {
+                return builtin_value_type(builder, table, "bool");
+            }
+            return term_value_type(builder, table, diagnostics, left);
+        }
+        _ { }
+    }
+    return TypeResult.deferred(TypeDeferred.comptime_value);
+}

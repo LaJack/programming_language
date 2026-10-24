@@ -457,7 +457,7 @@ void dump_symbolic_tables(&in TypedProject typed, &inout StringBuilder(SystemAll
         TermShape shape = record.term_shape();
         output.append("term"); number(output, index);
         match (&in shape) {
-            .integer(value) { field(output, "integer"); number(output, value); }
+            .integer(value, value_type) { field(output, "integer"); number(output, value); number(output, value_type.type_index()); }
             .boolean(value) { field(output, "boolean"); if (value) { field(output, "true"); } else { field(output, "false"); } }
             .floating(name) { field(output, "floating"); field(output, typed.project().name(name)); }
             .text(name) { field(output, "text"); field(output, typed.project().name(name)); }

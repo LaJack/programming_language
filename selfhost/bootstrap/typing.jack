@@ -920,19 +920,9 @@ bool numeric_literal_target(&inout ProjectBuilder builder,
         _ { return false; }
     }
     str spelling = builder.project().name(type_name);
-    u32 bits = u32(0);
-    bool signed = false;
-    if (spelling == "i8") { bits = u32(8); signed = true; }
-    elif (spelling == "u8" || spelling == "b8") { bits = u32(8); }
-    elif (spelling == "i16") { bits = u32(16); signed = true; }
-    elif (spelling == "u16" || spelling == "b16") { bits = u32(16); }
-    elif (spelling == "i32" || spelling == "be_i32" || spelling == "le_i32") {
-        bits = u32(32); signed = true;
-    } elif (spelling == "u32" || spelling == "b32") { bits = u32(32); }
-    elif (spelling == "i64" || spelling == "isize") { bits = u32(64); signed = true; }
-    elif (spelling == "u64" || spelling == "usize" || spelling == "b64") {
-        bits = u32(64);
-    } else { return false; }
+    u32 bits = integer_width(spelling);
+    bool signed = integer_signed(spelling);
+    if (bits == u32(0)) { return false; }
     if (negative && signed == false) { return false; }
 
     u64 magnitude;
@@ -1901,7 +1891,11 @@ TypeResult apply_call_type(&inout ProjectBuilder builder, &inout TypeTables tabl
                                 }
                                 _ { return actual; }
                             }
-                        } else { value = TypeArgument.value(lower_term(builder, table, diagnostics, argument)); }
+                        } else {
+                            value = TypeArgument.value(typed_value_argument(builder, table, diagnostics,
+                                parameter.parameter_symbol(), lower_term(builder, table, diagnostics, argument),
+                                supplied.as_slice()));
+                        }
                         supplied.push(SubstitutionBinding { parameter = parameter.parameter_symbol(), argument = value });
                         if (symbol_has_constraints(builder.project(), parameter.parameter_symbol())) {
                             table.add_obligation(argument, TypeCheckKind.call, TypeDeferred.interface_obligation, argument);
@@ -3352,7 +3346,12 @@ void validate_statement_types(&inout ProjectBuilder builder, &inout TypeTables t
                     TypeCheckKind.assignment, "type.invalid-assignment-target",
                     "assignment target is not a writable place");
             } else {
+                // Assigning through a borrow writes its referent.
                 TypeResult target_type = table.result_for(target_node);
+                match (&in target_type) {
+                    .known(id) { target_type = TypeResult.known(unborrowed_type(table, id)); }
+                    _ { }
+                }
                 TypeResult value_type = table.result_for(value_node);
                 {
                     match (&in target_type) {

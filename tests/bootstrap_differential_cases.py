@@ -235,6 +235,17 @@ CASES = (
         "void f() { const i32 x = comptime i32(1); }",
         "Const declarations must be top-level", Reject("resolve.nested-declaration")),
     DifferentialCase(
+        "assignment_through_writable_borrow_from_read_borrow",
+        "struct P { i32 v; } void f(&inout P a, &in P b) { a = b; }", None, Check()),
+    DifferentialCase(
+        "assignment_through_writable_borrow_of_generic_struct",
+        "struct W(comptime usize N) { i32 v; } void f(&inout W(3) a, &in W(3) b) { a = b; }",
+        None, Check()),
+    DifferentialCase(
+        "assignment_between_different_generic_arguments",
+        "struct W(comptime usize N) { i32 v; } void f(&in W(4) b) { W(3) a = b; }",
+        "Cannot assign value of type", Reject("type.incompatible-initializer")),
+    DifferentialCase(
         "writable_borrow_of_writable_borrow",
         "void f(&inout i32 p) { &inout i32 w = &inout p; }", None, Check()),
     DifferentialCase(

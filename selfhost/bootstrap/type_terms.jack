@@ -82,7 +82,7 @@ TermId lower_term_at(&inout ProjectBuilder builder, &inout TypeTables table,
                 return term;
             }
             .integer_literal(span) {
-                try { shape = TermShape.integer(usize(parse_integer_spelling(builder.project(), span))); }
+                try { shape = TermShape.integer(usize(parse_integer_spelling(builder.project(), span)), literal_type(builder, table)); }
                 catch ParseIntError {
                     shape = TermShape.invalid(typing_error(builder, diagnostics, span,
                         "type.invalid-extent", "integer symbolic value is out of range"));
@@ -223,6 +223,32 @@ TermShape lower_compound_term(&inout ProjectBuilder builder, &inout TypeTables t
         return TermShape.aggregate(builder.project().frontend().node(node).kind(), start, operands.len());
     }
     return TermShape.computation(node, table.terms().substitution_at(usize(0)), start, operands.len());
+}
+
+// A literal value, fixed without evaluation, possibly under an explicit conversion.
+pub bool literal_value(&in TypeTables table, TermId term) raises ProjectReferenceError {
+    TermShape shape = table.terms().term(term).term_shape();
+    return match (&in shape) {
+        .integer(_, _) => true, .boolean(_) => true, .floating(_) => true, .text(_) => true,
+        .conversion(_, value) => literal_value(table, value),
+        _ => false,
+    };
+}
+
+// The integer literal an extent denotes without evaluation. Explicit conversions
+// in source types stay structural, as in stage 0: `u8[usize(3)]` is not `u8[3]`.
+pub TermLink literal_extent(&in FrontendProject project, &in TypeTables table, TermId term)
+    raises ProjectReferenceError {
+    TermShape shape = table.terms().term(term).term_shape();
+    return match (&in shape) { .integer(_, _) => TermLink.present(term), _ => TermLink.absent, };
+}
+
+// Source integer literals have type i32. Builtin names are interned with the
+// project, so failing to intern one is an invariant failure.
+pub TypeId literal_type(&inout ProjectBuilder builder, &inout TypeTables table)
+    raises ProjectReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    try { return table.intern(TypeShape.primitive(builder.intern("i32"))); }
+    catch NameReferenceError { raise ProjectReferenceError { }; }
 }
 
 pub bool term_requires_evaluation(&in TypeTables table, TermId term) raises ProjectReferenceError {
@@ -390,8 +416,14 @@ pub TypeId apply_type(&in FrontendProject project, &inout TypeTables table,
         .symbolic_array(element, extent) {
             TypeId item = apply_type(project, table, element, environment, depth + usize(1));
             TermId term = apply_term(project, table, extent, environment, depth + usize(1));
-            TermShape result = table.terms().term(term).term_shape();
-            match (&in result) { .integer(count) { return table.intern(TypeShape.array(item, count)); } _ { } }
+            TermLink count = literal_extent(project, table, term);
+            match (&in count) {
+                .present(literal) {
+                    TermShape value = table.terms().term(literal).term_shape();
+                    match (&in value) { .integer(length, _) { return table.intern(TypeShape.array(item, length)); } _ { } }
+                }
+                .absent { }
+            }
             return table.intern(TypeShape.symbolic_array(item, term));
         }
         .slice(element) { return table.intern(TypeShape.slice(apply_type(project, table, element, environment, depth + usize(1)))); }

@@ -108,10 +108,8 @@ pub TypeDependency type_dependency(&in TypeTables table, TypeId id)
                         }
                     }
                     .value(value) {
-                        TermShape term = table.terms().term(value).term_shape();
-                        match (&in term) {
-                            .integer(_) { } .boolean(_) { } .floating(_) { } .text(_) { }
-                            _ { return TypeDependency.pending(TypeDeferred.comptime_value); }
+                        if (literal_value(table, value) == false) {
+                            return TypeDependency.pending(TypeDeferred.comptime_value);
                         }
                     }
                 }
@@ -254,23 +252,14 @@ pub u32 primitive_family(&inout ProjectBuilder builder, &inout TypeTables table,
     TypeShape shape = table.shape(id);
     match (&in shape) {
         .primitive(name) {
-            if (name.equals(builder.intern("bool"))) { return u32(1); }
-            if (name.equals(builder.intern("i8")) || name.equals(builder.intern("i16"))
-                || name.equals(builder.intern("i32")) || name.equals(builder.intern("i64"))
-                || name.equals(builder.intern("isize"))
-                || name.equals(builder.intern("be_i32")) || name.equals(builder.intern("le_i32"))) {
-                return u32(2);
+            str spelling = builder.project().name(name);
+            if (spelling == "bool") { return u32(1); }
+            if (integer_width(spelling) != u32(0)) {
+                if (integer_signed(spelling)) { return u32(2); }
+                if (integer_raw(spelling)) { return u32(3); }
+                return u32(5);
             }
-            if (name.equals(builder.intern("u8")) || name.equals(builder.intern("u16"))
-                || name.equals(builder.intern("u32")) || name.equals(builder.intern("u64"))
-                || name.equals(builder.intern("usize"))) { return u32(5); }
-            if (name.equals(builder.intern("b8")) || name.equals(builder.intern("b16"))
-                || name.equals(builder.intern("b32")) || name.equals(builder.intern("b64"))) {
-                return u32(3);
-            }
-            if (name.equals(builder.intern("f32")) || name.equals(builder.intern("f64"))) {
-                return u32(4);
-            }
+            if (spelling == "f32" || spelling == "f64") { return u32(4); }
         }
         _ { }
     }

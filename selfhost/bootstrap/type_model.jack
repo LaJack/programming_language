@@ -71,7 +71,9 @@ pub union SubstitutionLink { absent; present(SubstitutionId value); }
 pub union TermUnary { plus; negate; logical_not; bit_not; }
 
 pub union TermShape {
-    integer(usize value);
+    // Comptime values are typed: source literals are i32; binding converts a literal
+    // argument to its parameter's type.
+    integer(usize value, TypeId value_type);
     boolean(bool value);
     floating(NameId spelling);
     text(NameId value);

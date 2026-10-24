@@ -64,17 +64,19 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
         index = index + usize(1);
     }
     NameId byte_name = builder.intern("u8");
+    NameId int_name = builder.intern("i32");
     FrontendProject project = finish_project(builder);
     TypeTables tables = type_tables(project.identity_value());
     tables.prepare(project);
     TypeId byte_type = tables.intern(TypeShape.primitive(byte_name));
-    TermId one = intern_term(project, tables, TermShape.integer(usize(1)));
-    TermId three = intern_term(project, tables, TermShape.integer(usize(3)));
-    TermId four = intern_term(project, tables, TermShape.integer(usize(4)));
+    TypeId int_type = tables.intern(TypeShape.primitive(int_name));
+    TermId one = intern_term(project, tables, TermShape.integer(usize(1), int_type));
+    TermId three = intern_term(project, tables, TermShape.integer(usize(3), int_type));
+    TermId four = intern_term(project, tables, TermShape.integer(usize(4), int_type));
     TermId n_term = intern_term(project, tables, TermShape.binding(n));
     TermId m_term = intern_term(project, tables, TermShape.binding(m));
     TermId collision = intern_term(project, tables,
-        TermShape.integer(usize(128) ^ n.symbol_ordinal()));
+        TermShape.integer(usize(128) ^ n.symbol_ordinal(), int_type));
     if (collision.equals(n_term)) { return 3; }
     if (intern_term(project, tables, TermShape.binding(n)).equals(n_term) == false) { return 4; }
     TermId sum = intern_term(project, tables, TermShape.binary(SyntaxOperator.add, m_term, one));
@@ -177,7 +179,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     FrontendProject foreign = finish_project(foreign_builder);
     SymbolicTables foreign_terms = symbolic_tables(foreign.identity_value());
     foreign_terms.begin(foreign.identity_value());
-    TermId foreign_term = foreign_terms.intern(foreign, TermShape.integer(usize(1)));
+    TermId foreign_term = foreign_terms.intern(foreign, TermShape.integer(usize(1), int_type));
     rejected = false;
     try { tables.terms().term(foreign_term); } catch ProjectReferenceError { rejected = true; }
     if (rejected == false) { return 15; }
@@ -188,7 +190,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     tables.enter_bodies(project.identity_value());
     TypeTables moved = move tables;
     TermShape retained = moved.terms().term(one).term_shape();
-    match (&in retained) { .integer(value) { if (value != usize(1)) { return 17; } } _ { return 18; } }
+    match (&in retained) { .integer(value, _) { if (value != usize(1)) { return 17; } } _ { return 18; } }
     moved.finish_bodies(project.identity_value());
     validate_typed_tables(project, moved);
     rejected = false;

@@ -227,20 +227,71 @@ pub bool symbol_has_constraints(&in FrontendProject project, SymbolId parameter)
 
 pub bool generic_parameter_constrained(&in FrontendProject project, SymbolId owner, usize index)
     raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    if (index >= generic_parameter_count(project, owner)) { return false; }
+    return parameter_has_constraints(project, generic_parameter(project, owner, index));
+}
+
+// Generic parameters of a source struct or union; builtins and other kinds have none here.
+pub usize generic_parameter_count(&in FrontendProject project, SymbolId owner)
+    raises ProjectReferenceError, FrontendReferenceError {
+    SymbolOrigin origin = project.symbol(owner).declaration_origin();
+    match (&in origin) {
+        .source(declaration, _) {
+            SyntaxData data = project.frontend().node(declaration).payload();
+            return match (&in data) {
+                .struct_declaration(_, _, parameters, _) => parameters.len(),
+                .union_declaration(_, _, parameters, _) => parameters.len(),
+                _ => usize(0),
+            };
+        }
+        .builtin { return usize(0); }
+    }
+}
+
+pub NodeRef generic_parameter(&in FrontendProject project, SymbolId owner, usize index)
+    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
     SymbolOrigin origin = project.symbol(owner).declaration_origin();
     match (&in origin) {
         .source(declaration, _) {
             SyntaxData data = project.frontend().node(declaration).payload();
             match (&in data) {
-                .struct_declaration(_, _, parameters, _) {
-                    return parameter_has_constraints(project, range_child(project, declaration, parameters, index));
-                }
-                .union_declaration(_, _, parameters, _) {
-                    return parameter_has_constraints(project, range_child(project, declaration, parameters, index));
-                }
-                _ { return false; }
+                .struct_declaration(_, _, parameters, _) { return range_child(project, declaration, parameters, index); }
+                .union_declaration(_, _, parameters, _) { return range_child(project, declaration, parameters, index); }
+                _ { }
             }
         }
-        .builtin { return false; }
+        .builtin { }
     }
+    raise ProjectReferenceError { };
+}
+
+// Width in bits of a builtin integer or raw-byte type, or zero for other types.
+// This is the single spelling table for integer layouts in the checker.
+pub u32 integer_width(str spelling) {
+    if (spelling == "i8" || spelling == "u8" || spelling == "b8") { return u32(8); }
+    if (spelling == "i16" || spelling == "u16" || spelling == "b16") { return u32(16); }
+    if (spelling == "i32" || spelling == "u32" || spelling == "b32"
+        || spelling == "be_i32" || spelling == "le_i32") { return u32(32); }
+    if (spelling == "i64" || spelling == "u64" || spelling == "b64"
+        || spelling == "isize" || spelling == "usize") { return u32(64); }
+    return u32(0);
+}
+
+pub bool integer_signed(str spelling) {
+    return spelling == "i8" || spelling == "i16" || spelling == "i32" || spelling == "i64"
+        || spelling == "isize" || spelling == "be_i32" || spelling == "le_i32";
+}
+
+// Raw-byte types share integer layouts but not integer arithmetic.
+pub bool integer_raw(str spelling) {
+    return spelling == "b8" || spelling == "b16" || spelling == "b32" || spelling == "b64";
+}
+
+// Whether a non-negative integer value fits the named integer type.
+pub bool integer_fits(str spelling, u64 magnitude) {
+    u32 bits = integer_width(spelling);
+    if (bits == u32(0)) { return false; }
+    if (integer_signed(spelling)) { bits = bits - u32(1); }
+    if (bits >= u32(64)) { return true; }
+    return magnitude <= (u64(1) << bits) - u64(1);
 }

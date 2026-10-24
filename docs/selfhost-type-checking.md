@@ -68,6 +68,25 @@ locations share terms, while different field names or order remain distinct.
 Aggregate dumps include the aggregate kind. Focused parsed-source projections
 independently compare these representations with stage 0.
 
+Terms are typed by structure, following the language's arithmetic rule: integer
+literals are `i32`, operator operands must have exactly the same type, and only
+boundaries convert. A binding has its symbol's declared type, a conversion its
+target type, and an operator the type of its operands (`bool` for comparisons
+and logical operators). `typed_value_argument` makes the boundary conversion of
+a value argument explicit: a value bound to a comptime parameter of type `T` is
+`conversion(T, value)` unless it already has exactly type `T`, with parameter
+types that depend on earlier parameters substituted first. Integer literal terms
+carry their type (`integer(value, type)`, `i32` in source). Binding evaluates the
+conversion of an integer literal, as stage 0 does for comptime arguments: a
+bare literal, or one explicitly converted to the parameter type, becomes a
+literal of that type when it fits (`bound_literal`), so `f(3)` and `f(usize(3))`
+bind the same value. Substituting a binding therefore never erases the
+arithmetic domain of the operators that use it: `N + N` instantiated through a
+`u8` and a `usize` parameter yields distinct terms. Only integer literals give
+concrete extents (`literal_extent`); conversions written in source types stay
+structural, as in stage 0 (`u8[usize(3)]` is not `u8[3]`), and arithmetic is
+never folded.
+
 Each successfully resolved call stores one immutable environment for its supplied
 comptime arguments in the checked file/node index. Parameters, results, and
 explicit error types reuse that environment, alongside the canonical owner
@@ -77,10 +96,9 @@ checks environment ownership and requires its indexed node to be a call with an
 intrinsic expression result. Contextual conversions and refinement are not cached
 in this environment.
 
-This foundation is not yet accepted as complete. Remaining work includes fully
-typed operator terms, the remaining conversion and aggregate forms, located
-substitution-limit diagnostics, runtime-dependency validation,
-dependency-linked obligation/dump integration,
+This foundation is not yet accepted as complete. Remaining work includes the
+remaining conversion and aggregate forms, the substitution-limit decision in the
+plan, dependency-linked obligation/dump integration,
 and complete independent graph and cross-runtime acceptance. The concrete-checker
 closure checklist below remains separate; this refactor does not close it.
 
@@ -247,8 +265,26 @@ regressions and an update to this section.
      `symbolic_storage.jack` scan linearly, making origin recording quadratic.
      Measure origin counts and time on the bootstrap graph before replacing them
      with an index keyed by term, node and environment.
-4. **Next.** Fully typed operator terms.
-5. Dependency-linked obligation and dump integration.
+4. **Done.** Typed terms. The defect: substituting a typed binding with an
+   untyped literal erased the arithmetic domain, so a `u8` and a `usize`
+   instantiation of `i32[N + N]` interned as the same type and an assignment
+   between them was accepted, while stage 0 rejects the `u8` arithmetic. Storing
+   a type in every operator term would have duplicated the checker's expression
+   typing; instead, terms are typed by structure and value arguments carry
+   explicit boundary conversions (see Symbolic Architecture). Regressions:
+   `test_substituted_values_keep_their_parameter_types` and
+   `test_bound_literals_give_concrete_extents`. Builtin integer widths now come
+   from one table (`integer_width`, `integer_signed`, `integer_raw`) used by
+   literal range checks, primitive families and extents.
+   Verified with the typing, differential, artifact and cross-runtime typing
+   acceptance suites and the symbolic-storage conformance fixture; replaying the
+   439 harvested and corpus programs changed only the verdicts of the
+   assignment fix below.
+   Found on the way and fixed separately: assignment through a writable borrow
+   compared the value with the borrow type instead of its referent, rejecting
+   `a = b` for `&inout P a` and `&in P b` (differential
+   `assignment_through_writable_borrow_*`).
+5. **Next.** Dependency-linked obligation and dump integration.
 6. Full acceptance on a frozen snapshot, as described in the closure checklist.
 
 Notes for later steps: bit widths of builtin integer and raw types are still

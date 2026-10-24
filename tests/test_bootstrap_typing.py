@@ -210,6 +210,54 @@ class BootstrapTypingTests(unittest.TestCase):
         self.assertEqual(3, result.returncode, result.stderr)
         self.assertEqual(expected, bootstrap_signatures(result.stdout))
 
+    def test_substituted_values_keep_their_parameter_types(self):
+        # Literal arguments are converted to their parameter types, as in stage 0, so
+        # u8 and usize instantiations of `N + N` stay distinct terms.
+        def assigned_types(source):
+            result = self.run_source(source, "--dump", "types", "--diagnostic-format", "stable")
+            target = source.index("a.items =")
+            value = source.index("b.items", target)
+            rows = [row.split("\t") for row in result.stdout.splitlines()]
+            types = {(int(row[3]), int(row[4])): row[8] for row in rows
+                     if row[0] == "typed" and row[7] != "type"}
+            pending = {(int(row[2]), int(row[3]), row[5]) for row in rows if row[0] == "pending"}
+            return (types[(target, target + 7)], types[(value, value + 7)],
+                    (value, value + 7, "assignment") in pending)
+        mixed = ("module app; struct A(comptime u8 N) { i32[N + N] items; } "
+                 "struct B(comptime usize N) { i32[N + N] items; } "
+                 "void f(&inout A(100) a, &in B(100) b) { a.items = b.items; }")
+        target, value, pending = assigned_types(mixed)
+        self.assertNotEqual(target, value)
+        self.assertTrue(pending)
+        same = ("module app; struct A(comptime u8 N) { i32[N + N] items; } "
+                "void f(&inout A(100) a, &in A(100) b) { a.items = b.items; }")
+        target, value, pending = assigned_types(same)
+        self.assertEqual(target, value)
+        self.assertFalse(pending)
+
+    def test_bound_literals_give_concrete_extents(self):
+        # A literal bound to a comptime parameter, bare or converted to its type, is a
+        # literal of that type, so substituted extents are concrete. Explicit
+        # conversions written in types stay structural, as in stage 0.
+        take = "module app; void take(comptime usize N, &in i32[N] values) { } "
+        for source, expected in (
+            ("module app; struct S(comptime usize N) { i32[N] items; } "
+             "void f(&in S(3) s) { &in i32[4] x = &in s.items; }", "type.incompatible-initializer"),
+            ("module app; struct V(comptime type T, comptime T value) { T[value] items; } "
+             "void f(&in V(usize, 3) v) { &in usize[4] x = &in v.items; }", "type.incompatible-initializer"),
+            (take + "void f() { i32[4] a; take(usize(3), a); }", "type.incompatible-argument"),
+            (take + "void f() { i32[4] a; take(3, a); }", "type.incompatible-argument"),
+            (take + "void f() { i32[3] a; take(usize(3), a); }", None),
+            (take + "void f() { i32[3] a; take(3, a); }", None),
+        ):
+            with self.subTest(source=source):
+                result = self.run_source(source, "--check-types", "--diagnostic-format", "stable")
+                if expected is None:
+                    self.assertNotIn("diagnostic\t", result.stderr)
+                else:
+                    self.assertEqual(1, result.returncode, result.stderr)
+                    self.assertIn(expected, result.stderr)
+
     def test_symbolic_signatures_match_independent_source_projection(self):
         source = ("module app; struct Box(comptime type T) { T value; "
                   "&in T get(&in self) { return &in self.value; } } "

@@ -132,6 +132,11 @@ class HIRStaticCleanupLoweringPass:
         self.used_names: set[str] = set()
         self.drop_flags: dict[str, str] = {}
         self.consuming_self_type: HIRTypeDeclaration | None = None
+        # Places with a moved or assigned place strictly below them in the current
+        # body. Only these are destroyed field by field, under per-field drop flags.
+        self.expanded_places: set[str] = set()
+        # One generated destructor per struct type without its own deinit.
+        self.drop_functions: dict[str, HIRFunctionDeclaration] = {}
 
     def _hir_statement_raised_errors(
         self, statement: HIRStatement, env: dict[str, TypeReference]
@@ -468,6 +473,8 @@ class HIRStaticCleanupLoweringPass:
 
         top_level: list[HIRStatement] = []
         top_level_env: dict[str, TypeReference] = {}
+        self.drop_flags = {}
+        self.expanded_places = self._hir_expanded_places(program.top_level)
         for statement in program.top_level:
             if isinstance(statement, HIRDeclaration):
                 lowered_declaration = declaration_replacements[id(statement)]
@@ -486,10 +493,11 @@ class HIRStaticCleanupLoweringPass:
                 )
             )
 
+        generated = list(self.drop_functions.values())
         return HIRProgram(
-            declarations=declarations,
+            declarations=[*generated, *declarations],
             body=[statement for statement in top_level if not isinstance(statement, HIRDeclaration)],
-            top_level=top_level,
+            top_level=[*generated, *top_level],
             entry_module=program.entry_module,
             entry_function_name=program.entry_function_name,
             module_dependencies={
@@ -508,6 +516,7 @@ class HIRStaticCleanupLoweringPass:
                 {parameter.name: parameter.type_ref for parameter in declaration.parameters}
             )
             self.drop_flags = {}
+            self.expanded_places = self._hir_expanded_places(declaration.body)
             move_parameters = [
                 parameter for parameter in declaration.parameters
                 if parameter.type_ref.borrow is None and self._has_deinit(parameter.type_ref)
@@ -553,6 +562,7 @@ class HIRStaticCleanupLoweringPass:
                     {parameter.name: parameter.type_ref for parameter in method.parameters}
                 )
                 self.drop_flags = {}
+                self.expanded_places = self._hir_expanded_places(method.body)
                 previous_consuming_self = self.consuming_self_type
                 self.consuming_self_type = (
                     declaration
@@ -1459,6 +1469,8 @@ class HIRStaticCleanupLoweringPass:
             return [
                 self._hir_deinit_call(expression, type_ref, type_decl, method, span)
             ]
+        if place is None or place not in self.expanded_places:
+            return [self._hir_drop_function_call(expression, type_decl, span)]
         for field in reversed(type_decl.fields):
             if not self._has_deinit(field.type_ref):
                 continue
@@ -1481,6 +1493,113 @@ class HIRStaticCleanupLoweringPass:
                     field_expression, field.type_ref, child_place, field.span or span
                 ))
         return statements
+
+    def _hir_expanded_places(self, statements: Iterable[HIRStatement]) -> set[str]:
+        """Proper prefixes of every place moved or assigned anywhere in `statements`."""
+        affected: set[str] = set()
+
+        def visit(value: object) -> None:
+            if isinstance(value, HIRMoveExpression):
+                place = self._hir_place_name(value.expr)
+                if place is not None:
+                    affected.add(place)
+            if isinstance(value, HIRAssignment):
+                place = self._hir_place_name(value.target)
+                if place is not None:
+                    affected.add(place)
+            if isinstance(value, (str, int, float, bool, bytes, TypeReference)) or value is None:
+                return
+            if isinstance(value, (list, tuple)):
+                for item in value:
+                    visit(item)
+                return
+            if is_dataclass(value):
+                for item in fields(value):
+                    if item.name != 'span':
+                        visit(getattr(value, item.name))
+
+        visit(list(statements))
+        expanded: set[str] = set()
+        for place in affected:
+            for index, character in enumerate(place):
+                if character in '.[':
+                    expanded.add(place[:index])
+        return expanded
+
+    def _drop_function(self, type_decl: HIRTypeDeclaration) -> HIRFunctionDeclaration:
+        """The generated destructor of a struct without deinit, created on first use."""
+        existing = self.drop_functions.get(type_decl.name)
+        if existing is not None:
+            return existing
+        name = self._next_generated_name('$jack$drop$' + ''.join(
+            character if character.isalnum() else '$' for character in type_decl.name))
+        span = type_decl.span
+        parameter = HIRVariableSymbol(
+            name='value',
+            type_ref=TypeReference(type_decl.name, borrow='inout'),
+            synthetic=True,
+            span=span,
+        )
+        # Register before lowering the body so the declaration is unique.
+        declaration = HIRFunctionDeclaration(
+            name=name,
+            parameters=[parameter],
+            body=[],
+            return_type=TypeReference('void'),
+            module_name=type_decl.module_name,
+            source_name=f'drop<{type_decl.source_name or type_decl.name}>',
+            synthetic=True,
+            span=span,
+        )
+        self.drop_functions[type_decl.name] = declaration
+        receiver = self._hir_variable('value', parameter.type_ref, span)
+        body: list[HIRStatement] = []
+        for field in reversed(type_decl.fields):
+            if not self._has_deinit(field.type_ref):
+                continue
+            body.extend(self._hir_cleanup_value(
+                HIRFieldAccessExpression(
+                    target=receiver,
+                    field_name=field.name,
+                    owner_type_name=type_decl.name,
+                    from_view=False,
+                    type_ref=copy.deepcopy(field.type_ref),
+                    read_type=copy.deepcopy(field.type_ref),
+                    span=field.span or span,
+                ),
+                field.type_ref,
+                field.span or span,
+            ))
+        declaration = replace(declaration, body=body)
+        self.drop_functions[type_decl.name] = declaration
+        return declaration
+
+    def _hir_drop_function_call(
+        self, expression: HIRExpression, type_decl: HIRTypeDeclaration, span,
+    ) -> HIRExpressionStatement:
+        function = self._drop_function(type_decl)
+        borrow_type = TypeReference(type_decl.name, borrow='inout')
+        call = HIRCallExpression(
+            target=HIRCallTarget(
+                kind='function',
+                name=function.name,
+                return_type=TypeReference('void'),
+                parameters=list(function.parameters),
+                raises=[],
+                owner_type_name=None,
+            ),
+            arguments=[HIRBorrowExpression(
+                mode='inout',
+                expr=expression,
+                type_ref=borrow_type,
+                read_type=copy.deepcopy(borrow_type),
+                span=span,
+            )],
+            type_ref=TypeReference('void'),
+            read_type=TypeReference('void'),
+            span=span,
+        )
+        return HIRExpressionStatement(expr=call, span=span)
 
     def _hir_create_drop_flag(
         self, owner_name: str, initialized: bool, span
@@ -1514,7 +1633,7 @@ class HIRStaticCleanupLoweringPass:
         if type_ref.array_size is not None and type(type_ref.array_size) is int:
             element_type = copy.deepcopy(type_ref)
             element_type.array_size = None
-            if self._has_deinit(element_type):
+            if self._has_deinit(element_type) and owner_name in self.expanded_places:
                 for index in range(type_ref.array_size):
                     declarations.extend(self._hir_create_drop_flags(
                         f'{owner_name}[{index}]', element_type, initialized, span
@@ -1524,6 +1643,8 @@ class HIRStaticCleanupLoweringPass:
         if not isinstance(declaration, HIRTypeDeclaration) or declaration.extern:
             return declarations
         if any(method.name == 'deinit' for method in declaration.methods):
+            return declarations
+        if owner_name not in self.expanded_places:
             return declarations
         for field in declaration.fields:
             if self._has_deinit(field.type_ref):

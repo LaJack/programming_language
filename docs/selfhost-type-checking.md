@@ -317,6 +317,17 @@ Separate stage-0 defects, deliberately kept out of these commits:
   The interpreter reports a moved value at runtime; C and LLVM read the value
   after its destructor ran. The reference does not specify catch-entry
   ownership either.
+- Assigning an owned place destroys its old value before the right-hand side is
+  evaluated in native code, but after it in the interpreter. In
+  `R r = R { id = 1 }; r = make(r.id);` native code reads `r` after its
+  destructor ran. Rust evaluates the right-hand side first.
+- The interpreter does not destroy the old value of an assigned field:
+  `p.right = R { id = 5 };` leaks the previous `p.right`; native code destroys it.
+- Resources declared without an initializer are treated inconsistently: native
+  code destroys the zero values of uninitialized array elements on first
+  assignment, the interpreter does not, yet the interpreter destroys the zero
+  value of `Pair p;` on reassignment. The language must define whether such a
+  declaration creates a live value.
 - `_statements_fall_through` in the same file duplicates return-path reasoning
   syntactically. Treating `raise` as leaving the function is only correct when
   no enclosing handler catches it, which interacts with the defect above.
@@ -476,10 +487,30 @@ destruction of an aggregate without its own `deinit` field by field, inline, at
 each exit (`_hir_cleanup_value`, `_hir_cleanup_place`), so code size grows with
 exits times fields. `clang -O2 -ftime-report` on that IR spends 110 s in
 optimization (LoopRotate and LICM 43%) and 93 s in code generation, all in
-size-dependent passes. Synthesized per-type drop functions, called wherever a
-value is dropped whole and expanded only where partial moves need per-field
-flags, would address the cause for every backend and for user builds. That is
-a stage-0 code-generation change proposed to the maintainer, not yet started.
+size-dependent passes.
+
+Cleanup lowering is being restructured in phases, each verified by
+interpreter/C/LLVM parity:
+
+1. **Done.** Generated destructors and precise expansion. A function computes
+   the places it moves or assigns anywhere in its body
+   (`_hir_expanded_places`); only their proper prefixes get per-field or
+   per-element drop flags and inline field cleanup. Every other struct without
+   its own `deinit` is destroyed by one call to a generated
+   `$jack$drop$<Type>(&inout value)` function (`_drop_function`), which destroys
+   fields in reverse order through the same rules. Destruction order, drop-flag
+   semantics and partial moves are unchanged; native output matches the
+   previous lowering. HIR node counts after lowering fell from 211,441 to 13,793
+   in `run_project_mode`, 97,958 to 3,987 in `analyze_typed_project` and 125,928
+   to 6,391 in `collect_project_types`. The bootstrap IR shrank from 32 MB to
+   24 MB and `clang -O2` on it from 207 s to 76 s. `tests/test_drop_functions.py`
+   compares destruction across the interpreter and both native backends at
+   `-O0` and `-O2` and asserts that whole values use one destructor call.
+2. **Next.** One error-cleanup path per raising statement instead of one catch
+   per error type, through a dedicated HIR construct the native backends lower
+   directly. `dump_types` still holds 651 catch clauses in 255 cleanup `try`s.
+3. Scope-structured cleanup with shared backend cleanup blocks, only if the
+   measurements after phase 2 call for it.
 
 Type dumps include `checking` counters and separate `conversion`, `refinement`,
 `flow`, and `access` records. `call`, `call-parameter`, and `call-error` expose

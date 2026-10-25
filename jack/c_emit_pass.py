@@ -64,6 +64,7 @@ try:
         HIRSliceExpression,
         HIRStatement,
         HIRTry,
+        HIRErrorCleanup,
         HIRUnsafeBlock,
         HIRStructLiteralExpression,
         HIRTypeDeclaration,
@@ -135,6 +136,7 @@ except ImportError:
         HIRSliceExpression,
         HIRStatement,
         HIRTry,
+        HIRErrorCleanup,
         HIRUnsafeBlock,
         HIRStructLiteralExpression,
         HIRTypeDeclaration,
@@ -1670,6 +1672,8 @@ class CEmitPass:
             return self._emit_hir_for(statement, env)
         if isinstance(statement, HIRTry):
             return self._emit_hir_try(statement, env)
+        if isinstance(statement, HIRErrorCleanup):
+            return self._emit_hir_error_cleanup(statement, env)
         if isinstance(statement, HIRBlock):
             return self._emit_hir_scoped_block(statement, env)
         if isinstance(statement, HIRSequence):
@@ -1953,6 +1957,36 @@ class CEmitPass:
         lines.append(self._indent('else {'))
         lines.append(self._indent(self._indent(f'jack_rethrow({caught_name});')))
         lines.append(self._indent('}'))
+        lines.append('}')
+        return lines
+
+    def _emit_hir_error_cleanup(
+        self, statement: HIRErrorCleanup, env: dict[str, TypeReference]
+    ) -> list[str]:
+        """One error frame for every error the body raises: clean up, then rethrow."""
+        frame_name = self._next_error_frame_name()
+        caught_name = self._next_temporary_name('caught_error')
+        previous_raises = self.current_function_raises
+        self.current_function_raises = True
+        self.active_try_frames.append(frame_name)
+        try:
+            body = self._emit_hir_block(statement.body, dict(env))
+        finally:
+            self.active_try_frames.pop()
+            self.current_function_raises = previous_raises
+        cleanup = self._emit_hir_block(statement.cleanup, dict(env))
+        lines = [
+            f'jack_error_frame {frame_name};',
+            f'jack_error {caught_name};',
+            f'if (jack_try(&{frame_name}) == 0) {{',
+        ]
+        lines.extend(self._indent(line) for line in body)
+        lines.append(self._indent(f'jack_end_try(&{frame_name});'))
+        lines.append('} else {')
+        lines.append(self._indent(f'{caught_name} = jack_current_error;'))
+        lines.append(self._indent(f'jack_end_try(&{frame_name});'))
+        lines.extend(self._indent(line) for line in cleanup)
+        lines.append(self._indent(f'jack_rethrow({caught_name});'))
         lines.append('}')
         return lines
 

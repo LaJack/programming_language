@@ -51,6 +51,7 @@ try:
         HIRStatement,
         HIRStructLiteralExpression,
         HIRTry,
+        HIRErrorCleanup,
         HIRUnsafeBlock,
         HIRTypeDeclaration,
         HIRVariableDeclaration,
@@ -105,6 +106,7 @@ except ImportError:
         HIRStatement,
         HIRStructLiteralExpression,
         HIRTry,
+        HIRErrorCleanup,
         HIRUnsafeBlock,
         HIRTypeDeclaration,
         HIRVariableDeclaration,
@@ -246,6 +248,10 @@ class HIRStaticCleanupLoweringPass:
                 self._hir_statement_list_raised_errors(
                     statement.body, dict(loop_env)
                 ),
+            )
+        elif isinstance(statement, HIRErrorCleanup):
+            self._merge_errors(
+                errors, self._hir_statement_list_raised_errors(statement.body, dict(env))
             )
         elif isinstance(statement, HIRTry):
             try_errors = self._hir_statement_list_raised_errors(
@@ -731,18 +737,9 @@ class HIRStaticCleanupLoweringPass:
                     )
                 )
 
-            if active_deinit_names and errors:
-                return [
-                    declaration,
-                    self._hir_error_cleanup_try(
-                        initialization,
-                        errors,
-                        active_deinit_names,
-                        env,
-                        statement.span,
-                    )
-                ]
-            return [declaration, *initialization]
+            return [declaration, *self._hir_guarded_statements(
+                initialization, errors, active_deinit_names, env, statement.span
+            )]
 
         if isinstance(statement, HIRAssignment):
             errors = self._hir_statement_raised_errors(statement, dict(env))
@@ -1265,34 +1262,6 @@ class HIRStaticCleanupLoweringPass:
             )
         ]
 
-    def _hir_error_cleanup_try(
-        self,
-        body: list[HIRStatement],
-        errors: Iterable[RaisedError],
-        active_deinit_names: list[str],
-        env: dict[str, TypeReference],
-        span,
-    ) -> HIRTry:
-        catches = [
-            HIRCatchClause(
-                error_type=TypeReference(error_name),
-                name=None,
-                body=[
-                    *self._hir_cleanup_calls(
-                        active_deinit_names, env, span
-                    ),
-                    HIRRethrow(span=span),
-                ],
-                span=span,
-            )
-            for error_name in errors
-        ]
-        return HIRTry(
-            body=body,
-            catches=catches,
-            span=span,
-        )
-
     def _hir_guarded_statements(
         self,
         statements: list[HIRStatement],
@@ -1301,18 +1270,13 @@ class HIRStaticCleanupLoweringPass:
         env: dict[str, TypeReference],
         span,
     ) -> list[HIRStatement]:
-        error_names = list(errors)
-        if not active_deinit_names or not error_names:
+        # One cleanup path serves every error the statements can raise.
+        if not active_deinit_names or not list(errors):
             return statements
-        return [
-            self._hir_error_cleanup_try(
-                statements,
-                error_names,
-                active_deinit_names,
-                env,
-                span,
-            )
-        ]
+        cleanup = self._hir_cleanup_calls(active_deinit_names, env, span)
+        if not cleanup:
+            return statements
+        return [HIRErrorCleanup(body=statements, cleanup=cleanup, span=span)]
 
     def _hir_cleanup_calls(
         self,
@@ -1875,6 +1839,9 @@ class HIRStaticCleanupLoweringPass:
                         names,
                     )
                 self._collect_hir_statement_names(statement.body, names)
+            elif isinstance(statement, HIRErrorCleanup):
+                self._collect_hir_statement_names(statement.body, names)
+                self._collect_hir_statement_names(statement.cleanup, names)
             elif isinstance(statement, HIRTry):
                 self._collect_hir_statement_names(statement.body, names)
                 for catch in statement.catches:

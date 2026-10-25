@@ -425,5 +425,17 @@ class HIRTry(HIRStatement):
 
 
 @dataclass(frozen=True, kw_only=True)
+class HIRErrorCleanup(HIRStatement):
+    """Runs `body`; if it raises any error, runs `cleanup` and propagates that error.
+
+    Produced only by native cleanup lowering. `cleanup` destroys owned values; it
+    cannot raise, rethrow, or return, so one copy serves every error the body raises.
+    """
+
+    body: list[HIRStatement]
+    cleanup: list[HIRStatement]
+
+
+@dataclass(frozen=True, kw_only=True)
 class HIRUnsafeBlock(HIRStatement):
     body: list[HIRStatement]

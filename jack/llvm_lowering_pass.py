@@ -49,6 +49,7 @@ from .hir_nodes import (
     HIRStatement,
     HIRStructLiteralExpression,
     HIRTry,
+    HIRErrorCleanup,
     HIRUnsafeBlock,
     HIRTypeDeclaration,
     HIRVariableDeclaration,
@@ -823,6 +824,9 @@ class LLVMLoweringPass:
         if isinstance(statement, HIRTry):
             self._try(statement, env)
             return
+        if isinstance(statement, HIRErrorCleanup):
+            self._error_cleanup(statement, env)
+            return
         if isinstance(statement, HIRUnsafeBlock):
             self._scoped_statements(statement.body, dict(env), statement.span)
             return
@@ -971,6 +975,26 @@ class LLVMLoweringPass:
             self._statement(statement.update, loop_env)
         self._b.branch(condition_label)
         self._b.start(end_label)
+
+    def _error_cleanup(self, statement: HIRErrorCleanup, env) -> None:
+        """One handler for every error the body raises: clean up, then propagate."""
+        handler = self._b.label('cleanup.error')
+        merge = self._b.label('cleanup.end')
+        self._ensure_error_slots()
+        self._b.error_handlers.append(handler)
+        self._scoped_statements(statement.body, dict(env), statement.span)
+        self._b.error_handlers.pop()
+        self._b.branch(merge)
+        self._b.start(handler)
+        tag = self._b.temp('error.tag')
+        payload = self._b.temp('error.payload')
+        self._b.emit(f'{tag} = load i32, ptr %jack.error.tag.slot')
+        self._b.emit(
+            f'{payload} = load %jack.error.payload, ptr %jack.error.payload.slot'
+        )
+        self._scoped_statements(statement.cleanup, dict(env), statement.span)
+        self._propagate_error(tag, payload)
+        self._b.start(merge)
 
     def _try(self, statement: HIRTry, env) -> None:
         handler = self._b.label('try.error')

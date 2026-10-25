@@ -506,11 +506,21 @@ interpreter/C/LLVM parity:
    24 MB and `clang -O2` on it from 207 s to 76 s. `tests/test_drop_functions.py`
    compares destruction across the interpreter and both native backends at
    `-O0` and `-O2` and asserts that whole values use one destructor call.
-2. **Next.** One error-cleanup path per raising statement instead of one catch
-   per error type, through a dedicated HIR construct the native backends lower
-   directly. `dump_types` still holds 651 catch clauses in 255 cleanup `try`s.
-3. Scope-structured cleanup with shared backend cleanup blocks, only if the
-   measurements after phase 2 call for it.
+2. **Done.** One error-cleanup path per raising statement.
+   `HIRErrorCleanup(body, cleanup)` runs its body and, if the body raises any
+   error, runs the cleanup once and propagates that error; it replaces the
+   `try` with one identical catch and rethrow per error type. Backend
+   validation rejects a cleanup that raises, rethrows, returns or calls a
+   raising function. LLVM lowers it to a single error handler block and C to a
+   single error frame. Compared with phase 1, `run_project_mode` fell to 6,530
+   HIR nodes, `analyze_typed_project` to 1,165 and `dump_types` to 30,414
+   (from 21,809 before lowering); the bootstrap IR to 21 MB and `clang -O2` to
+   60 s. Regressions in `test_drop_functions.py` cover two error types sharing
+   one path, the propagated payload and the validation rule.
+3. **Not pursued.** Scope-structured cleanup with shared backend cleanup
+   blocks. After phase 2 the largest function is within 1.4x of its size
+   before lowering, so the remaining code is mostly the program itself;
+   reconsider only if new measurements show cleanup dominating again.
 
 Type dumps include `checking` counters and separate `conversion`, `refinement`,
 `flow`, and `access` records. `call`, `call-parameter`, and `call-error` expose

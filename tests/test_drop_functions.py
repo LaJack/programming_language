@@ -7,7 +7,7 @@ code independently of cleanup lowering.
 """
 
 from copy import deepcopy
-from dataclasses import fields, is_dataclass
+from dataclasses import fields, is_dataclass, replace
 import io
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -16,7 +16,10 @@ import tempfile
 import unittest
 
 from jack.compiler_driver import CompilationOptions, CompilerDriver
-from jack.hir_nodes import HIRCallExpression, HIRFunctionDeclaration
+from jack.hir_nodes import (
+    HIRCallExpression, HIRErrorCleanup, HIRFunctionDeclaration, HIRRaise,
+)
+from jack.hir_validation_pass import HIRValidationError, validate_backend_hir
 from jack.interpreter import Interpreter
 
 
@@ -25,8 +28,13 @@ struct R { i32 id; deinit(move self) { print(self.id); } }
 struct Pair { R left; R right; i32 tag; }
 struct Outer { Pair pair; R extra; }
 struct Fault { }
+struct Other { i32 code; }
 void consume(move R r) { }
 void fail(bool really) raises Fault { if (really) { raise Fault { }; } }
+void either(i32 which) raises Fault, Other {
+    if (which == 1) { raise Fault { }; }
+    if (which == 2) { raise Other { code = 7 }; }
+}
 Pair pair(i32 base) { return Pair { left = R { id = base + 1 }, right = R { id = base + 2 }, tag = 0 }; }
 Outer outer(i32 base) { return Outer { pair = pair(base), extra = R { id = base + 3 } }; }
 '''
@@ -36,6 +44,7 @@ void whole() { Outer o = outer(0); }
 void partial() { Outer o = outer(10); consume(o.pair.left); }
 void conditional(bool take) { Outer o = outer(20); if (take) { consume(o.pair.right); } }
 void raising(bool really) raises Fault { Outer o = outer(30); Pair other = pair(40); fail(really); print(0); }
+void two_errors(i32 which) raises Fault, Other { Outer o = outer(100); either(which); print(1); }
 void moved_whole() { Outer o = outer(50); Outer kept = move o; }
 union Slot { empty; full(move Pair value); }
 void payload() { Slot slot = Slot.full(pair(80)); }
@@ -46,6 +55,11 @@ i32 main(&in str[] arguments) {
     try { raising(true); } catch Fault { print(99); }
     try { raising(false); } catch Fault { print(99); }
     moved_whole(); payload(); consuming();
+    i32 which = 0;
+    while (which < 3) {
+        try { two_errors(which); } catch Fault { print(101); } catch Other failure { print(failure.code); }
+        which = which + 1;
+    }
     return 0;
 }
 '''
@@ -119,6 +133,42 @@ class DropFunctionTests(unittest.TestCase):
         outer = calls(functions[outer_drop].body)
         self.assertEqual(["R.deinit"], [name for name in outer if name == "R.deinit"])
         self.assertEqual(1, sum(1 for name in outer if name in drops))
+
+    def test_one_error_cleanup_serves_every_raised_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            entry = Path(directory) / "drops.jack"
+            entry.write_text(PROGRAM)
+            program = CompilerDriver(print_handler=None).compile_backend_program(
+                entry, CompilationOptions()).program
+        function = next(declaration for declaration in program.declarations
+                        if isinstance(declaration, HIRFunctionDeclaration)
+                        and declaration.name == "two_errors")
+        guards = [statement for statement in function.body if isinstance(statement, HIRErrorCleanup)]
+        # `either` raises Fault and Other; both share one cleanup copy.
+        self.assertEqual(1, len(guards))
+        self.assertEqual(1, sum(1 for name in calls(guards[0].cleanup) if name.startswith("$jack$drop$")))
+
+    def test_error_cleanup_cannot_raise(self):
+        with tempfile.TemporaryDirectory() as directory:
+            entry = Path(directory) / "drops.jack"
+            entry.write_text(PROGRAM)
+            program = CompilerDriver(print_handler=None).compile_backend_program(
+                entry, CompilationOptions()).program
+        function = next(declaration for declaration in program.declarations
+                        if isinstance(declaration, HIRFunctionDeclaration)
+                        and declaration.name == "two_errors")
+        guard = next(statement for statement in function.body if isinstance(statement, HIRErrorCleanup))
+        raise_statement = next(statement for statement in next(
+            declaration for declaration in program.declarations
+            if isinstance(declaration, HIRFunctionDeclaration) and declaration.name == "fail"
+        ).body[0].branches[0].body if isinstance(statement, HIRRaise))
+        broken = replace(guard, cleanup=[*guard.cleanup, raise_statement])
+        function_index = program.declarations.index(function)
+        body = [broken if statement is guard else statement for statement in function.body]
+        declarations = list(program.declarations)
+        declarations[function_index] = replace(function, body=body)
+        with self.assertRaisesRegex(HIRValidationError, "cannot raise"):
+            validate_backend_hir(replace(program, declarations=declarations))
 
 
 if __name__ == "__main__":

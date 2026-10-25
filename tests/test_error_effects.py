@@ -30,6 +30,7 @@ from jack.hir_nodes import (
     HIRRaise,
     HIRRethrow,
     HIRTry,
+    HIRErrorCleanup,
     HIRVariableDeclaration,
     HIRWhile,
 )
@@ -151,13 +152,14 @@ class ErrorEffectsTests(unittest.TestCase):
         )
         wrapped = caller.body[2]
 
-        self.assertIsInstance(wrapped, HIRTry)
+        # One cleanup path serves every error; propagation is implicit.
+        self.assertIsInstance(wrapped, HIRErrorCleanup)
         self.assertEqual('fail', wrapped.body[0].expr.target.name)
         self.assertEqual(
             'Tracer.deinit',
-            wrapped.catches[0].body[0].branches[0].body[0].expr.target.name,
+            wrapped.cleanup[0].branches[0].body[0].expr.target.name,
         )
-        self.assertIsInstance(wrapped.catches[0].body[1], HIRRethrow)
+        self.assertFalse(any(isinstance(statement, HIRRethrow) for statement in wrapped.cleanup))
 
     def test_hir_cleanup_lowering_copies_raise_payload(self):
         program = lower_to_hir(compile_and_validate(
@@ -404,13 +406,12 @@ class ErrorEffectsTests(unittest.TestCase):
         )
 
         self.assertIn('HIRCallExpression', lowering.hir_expression_types)
-        self.assertIsInstance(caller.body[3], HIRTry)
+        self.assertIsInstance(caller.body[3], HIRErrorCleanup)
         self.assertIsInstance(caller.body[3].body[0], HIRAssignment)
         self.assertEqual(
             'Tracer.deinit',
-            caller.body[3].catches[0].body[0].branches[0].body[0].expr.target.name,
+            caller.body[3].cleanup[0].branches[0].body[0].expr.target.name,
         )
-        self.assertIsInstance(caller.body[3].catches[0].body[1], HIRRethrow)
 
     def test_cleanup_lowering_uses_hir_statement_error_walk(self):
         class SpyLowering(HIRStaticCleanupLoweringPass):
@@ -530,17 +531,17 @@ class ErrorEffectsTests(unittest.TestCase):
         )
         wrapped = caller.body[3]
 
-        self.assertIsInstance(wrapped, HIRTry)
+        self.assertIsInstance(wrapped, HIRErrorCleanup)
         self.assertEqual('Resource.init', wrapped.body[0].expr.target.name)
         self.assertEqual(
             'Tracer.deinit',
-            wrapped.catches[0].body[0].branches[0].body[0].expr.target.name,
+            wrapped.cleanup[0].branches[0].body[0].expr.target.name,
         )
         self.assertNotIn(
             'Resource.deinit',
             [
                 statement.branches[0].body[0].expr.target.name
-                for statement in wrapped.catches[0].body[:-1]
+                for statement in wrapped.cleanup
                 if isinstance(statement, HIRIf)
             ],
         )
@@ -667,7 +668,7 @@ class ErrorEffectsTests(unittest.TestCase):
         self.assertTrue(any(isinstance(statement, HIRIf) for statement in run.body))
         self.assertTrue(any(isinstance(statement, HIRWhile) for statement in run.body))
         self.assertGreaterEqual(
-            sum(isinstance(statement, HIRTry) for statement in run.body),
+            sum(isinstance(statement, HIRErrorCleanup) for statement in run.body),
             2,
         )
 

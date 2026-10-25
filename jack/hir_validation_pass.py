@@ -7,12 +7,15 @@ from .hir_nodes import (
     HIRCallExpression,
     HIRCatchClause,
     HIREnumConstructExpression,
+    HIRErrorCleanup,
     HIREnumDeclaration,
     HIRFunctionDeclaration,
     HIRNode,
     HIRProgram,
     HIRMatch,
     HIRRaise,
+    HIRReturn,
+    HIRRethrow,
     HIRTypeDeclaration,
     HIRVariableSymbol,
     HIRViewDeclaration,
@@ -44,6 +47,25 @@ class BackendHIRValidator:
                 for method in declaration.methods:
                     self.functions[f'{declaration.name}.{method.name}'] = method
 
+    def _error_cleanup(self, statement: HIRErrorCleanup) -> None:
+        """A cleanup runs while an error propagates, so it must not leave by itself."""
+        stack: list[object] = list(statement.cleanup)
+        while stack:
+            item = stack.pop()
+            if isinstance(item, (list, tuple)):
+                stack.extend(item)
+                continue
+            if not isinstance(item, HIRNode):
+                continue
+            if isinstance(item, (HIRRaise, HIRRethrow, HIRReturn)):
+                self._fail('Error cleanup cannot raise, rethrow, or return.', item.span or statement.span)
+            if isinstance(item, HIRCallExpression) and item.target.raises:
+                self._fail(
+                    f'Error cleanup cannot call raising function "{item.target.name}".',
+                    item.span or statement.span,
+                )
+            stack.extend(getattr(item, field.name) for field in fields(item) if field.name != 'span')
+
     def validate(self) -> HIRProgram:
         self._walk(self.program, self.program.span)
         return self.program
@@ -69,6 +91,8 @@ class BackendHIRValidator:
             self._error_type(value.error_type, value.span)
         elif isinstance(value, HIRCatchClause):
             self._error_type(value.error_type, value.span)
+        elif isinstance(value, HIRErrorCleanup):
+            self._error_cleanup(value)
         elif isinstance(value, HIRFunctionDeclaration):
             seen: set[str] = set()
             for error_type in value.raises:

@@ -884,12 +884,18 @@ class Interpreter:
             self._eval_hir_function_call(declaration.constructor_call, scope)
 
     def _execute_hir_assignment(self, assignment: HIRAssignment, scope: SymbolTable) -> None:
-        assign = self._resolve_hir_assignment_target(assignment.target, scope)
+        assign, stored = self._resolve_hir_assignment_target(assignment.target, scope)
+        # The new value is evaluated before the old one is destroyed: it may read
+        # the target, or move it out.
         value = self._eval_hir_expression_as_type(assignment.expr, assignment.target_type, scope)
         if isinstance(assignment.target, HIRVariableExpression):
             name = assignment.target.name
             if scope.is_marked_for_deinit(name):
                 self._execute_deinit_name(scope, name)
+        elif stored is not None and self._owned_place(assignment.target):
+            previous = stored()
+            if self._value_needs_drop(previous):
+                self._execute_deinit_value(previous, scope)
         assign(value)
         if (
             isinstance(assignment.target, HIRVariableExpression)
@@ -2089,12 +2095,36 @@ class Interpreter:
         if self._type_name(element_type) != self._type_name(expected_type):
             raise EvaluationError(f'Cannot convert slice to type "{type_name}".')
 
+    def _owned_place(self, target: HIRExpression) -> bool:
+        """Whether a field or element place is statically named in an owned variable.
+
+        Matches native cleanup lowering, which tracks owned locals and their fields
+        and literal-index elements; dynamically indexed and borrowed places are not
+        destroyed on assignment by either runtime.
+        """
+        root = target
+        while isinstance(root, (HIRFieldAccessExpression, HIRIndexExpression)):
+            if isinstance(root, HIRIndexExpression) and not (
+                isinstance(root.index, HIRLiteralExpression) and type(root.index.value) is int
+            ):
+                return False
+            root = root.target
+        return (
+            isinstance(root, HIRVariableExpression)
+            and root.type_ref.borrow is None
+            and not root.type_ref.is_slice
+        )
+
     def _resolve_hir_assignment_target(
         self, target: HIRExpression, scope: SymbolTable
-    ) -> Callable[[object], None]:
-        # Capture the place before evaluating an assignment's value.
+    ) -> tuple[Callable[[object], None], Callable[[], object] | None]:
+        """Capture the place before evaluating an assignment's value.
+
+        Returns its setter and, for fields and array elements stored directly,
+        a reader of the stored value, which is the moved marker after a move.
+        """
         if isinstance(target, HIRVariableExpression):
-            return lambda value: scope.assign(target.name, value)
+            return (lambda value: scope.assign(target.name, value)), None
         if isinstance(target, HIRFieldAccessExpression):
             receiver = self._eval_hir_expression(target.target, scope)
             if isinstance(receiver, (JackBorrow, JackArrayElementBorrow)):
@@ -2105,27 +2135,34 @@ class Interpreter:
                         raise NameResolutionError(
                             f'Unknown field "{target.field_name}" in HIR assignment.'
                         ) from err
-                return assign_field
+                return assign_field, None
             if not hasattr(receiver, target.field_name):
                 raise NameResolutionError(
                     f'Unknown field "{target.field_name}" in HIR assignment.'
                 )
-            return lambda value: setattr(receiver, target.field_name, value)
+            return (
+                lambda value: setattr(receiver, target.field_name, value),
+                lambda: getattr(receiver, target.field_name),
+            )
         if isinstance(target, HIRIndexExpression):
             indexed = self._eval_hir_expression(target.target, scope)
             index = self._hir_index_value(target.index, scope)
-            return lambda value: self._set_indexed_value(indexed, index, value)
+            stored = None
+            if isinstance(indexed, JackArray):
+                self._check_array_index(indexed, index)
+                stored = lambda: indexed.values[index]
+            return (lambda value: self._set_indexed_value(indexed, index, value)), stored
         if isinstance(target, HIRDereferenceExpression):
             pointer = self._eval_hir_expression(target.expr, scope)
             if isinstance(pointer, (JackBorrow, JackArrayElementBorrow)):
                 if not borrow_mode_can_write(pointer.mode):
                     raise EvaluationError('Cannot assign through a read-only borrow.')
-                return lambda value: setattr(pointer, 'value', value)
+                return (lambda value: setattr(pointer, 'value', value)), None
             if pointer is None:
                 raise EvaluationError('Cannot assign through a null raw pointer.')
             if not isinstance(pointer, JackRawPointer):
                 raise EvaluationError('Cannot assign through a non-pointer value.')
-            return pointer.set
+            return pointer.set, None
         raise EvaluationError(f'Unsupported HIR assignment target "{type(target).__name__}".')
 
     def _thaw_runtime_constant(

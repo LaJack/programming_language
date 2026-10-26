@@ -317,12 +317,19 @@ Separate stage-0 defects, deliberately kept out of these commits:
   The interpreter reports a moved value at runtime; C and LLVM read the value
   after its destructor ran. The reference does not specify catch-entry
   ownership either.
-- Assigning an owned place destroys its old value before the right-hand side is
-  evaluated in native code, but after it in the interpreter. In
-  `R r = R { id = 1 }; r = make(r.id);` native code reads `r` after its
-  destructor ran. Rust evaluates the right-hand side first.
-- The interpreter does not destroy the old value of an assigned field:
-  `p.right = R { id = 5 };` leaks the previous `p.right`; native code destroys it.
+- Fixed: native code destroyed an assigned owned place before evaluating the
+  right-hand side, so `r = make(r.id);` read `r` after its destructor ran and a
+  raising right-hand side destroyed the old value twice; the interpreter leaked
+  overwritten owned fields. Both now evaluate the new value, then destroy the
+  old one unless the right-hand side moved it, then store
+  (`_hir_assign_after_evaluation`, `test_assignment_destroys_the_old_value_after_evaluating_the_new_one`).
+- Neither runtime destroys the old value when assigning through a borrow
+  (`target = R { id = 8 };` with `&inout R target`, or `self.r = ...` in an
+  `&inout self` method) or to a dynamically indexed element (`items[i] = ...`):
+  both destroy only statically named owned places. Fixing it needs the
+  semantics of `&out`, whose target may be uninitialized, and of declarations
+  without initializers; generated array copy helpers fill an uninitialized
+  destination through a dynamic index and rely on the current behavior.
 - Resources declared without an initializer are treated inconsistently: native
   code destroys the zero values of uninitialized array elements on first
   assignment, the interpreter does not, yet the interpreter destroys the zero

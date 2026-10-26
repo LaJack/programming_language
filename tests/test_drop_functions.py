@@ -65,6 +65,48 @@ i32 main(&in str[] arguments) {
 '''
 
 
+ASSIGNMENTS = RESOURCES + '''
+R make(i32 seed) { print(seed); return R { id = seed + 10 }; }
+R fail_make(i32 seed) raises Fault { print(seed); raise Fault { }; }
+R wrap(move R inner) { print(inner.id); return R { id = inner.id + 100 }; }
+void reads_old() { R r = R { id = 1 }; r = make(r.id); }
+void raises_new() raises Fault { R r = R { id = 2 }; r = fail_make(r.id); }
+void field_reads_old() { Pair p = pair(30); p.right = make(p.right.id); }
+void moves_old() { Pair p = pair(40); p.right = wrap(p.right); print(0); }
+i32 main(&in str[] arguments) {
+    reads_old();
+    try { raises_new(); } catch Fault { print(99); }
+    field_reads_old(); moves_old();
+    return 0;
+}
+'''
+
+
+def native_outputs(test, source):
+    """Run `source` on the interpreter, then require the same output natively."""
+    with tempfile.TemporaryDirectory() as directory:
+        entry = Path(directory) / "program.jack"
+        entry.write_text(source)
+        driver = CompilerDriver(print_handler=None)
+        frontend = driver.compile_frontend(entry, CompilationOptions())
+        output = io.StringIO()
+        with redirect_stdout(output):
+            status = Interpreter().eval_hir_program(deepcopy(frontend.program), ["program"])
+        test.assertEqual(0, status)
+        expected = output.getvalue()
+        for backend in ("c", "llvm"):
+            for optimization in (0, 2):
+                with test.subTest(backend=backend, optimization=optimization):
+                    executable = Path(directory) / f"{backend}-{optimization}"
+                    driver.emit_executable(
+                        driver.lower_backend_program(deepcopy(frontend)), entry,
+                        CompilationOptions(backend=backend, optimization=optimization,
+                                           output=executable))
+                    result = subprocess.run([executable], capture_output=True, text=True, timeout=10)
+                    test.assertEqual((0, expected, ""), (result.returncode, result.stdout, result.stderr))
+        return expected
+
+
 def calls(node):
     """Names of every called function or method below a HIR node."""
     found = []
@@ -108,6 +150,17 @@ class DropFunctionTests(unittest.TestCase):
                         result = subprocess.run([executable], capture_output=True, text=True, timeout=10)
                         self.assertEqual((0, expected, ""),
                                          (result.returncode, result.stdout, result.stderr))
+
+    def test_assignment_destroys_the_old_value_after_evaluating_the_new_one(self):
+        expected = native_outputs(self, ASSIGNMENTS).splitlines()
+        # The new value is computed before the old one is destroyed ...
+        self.assertEqual(["seed = 1", "self.id = 1"], expected[:2])
+        # ... a raising right-hand side leaves the old value to error cleanup, once ...
+        self.assertEqual(1, expected.count("self.id = 2"))
+        # ... overwritten owned fields are destroyed, and moved-out ones are not.
+        self.assertIn("self.id = 32", expected)
+        self.assertEqual(["inner.id = 42", "self.id = 42", "0 = 0"],
+                         expected[expected.index("inner.id = 42"):expected.index("inner.id = 42") + 3])
 
     def test_whole_values_use_one_generated_destructor(self):
         with tempfile.TemporaryDirectory() as directory:

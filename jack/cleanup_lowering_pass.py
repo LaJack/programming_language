@@ -650,11 +650,9 @@ class HIRStaticCleanupLoweringPass:
                 else None
             )
             if assignment_place in self.drop_flags:
-                lowered.extend(
-                    self._hir_cleanup_place(
-                        statement.target, statement.target_type,
-                        assignment_place, statement.span,
-                    )
+                statement = self._hir_assign_after_evaluation(
+                    statement, assignment_place, lowered,
+                    env, active_deinit_names, return_type,
                 )
             lowered_statements = self._lower_hir_statement(
                 statement,
@@ -1457,6 +1455,43 @@ class HIRStaticCleanupLoweringPass:
                     field_expression, field.type_ref, child_place, field.span or span
                 ))
         return statements
+
+    def _hir_assign_after_evaluation(
+        self,
+        statement: HIRAssignment,
+        place: str,
+        lowered: list[HIRStatement],
+        env: dict[str, TypeReference],
+        active_deinit_names: list[str],
+        return_type: TypeReference | None,
+    ) -> HIRAssignment:
+        """Evaluate the new value, then destroy the old one, then store.
+
+        The right-hand side may read the target or raise; until it completes the
+        old value stays live, so error cleanup destroys it exactly once. Emits the
+        evaluation and destruction into `lowered` and returns the final store.
+        """
+        span = statement.span
+        cleanup = self._hir_cleanup_place(statement.target, statement.target_type, place, span)
+        if not cleanup:
+            return statement
+        name = self._next_generated_name('jack_assigned')
+        value_type = copy.deepcopy(statement.target_type)
+        evaluation = HIRVariableDeclaration(
+            symbol=HIRVariableSymbol(name=name, type_ref=value_type, synthetic=True, span=span),
+            initializer=statement.expr,
+            span=span,
+        )
+        env[name] = value_type
+        # The temporary is moved into the target at once, so it is not a local to clean up.
+        lowered.extend(self._lower_hir_statement(evaluation, env, active_deinit_names, return_type))
+        lowered.extend(cleanup)
+        return replace(statement, expr=HIRMoveExpression(
+            expr=self._hir_variable(name, value_type, span),
+            type_ref=copy.deepcopy(value_type),
+            read_type=copy.deepcopy(value_type),
+            span=span,
+        ))
 
     def _hir_expanded_places(self, statements: Iterable[HIRStatement]) -> set[str]:
         """Proper prefixes of every place moved or assigned anywhere in `statements`."""

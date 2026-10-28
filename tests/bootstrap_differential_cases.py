@@ -359,11 +359,30 @@ CASES = (
         'extern "c" i32 abs(i32 v); i32 y = abs(-3);',
         "Expected expression", Check(), decision=(
             "Stage 0's parser rejects unary minus; the bootstrap parser accepts it.")),
+)
+
+# Features no implementation supports yet. They are reported as unsupported
+# (`unsupported.*` in the bootstrap), not as invalid programs.
+CASES += (
     DifferentialCase(
         "comptime_method_parameter",
         "struct Offset { i32 value; i32 add(&inout self, comptime i32 delta) "
         "{ return self.value + delta; } }",
         "Comptime method parameters are not implemented yet",
-        Check(), decision=("Stage 0 rejects comptime method parameters as unimplemented; "
-                           "decide whether this is a language rule or a stage-0 limitation.")),
+        Reject("unsupported.comptime-method-parameter")),
+    DifferentialCase(
+        "comptime_interface_requirement_parameter",
+        "interface Shift { i32 add(&in self, comptime i32 delta); }",
+        "Comptime method parameters are not implemented yet",
+        Reject("unsupported.comptime-method-parameter")),
+    DifferentialCase(
+        "comptime_method",
+        "struct Offset { i32 value; comptime i32 get(&in self) { return self.value; } }",
+        "Comptime methods are not implemented yet",
+        Reject("unsupported.comptime-method")),
+    DifferentialCase(
+        "comptime_field",
+        "struct Offset { comptime i32 base; i32 value; }",
+        "Comptime fields are not implemented yet",
+        Reject("unsupported.comptime-field")),
 )

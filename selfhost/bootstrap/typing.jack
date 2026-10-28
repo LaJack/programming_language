@@ -1223,6 +1223,30 @@ void validate_error_payload(&inout ProjectBuilder builder, &inout TypeTables tab
     }
 }
 
+// Comptime methods and comptime method parameters are not implemented by any
+// Jack implementation yet. They are reported as unsupported, not as invalid.
+void validate_supported_method(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, SignatureId signature, DeclarationModifiers modifiers)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    if (modifiers.comptime_flag()) {
+        record_check_error(builder, table, diagnostics, node, TypeCheckKind.declaration,
+            "unsupported.comptime-method", "comptime methods are not supported yet");
+    }
+    usize index = usize(0);
+    while (index < table.signature(signature).parameter_count()) {
+        SignatureParameter parameter = table.parameter(signature, index);
+        if (parameter.is_comptime()) {
+            SymbolOrigin origin = builder.project().symbol(parameter.parameter_symbol()).declaration_origin();
+            NodeRef location = node;
+            match (&in origin) { .source(declaration, _) { location = declaration; } .builtin { } }
+            record_check_error(builder, table, diagnostics, location, TypeCheckKind.declaration,
+                "unsupported.comptime-method-parameter", "comptime method parameters are not supported yet");
+        }
+        index = index + usize(1);
+    }
+}
+
 void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, SignatureId signature)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
@@ -1242,6 +1266,7 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
             "type.invalid-abi", "only the C external ABI is currently supported");
     }
     require_storage(builder, table, diagnostics, node, table.signature(signature).result_type(), true, true);
+    if (method) { validate_supported_method(builder, table, diagnostics, node, signature, modifiers); }
     if (method && (constructor || destructor)) {
         TypeResult result = table.signature(signature).result_type();
         match (&in result) {
@@ -4493,7 +4518,13 @@ pub TypeTables collect_project_types(&inout ProjectBuilder builder,
         bool check = false;
         bool comptime_value = false;
         match (&in data) {
-            .variable_declaration(_, modifiers, _, _, _) { check = true; comptime_value = modifiers.comptime_flag(); }
+            .variable_declaration(_, modifiers, _, _, _) {
+                check = true; comptime_value = modifiers.comptime_flag();
+                if (comptime_value && builder.project().symbol(builder.project().declaration_symbol(declaration)).symbol_kind() == SymbolKind.field) {
+                    record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
+                        "unsupported.comptime-field", "comptime fields are not supported yet");
+                }
+            }
             .field_declaration(_, _, _, _) { check = true; }
             .constant_declaration(_, _, _, _) { check = true; }
             .union_variant(_, parameters) {

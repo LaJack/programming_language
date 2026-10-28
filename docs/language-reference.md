@@ -801,6 +801,9 @@ limitations include:
   objects, or dynamic dispatch;
 - allocator borrowing, shrinking containers, insertion and removal in the
   middle, pinning, and stable allocator ABI are not implemented;
+- comptime methods, comptime method parameters (including on interface
+  requirements) and comptime fields are not supported yet; they are reported as
+  unsupported features rather than invalid programs;
 - no user-facing lifetime syntax;
 - partial moves are limited to fields and constant fixed-array indexes, and
   non-lexical borrow lifetimes are not supported;

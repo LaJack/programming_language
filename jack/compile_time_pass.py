@@ -793,6 +793,16 @@ class CompileTimePass:
         if type(node) in {ModuleDeclaration, ImportDeclaration}:
             return []
         if type(node) is InterfaceDeclaration:
+            # No implementation could satisfy such a requirement; reject it where declared.
+            for method in node.methods:
+                if method.comptime:
+                    raise CompileTimeFeatureNotImplemented(
+                        f'Comptime methods are not implemented yet: {node.name}.{method.name}.'
+                    )
+                if any(parameter.comptime for parameter in method.parameters):
+                    raise CompileTimeFeatureNotImplemented(
+                        f'Comptime method parameters are not implemented yet: {node.name}.{method.name}.'
+                    )
             return [copy.deepcopy(node)]
         if type(node) is ImplementationDeclaration:
             return [] if node.parameters else [copy.deepcopy(node)]

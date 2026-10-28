@@ -152,10 +152,31 @@ the differential corpus.
 
 No corpus gaps remain open. Step 3 closed the parser defects; see the plan.
 
+Language decisions (2026-10-28):
+
+- Comptime methods, comptime method parameters and comptime fields are an
+  unfinished feature, not a language rule. Both implementations reject every
+  form, including comptime parameters on interface requirements; the bootstrap
+  reports `unsupported.comptime-method`, `unsupported.comptime-method-parameter`
+  and `unsupported.comptime-field`, a diagnostic family distinct from invalid
+  programs. The reference lists them under current limitations.
+- Declarations without an initializer create no value, for every type: a
+  declared place is uninitialized until assigned, must be definitely assigned
+  before use, and is destroyed only if initialized. Open: arrays need an
+  initializer syntax (Jack has no array literal or repeat form) or
+  `MaybeUninit(T)[N]` for incremental filling; `u8[16] buffer;` no longer
+  zero-fills. Not yet implemented; today's behavior is unchanged.
+- `&out T` is write access to an existing, initialized value; writing through it
+  destroys the old value. Constructors (`init(&out self, ...)`, the copy `init`)
+  initialize storage instead. Open: a dedicated initialization mode, which the
+  maintainer suggested for constructors and which ordinary functions filling
+  caller storage would also need once declarations start uninitialized. Not yet
+  implemented.
+
 Awaiting decisions, each a skipped `decision` case:
 
-- Stage 0 restricts runtime formatted strings to `print` arguments and rejects
-  comptime method parameters as unimplemented. The reference states neither.
+- Stage 0 restricts runtime formatted strings to `print` arguments. The
+  reference does not state this rule.
 - Stage 0 accepts constants as generic value arguments and in comptime
   expressions, but its HIR lowering rejects them as array extents.
 - Stage 0 erases the referent type of `c_char` borrows as well as `c_void`

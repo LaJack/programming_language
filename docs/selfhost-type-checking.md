@@ -186,16 +186,10 @@ Language decisions (2026-10-28):
 
 Implementation order (each step: reference, stage 0, bootstrap, parity tests):
 1. **In progress.** Array list and repeat literals, on the interpreter and LLVM.
-   Two existing defects are fixed as part of it, because resource elements
-   depend on them:
-   - Partially built aggregates leak. HIR lowering stages every effectful call
-     argument into a synthetic local, in order, so an earlier argument's
-     resource is destroyed by ordinary scope cleanup when a later one raises.
-     Struct literal fields and enum payload arguments skip that staging:
-     `Pair { left = make(2), right = fail_make() }` never destroys `R 2`, on
-     the interpreter and on LLVM. Fix: one staging helper, keyed by the slot's
-     declared type, serves call arguments, struct fields, enum payloads and
-     array literal elements.
+   One existing defect is fixed as part of it, because resource elements depend
+   on it (partially built aggregates, already fixed: struct fields and enum
+   payloads now share call arguments' `_stage_effectful_operand`, and array
+   elements will too):
    - LLVM cannot borrow an array call result: `sum(make())` fails with
      "Expression HIRCallExpression is not assignable".
    Typing: an array literal has no type of its own. Semantic validation types

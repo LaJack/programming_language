@@ -1524,7 +1524,7 @@ class HIRLoweringPass(SemanticPass):
             )
         if type(expression) is CompositeExpression:
             left = self._expression(expression.left, scope)
-            left = self._stage_effectful_argument(left, None, expression.left)
+            left = self._stage_effectful_operand(left, None, expression.left)
             if expression.operator in {'&&', '||'}:
                 right, right_prelude = self._expression_with_isolated_prelude(
                     expression.right, scope
@@ -1575,7 +1575,7 @@ class HIRLoweringPass(SemanticPass):
                     return self._record_expression(expression, result)
             else:
                 right = self._expression(expression.right, scope)
-                right = self._stage_effectful_argument(right, None, expression.right)
+                right = self._stage_effectful_operand(right, None, expression.right)
             type_ref = self._composite_result_type(left, expression.operator)
             return self._record_expression(
                 expression,
@@ -1699,7 +1699,7 @@ class HIRLoweringPass(SemanticPass):
                 )
             else:
                 value = self._maybe_custom_copy(value, parameter.type, argument)
-            lowered.append(value)
+            lowered.append(self._stage_effectful_operand(value, parameter.type, argument))
         result_type = self._copy_type(type_ref)
         return HIREnumConstructExpression(
             enum_name=enum_name,
@@ -1719,8 +1719,12 @@ class HIRLoweringPass(SemanticPass):
         return [
             HIRStructLiteralField(
                 name=field.name,
-                expr=self._maybe_custom_copy(
-                    self._expression(field.expr, scope),
+                expr=self._stage_effectful_operand(
+                    self._maybe_custom_copy(
+                        self._expression(field.expr, scope),
+                        field_types[field.name],
+                        field.expr,
+                    ),
                     field_types[field.name],
                     field.expr,
                 ),
@@ -1857,7 +1861,9 @@ class HIRLoweringPass(SemanticPass):
                         lowered, parameter.type_ref, argument
                     )
             arguments.append(
-                self._stage_effectful_argument(lowered, parameter, argument)
+                self._stage_effectful_operand(
+                    lowered, parameter.type_ref if parameter is not None else None, argument
+                )
             )
         expression = HIRCallExpression(
             target=target,
@@ -2062,37 +2068,42 @@ class HIRLoweringPass(SemanticPass):
             span=source.span,
         )
 
-    def _stage_effectful_argument(
+    def _stage_effectful_operand(
         self,
-        argument: HIRExpression,
-        parameter: HIRVariableSymbol | None,
+        operand: HIRExpression,
+        slot_type: TypeReference | None,
         source: Expression,
     ) -> HIRExpression:
-        if not self._hir_expression_has_call(argument):
-            return argument
+        """Evaluate an effectful operand now, into a synthetic local.
+
+        Operands of one expression run left to right, and a value already
+        produced stays owned by its local, so scope cleanup destroys it if a
+        later operand raises. `slot_type` is the declared type of the parameter,
+        field or element receiving the operand, when it has one.
+        """
+        if not self._hir_expression_has_call(operand):
+            return operand
         if not self.expression_preludes:
-            return argument
+            return operand
         self.expression_temporary_counter += 1
         name = f'$jack$expression$argument${self.expression_temporary_counter}'
-        type_ref = self._copy_type(
-            parameter.type_ref if parameter is not None else argument.type_ref
-        )
+        type_ref = self._copy_type(slot_type if slot_type is not None else operand.type_ref)
         self.expression_preludes[-1].append(HIRVariableDeclaration(
             symbol=HIRVariableSymbol(
                 name=name, type_ref=self._copy_type(type_ref), synthetic=True,
                 span=source.span,
             ),
-            initializer=argument,
+            initializer=operand,
             span=source.span,
         ))
         result: HIRExpression = HIRVariableExpression(
             name=name, type_ref=self._copy_type(type_ref),
             read_type=self._read_type(type_ref), span=source.span,
         )
-        if parameter is not None and parameter.type_ref.borrow is None:
-            # The staged slot owns the already copied/constructed argument.
-            # Passing it by value transfers that staged value into the callee,
-            # even when the source-level contract was `copy`.
+        if slot_type is not None and slot_type.borrow is None:
+            # The staged local owns the already copied/constructed value.
+            # Using it transfers that value into the slot, even when the
+            # source-level contract was `copy`.
             result = HIRMoveExpression(
                 expr=result, type_ref=self._copy_type(type_ref),
                 read_type=self._read_type(type_ref), span=source.span,

@@ -82,6 +82,30 @@ i32 main(&in str[] arguments) {
 '''
 
 
+PARTIAL_AGGREGATES = RESOURCES + '''
+union Both { none; two(move R a, move R b); }
+struct Mixed { i32 a; R b; i32 c; }
+R make(i32 id) { print(id); return R { id = id }; }
+R fail_make() raises Fault { raise Fault { }; }
+i32 fail_value() raises Fault { raise Fault { }; }
+i32 side(i32 value) { print(value); return value; }
+void field_raises() raises Fault { Pair p = Pair { left = make(2), right = fail_make(), tag = 0 }; print(0); }
+void payload_raises() raises Fault { Both b = Both.two(make(3), fail_make()); print(0); }
+void nested_raises() raises Fault {
+    Pair p = Pair { left = make(4), right = R { id = fail_value() }, tag = 0 };
+    print(0);
+}
+void source_order() { Mixed m = Mixed { c = side(10), b = make(11), a = side(12) }; print(m.a); }
+i32 main(&in str[] arguments) {
+    try { field_raises(); } catch Fault { print(91); }
+    try { payload_raises(); } catch Fault { print(92); }
+    try { nested_raises(); } catch Fault { print(93); }
+    source_order();
+    return 0;
+}
+'''
+
+
 def native_outputs(test, source):
     """Run `source` on the interpreter, then require the same output natively."""
     with tempfile.TemporaryDirectory() as directory:
@@ -161,6 +185,15 @@ class DropFunctionTests(unittest.TestCase):
         self.assertIn("self.id = 32", expected)
         self.assertEqual(["inner.id = 42", "self.id = 42", "0 = 0"],
                          expected[expected.index("inner.id = 42"):expected.index("inner.id = 42") + 3])
+
+    def test_raising_operands_destroy_values_already_built_for_the_aggregate(self):
+        self.assertEqual([
+            "id = 2", "self.id = 2", "91 = 91",
+            "id = 3", "self.id = 3", "92 = 92",
+            "id = 4", "self.id = 4", "93 = 93",
+            # Operands run in source order, not declaration order.
+            "value = 10", "id = 11", "value = 12", "m.a = 12", "self.id = 11",
+        ], native_outputs(self, PARTIAL_AGGREGATES).splitlines())
 
     def test_whole_values_use_one_generated_destructor(self):
         with tempfile.TemporaryDirectory() as directory:

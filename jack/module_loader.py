@@ -441,7 +441,7 @@ class ModuleResolver:
             self._rewrite_type_names(statement.type, context, used_aliases)
             if statement.expr is not None:
                 self._rewrite_expression_names(statement.expr, context, scope, used_aliases)
-            for argument in statement.constructor_args:
+            for argument in statement.constructor_args or []:
                 self._rewrite_expression_names(argument, context, scope, used_aliases)
             if top_level:
                 statement.name = self._top_level_internal_name(statement, context)

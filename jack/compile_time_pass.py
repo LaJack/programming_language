@@ -716,7 +716,7 @@ class CompileTimePass:
         return FunctionDeclaration(
             'init', [VariableDeclaration('other', TypeReference('Self', borrow='in'))],
             [], TypeReference('void'),
-            self_parameter=VariableDeclaration('self', TypeReference('Self', borrow='out')),
+            self_parameter=VariableDeclaration('self', TypeReference('Self', borrow='init')),
         )
 
     def _interface_signature_key(self, method: FunctionDeclaration) -> tuple[object, ...]:
@@ -942,7 +942,7 @@ class CompileTimePass:
         if getattr(declaration, 'extern', False):
             if declaration.comptime:
                 raise CompileTimeError(f'Extern variable "{declaration.name}" cannot be comptime.')
-            if declaration.expr is not None or declaration.constructor_args:
+            if declaration.expr is not None or declaration.constructor_args is not None:
                 raise CompileTimeError(
                     f'Extern variable "{declaration.name}" cannot have an initializer or constructor arguments.'
                 )
@@ -957,7 +957,7 @@ class CompileTimePass:
             ]
         if self._is_void_type(runtime_type):
             raise CompileTimeError(f'Variable "{declaration.name}" cannot have type "void".')
-        if declaration.expr is not None and declaration.constructor_args:
+        if declaration.expr is not None and declaration.constructor_args is not None:
             raise CompileTimeError(
                 f'Variable "{declaration.name}" cannot have both an initializer and constructor arguments.'
             )
@@ -968,7 +968,7 @@ class CompileTimePass:
                 raise CompileTimeError(
                     f'Const declaration "{declaration.name}" requires a comptime initializer.'
                 )
-            if declaration.constructor_args:
+            if declaration.constructor_args is not None:
                 raise CompileTimeError('Const declarations cannot use constructor syntax.')
             value = self._eval_comptime_expression(declaration.expr, scope)
             value = LiteralExpression(
@@ -996,7 +996,7 @@ class CompileTimePass:
                     self._type_name(runtime_type),
                 )
             scope.declare(declaration.name, value)
-            if declaration.constructor_args:
+            if declaration.constructor_args is not None:
                 self._eval_comptime_method_call(
                     FunctionCall(f'{declaration.name}.init', declaration.constructor_args),
                     scope,
@@ -1091,7 +1091,7 @@ class CompileTimePass:
     def _apply_computed_type_declaration(
         self, declaration: VariableDeclaration, scope: CompileTimeScope
     ) -> list[Statement]:
-        if declaration.constructor_args:
+        if declaration.constructor_args is not None:
             raise CompileTimeError('Computed type declarations cannot use constructor syntax.')
         if declaration.expr is None:
             raise CompileTimeError(
@@ -3220,8 +3220,10 @@ class CompileTimePass:
         return self._apply_expression(expression, scope)
 
     def _apply_constructor_args(
-        self, arguments: Iterable[Expression], scope: CompileTimeScope
-    ) -> tuple[list[Statement], list[Expression]]:
+        self, arguments: Iterable[Expression] | None, scope: CompileTimeScope
+    ) -> tuple[list[Statement], list[Expression] | None]:
+        if arguments is None:
+            return [], None
         prelude: list[Statement] = []
         lowered_arguments: list[Expression] = []
         for argument in arguments:
@@ -3922,7 +3924,7 @@ class CompileTimePass:
                         statement.expr, env, functions, types, errors
                     )
                 env[statement.name] = statement.type
-                if statement.constructor_args:
+                if statement.constructor_args is not None:
                     self._infer_raises_from_call(
                         FunctionCall(f'{statement.name}.init', statement.constructor_args),
                         env,
@@ -4806,7 +4808,7 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                 self.compile_time_pass._type_name(runtime_type),
             )
         scope.declare(declaration.name, value)
-        if declaration.constructor_args:
+        if declaration.constructor_args is not None:
             self.compile_time_pass._eval_comptime_method_call(
                 FunctionCall(f'{declaration.name}.init', declaration.constructor_args),
                 scope,

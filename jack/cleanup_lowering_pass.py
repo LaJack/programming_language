@@ -132,6 +132,7 @@ def lower_hir_static_cleanups(program: HIRProgram) -> HIRProgram:
 
 class HIRStaticCleanupLoweringPass:
     def __init__(self) -> None:
+        self.init_parameters: dict[str, TypeReference] = {}
         self.types: dict[str, HIRTypeDeclaration | HIREnumDeclaration] = {}
         self.functions: dict[str, HIRFunctionDeclaration] = {}
         self.global_variables: dict[str, TypeReference] = {}
@@ -547,10 +548,11 @@ class HIRStaticCleanupLoweringPass:
                     parameter.name, parameter.type_ref, True, parameter.span
                 )
             ]
+            init_names = self._begin_init_parameters(declaration.parameters, flag_declarations)
             body = self._lower_hir_block(
                 declaration.body,
                 env,
-                [parameter.name for parameter in move_parameters],
+                [*init_names, *(parameter.name for parameter in move_parameters)],
                 declaration.return_type,
             )
             if not self._hir_ends_with_terminator(body):
@@ -609,6 +611,9 @@ class HIRStaticCleanupLoweringPass:
                                 field.span or method.span,
                             ))
                     inherited_names.insert(0, 'self')
+                inherited_names[:0] = self._begin_init_parameters(
+                    [method.self_parameter, *method.parameters], flag_declarations
+                )
                 body = self._lower_hir_block(
                     method.body,
                     env,
@@ -657,6 +662,12 @@ class HIRStaticCleanupLoweringPass:
             for moved_place in self._hir_moved_places_in_statement(statement):
                 for place in self._drop_places_below(moved_place):
                     lowered.append(self._hir_set_drop_flag(place, False, statement.span))
+            # An `&init` place holds no value until its call returns; the callee
+            # cleans up after itself if it raises.
+            initialized_places = self._hir_initialized_places_in_statement(statement)
+            for initialized_place in initialized_places:
+                for place in self._drop_places_below(initialized_place):
+                    lowered.append(self._hir_set_drop_flag(place, False, statement.span))
             assignment_place = (
                 self._hir_place_name(statement.target)
                 if isinstance(statement, HIRAssignment)
@@ -675,8 +686,10 @@ class HIRStaticCleanupLoweringPass:
             )
             lowered.extend(lowered_statements)
 
-            if assignment_place is not None:
-                for place in self._drop_places_below(assignment_place):
+            for initialized_place in (
+                {*initialized_places, assignment_place} - {None}
+            ):
+                for place in self._drop_places_below(initialized_place):
                     lowered.append(self._hir_set_drop_flag(place, True, statement.span))
 
             if isinstance(statement, HIRVariableDeclaration):
@@ -836,7 +849,7 @@ class HIRStaticCleanupLoweringPass:
                 temporary,
                 *evaluated,
                 *self._hir_cleanup_calls(
-                    active_deinit_names, env, statement.span
+                    active_deinit_names, env, statement.span, error_path=True
                 ),
                 raised,
             ]
@@ -844,7 +857,7 @@ class HIRStaticCleanupLoweringPass:
         if isinstance(statement, HIRRethrow):
             return [
                 *self._hir_cleanup_calls(
-                    active_deinit_names, env, statement.span
+                    active_deinit_names, env, statement.span, error_path=True
                 ),
                 statement,
             ]
@@ -1028,7 +1041,7 @@ class HIRStaticCleanupLoweringPass:
                             name=None,
                             body=[
                                 *self._hir_cleanup_calls(
-                                    active_deinit_names, env, statement.span
+                                    active_deinit_names, env, statement.span, error_path=True
                                 ),
                                 HIRRethrow(span=statement.span),
                             ],
@@ -1284,7 +1297,7 @@ class HIRStaticCleanupLoweringPass:
         # One cleanup path serves every error the statements can raise.
         if not active_deinit_names or not list(errors):
             return statements
-        cleanup = self._hir_cleanup_calls(active_deinit_names, env, span)
+        cleanup = self._hir_cleanup_calls(active_deinit_names, env, span, error_path=True)
         if not cleanup:
             return statements
         return [HIRErrorCleanup(body=statements, cleanup=cleanup, span=span)]
@@ -1294,9 +1307,16 @@ class HIRStaticCleanupLoweringPass:
         names: list[str],
         env: dict[str, TypeReference],
         span=None,
+        *,
+        error_path: bool = False,
     ) -> list[HIRStatement]:
         statements: list[HIRStatement] = []
         for name in reversed(names):
+            if name in self.init_parameters:
+                # A normal return hands the initialized value to the caller.
+                if error_path:
+                    statements.extend(self._hir_cleanup_init_parameter(name, span))
+                continue
             if name == 'self' and self.consuming_self_type is not None:
                 statements.extend(self._hir_cleanup_consuming_self(span))
                 continue
@@ -1311,6 +1331,107 @@ class HIRStaticCleanupLoweringPass:
                 )
             )
         return statements
+
+    def _begin_init_parameters(
+        self, parameters: Iterable[HIRVariableSymbol], flags: list[HIRStatement]
+    ) -> list[str]:
+        """Track what each owning `&init` parameter has initialized so far."""
+        self.init_parameters = {}
+        names: list[str] = []
+        for parameter in parameters:
+            if parameter.type_ref.borrow != 'init':
+                continue
+            owned = replace(parameter.type_ref, borrow=None)
+            self.init_parameters[parameter.name] = owned
+            if not self._has_deinit(owned):
+                continue
+            names.append(parameter.name)
+            flags.append(self._hir_create_drop_flag(parameter.name, False, parameter.span))
+            declaration = self.types.get(self._type_name(owned))
+            if owned.array_size is None and isinstance(declaration, HIRTypeDeclaration):
+                for field in declaration.fields:
+                    if self._has_deinit(field.type_ref):
+                        flags.extend(self._hir_create_drop_flags(
+                            f'{parameter.name}.{field.name}', field.type_ref, False,
+                            field.span or parameter.span,
+                        ))
+        return names
+
+    def _hir_cleanup_init_parameter(self, name: str, span) -> list[HIRStatement]:
+        """Destroy what an `&init` parameter holds when its function raises.
+
+        An object whose initialization did not finish never began its lifetime,
+        so its own deinit runs only for a value assigned as a whole.
+        """
+        owned = self.init_parameters[name]
+        borrowed = self._hir_variable(name, replace(owned, borrow='init'), span)
+        whole = HIRDereferenceExpression(
+            expr=borrowed, type_ref=copy.deepcopy(owned), read_type=copy.deepcopy(owned), span=span,
+        )
+        declaration = self.types.get(self._type_name(owned))
+        if owned.array_size is not None or not isinstance(declaration, HIRTypeDeclaration):
+            return self._hir_cleanup_place(whole, owned, name, span)
+        fields: list[HIRStatement] = []
+        for field in reversed(declaration.fields):
+            if not self._has_deinit(field.type_ref):
+                continue
+            fields.extend(self._hir_cleanup_place(
+                HIRFieldAccessExpression(
+                    target=borrowed, field_name=field.name, owner_type_name=declaration.name,
+                    from_view=False, type_ref=copy.deepcopy(field.type_ref),
+                    read_type=copy.deepcopy(field.type_ref), span=field.span or span,
+                ),
+                field.type_ref, f'{name}.{field.name}', field.span or span,
+            ))
+        if not any(method.name == 'deinit' for method in declaration.methods):
+            return fields
+        condition = self._hir_variable(self.drop_flags[name], TypeReference('bool'), span)
+        return [HIRIf(
+            branches=[HIRIfBranch(
+                condition=condition, body=self._hir_cleanup_value(whole, owned, span), span=span,
+            )],
+            else_body=fields or None,
+            span=span,
+        )]
+
+    def _hir_init_call_places(self, call: HIRCallExpression) -> list[str]:
+        """Places that a call's `&init` parameters and receiver initialize."""
+        places: list[str] = []
+        for parameter, argument in zip(call.target.parameters, call.arguments):
+            if parameter.type_ref.borrow == 'init':
+                inner = argument.expr if isinstance(argument, HIRBorrowExpression) else argument
+                place = self._hir_place_name(inner)
+                if place is not None:
+                    places.append(place)
+        self_parameter = call.target.self_parameter
+        if self_parameter is not None and self_parameter.type_ref.borrow == 'init':
+            receiver = call.receiver
+            if isinstance(receiver, HIRBorrowExpression):
+                receiver = receiver.expr
+            place = None if receiver is None else self._hir_place_name(receiver)
+            if place is not None:
+                places.append(place)
+        return places
+
+    def _hir_initialized_places_in_statement(self, statement: HIRStatement) -> set[str]:
+        names: set[str] = set()
+
+        def visit(value: object) -> None:
+            if isinstance(value, HIRCallExpression):
+                names.update(self._hir_init_call_places(value))
+            if isinstance(value, (str, int, float, bool, bytes, TypeReference)) or value is None:
+                return
+            if isinstance(value, (list, tuple)):
+                for item in value:
+                    visit(item)
+                return
+            if is_dataclass(value):
+                for item in fields(value):
+                    if item.name not in {'span', 'body', 'else_body', 'target'}:
+                        visit(getattr(value, item.name))
+
+        visit(statement)
+        return names
 
     def _hir_cleanup_consuming_self(self, span) -> list[HIRStatement]:
         assert self.consuming_self_type is not None
@@ -1519,6 +1640,8 @@ class HIRStaticCleanupLoweringPass:
                 place = self._hir_place_name(value.target)
                 if place is not None:
                     affected.add(place)
+            if isinstance(value, HIRCallExpression):
+                affected.update(self._hir_init_call_places(value))
             if isinstance(value, (str, int, float, bool, bytes, TypeReference)) or value is None:
                 return
             if isinstance(value, (list, tuple)):
@@ -1686,6 +1809,12 @@ class HIRStaticCleanupLoweringPass:
     def _hir_place_name(self, expression: HIRExpression) -> str | None:
         if isinstance(expression, HIRVariableExpression):
             return expression.name
+        if (
+            isinstance(expression, HIRDereferenceExpression)
+            and isinstance(expression.expr, HIRVariableExpression)
+            and expression.expr.name in self.init_parameters
+        ):
+            return expression.expr.name
         if isinstance(expression, HIRFieldAccessExpression):
             parent = self._hir_place_name(expression.target)
             return None if parent is None else f'{parent}.{expression.field_name}'

@@ -401,8 +401,11 @@ pub bool type_compatible(&inout ProjectBuilder builder, &inout TypeTables table,
             match (&in actual_shape) {
                 .borrow(actual_element, actual_access) {
                     bool element = erased || expected_element.equals(actual_element);
-                    if ((expected_access == TypeAccess.read && actual_access == TypeAccess.read_write)
-                        || (expected_access == TypeAccess.write && actual_access == TypeAccess.read_write)) {
+                    // Reads of an `&init` place are governed by definite assignment.
+                    if (expected_access != TypeAccess.initialize
+                        && (actual_access == TypeAccess.initialize
+                            || (expected_access != TypeAccess.read_write
+                                && actual_access == TypeAccess.read_write))) {
                         return element;
                     }
                     return expected_access == actual_access && element;

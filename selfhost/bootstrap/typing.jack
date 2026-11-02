@@ -1440,8 +1440,12 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
                     .known(id) {
                         TypeShape shape = table.shape(id);
                         bool borrowed = false;
+                        bool initializes = false;
                         match (&in shape) {
-                            .borrow(_, _) { borrowed = true; }
+                            .borrow(_, access) {
+                                borrowed = true;
+                                initializes = access == TypeAccess.initialize;
+                            }
                             .array(_, _) {
                                 record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
                                     "type.invalid-parameter", "array parameters require an explicit borrow or slice");
@@ -1456,6 +1460,10 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
                             || (destructor == false && borrowed == false))) {
                             record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
                                 "type.invalid-receiver", "self must be borrowed, except consuming deinit self");
+                        }
+                        if (self_parameter && constructor && initializes == false) {
+                            record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
+                                "type.invalid-constructor", "constructors must declare `&init self`");
                         }
                         if (self_parameter && method) {
                             SymbolLink owner_link = builder.project().symbol(symbol).symbol_owner();
@@ -2367,6 +2375,23 @@ void check_argument_copy_contract(&inout ProjectBuilder builder, &inout TypeTabl
     require_copyable(builder, table, diagnostics, argument, expected);
 }
 
+// A place rooted in an owned variable, or in an `&init` parameter being forwarded.
+bool initializable_place(&in FrontendProject project, &in TypeTables table, NodeRef argument)
+    raises ProjectReferenceError, FrontendReferenceError {
+    if (is_place_expression(project, argument) == false) { return false; }
+    TypeResult root = table.result_for(projection_root(project, argument));
+    match (&in root) {
+        .known(id) {
+            TypeShape shape = table.shape(id);
+            match (&in shape) {
+                .borrow(_, access) { return access == TypeAccess.initialize; }
+                _ { return true; }
+            }
+        }
+        _ { return true; }
+    }
+}
+
 void check_call_argument(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef argument, TypeResult expected)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
@@ -2419,6 +2444,13 @@ void check_call_argument(&inout ProjectBuilder builder, &inout TypeTables table,
                                 record_check_error(builder, table, diagnostics, argument,
                                     TypeCheckKind.call, "type.mutable-borrow-required",
                                     "this parameter requires a writable argument");
+                                return;
+                            }
+                            if (access == TypeAccess.initialize
+                                && initializable_place(builder.project(), table, argument) == false) {
+                                record_check_error(builder, table, diagnostics, argument,
+                                    TypeCheckKind.call, "type.invalid-init-argument",
+                                    "an `&init` parameter requires an owned place");
                                 return;
                             }
                         }

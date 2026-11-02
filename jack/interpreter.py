@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, List, Self
 import copy
@@ -657,6 +657,7 @@ class Interpreter:
         self.hir_functions_by_name: dict[str, HIRFunctionDeclaration] = {}
         self.hir_methods_by_owner_and_name: dict[tuple[str, str], HIRFunctionDeclaration] = {}
         self.hir_types_by_name: dict[str, HIRTypeDeclaration | HIREnumDeclaration] = {}
+        self.hir_init_parameter_indexes: dict[int, tuple[int, ...]] = {}
 
     def _prepare_hir(self, program: HIRProgram) -> None:
         self.hir_program = program
@@ -1289,18 +1290,117 @@ class Interpreter:
             declaration = self.hir_functions_by_name.get(target.name)
             if declaration is None:
                 raise EvaluationError(f'Unknown HIR function "{target.name}".')
+            places = self._hir_init_places(declaration, hir_call)
+            if places:
+                return self._eval_initializing_call(
+                    places, scope,
+                    lambda: self._eval_hir_declared_function_call(declaration, hir_call, scope),
+                )
             return self._eval_hir_declared_function_call(declaration, hir_call, scope)
         if target.kind == 'method':
             if hir_call.receiver is None:
                 raise EvaluationError(f'Incomplete HIR method target for "{target.name}".')
             declaration = self._hir_method_declaration_for_target(target)
-            instance = self._method_receiver_value(
-                self._eval_hir_expression(hir_call.receiver, scope)
-            )
-            return self._eval_hir_declared_method_call(
-                instance, declaration, hir_call, scope
-            )
+
+            def call_method() -> object:
+                instance = self._method_receiver_value(
+                    self._eval_hir_expression(hir_call.receiver, scope)
+                )
+                return self._eval_hir_declared_method_call(
+                    instance, declaration, hir_call, scope
+                )
+
+            places = self._hir_init_places(declaration, hir_call)
+            if places:
+                return self._eval_initializing_call(places, scope, call_method)
+            return call_method()
         raise EvaluationError(f'Unknown HIR call target kind "{target.kind}".')
+
+    def _hir_init_places(
+        self, declaration: HIRFunctionDeclaration, hir_call: HIRCallExpression
+    ) -> list[HIRExpression]:
+        """Places a call initializes. An `&init` parameter forwarded by name is its
+        original caller's place, which that caller already tracks."""
+        indexes = self.hir_init_parameter_indexes.get(id(declaration))
+        if indexes is None:
+            indexes = tuple(
+                index for index, parameter in enumerate(declaration.parameters)
+                if parameter.type_ref.borrow == 'init'
+            )
+            self.hir_init_parameter_indexes[id(declaration)] = indexes
+        places = [
+            hir_call.arguments[index].expr for index in indexes
+            if isinstance(hir_call.arguments[index], HIRBorrowExpression)
+        ]
+        if (
+            declaration.self_parameter is not None
+            and declaration.self_parameter.type_ref.borrow == 'init'
+        ):
+            receiver = hir_call.receiver
+            places.append(receiver.expr if isinstance(receiver, HIRBorrowExpression) else receiver)
+        return places
+
+    def _eval_initializing_call(
+        self, places: list[HIRExpression], scope: SymbolTable, call: Callable[[], object],
+    ) -> object:
+        """Run a call that starts object lifetimes in `places`.
+
+        Each place holds nothing droppable during the call. If the call raises, it
+        destroys only what was assigned, and the place stays without a value.
+        """
+        started = [self._begin_initialization(place, scope) for place in places]
+        try:
+            result = call()
+        except JackRaisedError:
+            for place, original, stored, assign in reversed(started):
+                self._destroy_partial_initialization(place, original, stored(), assign, scope)
+            raise
+        for place, _, stored, _ in started:
+            if isinstance(place, HIRVariableExpression) and self._value_needs_drop(stored()):
+                owner = scope._scope_containing(place.name)
+                assert owner is not None
+                if not owner.is_marked_for_deinit(place.name):
+                    owner.mark_for_deinit(place.name)
+        return result
+
+    def _begin_initialization(
+        self, place: HIRExpression, scope: SymbolTable
+    ) -> tuple[HIRExpression, object, Callable[[], object], Callable[[object], None]]:
+        assign, stored = self._resolve_hir_assignment_target(place, scope)
+        value = stored()
+        if value is _MOVED_VALUE:
+            value = self._default_value_for_type(replace(place.type_ref, borrow=None), scope)
+            assign(value)
+        if isinstance(place, HIRVariableExpression):
+            owner = scope._scope_containing(place.name)
+            assert owner is not None
+            while place.name in owner.deinit_names:
+                owner.deinit_names.remove(place.name)
+        declaration = self.hir_types_by_name.get(value.__class__.__name__)
+        if isinstance(declaration, HIRTypeDeclaration):
+            for field in declaration.fields:
+                current = getattr(value, field.name, None)
+                if current is not _MOVED_VALUE and self._value_needs_drop(current):
+                    setattr(value, field.name, _MOVED_VALUE)
+        return place, value, stored, assign
+
+    def _destroy_partial_initialization(
+        self, place: HIRExpression, original: object, value: object,
+        assign: Callable[[object], None], scope: SymbolTable,
+    ) -> None:
+        if value is not original:
+            if self._value_needs_drop(value):
+                self._execute_deinit_value(value, scope)
+        else:
+            declaration = self.hir_types_by_name.get(value.__class__.__name__)
+            if isinstance(declaration, HIRTypeDeclaration):
+                for field in reversed(declaration.fields):
+                    current = getattr(value, field.name, None)
+                    if current is not _MOVED_VALUE and self._value_needs_drop(current):
+                        self._execute_deinit_value(current, scope)
+                        setattr(value, field.name, _MOVED_VALUE)
+        if not isinstance(place, HIRVariableExpression):
+            assign(_MOVED_VALUE)
 
     def _eval_hir_len_function_call(
         self, hir_call: HIRCallExpression, scope: SymbolTable
@@ -2125,7 +2225,7 @@ class Interpreter:
             root = root.target
         return (
             isinstance(root, HIRVariableExpression)
-            and root.type_ref.borrow is None
+            and root.type_ref.borrow in {None, 'init'}
             and not root.type_ref.is_slice
         )
 
@@ -2134,11 +2234,14 @@ class Interpreter:
     ) -> tuple[Callable[[object], None], Callable[[], object] | None]:
         """Capture the place before evaluating an assignment's value.
 
-        Returns its setter and, for fields and array elements stored directly,
-        a reader of the stored value, which is the moved marker after a move.
+        Returns its setter and, for variables, fields and array elements, a reader
+        of the stored value, which is the moved marker after a move.
         """
         if isinstance(target, HIRVariableExpression):
-            return (lambda value: scope.assign(target.name, value)), None
+            return (
+                lambda value: scope.assign(target.name, value),
+                lambda: scope._scope_containing(target.name).symbols[target.name],
+            )
         if isinstance(target, HIRFieldAccessExpression):
             receiver = self._eval_hir_expression(target.target, scope)
             if isinstance(receiver, (JackBorrow, JackArrayElementBorrow)):
@@ -2149,7 +2252,10 @@ class Interpreter:
                         raise NameResolutionError(
                             f'Unknown field "{target.field_name}" in HIR assignment.'
                         ) from err
-                return assign_field, None
+                stored_field = None
+                if isinstance(receiver, JackBorrow):
+                    stored_field = lambda: getattr(receiver.value, target.field_name)
+                return assign_field, stored_field
             if not hasattr(receiver, target.field_name):
                 raise NameResolutionError(
                     f'Unknown field "{target.field_name}" in HIR assignment.'

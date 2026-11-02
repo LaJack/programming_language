@@ -61,7 +61,7 @@ class LspDocumentSymbolTests(unittest.TestCase):
             struct Driver {
                 i32 id;
 
-                init(&inout self, i32 id) {
+                init(&init self, i32 id) {
                     self.id = id;
                 }
 

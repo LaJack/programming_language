@@ -465,7 +465,7 @@ class BootstrapTypingTests(unittest.TestCase):
 
     def test_invalid_destructor_and_move_borrow_contracts(self):
         for source, code in (
-            ("struct Resource { deinit(&inout self) {} }", "type.invalid-receiver"),
+            ("struct Resource { deinit(&init self) {} }", "type.invalid-receiver"),
             ("struct Resource { deinit(move self, i32 extra) {} }", "type.invalid-destructor"),
             ("void consume(move &in i32 value) {}", "type.invalid-parameter-contract"),
         ):
@@ -479,7 +479,7 @@ class BootstrapTypingTests(unittest.TestCase):
         prefix = "module app; struct Resource { deinit(move self) {} } "
         for declaration, body in (
             ("void accept(comptime type T, T value) {}", "accept(Resource, value);"),
-            ("struct Box(comptime type T) { init(&inout self, T value) {} }",
+            ("struct Box(comptime type T) { init(&init self, T value) {} }",
              "Box(Resource) box(value);"),
             ("union Choice(comptime type T) { item(T value); }",
              "Choice(Resource) choice = Choice(Resource).item(value);"),
@@ -502,7 +502,7 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertIn(result.returncode, (0, 3), result.stderr)
                 self.assertNotIn("diagnostic\t", result.stderr)
         for declaration, body in (
-            ("struct Box(comptime type T) { init(&inout self, move T value) {} }",
+            ("struct Box(comptime type T) { init(&init self, move T value) {} }",
              "Box(Resource) box(value);"),
             ("union Choice(comptime type T) { item(move T value); }",
              "Choice(Resource) choice = Choice(Resource).item(value);"),
@@ -530,7 +530,7 @@ class BootstrapTypingTests(unittest.TestCase):
 
     def test_constructor_contracts_and_explicit_errors(self):
         prefix = ("module app; struct Fault {} struct Counter { i32 count; "
-                  "init(&inout self, i32 count) raises Fault { self.count = count; } } ")
+                  "init(&init self, i32 count) raises Fault { self.count = count; } } ")
         for statement, clause, status, code in (
             ("Counter value(1);", "raises Fault", 0, None),
             ("Counter value(1);", "", 1, "type.unhandled-error"),

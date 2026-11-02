@@ -198,11 +198,19 @@ Implementation order (each step: reference, stage 0, bootstrap, parity tests):
    container on the path rather than only the root type. Comptime arrays carry
    `element_type = None` until converted to the type they initialize. Borrowing
    a literal (`f([1, 2])` for `&in u8[2]`) is rejected for now; nothing needs it.
-2. `&init T` and the constructor migration. Next. It must also fix constructors
-   that raise part way: with `self.a` assigned and `self.b` not, the interpreter
-   destroys `a` and also a default `b` that was never assigned, while native code
-   leaks `a`. Only assigned fields should be destroyed. The proposed plan and its
-   open questions are with the maintainer.
+2. **Done.** `&init T` and the constructor migration, in `tests/test_init_parameters.py`
+   and the `init_*` corpus cases. Stage 0's semantic pass tracks `&init` parameters in
+   the ownership states (`uninitialized`, `possibly-uninitialized`), so field reads,
+   partial assignment and returns are checked there; the bootstrap checker owns the
+   syntax, the access relation, `type.invalid-constructor` and
+   `type.invalid-init-argument`, and leaves definite assignment to its later ownership
+   phase. Cleanup lowering gives an `&init` parameter drop flags used only on error
+   paths; the interpreter's `_eval_initializing_call` does the same. `T x();` now runs
+   `init` (`constructor_args` is `None` without constructor syntax). Decided:
+   `x.init(...)` stays as an ordinary `&init` call; `self.method()` is rejected until
+   every field is assigned (partial views may relax this later); `MaybeUninit` fields
+   need no assignment. Callers are not checked yet: that is step 3, which also replaces
+   the `R x;` zero value that `&init` arguments currently start from.
 3. Definite initialization (built on stage 0's move dataflow, where an
    uninitialized declaration starts as a moved place), then destroy-on-write
    through `&inout`/`&out` and for dynamically indexed elements.

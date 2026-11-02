@@ -151,7 +151,7 @@ class BackendConformanceTests(unittest.TestCase):
         source = '''
             struct Point {
                 i32 x;
-                init(&inout self, i32 value) { self.x = value; }
+                init(&init self, i32 value) { self.x = value; }
             }
             i32 inspect(i32 input) {
                 Point point(input);

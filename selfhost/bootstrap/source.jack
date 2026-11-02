@@ -32,11 +32,10 @@ pub struct SourceMap {
     Vector(SourceFile, SystemAllocator) files;
     usize identity;
 
-    init(&inout self)
+    init(&init self)
         raises CapacityError, LayoutError, AllocationError, SourceMapError
     {
-        if (self.identity != usize(0)
-            || next_source_map_identity == usize(18446744073709551615)) {
+        if (next_source_map_identity == usize(18446744073709551615)) {
             raise SourceMapError { };
         }
         self.identity = next_source_map_identity;

@@ -960,7 +960,7 @@ class HIRLoweringPass(SemanticPass):
                 ),
             )
         constructor_call = None
-        if declaration.constructor_args:
+        if declaration.constructor_args is not None:
             constructor_call = self._call_expression(
                 FunctionCall(
                     f'{declaration.name}.init',

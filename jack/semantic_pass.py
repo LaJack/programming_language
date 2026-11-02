@@ -236,6 +236,7 @@ class SemanticPass:
         self.current_borrow_return_accesses: list[BorrowAccess] | None = None
         self.borrow_return_summaries: dict[int, tuple[BorrowAccess, ...]] = {}
         self.ownership_states: dict[object, str] = {}
+        self.current_init_parameters: list[tuple[object, str]] = []
         self.function_body_states: dict[int, str] = {}
         self.unsafe_depth = 0
         self.current_deinit_owner: str | None = None
@@ -556,7 +557,7 @@ class SemanticPass:
             return {'init': FunctionDeclaration(
                 'init', [VariableDeclaration('other', TypeReference('Self', borrow='in'))],
                 [], TypeReference('void'),
-                self_parameter=VariableDeclaration('self', TypeReference('Self', borrow='out')),
+                self_parameter=VariableDeclaration('self', TypeReference('Self', borrow='init')),
             )}
         return {}
 
@@ -840,6 +841,8 @@ class SemanticPass:
         self._validate_parameter(parameter, context)
         if not self._is_borrow_type(parameter.type):
             raise SemanticError(f'Method "{context}" self parameter must be an explicit borrow type.')
+        if method.name == 'init' and parameter.type.borrow != 'init':
+            raise SemanticError(f'Constructor "{context}" must declare `&init self`.')
 
         self_type_name = self._type_name(self._element_type(parameter.type))
         if self_type_name == type_decl.name:
@@ -934,19 +937,60 @@ class SemanticPass:
             for field in declaration.fields:
                 self._validate_raiseable_error_type(field.type, seen)
 
+    def _declare_parameter_state(
+        self, name: str, info: SymbolInfo, init_parameters: list[tuple[object, str]]
+    ) -> None:
+        """An `&init` parameter starts uninitialized, except fields with no lifetime."""
+        key = info.ownership_key
+        if info.type_ref.borrow != 'init':
+            self.ownership_states[key] = 'initialized'
+            return
+        init_parameters.append((key, name))
+        declaration = (
+            None if info.type_ref.array_size is not None
+            else self.types.get(info.type_ref.name)
+        )
+        if type(declaration) is not TypeDeclaration or declaration.extern:
+            self.ownership_states[key] = 'uninitialized'
+            return
+        fields = [
+            field for field in declaration.fields
+            if getattr(self.types.get(field.type.name), 'language_item', None) != 'MaybeUninit'
+        ]
+        self.ownership_states[key] = 'partial' if fields else 'initialized'
+        for field in fields:
+            self.ownership_states[(key, (field.name,))] = 'uninitialized'
+
+    def _require_init_parameters_complete(self) -> None:
+        for key, name in self.current_init_parameters:
+            for state_key, state in self.ownership_states.items():
+                if isinstance(state_key, tuple) and state_key[0] == key and state != 'initialized':
+                    label = name + ''.join(
+                        item if item.startswith('[') else f'.{item}' for item in state_key[1]
+                    )
+                    raise SemanticError(f'"{label}" must be initialized before returning.')
+            if self.ownership_states.get(key) != 'initialized':
+                raise SemanticError(f'"{name}" must be initialized before returning.')
+
     def _validate_function_body(self, declaration: FunctionDeclaration, parent_scope: SemanticScope) -> None:
         scope = SemanticScope(parent_scope)
+        init_parameters: list[tuple[object, str]] = []
         for parameter in declaration.parameters:
             info = SymbolInfo(
                 'variable', parameter.type,
                 module_name=declaration.module_name,
                 can_return_borrow=self._is_reference_type(parameter.type),
                 passing_mode=parameter.passing_mode,
-                owned_local=not self._is_reference_type(parameter.type),
+                owned_local=(
+                    not self._is_reference_type(parameter.type)
+                    or parameter.type.borrow == 'init'
+                ),
             )
             scope.declare(parameter.name, info)
-            self.ownership_states[info.ownership_key] = 'initialized'
+            self._declare_parameter_state(parameter.name, info, init_parameters)
 
+        previous_init_parameters = self.current_init_parameters
+        self.current_init_parameters = init_parameters
         previous_module_name = self.current_module_name
         previous_imports = self.current_imports
         previous_qualified_imports = self.current_qualified_imports
@@ -972,11 +1016,14 @@ class SemanticPass:
         self.unsafe_depth = 1 if declaration.unsafe else 0
         try:
             self._validate_statements(declaration.body, scope, allow_return=True)
+            if self._statements_fall_through(declaration.body):
+                self._require_init_parameters_complete()
             if borrow_return_accesses is not None:
                 self.borrow_return_summaries[id(declaration)] = self._unique_borrow_accesses(
                     tuple(borrow_return_accesses)
                 )
         finally:
+            self.current_init_parameters = previous_init_parameters
             self.current_module_name = previous_module_name
             self.current_imports = previous_imports
             self.current_qualified_imports = previous_qualified_imports
@@ -998,23 +1045,29 @@ class SemanticPass:
             passing_mode=method.self_parameter.passing_mode,
             owned_local=(
                 method.name == 'deinit'
-                or method.self_parameter.type.borrow == 'inout'
+                or method.self_parameter.type.borrow in {'inout', 'init'}
             ),
         )
         scope.declare('self', self_info)
+        init_parameters: list[tuple[object, str]] = []
         if self_info.owned_local:
-            self.ownership_states[self_info.ownership_key] = 'initialized'
+            self._declare_parameter_state('self', self_info, init_parameters)
         for parameter in method.parameters:
             info = SymbolInfo(
                 'variable', parameter.type,
                 module_name=type_decl.module_name,
                 can_return_borrow=self._is_reference_type(parameter.type),
                 passing_mode=parameter.passing_mode,
-                owned_local=not self._is_reference_type(parameter.type),
+                owned_local=(
+                    not self._is_reference_type(parameter.type)
+                    or parameter.type.borrow == 'init'
+                ),
             )
             scope.declare(parameter.name, info)
-            self.ownership_states[info.ownership_key] = 'initialized'
+            self._declare_parameter_state(parameter.name, info, init_parameters)
 
+        previous_init_parameters = self.current_init_parameters
+        self.current_init_parameters = init_parameters
         previous_module_name = self.current_module_name
         previous_imports = self.current_imports
         previous_qualified_imports = self.current_qualified_imports
@@ -1042,6 +1095,10 @@ class SemanticPass:
         self.current_deinit_owner = type_decl.name if method.name == 'deinit' else None
         try:
             self._validate_statements(method.body, scope, allow_return=True)
+            if self._statements_fall_through(method.body):
+                self._require_init_parameters_complete()
+            if self._statements_fall_through(method.body):
+                self._require_init_parameters_complete()
             if borrow_return_accesses is not None:
                 self.borrow_return_summaries[id(method)] = self._unique_borrow_accesses(
                     tuple(borrow_return_accesses)
@@ -1139,14 +1196,14 @@ class SemanticPass:
                 raise SemanticError(
                     f'Const declaration "{declaration.name}" requires a comptime initializer.'
                 )
-            if declaration.constructor_args or declaration.extern:
+            if declaration.constructor_args is not None or declaration.extern:
                 raise SemanticError('Const declarations cannot be extern or use constructors.')
         if declaration.extern:
             if scope is not self.global_scope:
                 raise SemanticError(f'Extern variable "{declaration.name}" must be declared at top level.')
             if declaration.abi != 'c':
                 raise SemanticError(f'Extern variable "{declaration.name}" must declare an ABI, currently only "c" is supported.')
-            if declaration.expr is not None or declaration.constructor_args:
+            if declaration.expr is not None or declaration.constructor_args is not None:
                 raise SemanticError(f'Extern variable "{declaration.name}" cannot have an initializer or constructor arguments.')
             if declaration.comptime:
                 raise SemanticError(f'Extern variable "{declaration.name}" cannot be comptime.')
@@ -1207,7 +1264,7 @@ class SemanticPass:
         self.ownership_states[info.ownership_key] = 'initialized'
         for access in borrow_accesses:
             scope.add_borrow(declaration.name, access)
-        if declaration.constructor_args:
+        if declaration.constructor_args is not None:
             self._validate_method_call(
                 FunctionCall(f'{declaration.name}.init', declaration.constructor_args), scope
             )
@@ -1217,6 +1274,7 @@ class SemanticPass:
         info = scope.get(root) if root is not None else None
         if info is not None and info.constant:
             raise SemanticError(f'Cannot assign to constant "{root}".')
+        self._require_assignment_base_initialized(assignment.name, scope)
         target_type = self._assignment_target_type(assignment.name, scope)
         if not self._is_borrow_type(target_type):
             write_accesses = self._place_accesses(assignment.name, 'out', scope)
@@ -1234,6 +1292,35 @@ class SemanticPass:
         place = self._ownership_place(assignment.name, scope, require_static_index=False)
         if place is not None:
             self._set_place_state(place, 'initialized')
+
+    def _require_assignment_base_initialized(
+        self, target: str | Expression, scope: SemanticScope
+    ) -> None:
+        """Only a whole field of an uninitialized value can be initialized by assignment."""
+        if isinstance(target, (str, VariableExpression)):
+            name = target if isinstance(target, str) else target.name
+            parts = name.split('.')
+            if len(parts) < 2:
+                return
+            base: object = '.'.join(parts[:-1])
+        elif isinstance(target, (MemberExpression, IndexExpression)):
+            base = target.target
+        else:
+            return
+        place = self._ownership_place(base, scope, require_static_index=False)
+        if place is None:
+            self._require_assignment_base_initialized(base, scope)
+            return
+        symbol_id, _, projections = place
+        for length in range(len(projections) + 1):
+            state = self.ownership_states.get(
+                (symbol_id, projections[:length]) if length else symbol_id
+            )
+            if state in {'uninitialized', 'possibly-uninitialized'}:
+                raise SemanticError(
+                    f'Cannot assign part of "{self._ownership_place_label((symbol_id, place[1], projections[:length]))}" '
+                    f'because it is {state.replace("-", " ")}; initialize it as a whole.'
+                )
 
     def _assignment_receiver_borrows(
         self, target: Expression, scope: SemanticScope
@@ -1310,15 +1397,12 @@ class SemanticPass:
     ) -> None:
         symbol_id, root, projections = place
         root_state = self.ownership_states.get(symbol_id, 'initialized')
-        if root_state in {'moved', 'conditional'} or (
+        if root_state in {'moved', 'conditional', 'uninitialized', 'possibly-uninitialized'} or (
             root_state == 'partial' and not projections
         ):
-            description = (
-                'possibly moved' if root_state == 'conditional'
-                else 'partially moved' if root_state == 'partial'
-                else root_state
+            raise SemanticError(
+                f'Cannot use "{root}" because it is {self._state_description(symbol_id, root_state)}.'
             )
-            raise SemanticError(f'Cannot use "{root}" because it is {description}.')
         for length in range(1, len(projections) + 1):
             state = self.ownership_states.get((symbol_id, projections[:length]))
             if state is not None and state != 'initialized':
@@ -1326,8 +1410,9 @@ class SemanticPass:
                     item if item.startswith('[') else f'.{item}'
                     for item in projections[:length]
                 )
-                description = 'possibly moved' if state == 'conditional' else state
-                raise SemanticError(f'Cannot use "{label}" because it is {description}.')
+                raise SemanticError(
+                    f'Cannot use "{label}" because it is {self._state_description(symbol_id, state)}.'
+                )
         descendants = [
             state
             for key, state in self.ownership_states.items()
@@ -1342,7 +1427,21 @@ class SemanticPass:
             label = root + ''.join(
                 item if item.startswith('[') else f'.{item}' for item in projections
             )
-            raise SemanticError(f'Cannot use "{label}" because it is partially moved.')
+            raise SemanticError(
+                f'Cannot use "{label}" because it is {self._state_description(symbol_id, "partial")}.'
+            )
+
+    def _state_description(self, symbol_id: object, state: str) -> str:
+        if state == 'conditional':
+            return 'possibly moved'
+        if state == 'partial':
+            uninitialized = any(
+                value in {'uninitialized', 'possibly-uninitialized'}
+                for key, value in self.ownership_states.items()
+                if isinstance(key, tuple) and key[0] == symbol_id
+            )
+            return 'partially initialized' if uninitialized else 'partially moved'
+        return state.replace('-', ' ')
 
     def _set_place_state(
         self, place: tuple[object, str, tuple[str, ...]], state: str
@@ -1450,6 +1549,7 @@ class SemanticPass:
             raise SemanticError('Return statement outside of function.')
         if self.current_return_type is None:
             raise SemanticError('Return statement without an active function.')
+        self._require_init_parameters_complete()
         if statement.expr is None:
             if not self._is_void_type(self.current_return_type):
                 raise SemanticError(
@@ -1550,7 +1650,15 @@ class SemanticPass:
         for key in keys:
             default = initial.get(key, 'initialized')
             states = {outcome.get(key, default) for outcome in outcomes}
-            joined[key] = next(iter(states)) if len(states) == 1 else 'conditional'
+            if len(states) == 1:
+                joined[key] = next(iter(states))
+            elif states <= {'partial', 'initialized'}:
+                # Each part joins separately, so uses of the parts stay precise.
+                joined[key] = 'partial'
+            elif states & {'uninitialized', 'possibly-uninitialized'}:
+                joined[key] = 'possibly-uninitialized'
+            else:
+                joined[key] = 'conditional'
         return joined
 
     def _statements_fall_through(self, statements: list[Statement]) -> bool:
@@ -2448,6 +2556,16 @@ class SemanticPass:
                 f'parameter "{parameter.name}" determines its passing behavior.'
             )
         if self._is_borrow_type(parameter.type):
+            init_place = None
+            if parameter.type.borrow == 'init':
+                init_place = self._ownership_place(argument, scope, require_static_index=False)
+                root_name = self._assignment_root_name(argument)
+                root_info = scope.get(root_name) if root_name is not None else None
+                if init_place is None and (root_info is None or root_info.type_ref.borrow is not None):
+                    raise SemanticError(
+                        f'Parameter "{parameter.name}" of type "{self._type_name(parameter.type)}" '
+                        'requires an owned place.'
+                    )
             synthetic = BorrowExpression(parameter.type.borrow or 'in', argument)
             synthetic.span = argument.span
             actual_type = self._expression_type(synthetic, scope)
@@ -2460,7 +2578,7 @@ class SemanticPass:
                 expected_type=parameter.type,
             )
             mode = parameter.type.borrow or 'in'
-            if borrow_mode_can_read(mode):
+            if mode != 'init' and borrow_mode_can_read(mode):
                 for access in borrow_accesses:
                     info = scope.get(access.path.root)
                     if info is not None and info.owned_local:
@@ -2475,6 +2593,8 @@ class SemanticPass:
                 f'parameter "{parameter.name}" of function "{function_name}"',
                 ignore_owners=self._place_source_owners(argument, scope),
             )
+            if init_place is not None:
+                self._set_place_state(init_place, 'initialized')
             if mode == 'out' and type(argument) is VariableExpression and '.' not in argument.name:
                 info = scope.get(argument.name)
                 if info is not None and info.owned_local:

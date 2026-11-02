@@ -72,7 +72,7 @@ CONFORMANCE_CASES = (
             struct Resource {
                 i32 value;
 
-                init(&inout self, i32 value) { self.value = value; }
+                init(&init self, i32 value) { self.value = value; }
                 deinit(move self) { print(f"drop {self.value}"); }
             }
 
@@ -81,7 +81,7 @@ CONFORMANCE_CASES = (
             }
 
             Resource implements Copyable {
-                init(&out self, &in Self other) {
+                init(&init self, &in Self other) {
                     self.value = other.value + 100;
                     print(f"copy {other.value}");
                 }
@@ -109,7 +109,7 @@ CONFORMANCE_CASES = (
             }
 
             Resource implements Copyable {
-                init(&out self, &in Self other) {
+                init(&init self, &in Self other) {
                     self.value = other.value + 10;
                     print(f"copy {other.value}");
                 }
@@ -157,7 +157,7 @@ CONFORMANCE_CASES = (
             struct Box(comptime type T: Copyable) {
                 T value;
 
-                init(&inout self, T value) {
+                init(&init self, T value) {
                     self.value = value;
                 }
             }
@@ -173,7 +173,7 @@ CONFORMANCE_CASES = (
             struct Packet {
                 i32 value;
 
-                init(&inout self, i32 value) {
+                init(&init self, i32 value) {
                     self.value = value;
                 }
 
@@ -253,7 +253,7 @@ CONFORMANCE_CASES = (
         source='''
             struct Resource {
                 i32 id;
-                init(&inout self, i32 id) { self.id = id; }
+                init(&init self, i32 id) { self.id = id; }
                 deinit(move self) { print(self.id); }
             }
 

@@ -411,7 +411,7 @@ class ErrorEffectsTests(unittest.TestCase):
                 }
 
                 struct Resource {
-                    init(&inout self, i32 marker) raises AccessError {
+                    init(&init self, i32 marker) raises AccessError {
                         fail();
                     }
 

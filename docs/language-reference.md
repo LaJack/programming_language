@@ -322,7 +322,7 @@ Methods are declared inside a struct. Every method must declare an explicit
 struct Counter {
     i32 value;
 
-    init(&inout self, i32 value) {
+    init(&init self, i32 value) {
         self.value = value;
     }
 
@@ -345,11 +345,40 @@ void refresh(&inout PacketChecksumView self) {
 }
 ```
 
-Constructors are named `init` and return `void` implicitly:
+Constructors are named `init`, return `void` implicitly and declare `&init self`:
 
 ```jack
+struct Counter {
+    i32 value;
+    init(&init self, i32 start) { self.value = start; }
+}
+
 Counter counter(3);
+Counter other();     // runs init with no arguments
 ```
+
+`x.init(...)` is an ordinary call on `x`, so `Counter c; c.init(3);` also
+constructs a value.
+
+### `&init` Parameters
+
+`&init T` gives a function write access to an uninitialized place, which it must
+initialize. It is allowed only on parameters, including `self`, and the argument
+must be an owned place or an `&init` parameter being forwarded.
+
+- A field of an uninitialized struct, or the whole parameter, is initialized by
+  assignment or by passing it to another `&init` parameter. Assigning to a part
+  of something still uninitialized is rejected: initialize it as a whole.
+- Nothing can be read before it is assigned. A method cannot be called on `self`
+  until every field is assigned.
+- Every field must be assigned on every path that returns normally. Fields of
+  type `MaybeUninit(T)` begin no lifetime, so they are exempt.
+- A normal return hands the value to the caller. If the function raises, it
+  destroys only what it assigned, and the caller's place holds no value. An
+  object whose initialization did not finish never began its lifetime, so its own
+  `deinit` does not run.
+
+Checking that the caller's place is uninitialized is not implemented yet.
 
 Destructors are named `deinit`. A destructor may only take the explicit `self`
 receiver and may not raise errors. Destructors cannot be called explicitly;
@@ -419,7 +448,7 @@ void save(comptime type T: Copyable + Serializable, &in T value) {
 ```
 
 `Copyable` is compiler-known and has the contract
-`init(&out self, &in Self other)`. An explicit implementation overrides the
+`init(&init self, &in Self other)`. An explicit implementation overrides the
 synthesized structural copy and is used by initialization, assignment, struct
 field copying, and plain parameter passing. Moves and returns remain ownership
 transfers and do not call `Copyable.init`.

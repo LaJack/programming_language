@@ -2,7 +2,7 @@ struct ExampleDriver(comptime type Accessor: Copyable)
 {
     Accessor device;
 
-    init(&inout self, Accessor device)
+    init(&init self, Accessor device)
     {
         self.device = device;
     }
@@ -20,7 +20,7 @@ struct CanAccessor
 {
     i32 slave_address;
 
-    init(&inout self, i32 slave_address)
+    init(&init self, i32 slave_address)
     {
         self.slave_address = slave_address;
     }

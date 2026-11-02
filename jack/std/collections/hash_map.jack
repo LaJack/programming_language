@@ -42,7 +42,7 @@ pub struct HashMap(
     usize identity;
     usize generation;
 
-    init(&inout self, move A allocator, usize initial_capacity)
+    init(&init self, move A allocator, usize initial_capacity)
         raises CapacityError, LayoutError, AllocationError
     {
         if (next_hash_map_identity == usize(18446744073709551615)) {

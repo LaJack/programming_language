@@ -636,7 +636,7 @@ class _GraphIndexBuilder:
                 self._check_type(
                     node.type, actual, node.expr.span, 'initializer', node.expr
                 )
-            for argument in node.constructor_args:
+            for argument in node.constructor_args or []:
                 self._expression(argument, env)
             top_id = self.top_by_internal.get(node.name)
             if top_id is not None:

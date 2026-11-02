@@ -697,7 +697,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct File {
                 &inout FILE handle;
 
-                init(&inout self, i32 marker) {
+                init(&init self, i32 marker) {
                     self.handle = open_handle();
                 }
             }
@@ -851,7 +851,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct ExampleDriver(comptime type Accessor: Copyable) {
                 Accessor device;
 
-                init(&inout self, Accessor device) {
+                init(&init self, Accessor device) {
                     self.device = device;
                 }
 
@@ -863,7 +863,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct CanDriver {
                 i32 slave_address;
 
-                init(&inout self, i32 slave_address) {
+                init(&init self, i32 slave_address) {
                     self.slave_address = slave_address;
                 }
 
@@ -903,7 +903,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct ExampleDriver(comptime type Accessor: Copyable) {
                 Accessor device;
 
-                init(&inout self, Accessor device) {
+                init(&init self, Accessor device) {
                     self.device = device;
                 }
 
@@ -1053,7 +1053,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct CanDriver {
                 i32 slave_address;
 
-                init(&inout self, i32 slave_address) {
+                init(&init self, i32 slave_address) {
                     self.slave_address = slave_address;
                 }
             }
@@ -1076,7 +1076,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct CanDriver {
                 i32 slave_address;
 
-                init(&inout self, i32 slave_address) {
+                init(&init self, i32 slave_address) {
                     self.slave_address = slave_address;
                 }
             }
@@ -1095,7 +1095,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct Box(comptime type T: Copyable) {
                 T value;
 
-                init(&inout self, T value) {
+                init(&init self, T value) {
                     self.value = value;
                 }
             }
@@ -1117,7 +1117,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct Tracer {
                 i32 value;
 
-                init(&inout self, i32 value) {
+                init(&init self, i32 value) {
                     self.value = value;
                 }
 
@@ -1144,7 +1144,7 @@ class CompileTimePassTests(unittest.TestCase):
     def test_deinit_cannot_take_parameters(self):
         ast = parse('''
             struct Nope {
-                deinit(&inout self, i32 value) {
+                deinit(&init self, i32 value) {
                     return;
                 }
             }

@@ -40,9 +40,8 @@ pub struct FrontendContext {
     SourceMap sources;
     Vector(ParsedFile, SystemAllocator) files;
 
-    init(&inout self) raises CapacityError, LayoutError, AllocationError,
+    init(&init self) raises CapacityError, LayoutError, AllocationError,
         SourceMapError {
-        if (self.sources.identity_value() != usize(0)) { raise SourceMapError { }; }
         SourceMap sources = source_map();
         self.sources = move sources;
         SystemAllocator allocator;

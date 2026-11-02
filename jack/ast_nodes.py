@@ -194,7 +194,8 @@ class VariableDeclaration(Statement):
     name: str
     type: TypeReference
     expr: Expression | None = None
-    constructor_args: List[Expression] = field(default_factory=list)
+    # None without constructor syntax; `T x();` is an empty list and runs `init`.
+    constructor_args: List[Expression] | None = None
     extern: bool = False
     abi: str | None = None
     passing_mode: str = 'copy'

@@ -43,7 +43,7 @@ pub struct SignatureId {
     usize project_identity(&in self) { return self.project; }
 }
 
-pub union TypeAccess { read; write; read_write; }
+pub union TypeAccess { read; write; read_write; initialize; }
 
 pub union TypeCategory { value; place; type_name; callable; }
 

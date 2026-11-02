@@ -294,7 +294,7 @@ class JackEmitPass:
         if declaration.constant:
             prefix += 'const '
         source = f'{prefix}{self._type_reference(declaration.type)} {declaration.name}'
-        if declaration.constructor_args:
+        if declaration.constructor_args is not None:
             args = ', '.join(self._expression(argument) for argument in declaration.constructor_args)
             return f'{source}({args})'
         if declaration.expr is not None:

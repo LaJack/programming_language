@@ -1,12 +1,13 @@
-BORROW_MODES = {'in', 'out', 'inout'}
+# `init` writes an uninitialized place; flow analysis decides when it can be read.
+BORROW_MODES = {'in', 'out', 'inout', 'init'}
 
 
 def borrow_mode_can_read(mode: str | None) -> bool:
-    return mode in {'in', 'inout'}
+    return mode in {'in', 'inout', 'init'}
 
 
 def borrow_mode_can_write(mode: str | None) -> bool:
-    return mode in {'out', 'inout'}
+    return mode in {'out', 'inout', 'init'}
 
 
 def borrow_mode_compatible(expected: str | None, actual: str | None) -> bool:
@@ -16,4 +17,6 @@ def borrow_mode_compatible(expected: str | None, actual: str | None) -> bool:
         return borrow_mode_can_read(actual)
     if expected == 'out':
         return borrow_mode_can_write(actual)
-    return actual == 'inout'
+    if expected == 'init':
+        return actual == 'init'
+    return actual in {'inout', 'init'}

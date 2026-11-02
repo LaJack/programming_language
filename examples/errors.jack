@@ -6,7 +6,7 @@ struct ExampleDriver(comptime type Accessor)
 {
     Accessor device;
 
-    init(&inout self, move Accessor device)
+    init(&init self, move Accessor device)
     {
         print(f"Example driver init.");
         self.device = move device;
@@ -30,7 +30,7 @@ struct CanAccessor
 {
     i32 slave_address;
 
-    init(&inout self, i32 slave_address)
+    init(&init self, i32 slave_address)
     {
         print(f"CanAccessor init.");
         self.slave_address = slave_address;

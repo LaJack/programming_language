@@ -143,7 +143,7 @@ class ArrayLiteralTests(unittest.TestCase):
                 deinit(move self) { print(f"drop {self.value}"); }
             }
             Tracked implements Copyable {
-                init(&out self, &in Self other) {
+                init(&init self, &in Self other) {
                     self.value = other.value + 100;
                     print(f"copy {other.value}");
                 }

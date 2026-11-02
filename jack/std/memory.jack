@@ -73,7 +73,7 @@ unsafe extern "c" void free(?*inout c_void pointer);
 pub struct SystemAllocator {
     usize identity;
 
-    init(&inout self) {
+    init(&init self) {
         self.identity = 1;
     }
 }
@@ -138,7 +138,7 @@ pub struct StaticAllocator(comptime type T, comptime usize N) {
     bool allocated;
     usize identity;
 
-    init(&inout self) {
+    init(&init self) {
         self.allocated = false;
         self.identity = 2;
     }

@@ -180,7 +180,7 @@ pub struct DiagnosticBag {
     usize maximum;
     usize omitted_count;
 
-    init(&inout self, usize maximum)
+    init(&init self, usize maximum)
         raises CapacityError, LayoutError, AllocationError
     {
         SystemAllocator allocator;

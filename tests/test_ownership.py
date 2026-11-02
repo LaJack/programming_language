@@ -227,7 +227,7 @@ class OwnershipTests(unittest.TestCase):
             Interpreter().eval_source_ast(parse('''
                 struct Resource {
                     i32 id;
-                    init(&inout self, i32 id) { self.id = id; }
+                    init(&init self, i32 id) { self.id = id; }
                     deinit(move self) { print(self.id); }
                 }
 

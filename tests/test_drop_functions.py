@@ -1,9 +1,9 @@
 """Generated destructors and precise drop expansion in native cleanup lowering.
 
-Arrays of resources are not compared here: resources declared without an
-initializer are treated inconsistently by stage 0 (see the type-checking
-document), so element assignment differs between the interpreter and native
-code independently of cleanup lowering.
+Arrays of resources declared without an initializer are not compared here: they
+are treated inconsistently by stage 0 (see the type-checking document), so element
+assignment differs between the interpreter and native code independently of
+cleanup lowering. Array literals are covered by test_array_literals.
 """
 
 from copy import deepcopy

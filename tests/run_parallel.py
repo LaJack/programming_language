@@ -10,7 +10,7 @@ editing while it runs:
 """
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import os
 from pathlib import Path
 import re
@@ -47,7 +47,8 @@ def main():
     tests = 0
     failed = []
     with ThreadPoolExecutor(args.jobs) as pool:
-        for name, status, seconds, log in pool.map(lambda item: run_module(item, log_directory), names):
+        for future in as_completed([pool.submit(run_module, name, log_directory) for name in names]):
+            name, status, seconds, log = future.result()
             text = log.read_text()
             ran = re.search(r"^Ran (\d+) tests?", text, re.M)
             tests += int(ran.group(1)) if ran else 0

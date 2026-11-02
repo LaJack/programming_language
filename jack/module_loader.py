@@ -31,6 +31,8 @@ try:
         Rethrow,
         Return,
         SliceExpression,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         Statement,
         Try,
@@ -75,6 +77,8 @@ except ImportError:
         Rethrow,
         Return,
         SliceExpression,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         Statement,
         Try,
@@ -677,6 +681,12 @@ class ModuleResolver:
             self._rewrite_type_names(expression.type_ref, context, used_aliases)
             for field in expression.fields:
                 self._rewrite_expression_names(field.expr, context, scope, used_aliases)
+        elif type(expression) is ArrayLiteralExpression:
+            for element in expression.elements:
+                self._rewrite_expression_names(element, context, scope, used_aliases)
+        elif type(expression) is ArrayRepeatExpression:
+            self._rewrite_expression_names(expression.value, context, scope, used_aliases)
+            self._rewrite_expression_names(expression.count, context, scope, used_aliases)
         elif type(expression) is EnumVariantExpression:
             self._rewrite_type_names(expression.type_ref, context, used_aliases)
             for argument in expression.arguments or []:

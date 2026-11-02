@@ -50,6 +50,8 @@ try:
         Return,
         SliceExpression,
         SourceSpan,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         Statement,
         Try,
@@ -113,6 +115,8 @@ except ImportError:
         Return,
         SliceExpression,
         SourceSpan,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         Statement,
         Try,
@@ -1367,8 +1371,29 @@ class SemanticPass:
             item if item.startswith('[') else f'.{item}' for item in projections
         )
 
+    def _deinit_container_on_path(
+        self, root: str, root_type: TypeReference, projections: tuple[str, ...]
+    ) -> TypeReference | None:
+        """The first type a partial move would take a part of while it declares deinit."""
+        current = root_type
+        for depth, projection in enumerate(projections):
+            if projection.startswith('['):
+                current = self._element_type(current)
+                continue
+            consuming_self = (
+                depth == 0 and root == 'self' and self.current_deinit_owner == current.name
+            )
+            if self._type_declares_deinit(current) and not consuming_self:
+                return current
+            current = self._member_type(current, projection)
+        return None
+
     def _type_declares_deinit(self, type_ref: TypeReference) -> bool:
-        if type_ref.borrow is not None or type_ref.pointer_mode is not None:
+        if (
+            type_ref.borrow is not None
+            or type_ref.pointer_mode is not None
+            or type_ref.array_size is not None
+        ):
             return False
         declaration = self.types.get(type_ref.name)
         return declaration is not None and any(
@@ -1622,10 +1647,63 @@ class SemanticPass:
     def _expression_type_for_target(
         self, expression: Expression, target_type: TypeReference, scope: SemanticScope
     ) -> TypeReference:
+        if type(expression) in {ArrayLiteralExpression, ArrayRepeatExpression}:
+            result = self._array_literal_type(expression, target_type, scope)
+            self.expression_types[id(expression)] = (expression, result)
+            return result
         expr_type = self._expression_type(expression, scope)
         if self._is_borrow_type(target_type):
             return expr_type
         return self._read_value_type(expr_type)
+
+    def _array_literal_type(
+        self,
+        expression: ArrayLiteralExpression | ArrayRepeatExpression,
+        target_type: TypeReference,
+        scope: SemanticScope,
+    ) -> TypeReference:
+        """Type an array literal against the array value it initializes.
+
+        A literal is a fresh value, so the array type need not be copyable; each
+        element follows the ordinary copy-or-move rule for the element type.
+        """
+        if not self._is_array_type(target_type) or self._is_borrow_type(target_type):
+            raise SemanticError(
+                f'Array literal cannot initialize a value of type "{self._type_name(target_type)}".'
+            )
+        if type(target_type.array_size) is not LiteralExpression:
+            raise SemanticError(
+                f'Array literal target "{self._type_name(target_type)}" needs a compile-time length.'
+            )
+        length = target_type.array_size.value
+        element_type = self._element_type(target_type)
+        if type(expression) is ArrayRepeatExpression:
+            count = expression.count
+            if (
+                type(count) is not LiteralExpression
+                or type(count.value) is not int
+            ):
+                raise SemanticError('Array repeat count must be a compile-time integer.')
+            if count.value != length:
+                raise SemanticError(
+                    f'Array repeat count {count.value} does not match type "{self._type_name(target_type)}".'
+                )
+            if not self._is_copyable_type(element_type):
+                raise SemanticError(
+                    f'Array repeat value must be copyable, got "{self._type_name(element_type)}".'
+                )
+            values = [expression.value]
+        else:
+            if len(expression.elements) != length:
+                raise SemanticError(
+                    f'Array literal has {len(expression.elements)} elements, but type '
+                    f'"{self._type_name(target_type)}" has {length}.'
+                )
+            values = expression.elements
+        for value in values:
+            actual = self._expression_type_for_target(value, element_type, scope)
+            self._expect_assignable(element_type, actual, value, 'array element')
+        return copy.deepcopy(target_type)
 
     def _expression_value_type(
         self, expression: Expression, scope: SemanticScope, check_reads: bool = True
@@ -1714,12 +1792,11 @@ class SemanticPass:
                 )
             info = scope.get(root)
             assert info is not None and info.type_ref is not None
-            if projections and self._type_declares_deinit(info.type_ref) and not (
-                root == 'self' and self.current_deinit_owner == info.type_ref.name
-            ):
+            container = self._deinit_container_on_path(root, info.type_ref, projections)
+            if container is not None:
                 raise SemanticError(
                     f'Cannot partially move "{root}" because type '
-                    f'"{self._type_name(info.type_ref)}" declares deinit.'
+                    f'"{self._type_name(container)}" declares deinit.'
                 )
             self._require_place_initialized(place)
             move_accesses = self._place_accesses(expression.expr, 'inout', scope)
@@ -1769,6 +1846,8 @@ class SemanticPass:
             return TypeReference('str')
         if type(expression) is StructLiteralExpression:
             return self._struct_literal_type(expression, scope)
+        if type(expression) in {ArrayLiteralExpression, ArrayRepeatExpression}:
+            raise SemanticError('Array literal needs a known array type from its context.')
         if type(expression) is UnaryExpression:
             inner_type = self._expression_value_type(expression.expr, scope)
             inner_name = self._type_name(inner_type)
@@ -3074,6 +3153,8 @@ class SemanticPass:
         source_expression: Expression | None,
         context: str,
     ) -> None:
+        if type(source_expression) in {ArrayLiteralExpression, ArrayRepeatExpression}:
+            return  # Checked against the target by _array_literal_type.
         if (
             source_expression is not None
             and type(source_expression) is not MoveExpression

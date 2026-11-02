@@ -37,6 +37,7 @@ str pending_name(TypeDeferred reason) {
         .dependent_member => "dependent_member",
         .dependent_match => "dependent_match",
         .dependent_expression => "dependent_expression",
+        .array_literal_context => "array_literal_context",
     };
 }
 

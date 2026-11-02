@@ -290,6 +290,18 @@ class HIRStructLiteralExpression(HIRExpression):
 
 
 @dataclass(frozen=True, kw_only=True)
+class HIRArrayLiteralExpression(HIRExpression):
+    elements: list[HIRExpression]
+
+
+@dataclass(frozen=True, kw_only=True)
+class HIRArrayRepeatExpression(HIRExpression):
+    """One trivially copied value, evaluated once, stored in every element."""
+    value: HIRExpression
+    count: int
+
+
+@dataclass(frozen=True, kw_only=True)
 class HIREnumConstructExpression(HIRExpression):
     enum_name: str
     variant_name: str

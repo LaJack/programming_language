@@ -458,6 +458,24 @@ ArenaHandle(SyntaxNode) parse_primary(
             node_extent(parser, context, first), children
         );
     }
+    if (advance_if(parser, context, "[")) {
+        SourceSpan first = previous_span(parser);
+        usize children = child_list(parser);
+        SyntaxKind kind = SyntaxKind.array_literal;
+        if (token_is(parser, context, "]") == false) {
+            push_child(parser, children, parse_expression(parser, context, diagnostics, u32(1)));
+            if (advance_if(parser, context, ";")) {
+                kind = SyntaxKind.array_repeat;
+                push_child(parser, children, parse_expression(parser, context, diagnostics, u32(1)));
+            } else {
+                while (advance_if(parser, context, ",") && token_is(parser, context, "]") == false) {
+                    push_child(parser, children, parse_expression(parser, context, diagnostics, u32(1)));
+                }
+            }
+        }
+        expect(parser, context, diagnostics, "]", "expected ] after array literal");
+        return insert_children_node(parser, kind, node_extent(parser, context, first), children);
+    }
     return invalid_expression(parser, context, diagnostics);
 }
 

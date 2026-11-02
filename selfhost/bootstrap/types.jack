@@ -20,6 +20,7 @@ pub union TypeDeferred {
     dependent_member;
     dependent_match;
     dependent_expression;
+    array_literal_context;
 }
 
 pub union TypeResult {
@@ -72,6 +73,7 @@ pub str type_deferred_name(TypeDeferred reason) {
         .dependent_member => "dependent_member",
         .dependent_match => "dependent_match",
         .dependent_expression => "dependent_expression",
+        .array_literal_context => "array_literal_context",
     };
 }
 
@@ -85,6 +87,7 @@ bool same_type_deferred(TypeDeferred left, TypeDeferred right) {
         .dependent_member => match (&in right) { .dependent_member => true, _ => false, },
         .dependent_match => match (&in right) { .dependent_match => true, _ => false, },
         .dependent_expression => match (&in right) { .dependent_expression => true, _ => false, },
+        .array_literal_context => match (&in right) { .array_literal_context => true, _ => false, },
     };
 }
 
@@ -560,6 +563,10 @@ pub struct TypeTables {
     }
     usize occurrence_count(&in self) { return self.occurrences.len(); }
     usize pending_count(&in self) { return self.pending.len(); }
+    PendingType pending_type(&in self, usize index) raises ProjectReferenceError {
+        try { return self.pending.get(index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
     usize conversion_count(&in self) { return self.conversions.len(); }
     usize expression_check_count(&in self) { return self.expression_checks; }
     usize expression_request_count(&in self) { return self.expression_requests; }

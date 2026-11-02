@@ -47,6 +47,8 @@ from .hir_nodes import (
     HIRReturn,
     HIRSliceExpression,
     HIRStatement,
+    HIRArrayLiteralExpression,
+    HIRArrayRepeatExpression,
     HIRStructLiteralExpression,
     HIRTry,
     HIRErrorCleanup,
@@ -746,7 +748,11 @@ class LLVMLoweringPass:
                     slot,
                     statement.symbol.span or statement.span,
                 )
-            if statement.initializer is not None:
+            if isinstance(statement.initializer, (HIRArrayLiteralExpression, HIRArrayRepeatExpression)):
+                # The new slot cannot alias the elements; large arrays are never
+                # loaded as one aggregate.
+                self._initialize_array(statement.initializer, slot, env)
+            elif statement.initializer is not None:
                 value = (
                     self._borrow_argument(statement.initializer, env)
                     if statement.symbol.type_ref.borrow is not None
@@ -1176,6 +1182,13 @@ class LLVMLoweringPass:
             return self._call(expression, env)
         if isinstance(expression, HIRStructLiteralExpression):
             return self._struct_literal(expression, env)
+        if isinstance(expression, (HIRArrayLiteralExpression, HIRArrayRepeatExpression)):
+            type_name = self._type(expression.type_ref)
+            slot = self._b.alloca(type_name, 'array')
+            self._initialize_array(expression, slot, env)
+            value = self._b.temp('array')
+            self._b.emit(f'{value} = load {type_name}, ptr {slot}')
+            return LLVMValue(type_name, value, expression.type_ref)
         if isinstance(expression, HIREnumConstructExpression):
             return self._enum_construct(expression, env)
         if isinstance(expression, HIRMatch):
@@ -1612,6 +1625,47 @@ class LLVMLoweringPass:
             self._b.emit(f'{next_value} = insertvalue {type_name} {current}, {value.type_name} {value.operand}, {index}')
             current = next_value
         return LLVMValue(type_name, current, expression.type_ref)
+
+    def _initialize_array(self, expression, slot: str, env) -> None:
+        array_type = self._type(expression.type_ref)
+        element_type = self._element_type(expression.type_ref)
+
+        def element_pointer(index: str) -> str:
+            pointer = self._b.temp('array.item')
+            self._b.emit(
+                f'{pointer} = getelementptr inbounds {array_type}, ptr {slot}, i32 0, i64 {index}'
+            )
+            return pointer
+
+        if isinstance(expression, HIRArrayLiteralExpression):
+            for index, element in enumerate(expression.elements):
+                value = self._coerce(self._expression(element, env), element_type)
+                self._b.emit(f'store {value.type_name} {value.operand}, ptr {element_pointer(str(index))}')
+            return
+        repeated = expression.value
+        if isinstance(repeated, HIRLiteralExpression) and repeated.value in (0, False):
+            self._b.emit(f'store {array_type} zeroinitializer, ptr {slot}')
+            return
+        value = self._coerce(self._expression(repeated, env), element_type)
+        counter = self._b.alloca('i64', 'array.index')
+        self._b.emit(f'store i64 0, ptr {counter}')
+        condition_label = self._b.label('array.cond')
+        body_label = self._b.label('array.body')
+        end_label = self._b.label('array.end')
+        self._b.branch(condition_label)
+        self._b.start(condition_label)
+        index = self._b.temp('array.index')
+        self._b.emit(f'{index} = load i64, ptr {counter}')
+        more = self._b.temp('array.more')
+        self._b.emit(f'{more} = icmp ult i64 {index}, {expression.count}')
+        self._b.terminate(f'br i1 {more}, label %{body_label}, label %{end_label}')
+        self._b.start(body_label)
+        self._b.emit(f'store {value.type_name} {value.operand}, ptr {element_pointer(index)}')
+        following = self._b.temp('array.next')
+        self._b.emit(f'{following} = add i64 {index}, 1')
+        self._b.emit(f'store i64 {following}, ptr {counter}')
+        self._b.branch(condition_label)
+        self._b.start(end_label)
 
     def _enum_construct(self, expression: HIREnumConstructExpression, env) -> LLVMValue:
         declaration = self.types[expression.enum_name]

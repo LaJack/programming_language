@@ -73,6 +73,17 @@ class StructLiteralExpression(Expression):
 
 
 @dataclass
+class ArrayLiteralExpression(Expression):
+    elements: List[Expression]
+
+
+@dataclass
+class ArrayRepeatExpression(Expression):
+    value: Expression
+    count: Expression
+
+
+@dataclass
 class EnumVariantExpression(Expression):
     type_ref: 'TypeReference'
     variant_name: str

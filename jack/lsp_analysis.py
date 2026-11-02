@@ -36,6 +36,8 @@ from .ast_nodes import (
     Return,
     SliceExpression,
     Statement,
+    ArrayLiteralExpression,
+    ArrayRepeatExpression,
     StructLiteralExpression,
     Try,
     TypeDeclaration,
@@ -944,6 +946,14 @@ class _GraphIndexBuilder:
                             self.model.occurrences.append(SemanticOccurrence(member.id, span))
                 self._expression(field.expr, env)
             return node.type_ref
+        if isinstance(node, ArrayLiteralExpression):
+            for element in node.elements:
+                self._expression(element, env)
+            return None
+        if isinstance(node, ArrayRepeatExpression):
+            self._expression(node.value, env)
+            self._expression(node.count, env)
+            return None
         if isinstance(node, TypeExpression):
             self._type_reference(node.type_ref)
             return TypeReference('type')

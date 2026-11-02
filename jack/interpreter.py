@@ -63,6 +63,8 @@ try:
         HIRStatement,
         HIRTry,
         HIRUnsafeBlock,
+        HIRArrayLiteralExpression,
+        HIRArrayRepeatExpression,
         HIRStructLiteralExpression,
         HIRTypeDeclaration,
         HIRVariableDeclaration,
@@ -134,6 +136,8 @@ except ImportError:
         HIRStatement,
         HIRTry,
         HIRUnsafeBlock,
+        HIRArrayLiteralExpression,
+        HIRArrayRepeatExpression,
         HIRStructLiteralExpression,
         HIRTypeDeclaration,
         HIRVariableDeclaration,
@@ -1096,6 +1100,16 @@ class Interpreter:
             return self._eval_hir_function_call(expression, scope)
         if isinstance(expression, HIRStructLiteralExpression):
             return self._eval_hir_struct_literal(expression, scope)
+        if isinstance(expression, HIRArrayLiteralExpression):
+            element_type = self._element_type(expression.type_ref)
+            return JackArray(element_type, [
+                self._eval_hir_expression_as_type(element, element_type, scope)
+                for element in expression.elements
+            ])
+        if isinstance(expression, HIRArrayRepeatExpression):
+            element_type = self._element_type(expression.type_ref)
+            value = self._eval_hir_expression_as_type(expression.value, element_type, scope)
+            return JackArray(element_type, [copy.deepcopy(value) for _ in range(expression.count)])
         if isinstance(expression, HIREnumConstructExpression):
             return JackEnumValue(
                 expression.enum_name,

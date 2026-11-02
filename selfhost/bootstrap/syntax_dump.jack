@@ -750,6 +750,10 @@ void append_node_record(
         }
         .slice_expression(target, start, end) {
         }
+        .array_literal(elements) {
+        }
+        .array_repeat(value, count) {
+        }
         .struct_literal(declared_type, fields) {
         }
         .struct_literal_field(name, value) {

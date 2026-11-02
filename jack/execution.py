@@ -12,6 +12,8 @@ try:
         Expression,
         FormattedStringExpression,
         For,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         FunctionCall,
         FunctionDeclaration,
@@ -45,6 +47,8 @@ except ImportError:
         Expression,
         FormattedStringExpression,
         For,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         FunctionCall,
         FunctionDeclaration,
@@ -217,6 +221,10 @@ class ExecutionEngine(Generic[Value, Scope]):
             return self._eval_slice(expression, scope)
         if type(expression) is StructLiteralExpression:
             return self._eval_struct_literal(expression, scope)
+        if type(expression) is ArrayLiteralExpression:
+            return self._eval_array_literal(expression, scope)
+        if type(expression) is ArrayRepeatExpression:
+            return self._eval_array_repeat(expression, scope)
         if type(expression) is EnumVariantExpression:
             return self._eval_enum_variant(expression, scope)
         self._unknown_expression(expression)
@@ -286,6 +294,16 @@ class ExecutionEngine(Generic[Value, Scope]):
 
     def _eval_struct_literal(
         self, expression: StructLiteralExpression, scope: Scope
+    ) -> Value:
+        raise NotImplementedError
+
+    def _eval_array_literal(
+        self, expression: ArrayLiteralExpression, scope: Scope
+    ) -> Value:
+        raise NotImplementedError
+
+    def _eval_array_repeat(
+        self, expression: ArrayRepeatExpression, scope: Scope
     ) -> Value:
         raise NotImplementedError
 

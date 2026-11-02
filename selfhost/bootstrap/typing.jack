@@ -140,6 +140,8 @@ bool is_expression_syntax(SyntaxKind kind) {
         || kind == SyntaxKind.member_expression
         || kind == SyntaxKind.index_expression
         || kind == SyntaxKind.slice_expression
+        || kind == SyntaxKind.array_literal
+        || kind == SyntaxKind.array_repeat
         || kind == SyntaxKind.struct_literal
         || kind == SyntaxKind.union_variant_expression
         || kind == SyntaxKind.parenthesized_expression;
@@ -512,6 +514,8 @@ TypeResult infer_expression_inner(&inout ProjectBuilder builder, &inout TypeTabl
         .union_variant_expression(_, _) {
             return TypeResult.deferred(TypeDeferred.dependent_match);
         }
+        .array_literal(_) { return TypeResult.deferred(TypeDeferred.array_literal_context); }
+        .array_repeat(_, _) { return TypeResult.deferred(TypeDeferred.array_literal_context); }
         _ { return TypeResult.deferred(TypeDeferred.dependent_expression); }
     }
 }
@@ -1064,12 +1068,141 @@ bool is_borrow_result(&in TypeTables table, TypeResult result) raises ProjectRef
     }
 }
 
+bool is_array_literal_value(&in FrontendProject project, NodeRef value)
+    raises ProjectReferenceError, FrontendReferenceError {
+    SyntaxKind kind = project.frontend().node(unparenthesized(project, value)).kind();
+    return kind == SyntaxKind.array_literal || kind == SyntaxKind.array_repeat;
+}
+
+// An array literal has no type of its own; the slot it initializes supplies it.
+void check_array_literal(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef value, NodeRef literal, TypeResult expected)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
+        NameReferenceError {
+    table.resolve_obligations(literal, TypeCheckKind.expression);
+    table.record_category(literal, expected, TypeCategory.value, false);
+    if (value.equals(literal) == false) {
+        table.resolve_obligations(value, TypeCheckKind.expression);
+        table.record_category(value, expected, TypeCategory.value, false);
+    }
+    TypeId element;
+    TermLink extent = TermLink.absent;
+    usize length = usize(0);
+    bool literal_length = false;
+    match (&in expected) {
+        .known(id) {
+            TypeShape shape = table.shape(id);
+            match (&in shape) {
+                .array(item, size) { element = item; length = size; literal_length = true; }
+                .symbolic_array(item, term) { element = item; extent = TermLink.present(term); }
+                _ {
+                    record_check_error(builder, table, diagnostics, literal, TypeCheckKind.initializer,
+                        "type.invalid-array-literal", "an array literal can only initialize an array value");
+                    return;
+                }
+            }
+        }
+        _ { return; }
+    }
+    SyntaxData data = builder.project().frontend().node(literal).payload();
+    match (&in data) {
+        .array_literal(elements) {
+            if (literal_length) {
+                if (elements.len() != length) {
+                    record_check_error(builder, table, diagnostics, literal, TypeCheckKind.initializer,
+                        "type.array-literal-length", "array literal length does not match the array type");
+                }
+            } else {
+                table.add_linked_obligation(literal, TypeCheckKind.initializer, TypeDeferred.comptime_value,
+                    linked_term(extent));
+            }
+            usize index = usize(0);
+            while (index < elements.len()) {
+                check_value_compatibility(builder, table, diagnostics,
+                    range_child(builder.project(), literal, elements, index), TypeResult.known(element),
+                    TypeCheckKind.initializer, "type.incompatible-array-element",
+                    "array element has an incompatible type");
+                index = index + usize(1);
+            }
+        }
+        .array_repeat(repeated, count) {
+            NodeRef repeated_node = linked_child(builder.project(), literal, repeated);
+            TermId size = lower_term(builder, table, diagnostics, linked_child(builder.project(), literal, count));
+            TermShape size_shape = table.terms().term(size).term_shape();
+            match (&in size_shape) {
+                .invalid(cause) { table.add_failure(literal, TypeCheckKind.initializer, cause); }
+                .integer(written, _) {
+                    if (literal_length) {
+                        if (written != length) {
+                            record_check_error(builder, table, diagnostics, literal, TypeCheckKind.initializer,
+                                "type.array-literal-length", "array repeat count does not match the array type");
+                        }
+                    } else {
+                        table.add_linked_obligation(literal, TypeCheckKind.initializer, TypeDeferred.comptime_value,
+                            linked_term(extent));
+                    }
+                }
+                _ {
+                    table.add_linked_obligation(literal, TypeCheckKind.initializer, TypeDeferred.comptime_value,
+                        PendingDependency.term(size));
+                }
+            }
+            if (is_place_expression(builder.project(), repeated_node) == false) {
+                require_copyable(builder, table, diagnostics, repeated_node, TypeResult.known(element));
+            }
+            check_value_compatibility(builder, table, diagnostics, repeated_node, TypeResult.known(element),
+                TypeCheckKind.initializer, "type.incompatible-array-element",
+                "array element has an incompatible type");
+        }
+        _ { raise ProjectReferenceError { }; }
+    }
+}
+
+PendingDependency linked_term(TermLink term) raises ProjectReferenceError {
+    match (&in term) {
+        .present(value) { return PendingDependency.term(value); }
+        .absent { raise ProjectReferenceError { }; }
+    }
+}
+
+// Literals no slot typed are the ones still waiting for a context.
+void report_untyped_array_literals(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
+        NameReferenceError {
+    usize index = usize(0);
+    usize count = table.pending_count();
+    while (index < count) {
+        PendingType pending = table.pending_type(index);
+        NodeRef node = pending.syntax_node();
+        SyntaxKind kind = builder.project().frontend().node(node).kind();
+        TypeDeferred reason = pending.deferred_reason();
+        match (&in reason) {
+            .array_literal_context {
+                if (kind == SyntaxKind.array_literal || kind == SyntaxKind.array_repeat) {
+                    record_check_error(builder, table, diagnostics, node, TypeCheckKind.expression,
+                        "type.array-literal-context", "an array literal needs an array type from its context");
+                }
+            }
+            _ { }
+        }
+        index = index + usize(1);
+    }
+}
+
 void check_value_compatibility(&inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef value,
     TypeResult expected, TypeCheckKind kind, str code, str message)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
         NameReferenceError {
+    if (is_array_literal_value(builder.project(), value)) {
+        check_array_literal(builder, table, diagnostics, value,
+            unparenthesized(builder.project(), value), expected);
+        return;
+    }
     TypeResult actual = table.result_for(value);
     bool reads = true;
     match (&in expected) {
@@ -2323,6 +2456,11 @@ void validate_initializer_value(&inout ProjectBuilder builder,
             }
             TypeResult expected = table.result_for(node);
             TypeResult actual = table.result_for(value);
+            if (is_array_literal_value(builder.project(), value)) {
+                check_array_literal(builder, table, diagnostics, value,
+                    unparenthesized(builder.project(), value), expected);
+                return;
+            }
             match (&in expected) {
                 .known(expected_id) {
                     match (&in actual) {
@@ -2729,7 +2867,10 @@ void check_return_statement(&inout ProjectBuilder builder, &inout TypeTables tab
                     } elif (has_value) {
                         NodeRef expression = linked_child(builder.project(), node, value);
                         TypeResult actual = table.result_for(expression);
-                        {
+                        if (is_array_literal_value(builder.project(), expression)) {
+                            check_array_literal(builder, table, diagnostics, expression,
+                                unparenthesized(builder.project(), expression), expected);
+                        } else {
                             match (&in actual) {
                                 .known(actual_id) {
                                     check_value_compatibility(builder, table, diagnostics,
@@ -3379,7 +3520,10 @@ void validate_statement_types(&inout ProjectBuilder builder, &inout TypeTables t
                     _ { }
                 }
                 TypeResult value_type = table.result_for(value_node);
-                {
+                if (is_array_literal_value(builder.project(), value_node)) {
+                    check_array_literal(builder, table, diagnostics, value_node,
+                        unparenthesized(builder.project(), value_node), target_type);
+                } else {
                     match (&in target_type) {
                         .known(expected_id) {
                             match (&in value_type) {
@@ -4539,7 +4683,14 @@ pub TypeTables collect_project_types(&inout ProjectBuilder builder,
                             match (&in result) {
                                 .known(id) {
                                     TypeShape shape = table.shape(id);
-                                    match (&in shape) { .borrow(_, _) { owned = false; } _ { } }
+                                    match (&in shape) {
+                                        .borrow(_, _) { owned = false; }
+                                        .array(_, _) {
+                                            record_check_error(builder, table, diagnostics, parameter, TypeCheckKind.declaration,
+                                                "type.invalid-parameter", "array parameters require an explicit borrow or slice");
+                                        }
+                                        _ { }
+                                    }
                                 }
                                 _ { }
                             }
@@ -4682,6 +4833,7 @@ pub void check_project_bodies(&inout ProjectBuilder builder, &inout TypeTables t
         module_index = module_index + usize(1);
     }
     validate_entry_point(builder, table, diagnostics);
+    report_untyped_array_literals(builder, table, diagnostics);
     table.finish_bodies(builder.project().identity_value());
 }
 

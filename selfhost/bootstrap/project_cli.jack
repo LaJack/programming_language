@@ -113,6 +113,7 @@ pub i32 run_project_mode(&in str[] arguments, str entry,
             append_deferred_summary(summary, typed, TypeDeferred.dependent_member, stable);
             append_deferred_summary(summary, typed, TypeDeferred.dependent_match, stable);
             append_deferred_summary(summary, typed, TypeDeferred.dependent_expression, stable);
+            append_deferred_summary(summary, typed, TypeDeferred.array_literal_context, stable);
             String(SystemAllocator) text = finish_string(SystemAllocator, summary);
             write_stderr(text.as_str());
         }

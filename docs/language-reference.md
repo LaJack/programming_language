@@ -145,12 +145,28 @@ raw bytes exposes their byte order.
 
 ## Arrays, Slices, And `len`
 
-Fixed arrays are written with a size:
+Fixed arrays are written with a size and initialized with an array literal:
 
 ```jack
-u8[16] buffer;
+u8[3] digits = [1, 2, 3];
+u8[16] buffer = [0; 16];
 buffer[0] = 42;
 ```
+
+A list literal `[a, b, c]` has one element per array element, evaluated left to
+right. If an element raises, elements already evaluated are destroyed. A repeat
+literal `[value; N]` evaluates `value` once and copies it into every element, so
+`value` must be copyable and `N` a compile-time integer. A trailing comma is
+allowed and `[]` initializes a zero-length array.
+
+An array literal has no type of its own. It takes the type of the array value it
+initializes: a declaration, an assignment, a return value, a struct field, or a
+comptime or constant initializer. Its length must match, and each element
+follows the ordinary rules for the element type: a non-copyable place needs
+`move`. Other uses, such as `print([1, 2])`, `[1, 2][0]`, or an argument to a
+borrow parameter, are rejected. Array types do not nest, so neither do literals.
+A literal is a fresh value, so an array of non-copyable elements can be
+initialized with one.
 
 Slices use an empty size:
 
@@ -731,8 +747,9 @@ recursively destroy its fields again.
 
 Partial moves are tracked for fields and constant fixed-array indexes. They are
 allowed only through owned locals and parameters. Globals, borrows, dynamic
-indexes, and ordinary values whose type declares `deinit` cannot be partially
-moved. The exception is a type's own consuming destructor. Reassignment starts
+indexes, and parts of values whose type declares `deinit` cannot be partially
+moved; an array does not itself declare `deinit`, so its elements can be. The
+exception is a type's own consuming destructor. Reassignment starts
 a new object lifetime for a moved place.
 
 `MaybeUninit(T)` has exactly `T`'s layout but does not begin an object lifetime

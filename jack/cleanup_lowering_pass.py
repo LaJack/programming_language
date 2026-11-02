@@ -49,6 +49,8 @@ try:
         HIRReturn,
         HIRSliceExpression,
         HIRStatement,
+        HIRArrayLiteralExpression,
+        HIRArrayRepeatExpression,
         HIRStructLiteralExpression,
         HIRTry,
         HIRErrorCleanup,
@@ -104,6 +106,8 @@ except ImportError:
         HIRReturn,
         HIRSliceExpression,
         HIRStatement,
+        HIRArrayLiteralExpression,
+        HIRArrayRepeatExpression,
         HIRStructLiteralExpression,
         HIRTry,
         HIRErrorCleanup,
@@ -306,6 +310,15 @@ class HIRStaticCleanupLoweringPass:
                 self._merge_errors(
                     errors, self._hir_expression_raised_errors(field.expr)
                 )
+        elif isinstance(expression, HIRArrayLiteralExpression):
+            for element in expression.elements:
+                self._merge_errors(
+                    errors, self._hir_expression_raised_errors(element)
+                )
+        elif isinstance(expression, HIRArrayRepeatExpression):
+            self._merge_errors(
+                errors, self._hir_expression_raised_errors(expression.value)
+            )
         elif isinstance(expression, HIREnumConstructExpression):
             for argument in expression.arguments:
                 self._merge_errors(

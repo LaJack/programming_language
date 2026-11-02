@@ -52,6 +52,8 @@ try:
         Return,
         SliceExpression,
         SourceSpan,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         StructLiteralField,
         Statement,
@@ -116,6 +118,8 @@ except ImportError:
         Return,
         SliceExpression,
         SourceSpan,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         StructLiteralField,
         Statement,
@@ -175,7 +179,8 @@ class ComptimeOpaqueValue:
 
 @dataclass
 class ComptimeArrayValue:
-    element_type: TypeReference
+    # None until an array literal is converted to the array type it initializes.
+    element_type: TypeReference | None
     elements: list[LiteralExpression]
 
 
@@ -1531,6 +1536,19 @@ class CompileTimePass:
             return self._apply_formatted_string_expression(expression, scope)
         if type(expression) is StructLiteralExpression:
             return self._apply_struct_literal_expression(expression, scope)
+        if type(expression) is ArrayLiteralExpression:
+            prelude = []
+            elements = []
+            for element in expression.elements:
+                element_prelude, lowered = self._apply_expression(element, scope)
+                prelude.extend(element_prelude)
+                elements.append(lowered)
+            return prelude, ArrayLiteralExpression(elements, span=expression.span)
+        if type(expression) is ArrayRepeatExpression:
+            prelude, value = self._apply_expression(expression.value, scope)
+            return prelude, ArrayRepeatExpression(
+                value, self._apply_array_size(expression.count, scope), span=expression.span
+            )
         if type(expression) is EnumVariantExpression:
             arguments = []
             prelude = []
@@ -3242,6 +3260,13 @@ class CompileTimePass:
                 self._contains_runtime_formatted_string_expression(field.expr)
                 for field in expression.fields
             )
+        if type(expression) is ArrayLiteralExpression:
+            return any(
+                self._contains_runtime_formatted_string_expression(element)
+                for element in expression.elements
+            )
+        if type(expression) is ArrayRepeatExpression:
+            return self._contains_runtime_formatted_string_expression(expression.value)
         if type(expression) is BorrowExpression:
             return self._contains_runtime_formatted_string_expression(expression.expr)
         if type(expression) is IndexExpression:
@@ -3568,7 +3593,10 @@ class CompileTimePass:
                 f'Cannot convert comptime array of length {len(value.elements)} to type "{self._type_name(type_ref)}".'
             )
         expected_element_type = self._element_type(type_ref)
-        if self._type_name(value.element_type) != self._type_name(expected_element_type):
+        if (
+            value.element_type is not None
+            and self._type_name(value.element_type) != self._type_name(expected_element_type)
+        ):
             raise CompileTimeError(f'Cannot convert comptime array to type "{self._type_name(type_ref)}".')
         return ComptimeArrayValue(
             copy.deepcopy(expected_element_type),
@@ -3620,6 +3648,8 @@ class CompileTimePass:
         return TypeReference(value.type)
 
     def _array_type(self, value: ComptimeArrayValue) -> TypeReference:
+        if value.element_type is None:
+            raise CompileTimeError('Array literal needs a known array type from its context.')
         return TypeReference(
             value.element_type.name,
             copy.deepcopy(value.element_type.arguments),
@@ -4142,6 +4172,11 @@ class CompileTimePass:
         elif type(expression) is StructLiteralExpression:
             for field in expression.fields:
                 self._infer_raises_from_expression(field.expr, env, functions, types, errors)
+        elif type(expression) is ArrayLiteralExpression:
+            for element in expression.elements:
+                self._infer_raises_from_expression(element, env, functions, types, errors)
+        elif type(expression) is ArrayRepeatExpression:
+            self._infer_raises_from_expression(expression.value, env, functions, types, errors)
         elif type(expression) is BorrowExpression:
             self._infer_raises_from_expression(expression.expr, env, functions, types, errors)
         elif type(expression) is MoveExpression:
@@ -4474,6 +4509,10 @@ class CompileTimePass:
                 for field in expression.fields
             )
             return f'{self._type_name(expression.type_ref)} {{{fields}}}'
+        if type(expression) is ArrayLiteralExpression:
+            return '[' + ', '.join(self._expression_label(item) for item in expression.elements) + ']'
+        if type(expression) is ArrayRepeatExpression:
+            return f'[{self._expression_label(expression.value)}; {self._expression_label(expression.count)}]'
         return '<expr>'
 
     def _is_type_type(self, type_ref: TypeReference) -> bool:
@@ -5031,6 +5070,24 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         self, expression: SliceExpression, scope: CompileTimeScope
     ) -> LiteralExpression:
         return self._slice_borrow_from_expression(expression, scope, 'in')
+
+    def _eval_array_literal(
+        self, expression: ArrayLiteralExpression, scope: CompileTimeScope
+    ) -> LiteralExpression:
+        return LiteralExpression(
+            ComptimeArrayValue(None, [self._eval_expression(item, scope) for item in expression.elements]),
+            '<array literal>',
+        )
+
+    def _eval_array_repeat(
+        self, expression: ArrayRepeatExpression, scope: CompileTimeScope
+    ) -> LiteralExpression:
+        value = self._eval_expression(expression.value, scope)
+        count = self.compile_time_pass._array_size_value(expression.count, scope)
+        return LiteralExpression(
+            ComptimeArrayValue(None, [copy.deepcopy(value) for _ in range(count)]),
+            '<array literal>',
+        )
 
     def _eval_struct_literal(
         self, expression: StructLiteralExpression, scope: CompileTimeScope

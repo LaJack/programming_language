@@ -78,6 +78,8 @@ pub union SyntaxKind {
     member_expression;
     index_expression;
     slice_expression;
+    array_literal;
+    array_repeat;
     struct_literal;
     struct_literal_field;
     union_variant_expression;
@@ -279,6 +281,8 @@ pub union SyntaxData {
     member_expression(SourceSpan name, NodeLink receiver);
     index_expression(NodeLink target, NodeLink index);
     slice_expression(NodeLink target, NodeLink start, NodeLink end);
+    array_literal(ChildRange elements);
+    array_repeat(NodeLink value, NodeLink count);
     struct_literal(NodeLink declared_type, ChildRange fields);
     struct_literal_field(SourceSpan name, NodeLink value);
     union_variant_expression(SourceSpan name, ChildRange arguments);
@@ -394,6 +398,8 @@ pub struct SyntaxNode {
             .member_expression(_, _) => SyntaxKind.member_expression,
             .index_expression(_, _) => SyntaxKind.index_expression,
             .slice_expression(_, _, _) => SyntaxKind.slice_expression,
+            .array_literal(_) => SyntaxKind.array_literal,
+            .array_repeat(_, _) => SyntaxKind.array_repeat,
             .struct_literal(_, _) => SyntaxKind.struct_literal,
             .struct_literal_field(_, _) => SyntaxKind.struct_literal_field,
             .union_variant_expression(_, _) => SyntaxKind.union_variant_expression,
@@ -474,6 +480,8 @@ pub struct SyntaxNode {
             .member_expression(_, _) => "member_expression",
             .index_expression(_, _) => "index_expression",
             .slice_expression(_, _, _) => "slice_expression",
+            .array_literal(_) => "array_literal",
+            .array_repeat(_, _) => "array_repeat",
             .struct_literal(_, _) => "struct_literal",
             .struct_literal_field(_, _) => "struct_literal_field",
             .union_variant_expression(_, _) => "union_variant_expression",
@@ -856,6 +864,11 @@ pub usize child_count(&in SyntaxNode node) {
             match (target) { .absent { } .present(_) { count = count + usize(1); } }
             match (start) { .absent { } .present(_) { count = count + usize(1); } }
             match (end) { .absent { } .present(_) { count = count + usize(1); } }
+        }
+        .array_literal(elements) { count = count + elements.len(); }
+        .array_repeat(value, repeat) {
+            match (value) { .absent { } .present(_) { count = count + usize(1); } }
+            match (repeat) { .absent { } .present(_) { count = count + usize(1); } }
         }
         .struct_literal(declared_type, fields) {
             match (declared_type) { .absent { } .present(_) { count = count + usize(1); } }
@@ -1541,6 +1554,28 @@ pub ArenaHandle(SyntaxNode) syntax_child(
                 }
             }
         }
+        .array_literal(elements) {
+            if (requested >= offset && requested - offset < elements.len()) {
+                return file.child(elements, requested - offset);
+            }
+            offset = offset + elements.len();
+        }
+        .array_repeat(value, repeat) {
+            match (value) {
+                .absent { }
+                .present(handle) {
+                    if (requested == offset) { return handle; }
+                    offset = offset + usize(1);
+                }
+            }
+            match (repeat) {
+                .absent { }
+                .present(handle) {
+                    if (requested == offset) { return handle; }
+                    offset = offset + usize(1);
+                }
+            }
+        }
         .struct_literal(declared_type, fields) {
             match (declared_type) {
                 .absent { }
@@ -2211,6 +2246,26 @@ pub str child_role(&in SyntaxNode node, usize requested) raises BoundsError {
                 }
             }
         }
+        .array_literal(elements) {
+            if (requested >= offset && requested - offset < elements.len()) { return "elements"; }
+            offset = offset + elements.len();
+        }
+        .array_repeat(value, repeat) {
+            match (value) {
+                .absent { }
+                .present(_) {
+                    if (requested == offset) { return "value"; }
+                    offset = offset + usize(1);
+                }
+            }
+            match (repeat) {
+                .absent { }
+                .present(_) {
+                    if (requested == offset) { return "count"; }
+                    offset = offset + usize(1);
+                }
+            }
+        }
         .struct_literal(declared_type, fields) {
             match (declared_type) {
                 .absent { }
@@ -2399,6 +2454,8 @@ pub SyntaxNode materialize_node(
         .member_expression => SyntaxData.member_expression(text, draft_child(builder, children, usize(0))),
         .index_expression => SyntaxData.index_expression(draft_child(builder, children, usize(0)), draft_child(builder, children, usize(1))),
         .slice_expression => SyntaxData.slice_expression(draft_child(builder, children, usize(0)), draft_child(builder, children, usize(1)), draft_child(builder, children, usize(2))),
+        .array_literal => SyntaxData.array_literal(children),
+        .array_repeat => SyntaxData.array_repeat(draft_child(builder, children, usize(0)), draft_child(builder, children, usize(1))),
         .struct_literal => SyntaxData.struct_literal(draft_child(builder, children, usize(0)), subrange(children, tail, children.len())),
         .struct_literal_field => SyntaxData.struct_literal_field(text, draft_child(builder, children, usize(0))),
         .union_variant_expression => SyntaxData.union_variant_expression(text, children),
@@ -2449,6 +2506,7 @@ void compact_draft_links(&inout SyntaxBuilder builder, ChildRange draft, &inout 
         .generic_type(_, arguments) { compact_range(builder, arguments, write); }
         .formatted_string(parts) { compact_range(builder, parts, write); }
         .call_expression(_, arguments) { compact_range(builder, arguments, write); }
+        .array_literal(elements) { compact_range(builder, elements, write); }
         .struct_literal(_, fields) { compact_range(builder, fields, write); }
         .union_variant_expression(_, arguments) { compact_range(builder, arguments, write); }
         _ { }
@@ -2491,6 +2549,8 @@ bool kind_is_expression(SyntaxKind kind) {
         .member_expression => true,
         .index_expression => true,
         .slice_expression => true,
+        .array_literal => true,
+        .array_repeat => true,
         .struct_literal => true,
         .union_variant_expression => true,
         .parenthesized_expression => true,
@@ -2896,6 +2956,11 @@ void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode
             validate_link(file, node, target, "expression", false);
             validate_link(file, node, start, "expression", true);
             validate_link(file, node, end, "expression", true);
+        }
+        .array_literal(elements) { validate_range(file, node, elements, "expression"); }
+        .array_repeat(value, count) {
+            validate_link(file, node, value, "expression", false);
+            validate_link(file, node, count, "expression", false);
         }
         .struct_literal(declared_type, fields) {
             validate_link(file, node, declared_type, "type_or_expression", false);

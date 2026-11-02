@@ -30,6 +30,8 @@ try:
         Rethrow,
         Return,
         SliceExpression,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         Statement,
         Try,
@@ -73,6 +75,8 @@ except ImportError:
         Rethrow,
         Return,
         SliceExpression,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         Statement,
         Try,
@@ -479,6 +483,10 @@ class JackEmitPass:
             source = self._formatted_string(expression)
         elif type(expression) is StructLiteralExpression:
             source = self._struct_literal(expression)
+        elif type(expression) is ArrayLiteralExpression:
+            source = '[' + ', '.join(self._expression(item) for item in expression.elements) + ']'
+        elif type(expression) is ArrayRepeatExpression:
+            source = f'[{self._expression(expression.value)}; {self._expression(expression.count)}]'
         elif type(expression) is EnumVariantExpression:
             source = f'{self._type_reference(expression.type_ref)}.{expression.variant_name}'
             if expression.arguments is not None:

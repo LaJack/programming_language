@@ -185,22 +185,19 @@ Language decisions (2026-10-28):
   stays: the LLVM backend links its `jack_std_io.c` helpers.
 
 Implementation order (each step: reference, stage 0, bootstrap, parity tests):
-1. **In progress.** Array list and repeat literals, on the interpreter and LLVM.
-   One existing defect is fixed as part of it, because resource elements depend
-   on it (partially built aggregates, already fixed: struct fields and enum
-   payloads now share call arguments' `_stage_effectful_operand`, and array
-   elements will too):
-   - LLVM cannot borrow an array call result: `sum(make())` fails with
-     "Expression HIRCallExpression is not assignable".
-   Typing: an array literal has no type of its own. Semantic validation types
-   it only against a known target (declaration, assignment, argument, return,
-   struct field, `MaybeUninit.write`, an enclosing array literal element) and
-   reports any other use. HIR lowering mirrors those target sites with an
-   explicit target type instead of annotating the AST. A literal is a fresh
-   value, so it does not need a copyable array type; each element is checked
-   against the element type with the ordinary copy-or-move rule. A repeat
-   literal's count is folded to an integer by the compile-time pass and its
-   value must be trivially copyable (evaluated once, copied N times).
+1. **Done.** Array list and repeat literals, on the interpreter, LLVM, comptime
+   and the bootstrap checker (`tests/test_array_literals.py` and the `array_*`
+   corpus cases). A literal has no type of its own: semantic validation types it
+   against a known array value target and HIR lowering mirrors those sites with
+   `_expression_for_target`, without annotating the AST; the bootstrap infers
+   `TypeDeferred.array_literal_context`, `check_array_literal` replaces it with
+   the slot's type, and any literal still waiting at the end of checking reports
+   `type.array-literal-context`. Fresh values no longer go through custom copies,
+   borrowed call results are materialized in HIR, `_stage_effectful_operand`
+   serves arguments, fields, payloads and elements, and partial moves check every
+   container on the path rather than only the root type. Comptime arrays carry
+   `element_type = None` until converted to the type they initialize. Borrowing
+   a literal (`f([1, 2])` for `&in u8[2]`) is rejected for now; nothing needs it.
 2. `&init T` and the constructor migration.
 3. Definite initialization (built on stage 0's move dataflow, where an
    uninitialized declaration starts as a moved place), then destroy-on-write
@@ -208,6 +205,9 @@ Implementation order (each step: reference, stage 0, bootstrap, parity tests):
 
 Awaiting decisions, each a skipped `decision` case:
 
+- Stage 0 types the target of an assignment through `&inout T[N]` as the element
+  type, so it rejects a whole-array store the bootstrap accepts. Settle it with
+  the `&out`/`&inout` write-access work.
 - Stage 0 restricts runtime formatted strings to `print` arguments. The
   reference does not state this rule.
 - Stage 0 accepts constants as generic value arguments and in comptime
@@ -508,6 +508,10 @@ not a reason to suppress independently known errors in generic bodies.
 .venv/bin/python -m tests.run_bootstrap_checks fast
 .venv/bin/python -m tests.run_bootstrap_checks acceptance
 .venv/bin/python -m unittest discover -s tests
+# The same tests with one process per module (19 minutes instead of 34, measured on 16 cores).
+# From a clean worktree of a commit, it leaves the working tree free for edits.
+git worktree add --detach /tmp/jack-verify HEAD
+(cd /tmp/jack-verify && "$OLDPWD/.venv/bin/python" -m tests.run_parallel)
 npm --prefix vscode-jack test
 npm --prefix vscode-jack run package:vsix
 ```

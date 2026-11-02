@@ -17,6 +17,8 @@ try:
         Expression,
         FormattedStringExpression,
         For,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         StructLiteralField,
         FunctionCall,
@@ -71,6 +73,8 @@ except ImportError:
         Expression,
         FormattedStringExpression,
         For,
+        ArrayLiteralExpression,
+        ArrayRepeatExpression,
         StructLiteralExpression,
         StructLiteralField,
         FunctionCall,
@@ -1596,6 +1600,9 @@ class Parser:
             self._consume(')', 'Expected ) after expression.')
             return expr
 
+        if self._match('['):
+            return self._array_literal_expression()
+
         if self._check('IDENT'):
             start = self.current
             try:
@@ -1624,6 +1631,19 @@ class Parser:
             return VariableExpression(name)
 
         raise self._error(self._peek(), 'Expected expression.')
+
+    def _array_literal_expression(self) -> ArrayLiteralExpression | ArrayRepeatExpression:
+        elements: list[Expression] = []
+        if not self._check(']'):
+            elements.append(self._expression())
+            if self._match(';'):
+                count = self._expression()
+                self._consume(']', 'Expected ] after array repeat count.')
+                return ArrayRepeatExpression(elements[0], count)
+            while self._match(',') and not self._check(']'):
+                elements.append(self._expression())
+        self._consume(']', 'Expected ] after array literal elements.')
+        return ArrayLiteralExpression(elements)
 
     def _struct_literal_expression(self, type_ref: TypeReference) -> StructLiteralExpression:
         fields: list[StructLiteralField] = []

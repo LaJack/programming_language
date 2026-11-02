@@ -198,7 +198,11 @@ Implementation order (each step: reference, stage 0, bootstrap, parity tests):
    container on the path rather than only the root type. Comptime arrays carry
    `element_type = None` until converted to the type they initialize. Borrowing
    a literal (`f([1, 2])` for `&in u8[2]`) is rejected for now; nothing needs it.
-2. `&init T` and the constructor migration.
+2. `&init T` and the constructor migration. Next. It must also fix constructors
+   that raise part way: with `self.a` assigned and `self.b` not, the interpreter
+   destroys `a` and also a default `b` that was never assigned, while native code
+   leaks `a`. Only assigned fields should be destroyed. The proposed plan and its
+   open questions are with the maintainer.
 3. Definite initialization (built on stage 0's move dataflow, where an
    uninitialized declaration starts as a moved place), then destroy-on-write
    through `&inout`/`&out` and for dynamically indexed elements.

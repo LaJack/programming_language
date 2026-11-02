@@ -55,61 +55,10 @@ class CliTests(unittest.TestCase):
         self.assertEqual(0, status)
         self.assertEqual('offset = 7\ny = 7\n', output.getvalue())
 
-    def test_c_mode_emits_c_source_file(self):
+    def test_native_mode_sends_comptime_prints_to_stderr(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             source = Path(tmpdir) / 'program.jk'
-            source.write_text('''\n                comptime i32 offset;\n                comptime offset = 7;\n                i32 y = offset;\n                print(y);\n            ''')
-
-            output = io.StringIO()
-            with redirect_stdout(output):
-                status = main(['-c', str(source)])
-
-        self.assertEqual(0, status)
-        self.assertIn('#include "jack_runtime.h"', output.getvalue())
-        self.assertIn('    y = 7;', output.getvalue())
-        self.assertIn('    printf("y = %" PRId32 "\\n", (int32_t)(y));', output.getvalue())
-
-    def test_c_mode_with_output_directory_writes_split_files(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            module = root / 'math' / 'ops.jack'
-            module.parent.mkdir()
-            module.write_text('''
-                module math.ops;
-
-                pub i32 add(i32 left, i32 right) {
-                    return left + right;
-                }
-            ''')
-            source = root / 'program.jk'
-            source.write_text('''
-                import math.ops;
-
-                i32 y = add(2, 3);
-            ''')
-            output_dir = root / 'c_out'
-
-            output = io.StringIO()
-            with redirect_stdout(output):
-                status = main(['-c', str(source), '-o', str(output_dir)])
-
-            main_c = output_dir / 'main.c'
-            module_c = output_dir / 'math_ops.c'
-            module_h = output_dir / 'math_ops.h'
-
-            self.assertEqual(0, status)
-            self.assertEqual('', output.getvalue())
-            self.assertTrue(main_c.is_file())
-            self.assertTrue(module_c.is_file())
-            self.assertTrue(module_h.is_file())
-            self.assertTrue((output_dir / 'jack_runtime.h').is_file())
-            self.assertTrue((output_dir / 'jack_std_io.c').is_file())
-            self.assertIn('#include "math_ops.h"', main_c.read_text())
-            self.assertIn('int32_t math_ops_add(int32_t left, int32_t right) {', module_c.read_text())
-
-    def test_c_mode_sends_comptime_prints_to_stderr(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            source = Path(tmpdir) / 'program.jk'
+            executable = Path(tmpdir) / 'program'
             source.write_text('''
                 comptime i32 offset = 7;
                 comptime print(offset);
@@ -119,12 +68,10 @@ class CliTests(unittest.TestCase):
             output = io.StringIO()
             errors = io.StringIO()
             with redirect_stdout(output), redirect_stderr(errors):
-                status = main(['-c', str(source)])
+                status = main([str(source), '-o', str(executable)])
 
         self.assertEqual(0, status)
-        self.assertIn('#include "jack_runtime.h"', output.getvalue())
-        self.assertIn('    y = 7;', output.getvalue())
-        self.assertNotIn('offset = 7', output.getvalue())
+        self.assertEqual('', output.getvalue())
         self.assertEqual('offset = 7\n', errors.getvalue())
 
     def test_default_mode_builds_an_executable(self):
@@ -177,29 +124,6 @@ class CliTests(unittest.TestCase):
         self.assertEqual('value = 11\n', completed.stdout)
         self.assertTrue(llvm_exists)
 
-    def test_native_mode_can_save_c_backend_temps(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            source = root / 'program.jk'
-            executable = root / 'program'
-            temps = root / 'temps'
-            source.write_text('i32 y = 3;')
-
-            status = main([
-                '--backend', 'c',
-                '--save-temps', str(temps),
-                '-o', str(executable),
-                str(source),
-            ])
-            executable_exists = executable.is_file()
-            main_c_exists = (temps / 'main.c').is_file()
-            runtime_exists = (temps / 'jack_runtime.h').is_file()
-
-        self.assertEqual(0, status)
-        self.assertTrue(executable_exists)
-        self.assertTrue(main_c_exists)
-        self.assertTrue(runtime_exists)
-
     def test_interpreter_rejects_native_output_options(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             source = Path(tmpdir) / 'program.jk'
@@ -223,18 +147,6 @@ class CliTests(unittest.TestCase):
 
         self.assertEqual(1, status)
         self.assertIn('--debug cannot be used with -i/--interpret', errors.getvalue())
-
-    def test_c_mode_debug_output_contains_source_directives(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            source = Path(tmpdir) / 'program.jack'
-            source.write_text('i32 value = 7;')
-
-            output = io.StringIO()
-            with redirect_stdout(output):
-                status = main(['-c', '-g', str(source)])
-
-        self.assertEqual(0, status)
-        self.assertIn(f'#line 1 "{source.resolve()}"', output.getvalue())
 
     def test_native_mode_reports_missing_clang(self):
         with tempfile.TemporaryDirectory() as tmpdir:

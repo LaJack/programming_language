@@ -66,7 +66,7 @@ class BitwiseOperatorTests(unittest.TestCase):
             for node in result.statements
         ))
 
-    def test_c_and_llvm_observe_the_same_shift_contract(self):
+    def test_interpreter_and_llvm_observe_the_same_shift_contract(self):
         source = '''
             i8 arithmetic = i8(0 - 8) >> u8(2);
             u8 boundary = u8(7) << usize(8);
@@ -79,7 +79,7 @@ class BitwiseOperatorTests(unittest.TestCase):
             root = Path(tmpdir)
             entry = root / 'main.jack'
             entry.write_text(source)
-            for backend in ('c', 'llvm'):
+            for backend in ('llvm',):
                 with self.subTest(backend=backend):
                     executable = root / backend
                     CompilerDriver(print_handler=None).compile_executable(

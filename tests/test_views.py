@@ -1,7 +1,6 @@
 import unittest
 
 from jack.ast_nodes import SourceSpan, ViewDeclaration
-from jack.c_emit_pass import emit_c
 from jack.interpreter import Interpreter
 from jack.jack_emit_pass import emit_jack
 from jack.lsp_server import definition_for_source, document_symbols_for_source, hover_for_source
@@ -53,12 +52,6 @@ class ViewDeclarationTests(unittest.TestCase):
             'view A {\n    in i32 a;\n    out u8[] bytes;\n}\n',
             emit_jack(parse(source)),
         )
-
-    def test_c_emit_ignores_unused_view_declarations(self):
-        c_source = emit_c(parse('view A { in i32 a; } i32 value = 1;'))
-
-        self.assertIn('int32_t value;', c_source)
-        self.assertNotIn('view A', c_source)
 
     def test_semantic_validation_allows_view_borrow_field_access(self):
         ast = validate_runtime_ast(parse('''
@@ -156,38 +149,6 @@ class ViewDeclarationTests(unittest.TestCase):
         '''))
 
         self.assertEqual(42, interpreter.global_scope.get('packet.checksum'))
-
-    def test_c_emit_uses_view_descriptor_values(self):
-        c_source = emit_c(parse('''
-            struct Packet {
-                i32 header;
-                i32 checksum;
-            }
-
-            view PacketView {
-                in i32 header;
-                out i32 checksum;
-            }
-
-            void update(&inout PacketView packet) {
-                i32 header = packet.header;
-                packet.checksum = header;
-            }
-
-            Packet packet;
-            update(packet);
-        '''))
-
-        self.assertIn('typedef struct PacketView {', c_source)
-        self.assertIn('const int32_t *header;', c_source)
-        self.assertIn('int32_t *checksum;', c_source)
-        self.assertIn('void update(PacketView packet)', c_source)
-        self.assertIn('int32_t header = (*packet.header);', c_source)
-        self.assertRegex(
-            c_source,
-            r'__auto_type (\w+) = &\(\(\*packet\.checksum\)\);\s+\*\1 = header;',
-        )
-        self.assertIn('update((PacketView){.header = &packet.header, .checksum = &packet.checksum});', c_source)
 
     def test_lsp_reports_view_symbols_hover_and_definition(self):
         source = 'view A { in i32 a; out u8[] bytes; }'

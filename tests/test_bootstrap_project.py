@@ -445,8 +445,7 @@ class BootstrapProjectTests(unittest.TestCase):
                 program, arguments, timeout=240, label="analysis-budget",
             )
             self.assertEqual((0, "", ""), (status, stdout, stderr))
-            for backend, optimization in (("c", 0), ("llvm", 0),
-                                          ("c", 2), ("llvm", 2)):
+            for backend, optimization in (("llvm", 0), ("llvm", 2)):
                 with self.subTest(backend=backend, optimization=optimization):
                     output = root / f"{backend}-{optimization}"
                     driver.compile_executable(
@@ -481,7 +480,7 @@ class BootstrapProjectTests(unittest.TestCase):
             self.assertEqual(0, status)
             self.assertTrue(pointers)
             self.assertTrue(all(not pointer.allocation.live for pointer in pointers))
-            for backend, optimization in (('c', 0), ('llvm', 0), ('llvm', 2)):
+            for backend, optimization in (('llvm', 0), ('llvm', 2)):
                 with self.subTest(backend=backend, optimization=optimization):
                     output = Path(directory) / f'{backend}-{optimization}'
                     CompilerDriver(print_handler=None).compile_executable(
@@ -542,7 +541,7 @@ class BootstrapProjectTests(unittest.TestCase):
             arguments = ['paths', str(link), str(source.resolve())]
             status = Interpreter(externs=default_runtime_externs()).eval_hir_program(program, arguments)
             self.assertEqual(0, status)
-            for backend, optimization in (('c', 0), ('llvm', 0), ('c', 2), ('llvm', 2)):
+            for backend, optimization in (('llvm', 0), ('llvm', 2)):
                 with self.subTest(backend=backend, optimization=optimization):
                     output = root / f'{backend}-{optimization}'
                     CompilerDriver(print_handler=None).compile_executable(
@@ -563,7 +562,7 @@ class BootstrapProjectTests(unittest.TestCase):
                     program, ['interner-test']
                 )
             self.assertEqual(0, status)
-            for backend, optimization in (('c', 0), ('llvm', 0), ('c', 2), ('llvm', 2)):
+            for backend, optimization in (('llvm', 0), ('llvm', 2)):
                 with self.subTest(backend=backend, optimization=optimization):
                     output = Path(directory) / f'{backend}-{optimization}'
                     CompilerDriver(print_handler=None).compile_executable(

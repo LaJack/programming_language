@@ -8,7 +8,6 @@ from jack.compile_time_pass import CompileTimeError, apply_compile_time_pass
 from jack.hir_lowering_pass import lower_to_hir
 from jack.interpreter import Interpreter
 from jack.llvm_emit_pass import emit_hir_llvm
-from jack.c_emit_pass import emit_hir_c
 from jack.parser import parse, parse_recovering
 from jack.semantic_pass import SemanticError, validate_runtime_ast
 
@@ -28,7 +27,6 @@ class SumTypeTests(unittest.TestCase):
             Interpreter().eval_hir_program(program)
         self.assertEqual('consume(State.absent) = 7\n' * 2, output.getvalue())
         self.assertIn('switch', emit_hir_llvm(program))
-        self.assertIn('switch', emit_hir_c(program))
 
     def test_methods_follow_reborrowed_union_payloads(self):
         program = self.hir('''
@@ -70,7 +68,6 @@ class SumTypeTests(unittest.TestCase):
             Interpreter().eval_hir_program(program)
         self.assertEqual('<expr> = 42\n', output.getvalue())
         self.assertIn('switch', emit_hir_llvm(program))
-        self.assertIn('switch', emit_hir_c(program))
 
     def test_nested_statement_matches_can_return_from_function(self):
         source = '''
@@ -97,7 +94,6 @@ class SumTypeTests(unittest.TestCase):
             Interpreter().eval_hir_program(program)
         self.assertIn('42', output.getvalue())
         self.assertIn('switch', emit_hir_llvm(program))
-        self.assertIn('switch', emit_hir_c(program))
 
     def runtime_ast(self, source: str):
         return apply_compile_time_pass(parse(source))
@@ -204,16 +200,6 @@ class SumTypeTests(unittest.TestCase):
         with redirect_stdout(output):
             Interpreter().eval_hir_program(program)
         self.assertEqual('result = 7\n', output.getvalue())
-
-    def test_c_emits_tagged_union_and_switch(self):
-        source = emit_hir_c(self.hir('''
-            union E { a; b(i32 value); }
-            E item = E.b(3);
-            match (&in item) { .a { } .b(value) { print(value); } }
-        '''))
-        self.assertIn('uint32_t jack_tag;', source)
-        self.assertIn('union {', source)
-        self.assertIn('switch (', source)
 
     def test_llvm_emits_tagged_storage_and_switch(self):
         source = emit_hir_llvm(self.hir('''

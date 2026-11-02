@@ -1,7 +1,8 @@
 import unittest
 
+from jack.hir_lowering_pass import compile_to_hir
+
 from jack.ast_nodes import FunctionDeclaration, TypeDeclaration, TypeReference, VariableDeclaration
-from jack.c_emit_pass import emit_c
 from jack.compile_time_pass import CompileTimeError, apply_compile_time_pass
 from jack.interpreter import EvaluationError, Interpreter
 from jack.parser import ParseError, parse
@@ -59,7 +60,7 @@ class ExternTests(unittest.TestCase):
 
     def test_semantic_rejects_extern_variable_without_abi(self):
         with self.assertRaisesRegex(SemanticError, 'Extern variable "value" must declare an ABI'):
-            emit_c(parse('extern i32 value;'))
+            compile_to_hir(parse('extern i32 value;'))
 
     def test_interpreter_calls_registered_runtime_extern(self):
         ast = parse('''
@@ -95,57 +96,6 @@ class ExternTests(unittest.TestCase):
         with self.assertRaisesRegex(EvaluationError, 'No extern binding'):
             Interpreter().eval_source_ast(ast)
 
-    def test_c_emit_emits_str_extern_with_jack_str_signature(self):
-        ast = parse('extern void host_write(str text);')
-
-        c_source = emit_c(ast)
-
-        self.assertIn('void host_write(jack_str text);', c_source)
-        self.assertNotIn('void host_write(jack_str text) {', c_source)
-
-    def test_c_emit_emits_extern_prototype_without_definition(self):
-        ast = parse('''
-            extern i32 host_add(i32 left, i32 right);
-            i32 y = host_add(2, 3);
-        ''')
-
-        c_source = emit_c(ast)
-
-        signature = 'int32_t host_add(int32_t left, int32_t right)'
-        self.assertEqual(1, c_source.count(signature))
-        self.assertIn(f'{signature};', c_source)
-        self.assertNotIn(f'{signature} {{', c_source)
-        self.assertIn('y = host_add(2, 3);', c_source)
-
-    def test_c_emit_emits_libc_shaped_extern_declarations(self):
-        ast = parse('''
-            extern "c" type FILE;
-            extern "c" &inout FILE stdout;
-            extern "c" usize fwrite(&in c_void data, usize size, usize count, &inout FILE stream);
-
-            u8[4] buffer;
-            usize written = fwrite(buffer[0], 1, len(buffer), stdout);
-            print(written);
-        ''')
-
-        c_source = emit_c(ast)
-
-        self.assertIn('#include "jack_runtime.h"', c_source)
-        self.assertNotIn('typedef struct FILE', c_source)
-        self.assertIn('extern FILE *stdout;', c_source)
-        self.assertNotIn(
-            'size_t fwrite(const void *data, size_t size, size_t count, FILE *stream);',
-            c_source,
-        )
-        self.assertIn('size_t written;', c_source)
-        self.assertRegex(
-            c_source,
-            r'size_t (jack_expression_argument_\d+) = \(\(int32_t\)\(4\)\);\s+'
-            r'__auto_type (\w+) = &\(written\);\s+'
-            r'\*\2 = fwrite\(&buffer\[0\], 1, \1, stdout\);',
-        )
-        self.assertIn('printf("written = %zu\\n", (size_t)(written));', c_source)
-
     def test_interpreter_calls_extern_with_extern_global_borrow(self):
         ast = parse('''
             extern "c" type FILE;
@@ -171,18 +121,18 @@ class ExternTests(unittest.TestCase):
 
     def test_semantic_rejects_opaque_extern_type_by_value(self):
         with self.assertRaisesRegex(SemanticError, 'Opaque extern type "FILE" cannot be used by value'):
-            emit_c(parse('''
+            compile_to_hir(parse('''
                 extern "c" type FILE;
                 extern "c" void consume(FILE file);
             '''))
 
     def test_semantic_rejects_c_void_by_value(self):
         with self.assertRaisesRegex(SemanticError, 'c_void can only be used behind'):
-            emit_c(parse('extern "c" c_void bad();'))
+            compile_to_hir(parse('extern "c" c_void bad();'))
 
     def test_semantic_rejects_c_char_by_value(self):
         with self.assertRaisesRegex(SemanticError, 'c_char can only be used behind'):
-            emit_c(parse('extern "c" c_char bad();'))
+            compile_to_hir(parse('extern "c" c_char bad();'))
 
     def test_comptime_extern_call_uses_registered_host_binding(self):
         ast = parse('''

@@ -13,7 +13,6 @@ from jack.ast_nodes import (
     TypeDeclaration,
     VariableExpression,
 )
-from jack.c_emit_pass import emit_c, emit_c_files
 from jack.cleanup_lowering_pass import (
     HIRStaticCleanupLoweringPass,
     lower_hir_static_cleanups,
@@ -302,45 +301,6 @@ class ErrorEffectsTests(unittest.TestCase):
         self.assertEqual(['AccessError'], [error.name for error in variants[0].raises])
         validate_runtime_ast(compiled)
 
-    def test_c_emit_preserves_raising_function_abi_and_uses_jack_throw(self):
-        c_source = emit_c(parse(access_error_source() + fail_source() + '''
-            void caller() raises AccessError {
-                fail();
-            }
-        '''), print_handler=None)
-
-        self.assertIn('jack_error_frame *jack_error_frame_stack = NULL;', c_source)
-        self.assertIn('jack_error jack_current_error = {JACK_ERROR_OK, {0}};', c_source)
-        self.assertIn('#define AccessError_error_tag 1', c_source)
-        self.assertIn('void fail(void);', c_source)
-        self.assertIn('void fail(void) {', c_source)
-        self.assertIn('jack_throw(AccessError_error_tag, &', c_source)
-        self.assertIn('void caller(void) {', c_source)
-        self.assertIn('fail();', c_source)
-        self.assertNotIn('int fail(void)', c_source)
-        self.assertNotIn('error_status', c_source)
-
-    def test_c_emit_supports_non_void_raising_function_abi(self):
-        c_source = emit_c(parse(access_error_source() + '''
-            i32 fail() raises AccessError {
-                AccessError err;
-                err.code = 7;
-                raise err;
-                return 0;
-            }
-
-            i32 caller() raises AccessError {
-                return fail();
-            }
-        '''), print_handler=None)
-
-        self.assertIn('int32_t fail(void);', c_source)
-        self.assertIn('int32_t fail(void) {', c_source)
-        self.assertIn('jack_throw(AccessError_error_tag, &', c_source)
-        self.assertIn('int32_t caller(void) {', c_source)
-        self.assertIn('return fail();', c_source)
-        self.assertNotIn('int fail(void)', c_source)
-
     def test_cleanup_lowering_prepares_hir_call_targets(self):
         ast = compile_and_validate(access_error_source() + fail_source() + '''
             struct Tracer {
@@ -442,62 +402,6 @@ class ErrorEffectsTests(unittest.TestCase):
         self.assertTrue(lowered.lower(program))
         self.assertIn('HIRExpressionStatement', lowered.hir_statement_types)
 
-    def test_c_emit_wraps_raising_calls_with_live_destructors(self):
-        c_source = emit_c(parse(access_error_source() + '''
-            struct Tracer {
-                i32 value;
-
-                deinit(move self) {
-                    print(self.value);
-                }
-            }
-
-            void fail() raises AccessError {
-                AccessError err;
-                err.code = 7;
-                raise err;
-            }
-
-            void caller() raises AccessError {
-                Tracer tracer;
-                fail();
-            }
-        '''), print_handler=None)
-
-        self.assertIn('jack_error_frame error_frame_1;', c_source)
-        self.assertIn('if (jack_try(&error_frame_1) == 0) {', c_source)
-        self.assertIn('fail();', c_source)
-        self.assertIn('jack_end_try(&error_frame_1);', c_source)
-        self.assertIn('Tracer_deinit(&tracer);', c_source)
-        self.assertIn('jack_rethrow(caught_error_1);', c_source)
-
-    def test_c_emit_wraps_raising_initializer_with_live_destructors(self):
-        c_source = emit_c(parse(access_error_source() + fail_source() + '''
-            i32 value() raises AccessError {
-                fail();
-                return 1;
-            }
-
-            struct Tracer {
-                deinit(move self) {
-                }
-            }
-
-            void caller() raises AccessError {
-                Tracer tracer;
-                i32 result = value();
-            }
-        '''), print_handler=None)
-
-        self.assertIn('int32_t result = 0;', c_source)
-        self.assertRegex(
-            c_source,
-            r'__auto_type (\w+) = &\(result\);\s+\*\1 = value\(\);',
-        )
-        self.assertIn('if (jack_try(&error_frame_1) == 0) {', c_source)
-        self.assertIn('Tracer_deinit(&tracer);', c_source)
-        self.assertIn('jack_rethrow(caught_error_1);', c_source)
-
     def test_cleanup_lowering_does_not_destroy_failed_constructor_value(self):
         program = lower_to_hir(compile_and_validate(
             access_error_source() + fail_source() + '''
@@ -545,88 +449,6 @@ class ErrorEffectsTests(unittest.TestCase):
                 if isinstance(statement, HIRIf)
             ],
         )
-
-    def test_c_emit_wraps_raising_constructor_arguments(self):
-        c_source = emit_c(parse(access_error_source() + fail_source() + '''
-            i32 value() raises AccessError {
-                fail();
-                return 1;
-            }
-
-            struct Tracer {
-                deinit(move self) {
-                }
-            }
-
-            struct Resource {
-                init(&inout self, i32 marker) {
-                }
-            }
-
-            void caller() raises AccessError {
-                Tracer tracer;
-                Resource resource(value());
-            }
-        '''), print_handler=None)
-
-        self.assertRegex(
-            c_source,
-            r'int32_t (jack_expression_argument_\d+) = 0;[\s\S]*?'
-            r'\*assignment_target_\d+ = value\(\);[\s\S]*?'
-            r'Resource_init\(&resource, \1\);',
-        )
-        self.assertIn('if (jack_try(&error_frame_1) == 0) {', c_source)
-        self.assertIn('Tracer_deinit(&tracer);', c_source)
-        self.assertIn('jack_rethrow(caught_error_1);', c_source)
-
-    def test_cleanup_lowering_supports_raising_expressions_in_statements(self):
-        c_source = emit_c(parse(access_error_source() + fail_source() + '''
-            struct Tracer {
-                deinit(move self) {
-                }
-            }
-
-            i32 value() raises AccessError {
-                fail();
-                return 1;
-            }
-
-            AccessError error_value() raises AccessError {
-                fail();
-                return AccessError { code = 1 };
-            }
-
-            void consume(i32 value) {
-            }
-
-            i32 statements() raises AccessError {
-                Tracer tracer;
-                i32 result = 0;
-                result = value();
-                consume(value());
-                print(value());
-                return value();
-            }
-
-            void payload() raises AccessError {
-                Tracer tracer;
-                raise error_value();
-            }
-        '''), print_handler=None)
-
-        self.assertRegex(
-            c_source,
-            r'__auto_type (\w+) = &\(result\);\s+\*\1 = value\(\);',
-        )
-        self.assertRegex(
-            c_source,
-            r'int32_t (jack_expression_argument_\d+) = 0;[\s\S]*?'
-            r'\*assignment_target_\d+ = value\(\);[\s\S]*?consume\(\1\);',
-        )
-        self.assertIn('printf("value() = %" PRId32 "\\n",', c_source)
-        self.assertIn('jack_cleanup_return_value_', c_source)
-        self.assertIn('jack_cleanup_error_value_', c_source)
-        self.assertGreaterEqual(c_source.count('Tracer_deinit(&tracer);'), 7)
 
     def test_cleanup_lowering_supports_raising_branch_and_loop_conditions(self):
         program = lower_hir_static_cleanups(lower_to_hir(compile_and_validate(
@@ -855,111 +677,6 @@ class ErrorEffectsTests(unittest.TestCase):
             '''))
 
         self.assertEqual('err.code = 43\n', output.getvalue())
-
-    def test_c_emit_uses_compound_literal_for_struct_literal_payload(self):
-        c_source = emit_c(parse(access_error_source() + fail_literal_source(44) + '''
-            void caller() raises AccessError {
-                fail();
-            }
-        '''), print_handler=None)
-
-        self.assertIn('(AccessError){.code = 44}', c_source)
-        self.assertIn('jack_throw(AccessError_error_tag, &', c_source)
-
-    def test_c_emit_supports_return_inside_try_body(self):
-        c_source = emit_c(parse(access_error_source() + '''
-            i32 caller() {
-                try {
-                    return 7;
-                } catch AccessError err {
-                    return err.code;
-                }
-            }
-        '''), print_handler=None)
-
-        self.assertIn('if (jack_try(&error_frame_1) == 0) {', c_source)
-        self.assertIn('__auto_type return_value_1 = 7;', c_source)
-        self.assertIn(
-            'jack_end_try(&error_frame_1);\n        return return_value_1;', c_source
-        )
-
-    def test_c_emit_evaluates_raising_return_before_leaving_try(self):
-        c_source = emit_c(parse(access_error_source() + '''
-            i32 fail_value() raises AccessError {
-                raise AccessError { code = 9 };
-            }
-            i32 caller() {
-                try {
-                    return fail_value();
-                } catch AccessError err {
-                    return err.code;
-                }
-            }
-        '''), print_handler=None)
-
-        evaluation = c_source.index('__auto_type return_value_')
-        frame_exit = c_source.index('jack_end_try(&error_frame_1);', evaluation)
-        returned = c_source.index('return return_value_', frame_exit)
-        self.assertLess(evaluation, frame_exit)
-        self.assertLess(frame_exit, returned)
-
-    def test_c_emit_emits_try_catch_dispatch(self):
-        c_source = emit_c(parse(access_error_source() + fail_source() + '''
-            void caller() {
-                try {
-                    fail();
-                } catch AccessError err {
-                    print(err.code);
-                }
-            }
-        '''), print_handler=None)
-
-        self.assertIn('jack_error_frame error_frame_1;', c_source)
-        self.assertIn('jack_error caught_error_1;', c_source)
-        self.assertIn('if (jack_try(&error_frame_1) == 0) {', c_source)
-        self.assertIn('caught_error_1 = jack_current_error;', c_source)
-        self.assertIn('if (caught_error_1.tag == AccessError_error_tag) {', c_source)
-        self.assertIn('memcpy(&err, caught_error_1.payload, sizeof(err));', c_source)
-        self.assertIn('jack_rethrow(caught_error_1);', c_source)
-
-    def test_public_imported_error_structs_rewrite_and_emit_in_split_c(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            module = root / 'errors.jack'
-            module.write_text('''
-                module errors;
-
-                pub struct AccessError {
-                    i32 code;
-                }
-
-                pub void fail() raises AccessError {
-                    AccessError err;
-                    err.code = 7;
-                    raise err;
-                }
-            ''')
-            entry = root / 'main.jack'
-            entry.write_text('''
-                import errors;
-
-                void caller() raises AccessError {
-                    fail();
-                }
-            ''')
-
-            ast = load_source_file(entry)
-            validate_runtime_ast(apply_compile_time_pass(ast, print_handler=None))
-            files = emit_c_files(ast, print_handler=None)
-
-        self.assertIn('#define errors_AccessError_error_tag 1', files['errors.h'])
-        self.assertIn('void errors_fail(void);', files['errors.h'])
-        self.assertIn('jack_throw(errors_AccessError_error_tag, &', files['errors.c'])
-        self.assertIn('jack_error_frame *jack_error_frame_stack = NULL;', files['main.c'])
-        self.assertIn('void caller(void);', files['main.c'])
-        self.assertIn('errors_fail();', files['main.c'])
-        self.assertNotIn('error_status', files['main.c'])
-
 
 if __name__ == '__main__':
     unittest.main()

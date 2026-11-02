@@ -149,14 +149,14 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
                                                 label=f"intrinsic categories {index}")
                     self.assertEqual(status, expected[0], expected)
                     for optimization in (0, 2):
-                        for backend in ("c", "llvm"):
+                        for backend in ("llvm",):
                             executable = artifacts.executable(options=CompilationOptions(
                                 backend=backend, optimization=optimization, module_roots=ROOTS)).output_path
                             result = subprocess.run([str(executable), *arguments[1:]],
                                                     capture_output=True, text=True, timeout=30)
                             self.assertEqual(expected, (result.returncode, result.stdout, result.stderr))
 
-    def test_generic_arity_matches_interpreter_c_and_llvm(self):
+    def test_generic_arity_matches_interpreter_and_llvm(self):
         fixtures = (
             ("module app; interface Marker {} struct Box(comptime type T) { T item; } "
              "Box implements Marker {}", 1),
@@ -178,14 +178,14 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
                     expected = run_hir_isolated(artifacts.hir(options=CompilationOptions(module_roots=ROOTS)),
                                                arguments, timeout=180, label=f"generic arity {index}")
                     self.assertEqual(status, expected[0], expected)
-                    for backend in ("c", "llvm"):
+                    for backend in ("llvm",):
                         executable = artifacts.executable(options=CompilationOptions(
                             backend=backend, module_roots=ROOTS)).output_path
                         result = subprocess.run([str(executable), *arguments[1:]],
                                                 capture_output=True, text=True, timeout=30)
                         self.assertEqual(expected, (result.returncode, result.stdout, result.stderr))
 
-    def test_implementation_self_matches_interpreter_c_and_llvm(self):
+    def test_implementation_self_matches_interpreter_and_llvm(self):
         # Conformance is a later phase, so valid implementations report status 3.
         fixtures = (
             ("module app; interface Reader { i32 read(&in self); } "
@@ -216,7 +216,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
                     expected = run_hir_isolated(artifacts.hir(options=CompilationOptions(module_roots=ROOTS)),
                                                arguments, timeout=180, label=f"implementation Self {index}")
                     self.assertEqual(status, expected[0], expected)
-                    for backend in ("c", "llvm"):
+                    for backend in ("llvm",):
                         executable = artifacts.executable(options=CompilationOptions(
                             backend=backend, module_roots=ROOTS)).output_path
                         result = subprocess.run([str(executable), *arguments[1:]],
@@ -244,7 +244,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
             for source, status in fixtures:
                 entry.write_text(source)
                 expected = None
-                for backend in ("c", "llvm"):
+                for backend in ("llvm",):
                     executable = artifacts.executable(options=CompilationOptions(
                         backend=backend, optimization=2, module_roots=ROOTS)).output_path
                     result = subprocess.run(
@@ -267,7 +267,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
                                        ["tables-test"], timeout=180,
                                        label="type-table invariants")
             self.assertEqual((0, "", ""), expected)
-            for backend in ("c", "llvm"):
+            for backend in ("llvm",):
                 with self.subTest(backend=backend):
                     executable = artifacts.executable(entry, options=CompilationOptions(
                         backend=backend, module_roots=ROOTS)).output_path
@@ -276,7 +276,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
                     self.assertEqual(expected,
                                      (result.returncode, result.stdout, result.stderr))
 
-    def test_contextual_checker_matches_interpreter_c_and_llvm(self):
+    def test_contextual_checker_matches_interpreter_and_llvm(self):
         with tempfile.TemporaryDirectory() as directory:
             entry = Path(directory) / "parity.jack"
             for source, status in (
@@ -321,7 +321,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
                     expected = run_hir_isolated(
                         artifacts.hir(), arguments, timeout=180, label="type-check parity")
                     self.assertEqual(status, expected[0])
-                    for backend in ("c", "llvm"):
+                    for backend in ("llvm",):
                         executable = artifacts.executable(options=CompilationOptions(
                             backend=backend, module_roots=ROOTS)).output_path
                         result = subprocess.run([str(executable), *arguments[1:]],

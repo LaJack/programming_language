@@ -1,9 +1,10 @@
 import io
 import unittest
+
+from jack.hir_lowering_pass import compile_to_hir
 from contextlib import redirect_stdout
 
 from jack.ast_nodes import BorrowExpression, FunctionCall, IndexExpression, SliceExpression, TypeReference
-from jack.c_emit_pass import emit_c
 from jack.interpreter import Interpreter
 from jack.parser import ParseError, parse
 from jack.semantic_pass import SemanticError
@@ -137,43 +138,6 @@ class ArrayAndSliceTests(unittest.TestCase):
         with self.assertRaisesRegex(SemanticError, 'read-only borrow or slice'):
             Interpreter().eval_source_ast(parse(source))
 
-    def test_c_emit_keeps_inout_slice_code_readable(self):
-        source = '''
-            void fill(&inout u8[] dst) {
-                dst[0] = 42;
-            }
-
-            u8[4] buffer;
-            fill(buffer[..]);
-            print(buffer[0]);
-        '''
-
-        c_source = emit_c(parse(source))
-
-        self.assertNotIn('typedef struct jack_slice_u8 {', c_source)
-        self.assertIn('uint8_t buffer[4];', c_source)
-        self.assertIn('void fill(jack_slice_u8 dst);', c_source)
-        self.assertRegex(c_source, r'__auto_type (\w+) = &\(\(dst\).data\[0\]\);\s+\*\1 = 42;')
-        self.assertIn('fill((jack_slice_u8){ buffer, 4 });', c_source)
-        self.assertIn('printf("buffer[0] = %" PRIu8 "\\n", (unsigned int)(buffer[0]));', c_source)
-
-    def test_c_emit_keeps_exact_array_borrow_readable(self):
-        source = '''
-            void set_first(&inout u8[4] dst) {
-                dst[0] = 7;
-            }
-
-            u8[4] buffer;
-            set_first(buffer);
-        '''
-
-        c_source = emit_c(parse(source))
-
-        self.assertIn('void set_first(uint8_t *dst);', c_source)
-        self.assertRegex(c_source, r'__auto_type (\w+) = &\(dst\[0\]\);\s+\*\1 = 7;')
-        self.assertIn('set_first(buffer);', c_source)
-
-
     def test_interpreter_reads_scalar_in_borrows_in_value_contexts(self):
         source = '''
             u8 pick(&in u8 a, &in u8 b) {
@@ -195,31 +159,6 @@ class ArrayAndSliceTests(unittest.TestCase):
 
         self.assertEqual('c = 9\n', output.getvalue())
 
-    def test_c_emit_reads_scalar_in_borrows_in_value_contexts(self):
-        source = '''
-            &in u8 max(&in u8 a, &in u8 b) {
-                if (a > b) {
-                    return a;
-                }
-                return b;
-            }
-
-            u8 pick(&in u8 a, &in u8 b) {
-                return max(a, b);
-            }
-
-            u8 a = 8;
-            u8 b = 9;
-            u8 c = pick(a, b);
-        '''
-
-        c_source = emit_c(parse(source))
-
-        self.assertIn('if (((*a) > (*b))) {', c_source)
-        self.assertIn('return a;', c_source)
-        self.assertIn('return (*max(a, b));', c_source)
-
-
     def test_c_emit_rejects_by_value_array_parameters(self):
         source = '''
             void take(u8[4] data) {
@@ -228,23 +167,7 @@ class ArrayAndSliceTests(unittest.TestCase):
         '''
 
         with self.assertRaisesRegex(SemanticError, 'explicit borrow or slice'):
-            emit_c(parse(source))
-
-    def test_c_emit_uses_in_slice_type_for_in_borrows(self):
-        source = '''
-            void show_first(&in u8[] src) {
-                print(src[0]);
-            }
-
-            u8[4] buffer;
-            show_first(buffer[..]);
-        '''
-
-        c_source = emit_c(parse(source))
-
-        self.assertNotIn('typedef struct jack_in_slice_u8 {', c_source)
-        self.assertIn('void show_first(jack_in_slice_u8 src);', c_source)
-        self.assertIn('show_first((jack_in_slice_u8){ buffer, 4 });', c_source)
+            compile_to_hir(parse(source))
 
     def test_parser_reads_borrowed_slice_variable_declaration(self):
         ast = parse('''
@@ -285,39 +208,6 @@ class ArrayAndSliceTests(unittest.TestCase):
 
         with self.assertRaisesRegex(SemanticError, 'read-only borrow or slice'):
             Interpreter().eval_source_ast(parse(source))
-
-    def test_c_emit_keeps_borrowed_slice_variables_readable(self):
-        source = '''
-            u8[4] buffer;
-            &inout u8[] window = &inout buffer[1..3];
-            window[0] = 9;
-            print(len(buffer));
-            print(len(window));
-        '''
-
-        c_source = emit_c(parse(source))
-
-        self.assertIn('jack_slice_u8 window;', c_source)
-        self.assertIn('window = (jack_slice_u8){ &buffer[1], (3 - 1) };', c_source)
-        self.assertRegex(c_source, r'__auto_type (\w+) = &\(\(window\).data\[0\]\);\s+\*\1 = 9;')
-        self.assertIn('printf("len(buffer) = %" PRId32 "\\n", (int32_t)(((int32_t)(4))));', c_source)
-        self.assertIn('printf("len(window) = %" PRId32 "\\n", (int32_t)((window).len));', c_source)
-
-    def test_c_emit_can_pass_inout_slice_variable_as_in_slice(self):
-        source = '''
-            void show(&in u8[] src) {
-                print(len(src));
-            }
-
-            u8[4] buffer;
-            &inout u8[] window = &inout buffer[..];
-            show(window);
-        '''
-
-        c_source = emit_c(parse(source))
-
-        self.assertIn('show((jack_in_slice_u8){ (window).data, (window).len });', c_source)
-
 
 if __name__ == '__main__':
     unittest.main()

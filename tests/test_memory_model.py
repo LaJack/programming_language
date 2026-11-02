@@ -5,7 +5,6 @@ from contextlib import redirect_stdout
 
 from jack.interpreter import EvaluationError
 from jack.cleanup_lowering_pass import lower_hir_static_cleanups
-from jack.c_emit_pass import emit_hir_c
 from jack.hir_lowering_pass import compile_to_hir
 from jack.llvm_emit_pass import emit_hir_llvm
 from jack.parser import parse
@@ -72,9 +71,7 @@ unsafe { run(); }
         program = lower_hir_static_cleanups(
             compile_to_hir(parse(source), print_handler=None)
         )
-        c_source = emit_hir_c(program)
         llvm_source = emit_hir_llvm(program)
-        self.assertRegex(c_source, r'int32_t slot;')
         self.assertNotIn('%"MaybeUninit$comptime$T$i32" = type', llvm_source)
         self.assertRegex(llvm_source, r'%local\d+ = alloca i32')
 

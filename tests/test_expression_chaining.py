@@ -119,7 +119,7 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
             expected = output.getvalue()
             self.assertEqual(expected_values,
                              [line.rsplit(' = ', 1)[-1] for line in expected.splitlines()])
-            for backend in ('c', 'llvm'):
+            for backend in ('llvm',):
                 for optimization in (0, 2):
                     with self.subTest(backend=backend, optimization=optimization):
                         executable = Path(directory) / f'{backend}-{optimization}'

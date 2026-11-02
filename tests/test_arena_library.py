@@ -87,7 +87,7 @@ class ArenaLibraryTests(unittest.TestCase):
             self.assertEqual(0, status)
             self.assertEqual(EXPECTED, interpreted.getvalue())
 
-            for backend, optimization in (('c', 0), ('llvm', 0), ('llvm', 2)):
+            for backend, optimization in (('llvm', 0), ('llvm', 2)):
                 with self.subTest(backend=backend, optimization=optimization):
                     output = Path(temporary.name) / f'{backend}-{optimization}'
                     CompilerDriver(print_handler=None).compile_executable(
@@ -309,7 +309,7 @@ catch AllocationError { print("allocation"); }
             with redirect_stdout(interpreted):
                 Interpreter(externs=default_runtime_externs()).eval_hir_program(program)
             self.assertEqual(expected, interpreted.getvalue())
-            for backend in ('c', 'llvm'):
+            for backend in ('llvm',):
                 output = Path(temporary.name) / f'destructors-{backend}'
                 CompilerDriver(print_handler=None).compile_executable(
                     entry,

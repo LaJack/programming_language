@@ -2,7 +2,6 @@ import io
 import unittest
 from contextlib import redirect_stdout
 
-from jack.c_emit_pass import emit_hir_c
 from jack.compile_time_pass import CompileTimeError
 from jack.hir_lowering_pass import compile_to_hir
 from jack.interpreter import Interpreter
@@ -51,9 +50,7 @@ class ConstantTests(unittest.TestCase):
 
     def test_native_backends_emit_read_only_globals(self):
         program = self.program()
-        c_source = emit_hir_c(program)
         llvm_source = emit_hir_llvm(program)
-        self.assertIn('const int32_t answer = 42;', c_source)
         self.assertIn('@"answer" = constant i32 42', llvm_source)
         self.assertIn('constant %"Pair"', llvm_source)
         self.assertIn('constant %"Mode"', llvm_source)

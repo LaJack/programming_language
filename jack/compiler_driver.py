@@ -8,7 +8,6 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Callable, Mapping, Protocol, Sequence
 
-from .c_emit_pass import emit_hir_c_files
 from .cleanup_lowering_pass import lower_hir_static_cleanups
 from .comptime_externs import default_comptime_externs
 from .compile_time_pass import ComptimeEffects
@@ -128,30 +127,6 @@ class ToolchainResult:
 ToolchainRunner = Callable[[Sequence[str]], ToolchainResult]
 
 
-class CBackend:
-    name = 'c'
-
-    def emit(
-        self,
-        program: HIRProgram,
-        options: BackendEmissionOptions | None = None,
-    ) -> BackendArtifacts:
-        options = options or BackendEmissionOptions()
-        files = dict(emit_hir_c_files(
-            program,
-            debug=options.debug,
-            optimization=options.optimization,
-        ))
-        runtime_dir = Path(__file__).resolve().parent / 'c_runtime'
-        for path in sorted(runtime_dir.iterdir()):
-            if path.is_file():
-                files[path.name] = path.read_text()
-        link_inputs = tuple(
-            sorted(name for name in files if name.endswith('.c'))
-        )
-        return BackendArtifacts(files=files, link_inputs=link_inputs)
-
-
 class LLVMBackend:
     name = 'llvm'
 
@@ -167,7 +142,7 @@ class LLVMBackend:
             optimization=options.optimization,
         )}
         runtime_dir = Path(__file__).resolve().parent / 'c_runtime'
-        for runtime_name in ('jack_runtime.h', 'jack_std_io.h', 'jack_std_io.c'):
+        for runtime_name in ('jack_std_io.h', 'jack_std_io.c'):
             path = runtime_dir / runtime_name
             files[runtime_name] = path.read_text()
         return BackendArtifacts(
@@ -185,7 +160,7 @@ class CompilerDriver:
         print_handler: Callable[[str], None] | None = print,
         comptime_externs: Mapping[str, object] | None = None,
     ) -> None:
-        available = backends if backends is not None else (LLVMBackend(), CBackend())
+        available = backends if backends is not None else (LLVMBackend(),)
         self.backends = {backend.name: backend for backend in available}
         self.toolchain_runner = toolchain_runner or self._run_toolchain
         self.print_handler = print_handler

@@ -200,7 +200,7 @@ class LexicalBlockTests(unittest.TestCase):
             expected = output.getvalue()
             self.assertEqual(['2', '3', '4', '3', '6', '7', '8', '8', '1'], [line.rsplit(' = ', 1)[1]
                 for line in expected.splitlines() if line.startswith('self.tag')])
-            for backend in ('c', 'llvm'):
+            for backend in ('llvm',):
                 for optimization in (0, 2):
                     executable = Path(directory) / f'{backend}-{optimization}'
                     driver.compile_executable(entry, CompilationOptions(

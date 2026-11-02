@@ -4,7 +4,6 @@ import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from jack.c_emit_pass import emit_c
 from jack.cli import main
 from jack.hir_lowering_pass import compile_to_hir
 from jack.hir_nodes import HIRTypeDeclaration
@@ -95,19 +94,6 @@ class VectorLibraryTests(unittest.TestCase):
             'third = 30\n',
             output.getvalue(),
         )
-
-    def test_c_emit_specializes_vector_and_static_allocator(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            source = Path(tmpdir) / 'main.jack'
-            source.write_text(VECTOR_PROGRAM)
-
-            c_source = emit_c(load_source_file(source), print_handler=None)
-
-        self.assertIn('typedef struct std_memory_StaticAllocator_comptime_T_i32_N_4 {', c_source)
-        vector_name = 'std_collections_vector_Vector_comptime_T_i32_A_std_memory_StaticAllocator_comptime_T_i32_N_4'
-        self.assertIn(f'typedef struct {vector_name} {{', c_source)
-        self.assertIn(f'{vector_name}_push', c_source)
-        self.assertIn(f'{vector_name}_push(&values, 40);', c_source)
 
     def test_static_growth_failure_preserves_elements_and_pop_clear_work(self):
         source_text = '''

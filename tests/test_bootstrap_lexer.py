@@ -86,8 +86,8 @@ class BootstrapLexerTests(unittest.TestCase):
     def assert_runtime_parity(self, path: Path, expected_stdout: str, status: int = 0,
                               expected_stderr: str = ''):
         results = [self.run_interpreter(path)]
-        results.extend(self.run_native(backend, str(path)) for backend in ('c', 'llvm'))
-        for runtime, result in zip(('interpreter', 'c', 'llvm'), results):
+        results.extend(self.run_native(backend, str(path)) for backend in ('llvm',))
+        for runtime, result in zip(('interpreter', 'llvm'), results):
             with self.subTest(runtime=runtime):
                 self.assertEqual(status, result[0])
                 self.assertEqual(expected_stdout, result[1])
@@ -117,7 +117,7 @@ i32 later = 2;
                 options = ('--dump', 'symbols', '--diagnostic-format', 'stable')
                 expected = self.run_interpreter(path, *options)
                 self.assertEqual(status, expected[0])
-                for backend in ('c', 'llvm', 'c-o2', 'llvm-o2'):
+                for backend in ('llvm', 'llvm-o2'):
                     with self.subTest(backend=backend):
                         self.assertEqual(
                             expected,
@@ -168,7 +168,7 @@ i32 later = 2;
             self.run_native(
                 backend, '--diagnostic-format', 'stable', str(path)
             )
-            for backend in ('c', 'llvm')
+            for backend in ('llvm',)
         )
         for result in results:
             self.assertEqual((1, expected, stable), result)
@@ -182,14 +182,13 @@ i32 later = 2;
             path = self.root / f'{name}.jack'
             path.write_text(source)
             results = [self.run_interpreter(path)]
-            results.extend(self.run_native(backend, str(path)) for backend in ('c', 'llvm'))
+            results.extend(self.run_native(backend, str(path)) for backend in ('llvm',))
             self.assertEqual(results[0], results[1])
-            self.assertEqual(results[0], results[2])
             self.assertEqual(1, results[0][0])
             self.assertIn('6\t0\t', results[0][1])
 
     def test_usage_and_missing_file_contracts(self):
-        for backend in ('c', 'llvm'):
+        for backend in ('llvm',):
             status, stdout, stderr = self.run_native(backend)
             self.assertEqual(
                 (2, '', 'usage: jack-bootstrap [--diagnostic-format human|stable] '
@@ -210,7 +209,7 @@ i32 later = 2;
     def test_invalid_utf8_source_reports_byte_offset(self):
         path = self.root / 'invalid-utf8.jack'
         path.write_bytes(b'ok \xff')
-        for backend in ('c', 'llvm'):
+        for backend in ('llvm',):
             status, stdout, stderr = self.run_native(backend, str(path))
             self.assertEqual(
                 (
@@ -249,7 +248,7 @@ i32 later = 2;
 
     def test_token_specification_is_a_recorded_comptime_dependency(self):
         expected = (SELFHOST_ROOT / 'bootstrap' / 'jack.tokens').resolve()
-        for backend in ('c', 'llvm'):
+        for backend in ('llvm',):
             self.executable(backend)
             result = self.compilation_results[backend]
             with self.subTest(backend=backend):
@@ -261,12 +260,10 @@ i32 later = 2;
         results = [self.run_interpreter(path, '--dump', 'syntax')]
         results.extend(
             self.run_native(backend, '--dump', 'syntax', str(path))
-            for backend in ('c', 'llvm', 'llvm-o2', 'c-o2')
+            for backend in ('llvm', 'llvm-o2')
         )
         self.assertEqual(results[0], results[1])
         self.assertEqual(results[0], results[2])
-        self.assertEqual(results[0], results[3])
-        self.assertEqual(results[0], results[4])
         status, output, errors = results[0]
         self.assertEqual((0, ''), (status, errors))
         self.assertIn('node\t0\tmodule_declaration\t0\t12\n', output)
@@ -342,7 +339,7 @@ i32 later = 2;
         path.write_text(source)
         results = [self.run_interpreter(path, '--dump', 'syntax', '--diagnostic-format', 'stable')]
         results.extend(self.run_native(backend, '--dump', 'syntax', '--diagnostic-format', 'stable', str(path))
-                       for backend in ('llvm', 'c', 'llvm-o2', 'c-o2'))
+                       for backend in ('llvm', 'llvm-o2'))
         for result in results:
             self.assertEqual(results[0], result)
             self.assertEqual(1, result[0])

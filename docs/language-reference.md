@@ -26,16 +26,15 @@ to typed HIR. The interpreter executes `HIRProgram` directly.
 
 `CompilerDriver` owns native compilation and delegates cleaned HIR to a selected
 backend. The dependency-free LLVM backend emits textual opaque-pointer LLVM IR
-and is the default; the C backend remains available with `--backend c`.
+and is the only native backend.
 Source spans retain their canonical module path through this pipeline. Native
 builds requested with `-g` emit function and statement locations for Jack
-sources through LLVM debug metadata or C `#line` directives.
+sources through LLVM debug metadata.
 
 `lower_hir_static_cleanups` inserts destructor calls and error-path cleanup in
-HIR. The interpreter and both bundled and split-module C emitters then consume
-`HIRProgram` directly; they do not use the source AST as a runtime side table.
-HIR retains entry-module ownership and ordered module dependencies for backend
-partitioning. Fixed-array extents are normalized to integer metadata during HIR
+HIR for native builds; the interpreter executes HIR before that pass and
+destroys values itself. Neither consumer uses the source AST as a runtime side
+table. HIR retains entry-module ownership and ordered module dependencies. Fixed-array extents are normalized to integer metadata during HIR
 lowering, so source expressions do not remain attached to runtime types.
 
 ## Source Files
@@ -686,7 +685,7 @@ extern "c" usize fwrite(&in c_void data, usize size, usize count, &inout FILE st
 ```
 
 Runtime externs are visible to the interpreter through Python bindings and to
-the C emitter as declarations. `comptime extern` declarations are only callable
+the LLVM backend as declarations. `comptime extern` declarations are only callable
 during the compile-time pass and require host bindings.
 
 Opaque C types must be used behind explicit borrows or raw pointers. `c_char`

@@ -1,4 +1,3 @@
-from .c_emit_pass import CEmitError, CEmitFeatureNotImplemented, emit_c, emit_c_files, emit_hir_c, emit_hir_c_files, emit_runtime_c, emit_runtime_c_files
 from .cleanup_lowering_pass import lower_hir_static_cleanups
 from .compile_time_pass import (
     ComptimeEffects,
@@ -11,7 +10,6 @@ from .compiler_driver import (
     BackendArtifactError,
     BackendEmissionOptions,
     BackendNotFoundError,
-    CBackend,
     CompilationOptions,
     CompilationResult,
     CompilerBackend,
@@ -33,14 +31,6 @@ from .parser import ParseError, parse
 from .semantic_pass import SemanticError, validate_runtime_ast
 
 __all__ = [
-    'emit_runtime_c',
-    'emit_runtime_c_files',
-    'emit_hir_c',
-    'emit_hir_c_files',
-    'emit_c',
-    'emit_c_files',
-    'CEmitFeatureNotImplemented',
-    'CEmitError',
     'CompileTimeError',
     'CompileTimeFeatureNotImplemented',
     'ComptimeEffects',
@@ -48,7 +38,6 @@ __all__ = [
     'BackendArtifactError',
     'BackendEmissionOptions',
     'BackendNotFoundError',
-    'CBackend',
     'CompilationOptions',
     'CompilationResult',
     'CompilerBackend',

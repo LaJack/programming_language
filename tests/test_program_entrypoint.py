@@ -27,7 +27,7 @@ i32 main(&in str[] arguments) {
         self.assertEqual(2, status)
 
     def test_native_backends_forward_arguments_and_status(self):
-        for backend in ('c', 'llvm'):
+        for backend in ('llvm',):
             with self.subTest(backend=backend), tempfile.TemporaryDirectory() as tmpdir:
                 root = Path(tmpdir)
                 entry = root / 'main.jack'

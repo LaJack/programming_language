@@ -94,7 +94,7 @@ def native_outputs(test, source):
             status = Interpreter().eval_hir_program(deepcopy(frontend.program), ["program"])
         test.assertEqual(0, status)
         expected = output.getvalue()
-        for backend in ("c", "llvm"):
+        for backend in ("llvm",):
             for optimization in (0, 2):
                 with test.subTest(backend=backend, optimization=optimization):
                     executable = Path(directory) / f"{backend}-{optimization}"
@@ -139,7 +139,7 @@ class DropFunctionTests(unittest.TestCase):
             expected = output.getvalue()
             # Every resource is destroyed exactly once, except moved-into-consume values.
             self.assertIn("self.id = 93", expected)
-            for backend in ("c", "llvm"):
+            for backend in ("llvm",):
                 for optimization in (0, 2):
                     with self.subTest(backend=backend, optimization=optimization):
                         executable = Path(directory) / f"{backend}-{optimization}"

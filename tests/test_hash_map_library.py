@@ -108,7 +108,7 @@ class HashMapLibraryTests(unittest.TestCase):
                     deepcopy(frontend.program), ["map-test"])
             self.assertEqual(0, status, output.getvalue())
             if native:
-                for backend, optimization in (("c", 0), ("llvm", 0), ("c", 2), ("llvm", 2)):
+                for backend, optimization in (("llvm", 0), ("llvm", 2)):
                     with self.subTest(backend=backend, optimization=optimization):
                         executable = Path(directory) / f"{backend}-{optimization}"
                         driver.emit_executable(

@@ -55,7 +55,7 @@ class CleanupErrorTraversalTests(unittest.TestCase):
             expected = output.getvalue()
             self.assertEqual(3, expected.count('self.tag = 7'))
             self.assertEqual(3, sum(line.endswith('= caught') for line in expected.splitlines()))
-            for backend in ('c', 'llvm'):
+            for backend in ('llvm',):
                 for optimization in (0, 2):
                     with self.subTest(backend=backend, optimization=optimization):
                         executable = Path(directory) / f'{backend}-{optimization}'

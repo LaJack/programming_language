@@ -91,25 +91,25 @@ class BackendConformanceTests(unittest.TestCase):
 
     def test_shared_cases_match_interpreter_c_and_llvm(self):
         for case in CONFORMANCE_CASES:
-            for backend in (None, 'c', 'llvm'):
+            for backend in (None, 'llvm'):
                 with self.subTest(case=case.name, backend=backend or 'interpreter'):
                     self.assert_case(case, backend)
 
     def test_representative_native_cases_match_at_O2(self):
         for case in (CONFORMANCE_CASES[0], CONFORMANCE_CASES[3]):
-            for backend in ('c', 'llvm'):
+            for backend in ('llvm',):
                 with self.subTest(case=case.name, backend=backend):
                     self.assert_case(case, backend, optimization=2)
 
     def test_debug_native_cases_match_at_O0(self):
         for case in CONFORMANCE_CASES:
-            for backend in ('c', 'llvm'):
+            for backend in ('llvm',):
                 with self.subTest(case=case.name, backend=backend):
                     self.assert_case(case, backend, debug=True)
 
     def test_representative_debug_native_cases_match_at_O2(self):
         for case in (CONFORMANCE_CASES[0], CONFORMANCE_CASES[3]):
-            for backend in ('c', 'llvm'):
+            for backend in ('llvm',):
                 with self.subTest(case=case.name, backend=backend):
                     self.assert_case(
                         case, backend, optimization=2, debug=True
@@ -118,7 +118,7 @@ class BackendConformanceTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('readelf'), 'readelf is not available')
     def test_debug_executables_contain_jack_line_tables(self):
         case = CONFORMANCE_CASES[0]
-        for backend in ('c', 'llvm'):
+        for backend in ('llvm',):
             with self.subTest(backend=backend):
                 with tempfile.TemporaryDirectory() as tmpdir:
                     root = Path(tmpdir)
@@ -232,7 +232,7 @@ class BackendConformanceTests(unittest.TestCase):
                     status = jack_main(['-i', str(entry)])
                 self.assertEqual(0, status, stderr.getvalue())
                 expected = stdout.getvalue()
-            for backend in ('c', 'llvm'):
+            for backend in ('llvm',):
                 with self.subTest(example=entry.name, runtime=backend):
                     with tempfile.TemporaryDirectory() as tmpdir:
                         root = Path(tmpdir)

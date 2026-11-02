@@ -1,7 +1,39 @@
 #ifndef JACK_STD_IO_H
 #define JACK_STD_IO_H
 
-#include "jack_runtime.h"
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+/* C layouts of the Jack values these helpers exchange with LLVM-compiled code. */
+typedef struct jack_str {
+    const char *data;
+    size_t len;
+} jack_str;
+
+typedef struct jack_slice_u8 {
+    uint8_t *data;
+    int32_t len;
+} jack_slice_u8;
+
+typedef struct jack_in_slice_u8 {
+    const uint8_t *data;
+    int32_t len;
+} jack_in_slice_u8;
+
+typedef struct jack_in_slice_str {
+    const jack_str *data;
+    int32_t len;
+} jack_in_slice_str;
+
+jack_str jack_string_view(const uint8_t *data, size_t length);
+jack_in_slice_u8 jack_bytes_view(const uint8_t *data, size_t length);
+jack_slice_u8 jack_bytes_view_mut(uint8_t *data, size_t length);
+uint8_t jack_str_byte(jack_str value, size_t index);
+int32_t jack_process_init_args(int argc, char **argv);
+jack_in_slice_str jack_process_arguments(void);
+void jack_process_dispose_args(void);
 
 FILE *jack_std_io_open_read(jack_str path);
 

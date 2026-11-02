@@ -28,7 +28,7 @@ class BootstrapArtifactTests(unittest.TestCase):
         again = self.registry.executable(options=replace(options, output=Path("unused")))
         self.assertIs(first, again)
         for changed in (
-            replace(options, backend="c"), replace(options, optimization=2),
+            replace(options, backend="other"), replace(options, optimization=2),
             replace(options, debug=True), replace(options, clang="clang-18"),
             replace(options, module_roots=(Path("jack"),)),
             replace(options, import_overrides={"api": "stub"}),
@@ -42,7 +42,7 @@ class BootstrapArtifactTests(unittest.TestCase):
         options = CompilationOptions(module_roots=(Path("selfhost"), Path("jack")))
         self.registry.hir(options=options)
         self.registry.executable(options=options)
-        self.registry.executable(options=replace(options, backend="c", optimization=2))
+        self.registry.executable(options=replace(options, backend="other", optimization=2))
         self.assertEqual(1, self.driver.compile_frontend.call_count)
         lowered = [call.args[0] for call in self.driver.lower_backend_program.call_args_list]
         self.assertEqual(2, len(lowered))
@@ -53,7 +53,7 @@ class BootstrapArtifactTests(unittest.TestCase):
         first["nodes"].append("changed")
         self.assertEqual({"nodes": []}, self.registry.hir(
             options=CompilationOptions(module_roots=(Path("selfhost"), Path("jack")),
-                                       backend="c", optimization=2, debug=True)))
+                                       backend="other", optimization=2, debug=True)))
         self.assertEqual(1, self.driver.compile_frontend.call_count)
 
     def test_failed_build_is_not_cached(self):

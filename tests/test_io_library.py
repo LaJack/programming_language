@@ -1,10 +1,11 @@
 import io
 import tempfile
 import unittest
+
+from jack.hir_lowering_pass import compile_to_hir
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from jack.c_emit_pass import emit_c
 from jack.cli import main
 from jack.module_loader import load_source_file
 from jack.semantic_pass import SemanticError
@@ -124,7 +125,7 @@ class IoLibraryTests(unittest.TestCase):
             ''')
 
             with self.assertRaisesRegex(SemanticError, 'Type "FILE" is private'):
-                emit_c(load_source_file(source))
+                compile_to_hir(load_source_file(source))
 
     def test_stdio_file_handle_field_is_private_to_the_module(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -140,43 +141,7 @@ class IoLibraryTests(unittest.TestCase):
             ''')
 
             with self.assertRaisesRegex(SemanticError, 'Field "handle" is private'):
-                emit_c(load_source_file(source))
-
-    def test_c_emitter_keeps_std_io_wrappers_readable(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            data = root / 'data.txt'
-            data.write_bytes(b'Jack IO')
-            source = root / 'main.jack'
-            source.write_text(io_program(data))
-
-            ast = load_source_file(source)
-
-        c_source = emit_c(ast)
-
-        self.assertIn('#include "jack_std_io.h"', c_source)
-        self.assertNotIn('FILE *jack_std_io_open_read(jack_str path);', c_source)
-        self.assertNotIn('size_t fread(void *data, size_t size, size_t count, FILE *stream);', c_source)
-        self.assertNotIn('int32_t fclose(FILE *stream);', c_source)
-        self.assertIn('typedef struct std_io_File {', c_source)
-        self.assertIn('    FILE *handle;', c_source)
-        self.assertIn('std_io_File std_io_open_read(jack_str path);', c_source)
-        self.assertIn('size_t std_io_File_read(std_io_File *self, jack_slice_u8 destination);', c_source)
-        self.assertIn('void std_io_close(std_io_File file);', c_source)
-        self.assertIn('jack_io_open(path, mode)', c_source)
-        self.assertNotIn('char *path_buffer = (char *)malloc(path_len + 1);', c_source)
-        self.assertNotIn('FILE *file = fopen(path_buffer, "rb");', c_source)
-        self.assertRegex(
-            c_source,
-            r'jack_io_read\(self->handle, data, jack_expression_argument_\d+, &count\)',
-        )
-        self.assertIn('file = std_io_open_read(', c_source)
-        self.assertRegex(
-            c_source,
-            r'__auto_type (\w+) = &\(bytes_read\);\s+'
-            r'\*\1 = std_io_File_read\(&file, \(jack_slice_u8\)\{ buffer, 4 \}\);',
-        )
-
+                compile_to_hir(load_source_file(source))
 
 if __name__ == '__main__':
     unittest.main()

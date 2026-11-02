@@ -115,7 +115,7 @@ class BootstrapModuleTests(unittest.TestCase):
                 )
             self.assertTrue(all(not pointer.allocation.live for pointer in pointers))
             if native:
-                for backend, optimization in (('c', 0), ('llvm', 0), ('llvm', 2)):
+                for backend, optimization in (('llvm', 0), ('llvm', 2)):
                     with self.subTest(backend=backend, optimization=optimization):
                         key = (backend, optimization)
                         if key not in self.executables:

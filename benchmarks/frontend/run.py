@@ -19,7 +19,7 @@ def main():
     parser.add_argument('source', nargs='?', type=Path)
     parser.add_argument('--mode', choices=('parser', 'project', 'typing'), default='parser')
     parser.add_argument('--runs', type=int, default=5)
-    parser.add_argument('--backend', choices=('c', 'llvm'), default='llvm')
+    parser.add_argument('--backend', choices=('llvm',), default='llvm')
     args = parser.parse_args()
     if sys.platform != 'linux':
         parser.error('This benchmark uses Linux clock(), with CLOCKS_PER_SEC = 1000000.')

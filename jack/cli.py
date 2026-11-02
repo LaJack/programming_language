@@ -3,7 +3,6 @@ import sys
 from pathlib import Path
 
 from .ast_nodes import SourceSpan
-from .c_emit_pass import CEmitError, emit_c, emit_c_files
 from .cleanup_lowering_pass import CleanupLoweringError
 from .compile_time_pass import CompileTimeError
 from .compiler_driver import (
@@ -44,48 +43,6 @@ def run_interpreter(
         externs=default_runtime_externs(),
         comptime_externs=comptime_externs,
     ).eval_hir_program(program, [str(path), *(arguments or ())])
-
-
-def run_c_emitter(
-    path: Path,
-    import_overrides: dict[str, str] | None = None,
-    module_roots: list[Path] | None = None,
-    output_dir: Path | None = None,
-    debug: bool = False,
-    optimization: int = 0,
-) -> None:
-    ast = load_source_file(path, import_overrides=import_overrides, search_roots=module_roots)
-    if output_dir is None:
-        print(
-            emit_c(
-                ast,
-                print_handler=lambda line: print(line, file=sys.stderr),
-                externs=default_comptime_externs(),
-                debug=debug,
-                optimization=optimization,
-            ),
-            end='',
-        )
-        return
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    files = emit_c_files(
-        ast,
-        print_handler=lambda line: print(line, file=sys.stderr),
-        externs=default_comptime_externs(),
-        debug=debug,
-        optimization=optimization,
-    )
-    for name, content in files.items():
-        (output_dir / name).write_text(content)
-    _copy_c_runtime_files(output_dir)
-
-
-def _copy_c_runtime_files(output_dir: Path) -> None:
-    runtime_dir = Path(__file__).resolve().parent / 'c_runtime'
-    for path in sorted(runtime_dir.iterdir()):
-        if path.is_file():
-            (output_dir / path.name).write_text(path.read_text())
 
 
 def parse_stub_overrides(values: list[str]) -> dict[str, str]:
@@ -139,11 +96,11 @@ def build_parser() -> argparse.ArgumentParser:
         '--output',
         metavar='PATH',
         type=Path,
-        help='write the executable to PATH, or split C output to PATH with -c',
+        help='write the executable to PATH',
     )
     parser.add_argument(
         '--backend',
-        choices=['llvm', 'c'],
+        choices=['llvm'],
         default='llvm',
         help='select the native code generation backend',
     )
@@ -180,12 +137,6 @@ def build_parser() -> argparse.ArgumentParser:
         '--interpret',
         action='store_true',
         help='run FILE with the interpreter instead of compiling it',
-    )
-    mode.add_argument(
-        '-c',
-        '--emit-c',
-        action='store_true',
-        help='emit C for FILE',
     )
     return parser
 
@@ -241,8 +192,6 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError('--save-temps cannot be used with -i/--interpret')
         if args.interpret and args.debug:
             raise ValueError('--debug cannot be used with -i/--interpret')
-        if args.emit_c and args.save_temps is not None:
-            raise ValueError('--save-temps cannot be used with -c/--emit-c')
         if args.arguments and not args.interpret:
             raise ValueError('program arguments are only accepted with -i/--interpret')
         import_overrides = parse_stub_overrides(args.stub)
@@ -254,15 +203,6 @@ def main(argv: list[str] | None = None) -> int:
                 arguments=args.arguments,
                 import_overrides=import_overrides,
                 module_roots=module_roots,
-            )
-        elif args.emit_c:
-            run_c_emitter(
-                args.source,
-                import_overrides=import_overrides,
-                module_roots=module_roots,
-                output_dir=args.output,
-                debug=args.debug,
-                optimization=args.optimization,
             )
         else:
             CompilerDriver(
@@ -293,7 +233,6 @@ def main(argv: list[str] | None = None) -> int:
         LLVMValidationError,
         LLVMLoweringError,
         CleanupLoweringError,
-        CEmitError,
         CompilerDriverError,
         InterpreterError,
         ModuleLoadError,

@@ -53,7 +53,7 @@ class StringLibraryTests(unittest.TestCase):
             with redirect_stdout(interpreted):
                 Interpreter(externs=default_runtime_externs()).eval_hir_program(program)
             self.assertEqual(EXPECTED, interpreted.getvalue())
-            for backend in ('c', 'llvm'):
+            for backend in ('llvm',):
                 output = root / backend
                 CompilerDriver(print_handler=None).compile_executable(
                     entry, CompilationOptions(backend=backend, output=output, optimization=2)

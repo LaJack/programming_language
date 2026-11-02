@@ -37,8 +37,6 @@ LLVM is the default native backend. Other useful modes are:
 jack -i source.jack                     # interpret
 jack -O2 source.jack -o build/program   # optimized native build
 jack -g source.jack -o build/program    # Jack source debug information
-jack --backend c source.jack            # build through generated C
-jack -c source.jack                     # print generated C
 jack --save-temps build/ir source.jack  # preserve backend artifacts
 ```
 

@@ -162,16 +162,55 @@ Language decisions (2026-10-28):
   programs. The reference lists them under current limitations.
 - Declarations without an initializer create no value, for every type: a
   declared place is uninitialized until assigned, must be definitely assigned
-  before use, and is destroyed only if initialized. Open: arrays need an
-  initializer syntax (Jack has no array literal or repeat form) or
-  `MaybeUninit(T)[N]` for incremental filling; `u8[16] buffer;` no longer
-  zero-fills. Not yet implemented; today's behavior is unchanged.
+  before use, and is destroyed only if initialized. Arrays are initialized with
+  a list literal `[a, b, c]` (elements evaluated left to right, count equal to
+  the declared length, resources allowed) or a repeat literal `[value; N]`
+  (copyable value). Comprehensions were considered and deferred; per-index
+  tables use comptime functions and incremental filling uses `MaybeUninit`.
+  `u8[16] buffer;` no longer zero-fills.
 - `&out T` is write access to an existing, initialized value; writing through it
-  destroys the old value. Constructors (`init(&out self, ...)`, the copy `init`)
-  initialize storage instead. Open: a dedicated initialization mode, which the
-  maintainer suggested for constructors and which ordinary functions filling
-  caller storage would also need once declarations start uninitialized. Not yet
-  implemented.
+  destroys the old value. `&init T` is a separate mode for initializing an
+  uninitialized place: the callee must definitely initialize it on every normal
+  return and destroys any partial initialization if it raises; the caller passes
+  a definitely uninitialized place and owns an initialized one afterwards.
+  Constructors become `init(&init self, ...)`, including the copy `init`; all
+  17 source constructors currently use `init(&inout self, ...)` on zero-filled
+  storage and must assign every field.
+
+- Stage 0 no longer has a C backend. It could not treat arrays as values (array
+  literals, array call results), nothing relied on it, and every behavioral
+  test already ran on LLVM. LLVM is the only native backend; the interpreter
+  remains the reference executor. Tests that only checked generated C text were
+  deleted; rejection tests now go through `compile_to_hir`. `jack/c_runtime`
+  stays: the LLVM backend links its `jack_std_io.c` helpers.
+
+Implementation order (each step: reference, stage 0, bootstrap, parity tests):
+1. **In progress.** Array list and repeat literals, on the interpreter and LLVM.
+   Two existing defects are fixed as part of it, because resource elements
+   depend on them:
+   - Partially built aggregates leak. HIR lowering stages every effectful call
+     argument into a synthetic local, in order, so an earlier argument's
+     resource is destroyed by ordinary scope cleanup when a later one raises.
+     Struct literal fields and enum payload arguments skip that staging:
+     `Pair { left = make(2), right = fail_make() }` never destroys `R 2`, on
+     the interpreter and on LLVM. Fix: one staging helper, keyed by the slot's
+     declared type, serves call arguments, struct fields, enum payloads and
+     array literal elements.
+   - LLVM cannot borrow an array call result: `sum(make())` fails with
+     "Expression HIRCallExpression is not assignable".
+   Typing: an array literal has no type of its own. Semantic validation types
+   it only against a known target (declaration, assignment, argument, return,
+   struct field, `MaybeUninit.write`, an enclosing array literal element) and
+   reports any other use. HIR lowering mirrors those target sites with an
+   explicit target type instead of annotating the AST. A literal is a fresh
+   value, so it does not need a copyable array type; each element is checked
+   against the element type with the ordinary copy-or-move rule. A repeat
+   literal's count is folded to an integer by the compile-time pass and its
+   value must be trivially copyable (evaluated once, copied N times).
+2. `&init T` and the constructor migration.
+3. Definite initialization (built on stage 0's move dataflow, where an
+   uninitialized declaration starts as a moved place), then destroy-on-write
+   through `&inout`/`&out` and for dynamically indexed elements.
 
 Awaiting decisions, each a skipped `decision` case:
 

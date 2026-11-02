@@ -119,7 +119,7 @@ class DiagnosticsLibraryTests(unittest.TestCase):
             CompilationOptions(module_roots=(SELFHOST_ROOT,)),
         )
         cls.executables = {}
-        for backend, optimization in (('c', 0), ('llvm', 0), ('llvm-o2', 2)):
+        for backend, optimization in (('llvm', 0), ('llvm-o2', 2)):
             output = cls.root / backend
             driver.compile_executable(
                 cls.entry,

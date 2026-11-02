@@ -227,7 +227,7 @@ class SymbolicTypesTests(unittest.TestCase):
             expected = run_hir_isolated(deepcopy(frontend.program), ["symbolic"], timeout=180,
                                         label="symbolic storage and substitution")
             self.assertEqual((0, "", ""), expected)
-            for backend in ("llvm", "c"):
+            for backend in ("llvm",):
                 for optimization in (0, 2):
                     with self.subTest(backend=backend, optimization=optimization):
                         started = time.perf_counter()

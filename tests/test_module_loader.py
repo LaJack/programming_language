@@ -1,11 +1,11 @@
 import io
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 from jack.ast_nodes import FunctionDeclaration, ImportDeclaration, ModuleDeclaration
-from jack.c_emit_pass import emit_c_files, emit_hir_c_files
 from jack.cli import main
 from jack.cleanup_lowering_pass import lower_hir_static_cleanups
 from jack.compile_time_pass import apply_compile_time_pass
@@ -59,7 +59,7 @@ class ModuleLoaderTests(unittest.TestCase):
             {getattr(node, 'source_name', getattr(node, 'name', None)) for node in graph.ast},
         )
 
-    def test_hir_preserves_module_metadata_for_split_emission(self):
+    def test_hir_preserves_module_metadata(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             root = Path(tmpdir)
             module = root / 'math' / 'ops.jack'
@@ -84,12 +84,9 @@ class ModuleLoaderTests(unittest.TestCase):
                 print_handler=None,
             )
             program = lower_hir_static_cleanups(lower_to_hir(runtime_ast))
-            files = emit_hir_c_files(program)
 
         self.assertEqual('app.main', program.entry_module)
         self.assertEqual(['math.ops'], program.module_dependencies['app.main'])
-        self.assertIn('#include "math_ops.h"', files['main.c'])
-        self.assertIn('int32_t math_ops_add(int32_t left, int32_t right) {', files['math_ops.c'])
 
     def test_parser_reads_module_import_and_pub_declarations(self):
         ast = parse("""
@@ -171,98 +168,6 @@ class ModuleLoaderTests(unittest.TestCase):
 
         self.assertEqual(0, status)
         self.assertEqual('y = 9\n', output.getvalue())
-
-    def test_cli_c_mode_resolves_imported_modules(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            module = root / 'math' / 'ops.jack'
-            module.parent.mkdir()
-            module.write_text("""
-                module math.ops;
-
-                pub i32 add(i32 left, i32 right) {
-                    return left + right;
-                }
-            """)
-            entry = root / 'main.jack'
-            entry.write_text("""
-                import math.ops;
-
-                i32 y = add(4, 5);
-            """)
-
-            output = io.StringIO()
-            with redirect_stdout(output):
-                status = main(['-c', str(entry)])
-
-        self.assertEqual(0, status)
-        self.assertIn('int32_t math_ops_add(int32_t left, int32_t right)', output.getvalue())
-        self.assertIn('y = math_ops_add(4, 5);', output.getvalue())
-
-    def test_emit_c_files_splits_imported_module_code(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            module = root / 'math' / 'ops.jack'
-            module.parent.mkdir()
-            module.write_text("""
-                module math.ops;
-
-                i32 helper(i32 value) {
-                    return value + 1;
-                }
-
-                pub i32 add(i32 left, i32 right) {
-                    return helper(left + right);
-                }
-            """)
-            entry = root / 'main.jack'
-            entry.write_text("""
-                import math.ops;
-
-                i32 y = add(4, 5);
-            """)
-
-            files = emit_c_files(load_source_file(entry), print_handler=None)
-
-        self.assertEqual({'main.c', 'math_ops.h', 'math_ops.c'}, set(files))
-        self.assertIn('#include "math_ops.h"', files['main.c'])
-        self.assertIn('y = math_ops_add(4, 5);', files['main.c'])
-        self.assertNotIn('int32_t math_ops_add(int32_t left, int32_t right) {', files['main.c'])
-        self.assertIn('int32_t math_ops_add(int32_t left, int32_t right);', files['math_ops.h'])
-        self.assertNotIn('math_ops_helper', files['math_ops.h'])
-        self.assertIn('static int32_t math_ops_helper(int32_t value);', files['math_ops.c'])
-        self.assertIn('static int32_t math_ops_helper(int32_t value) {', files['math_ops.c'])
-        self.assertIn('int32_t math_ops_add(int32_t left, int32_t right) {', files['math_ops.c'])
-
-    def test_emit_c_files_initializes_imported_module_globals(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            root = Path(tmpdir)
-            module = root / 'config.jack'
-            module.write_text("""
-                module config;
-
-                i32 secret = 8;
-                pub i32 exposed = secret + 5;
-            """)
-            entry = root / 'main.jack'
-            entry.write_text("""
-                import config;
-
-                i32 y = exposed;
-            """)
-
-            files = emit_c_files(load_source_file(entry), print_handler=None)
-
-        self.assertIn('extern int32_t config_exposed;', files['config.h'])
-        self.assertNotIn('config_secret', files['config.h'])
-        self.assertIn('static int32_t config_secret;', files['config.c'])
-        self.assertIn('int32_t config_exposed;', files['config.c'])
-        self.assertIn('void config_init(void);', files['config.h'])
-        self.assertIn('void config_init(void) {', files['config.c'])
-        self.assertIn('config_secret = 8;', files['config.c'])
-        self.assertIn('config_exposed = (config_secret + 5);', files['config.c'])
-        self.assertIn('config_init();', files['main.c'])
-        self.assertIn('y = config_exposed;', files['main.c'])
 
     def test_cli_stub_override_replaces_imported_module(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -524,19 +429,20 @@ class ModuleLoaderTests(unittest.TestCase):
                 import right;
 
                 i32 y = left_value() + right_value();
+                print(y);
             ''')
 
             interpreter = Interpreter()
-            interpreter.eval_source_ast(load_source_file(entry))
+            with redirect_stdout(io.StringIO()):
+                interpreter.eval_source_ast(load_source_file(entry))
 
-            c_output = io.StringIO()
-            with redirect_stdout(c_output):
-                status = main(['-c', str(entry)])
+            executable = root / 'program'
+            status = main([str(entry), '-o', str(executable)])
+            completed = subprocess.run([str(executable)], capture_output=True, text=True, check=False)
 
         self.assertEqual(8, interpreter.global_scope.get('y'))
         self.assertEqual(0, status)
-        self.assertIn('int32_t left_helper(void)', c_output.getvalue())
-        self.assertIn('int32_t right_helper(void)', c_output.getvalue())
+        self.assertEqual((0, 'y = 8\n'), (completed.returncode, completed.stdout))
 
     def test_public_import_name_collision_is_reported(self):
         with tempfile.TemporaryDirectory() as tmpdir:

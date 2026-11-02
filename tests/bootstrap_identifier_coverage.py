@@ -84,6 +84,8 @@ FIELDS = {
     "member_expression": {"name": "reference"},
     "index_expression": {},
     "slice_expression": {},
+    "array_literal": {},
+    "array_repeat": {},
     "struct_literal": {},
     "struct_literal_field": {"name": "reference"},
     "union_variant_expression": {"name": "reference"},

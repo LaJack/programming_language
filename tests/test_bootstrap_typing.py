@@ -805,6 +805,19 @@ class BootstrapTypingTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(python_node(parse(source)), bootstrap_nodes(source, result.stdout))
 
+    def test_array_literal_syntax_matches_stage_zero(self):
+        from jack.parser import parse
+        from tests.bootstrap_syntax_normalization import bootstrap_nodes, python_node
+
+        source = ("u8[3] listed = [1, f(2), 3,]; u8[2] repeated = [1 + 2; N]; "
+                  "u8[0] empty = []; i32 read = ([1, 2])[0];")
+        entry = self.directory / "array-syntax.jack"
+        entry.write_text(source)
+        result = subprocess.run([str(self.executable), "--dump", "syntax", str(entry)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(python_node(parse(source)), bootstrap_nodes(source, result.stdout))
+
     def test_required_type_result_classification_and_coverage(self):
         from tests.bootstrap_type_coverage import (
             assert_complete_type_classification, assert_type_coverage,
@@ -816,7 +829,8 @@ class BootstrapTypingTests(unittest.TestCase):
                   "i32 check(&in Point point, &in Choice choice) { "
                   "i32 result = point.read(); { result = result + 1; } "
                   "if (result > 0) { return match (choice) { "
-                  ".none => 0, .some(value) => value, }; } return result; }")
+                  ".none => 0, .some(value) => value, }; } return result; } "
+                  "i32[2] listed() { return [1, 2]; } u8[2] repeated = [1; 2];")
         entry = self.directory / "coverage.jack"
         entry.write_text(source)
         results = []

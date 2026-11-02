@@ -123,6 +123,10 @@ def _python_node(value):
     if isinstance(value, ast.EnumVariantExpression):
         target = n('member', receiver=python_type(value.type_ref), name=value.variant_name)
         return target if value.arguments is None else apply(target, python_node(value.arguments))
+    if isinstance(value, ast.ArrayLiteralExpression):
+        return n('array_literal', elements=python_node(value.elements))
+    if isinstance(value, ast.ArrayRepeatExpression):
+        return n('array_repeat', value=python_node(value.value), count=python_node(value.count))
     if isinstance(value, ast.StructLiteralExpression):
         return n('struct_literal', type=python_type(value.type_ref), fields=python_node(value.fields))
     if isinstance(value, ast.StructLiteralField):
@@ -330,6 +334,10 @@ def bootstrap_nodes(source, output):
             return n('index', target=one('target'), index=one('index'))
         if kind == 'slice_expression':
             return n('slice', target=one('target'), start=one('start'), end=one('end'))
+        if kind == 'array_literal':
+            return n('array_literal', elements=many('elements'))
+        if kind == 'array_repeat':
+            return n('array_repeat', value=one('value'), count=one('count'))
         if kind == 'struct_literal':
             return n('struct_literal', type=one('type'), fields=many('fields'))
         if kind == 'struct_literal_field':

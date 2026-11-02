@@ -508,7 +508,7 @@ not a reason to suppress independently known errors in generic bodies.
 .venv/bin/python -m tests.run_bootstrap_checks fast
 .venv/bin/python -m tests.run_bootstrap_checks acceptance
 .venv/bin/python -m unittest discover -s tests
-# The same tests with one process per module (19 minutes instead of 34, measured on 16 cores).
+# The same tests with one process per module (12 minutes instead of 34, measured on 16 cores).
 # From a clean worktree of a commit, it leaves the working tree free for edits.
 git worktree add --detach /tmp/jack-verify HEAD
 (cd /tmp/jack-verify && "$OLDPWD/.venv/bin/python" -m tests.run_parallel)

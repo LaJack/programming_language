@@ -71,7 +71,7 @@ def _python_node(value):
                  symbols=value.symbols or [])
     if isinstance(value, ast.VariableDeclaration):
         return n('variable', name=value.name, type=python_type(value.type),
-                 initializer=python_node(value.expr), arguments=python_node(value.constructor_args),
+                 initializer=python_node(value.expr), arguments=python_node(value.constructor_args or []),
                  constraints=python_node(value.constraints), passing=value.passing_mode,
                  modifiers=modifiers(value), abi=value.abi)
     if isinstance(value, ast.FunctionDeclaration):

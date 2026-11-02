@@ -173,6 +173,8 @@ def coverage_for_source(executable: Path, source, symbols, references,
     invalid_regions = []
     field_spans = set()
     path_spans = set()
+    # `init` in `&init` is a mode, and unlike `in` or `inout` it is not a keyword.
+    syntax_spans = set()
     problems = []
     for line in result.stdout.splitlines():
         parts = line.split("\t")
@@ -191,7 +193,9 @@ def coverage_for_source(executable: Path, source, symbols, references,
                 if not (start <= span[0] and span[1] <= end):
                     continue
                 field_spans.add(span)
-                if category == "path":
+                if category == "syntax":
+                    syntax_spans.add(span)
+                elif category == "path":
                     path_spans.add(span)
                 elif category == "declaration" and span not in declarations:
                     problems.append((kind, field, spelling, span, "missing declaration"))
@@ -210,6 +214,7 @@ def coverage_for_source(executable: Path, source, symbols, references,
         and span not in declarations
         and span not in reference_spans
         and span not in path_spans
+        and span not in syntax_spans
         and not in_recovered_region(span)
     }
     unexpected = {span for span in reference_spans - field_spans

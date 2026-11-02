@@ -5,7 +5,7 @@ import unittest
 
 from jack.compiler_driver import CompilationOptions
 from tests.bootstrap_artifacts import artifacts, ROOTS
-from tests.bootstrap_interpreter_runner import run_hir_isolated
+from tests.bootstrap_interpreter_runner import run_hir_isolated, run_hir_isolated_all
 
 
 TABLE_INVARIANTS = '''
@@ -128,6 +128,29 @@ i32 main(&in str[] arguments) {
 
 
 class BootstrapTypingAcceptanceTests(unittest.TestCase):
+    def assert_runtime_parity(self, fixtures, mode, label, optimizations=(0,)):
+        """Each fixture has its status on the interpreter and the same result natively."""
+        with tempfile.TemporaryDirectory() as directory:
+            cases = []
+            for index, (source, _) in enumerate(fixtures):
+                entry = Path(directory) / f"fixture-{index}.jack"
+                entry.write_text(source)
+                cases.append(["jack-bootstrap", *mode, "--diagnostic-format", "stable", str(entry)])
+            program = artifacts.hir(options=CompilationOptions(module_roots=ROOTS))
+            results = run_hir_isolated_all(program, cases, label=label)
+            executables = [
+                artifacts.executable(options=CompilationOptions(
+                    backend="llvm", optimization=optimization, module_roots=ROOTS)).output_path
+                for optimization in optimizations
+            ]
+            for (source, status), arguments, expected in zip(fixtures, cases, results):
+                with self.subTest(source=source):
+                    self.assertEqual(status, expected[0], expected)
+                    for executable in executables:
+                        result = subprocess.run([str(executable), *arguments[1:]],
+                                                capture_output=True, text=True, timeout=30)
+                        self.assertEqual(expected, (result.returncode, result.stdout, result.stderr))
+
     def test_intrinsic_categories_match_all_runtimes_and_optimized_backends(self):
         fixtures = (
             ("module app; struct Record { i32 value; } usize check() { "
@@ -138,23 +161,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
              "i32 check() { return len(target); }", 1),
             ("module app; usize check(comptime type T) { return sizeof(T); }", 3),
         )
-        with tempfile.TemporaryDirectory() as directory:
-            entry = Path(directory) / "intrinsics.jack"
-            program = artifacts.hir(options=CompilationOptions(module_roots=ROOTS))
-            for index, (source, status) in enumerate(fixtures):
-                with self.subTest(index=index):
-                    entry.write_text(source)
-                    arguments = ["jack-bootstrap", "--check-types", "--diagnostic-format", "stable", str(entry)]
-                    expected = run_hir_isolated(program, arguments, timeout=180,
-                                                label=f"intrinsic categories {index}")
-                    self.assertEqual(status, expected[0], expected)
-                    for optimization in (0, 2):
-                        for backend in ("llvm",):
-                            executable = artifacts.executable(options=CompilationOptions(
-                                backend=backend, optimization=optimization, module_roots=ROOTS)).output_path
-                            result = subprocess.run([str(executable), *arguments[1:]],
-                                                    capture_output=True, text=True, timeout=30)
-                            self.assertEqual(expected, (result.returncode, result.stdout, result.stderr))
+        self.assert_runtime_parity(fixtures, ("--check-types",), "intrinsic categories", optimizations=(0, 2))
 
     def test_generic_arity_matches_interpreter_and_llvm(self):
         fixtures = (
@@ -169,21 +176,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
              "struct Holder(comptime type T) { T item; } "
              "void check(&in Holder(Box(i32)) value) { i32 result = value.item.item; }", 3),
         )
-        with tempfile.TemporaryDirectory() as directory:
-            entry = Path(directory) / "arity.jack"
-            for index, (source, status) in enumerate(fixtures):
-                with self.subTest(index=index):
-                    entry.write_text(source)
-                    arguments = ["jack-bootstrap", "--check-types", "--diagnostic-format", "stable", str(entry)]
-                    expected = run_hir_isolated(artifacts.hir(options=CompilationOptions(module_roots=ROOTS)),
-                                               arguments, timeout=180, label=f"generic arity {index}")
-                    self.assertEqual(status, expected[0], expected)
-                    for backend in ("llvm",):
-                        executable = artifacts.executable(options=CompilationOptions(
-                            backend=backend, module_roots=ROOTS)).output_path
-                        result = subprocess.run([str(executable), *arguments[1:]],
-                                                capture_output=True, text=True, timeout=30)
-                        self.assertEqual(expected, (result.returncode, result.stdout, result.stderr))
+        self.assert_runtime_parity(fixtures, ("--check-types",), "generic arity")
 
     def test_implementation_self_matches_interpreter_and_llvm(self):
         # Conformance is a later phase, so valid implementations report status 3.
@@ -207,21 +200,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
              "struct Box(comptime type T) { T item; } "
              "Box(i32) implements Reader { i32 read(&in self) { return 0; } }", 1),
         )
-        with tempfile.TemporaryDirectory() as directory:
-            entry = Path(directory) / "implementation.jack"
-            for index, (source, status) in enumerate(fixtures):
-                with self.subTest(index=index):
-                    entry.write_text(source)
-                    arguments = ["jack-bootstrap", "--check-types", "--diagnostic-format", "stable", str(entry)]
-                    expected = run_hir_isolated(artifacts.hir(options=CompilationOptions(module_roots=ROOTS)),
-                                               arguments, timeout=180, label=f"implementation Self {index}")
-                    self.assertEqual(status, expected[0], expected)
-                    for backend in ("llvm",):
-                        executable = artifacts.executable(options=CompilationOptions(
-                            backend=backend, module_roots=ROOTS)).output_path
-                        result = subprocess.run([str(executable), *arguments[1:]],
-                                                capture_output=True, text=True, timeout=30)
-                        self.assertEqual(expected, (result.returncode, result.stdout, result.stderr))
+        self.assert_runtime_parity(fixtures, ("--check-types",), "implementation Self")
 
     def test_optimized_concrete_checking_matches_native_backends(self):
         fixtures = (
@@ -277,54 +256,40 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
                                      (result.returncode, result.stdout, result.stderr))
 
     def test_contextual_checker_matches_interpreter_and_llvm(self):
-        with tempfile.TemporaryDirectory() as directory:
-            entry = Path(directory) / "parity.jack"
-            for source, status in (
-                ("module app; struct Resource { deinit(move self) {} } "
-                 "void accept(comptime type T, T value) {} "
-                 "void check() { Resource value; accept(Resource, value); }", 1),
-                ("module app; struct Resource { deinit(move self) {} } "
-                 "union Choice(comptime type T) { item(T value); } "
-                 "void check() { Resource value; Choice(Resource) choice = Choice(Resource).item(value); }", 1),
-                ("module app; struct Resource { deinit(move self) {} } "
-                 "void check() { Resource value; value.deinit(); }", 1),
-                ("module app; u8 narrow() { u8 value = 42; return 7; }", 0),
-                ("module app; bool flag = 42;", 1),
-                ("module app; union Choice { first; second; } "
-                 "i32 choose(&in Choice value) { "
-                 "return match (value) { .first => 1, .second => 2, }; }", 0),
-                ("module app; struct Box(comptime type T: Copyable) { T item; } "
-                 "void build() { Box(i32) value = Box(i32) { item = 1 }; }", 3),
-                ("module app; void inspect(&in i32[] values) {} "
-                 "void slice(&in i32[] values) { inspect(values[..]); }", 0),
-                ("module app; union Choice { first(i32 value); second; } "
-                 "i32 choose(&in Choice value) { "
-                 "return match (value) { .first(item) => item, .second => 0, }; }", 0),
-                ("module app; void check(comptime type T, T value) { "
-                 "i32 dependent = value; bool same = value == value; }", 3),
-                ("module app; union Choice { first; second; } "
-                 "bool same(Choice a, Choice b) { return a == b; }", 0),
-                ("module app; unsafe i32 read(?*in i32 pointer) { "
-                 "if (pointer == null) { return 0; } return *pointer; }", 0),
-                ("module app; struct Resource { deinit(move self) {} } "
-                 "void consume(Resource value) {}", 1),
-                ("module app; struct Fault {} i32 fail() raises Fault { raise Fault {}; } "
-                 "i32 check() { try { return fail(); } catch Fault { return 0; } }", 0),
-                ("module app; void maybe() raises {} i32 incomplete() raises { maybe(); }", 1),
-                ("module app; struct Fault {} void maybe() raises {} i32 depends() raises { "
-                 "try { maybe(); return 1; } catch Fault {} }", 3),
-            ):
-                with self.subTest(source=source):
-                    entry.write_text(source)
-                    arguments = ["jack-bootstrap", "--dump", "types",
-                                 "--diagnostic-format", "stable", str(entry)]
-                    expected = run_hir_isolated(
-                        artifacts.hir(), arguments, timeout=180, label="type-check parity")
-                    self.assertEqual(status, expected[0])
-                    for backend in ("llvm",):
-                        executable = artifacts.executable(options=CompilationOptions(
-                            backend=backend, module_roots=ROOTS)).output_path
-                        result = subprocess.run([str(executable), *arguments[1:]],
-                                                capture_output=True, text=True, timeout=30)
-                        self.assertEqual(expected,
-                                         (result.returncode, result.stdout, result.stderr))
+        fixtures = (
+            ("module app; struct Resource { deinit(move self) {} } "
+             "void accept(comptime type T, T value) {} "
+             "void check() { Resource value; accept(Resource, value); }", 1),
+            ("module app; struct Resource { deinit(move self) {} } "
+             "union Choice(comptime type T) { item(T value); } "
+             "void check() { Resource value; Choice(Resource) choice = Choice(Resource).item(value); }", 1),
+            ("module app; struct Resource { deinit(move self) {} } "
+             "void check() { Resource value; value.deinit(); }", 1),
+            ("module app; u8 narrow() { u8 value = 42; return 7; }", 0),
+            ("module app; bool flag = 42;", 1),
+            ("module app; union Choice { first; second; } "
+             "i32 choose(&in Choice value) { "
+             "return match (value) { .first => 1, .second => 2, }; }", 0),
+            ("module app; struct Box(comptime type T: Copyable) { T item; } "
+             "void build() { Box(i32) value = Box(i32) { item = 1 }; }", 3),
+            ("module app; void inspect(&in i32[] values) {} "
+             "void slice(&in i32[] values) { inspect(values[..]); }", 0),
+            ("module app; union Choice { first(i32 value); second; } "
+             "i32 choose(&in Choice value) { "
+             "return match (value) { .first(item) => item, .second => 0, }; }", 0),
+            ("module app; void check(comptime type T, T value) { "
+             "i32 dependent = value; bool same = value == value; }", 3),
+            ("module app; union Choice { first; second; } "
+             "bool same(Choice a, Choice b) { return a == b; }", 0),
+            ("module app; unsafe i32 read(?*in i32 pointer) { "
+             "if (pointer == null) { return 0; } return *pointer; }", 0),
+            ("module app; struct Resource { deinit(move self) {} } "
+             "void consume(Resource value) {}", 1),
+            ("module app; struct Fault {} i32 fail() raises Fault { raise Fault {}; } "
+             "i32 check() { try { return fail(); } catch Fault { return 0; } }", 0),
+            ("module app; void maybe() raises {} i32 incomplete() raises { maybe(); }", 1),
+            ("module app; struct Fault {} void maybe() raises {} i32 depends() raises { "
+             "try { maybe(); return 1; } catch Fault {} }", 3),
+        )
+        self.assert_runtime_parity(fixtures, ("--dump", "types"), "type-check parity")
+

@@ -2969,6 +2969,8 @@ pub struct CheckingContext {
     // The node is not read as a whole runtime value: it is a place (a projection
     // receiver or assignment target) or an argument bound to a comptime parameter.
     bool runtime_value_exempt;
+    // The node is the whole argument of a print statement.
+    bool print_argument;
     usize caught_start;
     usize caught_count;
     bool in_catch;
@@ -3517,6 +3519,12 @@ void validate_statement_types(&inout ProjectBuilder builder, &inout TypeTables t
                 }
                 index = index + usize(1);
             }
+            if (context.print_argument == false && table.in_comptime_region(node) == false
+                && constant_placeholder(builder.project(), table, node) == false) {
+                record_check_error(builder, table, diagnostics, node, TypeCheckKind.expression,
+                    "type.runtime-formatted-string",
+                    "a formatted string with runtime values must be the direct argument of print");
+            }
         }
         .function_declaration(_, _, _, _, _, body) {
             match (&in body) {
@@ -3636,8 +3644,8 @@ void validate_statement_types(&inout ProjectBuilder builder, &inout TypeTables t
                                 value, id, TypeCheckKind.operator)) { return; }
                             if (defer_dependent_check(table, node, TypeCheckKind.operator, id)) { return; }
                             u32 family = primitive_family(builder, table, read_value_type(table, id));
-                            bool valid = family == u32(2) || family == u32(5);
-                            if (operation == SyntaxOperator.bit_not) { valid = valid || family == u32(3); }
+                            bool valid = family == u32(2);
+                            if (operation == SyntaxOperator.bit_not) { valid = valid || family == u32(3) || family == u32(5); }
                             else { valid = valid || family == u32(4); }
                             if (valid == false) {
                                 record_check_error(builder, table, diagnostics, node,
@@ -4367,6 +4375,9 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
         CheckingContext visit = child_context;
         visit.runtime_value_exempt = is_place_child(builder.project(), node, child)
             || binds_comptime_parameter(builder.project(), table, node, child);
+        SyntaxKind node_kind = builder.project().frontend().node(node).kind();
+        visit.print_argument = node_kind == SyntaxKind.print_statement
+            || (node_kind == SyntaxKind.parenthesized_expression && context.print_argument);
         check_body(builder, table, diagnostics, child, visit);
         child_context = after_effects(builder.project(), table, child, child_context);
         index = index + usize(1);
@@ -4533,6 +4544,46 @@ SymbolLink resolved_name(&in FrontendProject project, NodeRef node)
     if (project.frontend().node(node).kind() != SyntaxKind.name_expression) { return SymbolLink.none; }
     ReferenceStatus status = project.latest_status_for(node);
     return match (&in status) { .resolved(symbol) => SymbolLink.present(symbol), _ => SymbolLink.none, };
+}
+
+// A formatted string folds to a constant when each placeholder is known without
+// running code: a literal, a comptime value or its field or element, or such a string.
+bool constant_placeholder(&in FrontendProject project, &in TypeTables table, NodeRef node)
+    raises BoundsError, ProjectReferenceError, FrontendReferenceError {
+    SyntaxKind kind = project.frontend().node(node).kind();
+    if (kind == SyntaxKind.integer_literal || kind == SyntaxKind.floating_literal
+        || kind == SyntaxKind.string_literal || kind == SyntaxKind.boolean_literal) { return true; }
+    SyntaxData data = project.frontend().node(node).payload();
+    match (&in data) {
+        .parenthesized_expression(inner) { return constant_placeholder(project, table, linked_child(project, node, inner)); }
+        .unary_expression(_, operation, operand) {
+            if (operation != SyntaxOperator.subtract) { return false; }
+            NodeRef number = unparenthesized(project, linked_child(project, node, operand));
+            kind = project.frontend().node(number).kind();
+            return kind == SyntaxKind.integer_literal || kind == SyntaxKind.floating_literal;
+        }
+        .member_expression(_, receiver) { return constant_placeholder(project, table, linked_child(project, node, receiver)); }
+        .index_expression(target, index) {
+            return constant_placeholder(project, table, linked_child(project, node, target))
+                && constant_placeholder(project, table, linked_child(project, node, index));
+        }
+        .formatted_string(parts) {
+            usize at = usize(0);
+            while (at < parts.len()) {
+                NodeRef part = range_child(project, node, parts, at);
+                if (is_expression_syntax(project.frontend().node(part).kind())
+                    && constant_placeholder(project, table, part) == false) { return false; }
+                at = at + usize(1);
+            }
+            return true;
+        }
+        _ { }
+    }
+    SymbolLink link = resolved_name(project, node);
+    return match (&in link) {
+        .present(symbol) => is_comptime_binding(project, table, symbol),
+        .none => false,
+    };
 }
 
 // Runtime code can read comptime scalars, which materialize as constants, and
@@ -4885,7 +4936,7 @@ pub void check_project_bodies(&inout ProjectBuilder builder, &inout TypeTables t
         signature = CheckingSignature.none,
         expected_return = TypeResult.deferred(TypeDeferred.generic_body),
         in_function = false, unsafe_context = false,
-        generic_region = false, comptime_region = false, runtime_value_exempt = false,
+        generic_region = false, comptime_region = false, runtime_value_exempt = false, print_argument = false,
         caught_start = usize(0), caught_count = usize(0), in_catch = false,
         rethrow_type = TypeResult.deferred(TypeDeferred.inferred_errors),
         fact_start = usize(0), fact_count = usize(0)

@@ -15,6 +15,7 @@ try:
         cast_builtin_value,
         is_bool_type,
         is_bitwise_type,
+        is_negatable_type,
         is_builtin_type,
         is_integer_type,
         is_numeric_type,
@@ -80,6 +81,7 @@ except ImportError:
         cast_builtin_value,
         is_bool_type,
         is_bitwise_type,
+        is_negatable_type,
         is_builtin_type,
         is_integer_type,
         is_numeric_type,
@@ -2019,7 +2021,12 @@ class SemanticPass:
         if type(expression) is UnaryExpression:
             inner_type = self._expression_value_type(expression.expr, scope)
             inner_name = self._type_name(inner_type)
-            if expression.operator != '~' or not is_bitwise_type(inner_name):
+            if expression.operator == '-':
+                if not is_negatable_type(inner_name):
+                    raise SemanticError(
+                        'Unary operator "-" requires a signed integer or floating-point operand.'
+                    )
+            elif expression.operator != '~' or not is_bitwise_type(inner_name):
                 raise SemanticError(
                     f'Unary operator "{expression.operator}" requires an integer operand.'
                 )
@@ -3468,7 +3475,7 @@ class SemanticPass:
             return self._view_accepts_type(expected_name, actual)
         if actual_name in self.views:
             return expected_name == actual_name
-        if expected_name in {'c_char', 'c_void'}:
+        if expected_name == 'c_void':
             return True
         if self._is_array_type(expected):
             return self._same_array_type(expected, actual)

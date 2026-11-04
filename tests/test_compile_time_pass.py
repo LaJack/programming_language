@@ -1604,9 +1604,9 @@ class CompileTimePassTests(unittest.TestCase):
         with self.assertRaisesRegex(CompileTimeError, 'read-only comptime borrow'):
             apply_compile_time_pass(ast)
 
-    def test_comptime_extern_can_receive_c_char_borrow_from_u8_array(self):
+    def test_comptime_extern_can_receive_c_void_borrow_from_u8_array(self):
         ast = parse('''
-            comptime extern "c" i32 second_byte(&in c_char data);
+            comptime extern "c" i32 second_byte(&in c_void data);
 
             comptime u8[3] data;
             comptime data[0] = 10;

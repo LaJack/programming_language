@@ -149,6 +149,13 @@ Raw byte types are storage/transport values. They can be assigned, compared,
 printed, and converted explicitly, but integer arithmetic on raw byte types is
 rejected.
 
+Unary `-` negates signed integers, including endian-explicit ones, and floats.
+Unsigned, raw byte, and other operands are rejected. `-x` behaves like `0 - x`
+for integers, and float negation also flips the sign of zero. A minus applied to
+a numeric literal forms a negative literal, which takes its type from context
+and is range-checked as a whole, so `i8 x = -128;` is valid and `u8 y = -1;` is
+not. Unary `~` flips the bits of integers and raw bytes.
+
 Conversions use type-call syntax:
 
 ```jack
@@ -174,7 +181,9 @@ buffer[0] = 42;
 A list literal `[a, b, c]` has one element per array element, evaluated left to
 right. If an element raises, elements already evaluated are destroyed. A repeat
 literal `[value; N]` evaluates `value` once and copies it into every element, so
-`value` must be copyable and `N` a compile-time integer. A trailing comma is
+`value` must be copyable and `N` a compile-time integer. Array sizes and repeat
+counts may be literals, comptime values, or `const` globals declared earlier, and
+must be non-negative integers. A trailing comma is
 allowed and `[]` initializes a zero-length array.
 
 An array literal has no type of its own. It takes the type of the array value it
@@ -726,6 +735,13 @@ Formatted strings use `f"..."` with `{expression}` placeholders:
 print(f"read {count} byte(s)");
 ```
 
+A formatted string is a compile-time constant when every placeholder is a
+literal, a comptime value or a field or element of one, or another such string.
+A constant one can be used like any `str`. Any other is a runtime formatted
+string and must be the whole argument of `print`, because a runtime string would
+need an allocation that nothing owns. A `const` is a runtime global here, so it
+makes the string a runtime one.
+
 `str` is a non-owning immutable UTF-8 view and its length is measured in bytes
 as `usize`. `std.string` provides allocator-aware `ByteBuffer`, `StringBuilder`,
 and non-copyable owned `String` types. C ABI functions must not assume that
@@ -753,7 +769,9 @@ the LLVM backend as declarations. `comptime extern` declarations are only callab
 during the compile-time pass and require host bindings.
 
 Opaque C types must be used behind explicit borrows or raw pointers. `c_char`
-and `c_void` cannot appear as ordinary by-value objects.
+and `c_void` cannot appear as ordinary by-value objects. Any borrow converts to a
+`c_void` borrow of a compatible mode, as with C's `void *`. A `c_char` borrow
+accepts only another `c_char` borrow; a raw pointer can be cast to reach one.
 
 ## Unsafe Memory
 

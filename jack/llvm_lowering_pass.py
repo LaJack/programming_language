@@ -1175,6 +1175,13 @@ class LLVMLoweringPass:
             return self._composite(expression, env)
         if isinstance(expression, HIRUnaryExpression):
             value = self._expression(expression.expr, env)
+            if expression.operator == '-':
+                result = self._b.temp('negate')
+                if expression.type_ref.name in {'f32', 'f64'}:
+                    self._b.emit(f'{result} = fneg {value.type_name} {value.operand}')
+                else:
+                    self._b.emit(f'{result} = sub {value.type_name} 0, {value.operand}')
+                return LLVMValue(value.type_name, result, expression.type_ref)
             result = self._b.temp('bit.not')
             self._b.emit(f'{result} = xor {value.type_name} {value.operand}, -1')
             return LLVMValue(value.type_name, result, expression.type_ref)

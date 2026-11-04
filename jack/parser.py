@@ -1502,6 +1502,9 @@ class Parser:
     def _borrow(self) -> Expression:
         if self._match('~'):
             return UnaryExpression('~', self._borrow())
+        if self._match('-'):
+            start = self._previous()
+            return self._with_span(self._negated(self._borrow()), start)
         if self._match_keyword('move'):
             return MoveExpression(self._postfix())
         if self._match('&'):
@@ -1510,6 +1513,17 @@ class Parser:
         if self._match('*'):
             return DereferenceExpression(self._borrow())
         return self._postfix()
+
+    def _negated(self, operand: Expression) -> Expression:
+        # A negated number is a literal, so it takes its type from context and
+        # is range-checked as a whole: `i8 x = -128` does not pass through 128.
+        if (
+            type(operand) is LiteralExpression
+            and operand.type in {'i32', 'f64'}
+            and operand.value >= 0
+        ):
+            return LiteralExpression(-operand.value, operand.type)
+        return UnaryExpression('-', operand)
 
     def _borrow_mode(self, context: str, allow_init: bool = False) -> str:
         for mode in ('inout', 'in', 'out'):

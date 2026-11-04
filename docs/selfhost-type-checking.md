@@ -225,16 +225,25 @@ Implementation order (each step: reference, stage 0, bootstrap, parity tests):
    and reassigned inside the body. Comptime variables are still zero-filled and their
    reads unchecked. The bootstrap's ownership phase will own the flow rules.
 
-Awaiting decisions, each a skipped `decision` case:
+No `decision` cases remain. Resolved 2026-11-04, each with corpus cases and
+`tests/test_unary_minus.py`:
 
-- Stage 0 restricts runtime formatted strings to `print` arguments. The
-  reference does not state this rule.
-- Stage 0 accepts constants as generic value arguments and in comptime
-  expressions, but its HIR lowering rejects them as array extents.
-- Stage 0 erases the referent type of `c_char` borrows as well as `c_void`
-  borrows, so any borrow converts to `&in c_char`. The bootstrap erases only
-  `c_void`, which matches C's `void *`; the `c_char` rule looks accidental.
-- Stage 0's parser rejects unary minus; the bootstrap parser accepts it.
+- A formatted string with a runtime placeholder must be the whole argument of
+  `print`; a constant one is an ordinary `str`. Stage 0's `_apply_expression` is now
+  the single owner of the rule, which replaces a dozen call-site checks and a walker
+  that missed print operands, nested strings and unary operands. The bootstrap
+  reports `type.runtime-formatted-string`, using `constant_placeholder`.
+- `const` globals are allowed as array extents and repeat counts; negative extents
+  are rejected up front.
+- Only `c_void` erases the referent of a borrow. No library code relied on `c_char`
+  erasure.
+- Stage 0 has unary minus for signed integers and floats. The parser folds a minus
+  on a numeric literal into a negative literal, so contextual typing and range checks
+  apply as they do in the bootstrap's `numeric_literal_target`. Negating an unsigned
+  value is rejected in both implementations; the bootstrap used to accept it.
+  Negating the minimum value raises on the interpreter and at comptime and wraps
+  natively, the same as subtraction; arithmetic overflow as a whole has no language
+  rule yet.
 
 The survey on the step-2 build reports one program stage 0 accepts that the
 bootstrap rejects: the `use` parser defect. Re-checking harvested acceptances
@@ -520,7 +529,7 @@ not a reason to suppress independently known errors in generic bodies.
 .venv/bin/python -m tests.run_bootstrap_checks fast
 .venv/bin/python -m tests.run_bootstrap_checks acceptance
 .venv/bin/python -m unittest discover -s tests
-# The same tests with one process per module (12 minutes instead of 34, measured on 16 cores).
+# The same tests with one process per module (13 minutes instead of 34, measured on 16 cores).
 # From a clean worktree of a commit, it leaves the working tree free for edits.
 git worktree add --detach /tmp/jack-verify HEAD
 (cd /tmp/jack-verify && "$OLDPWD/.venv/bin/python" -m tests.run_parallel)

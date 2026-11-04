@@ -334,31 +334,120 @@ CASES = (
             "The bootstrap parser bounds recursion at 128 levels (ParserOptions) and "
             "reports the limit at its source location; stage 0 has no explicit bound.")),
 
-    # Disagreements awaiting a language decision.
+    # Formatted strings: only a constant one is a value.
     DifferentialCase(
         "formatted_string_outside_print",
         'str name = "can0"; str label = f"driver:{name}";',
         "Runtime formatted strings are only supported directly in print statements",
-        Check(), decision=("Stage 0 restricts runtime formatted strings to print; "
-                           "the language reference does not state this rule.")),
+        Reject("type.runtime-formatted-string")),
+    DifferentialCase(
+        "formatted_string_in_print_operand",
+        'void f(str n) { print(f"{n}" == "b"); }',
+        "Runtime formatted strings are only supported directly in print statements",
+        Reject("type.runtime-formatted-string")),
+    DifferentialCase(
+        "formatted_string_nested_in_print",
+        'void f(str n) { print(f"{f"{n}"}"); }',
+        "Runtime formatted strings are only supported directly in print statements",
+        Reject("type.runtime-formatted-string")),
+    DifferentialCase(
+        "formatted_string_under_unary",
+        'void f(str n) { i32 c = ~(f"{n}" == "b"); }',
+        "Runtime formatted strings are only supported directly in print statements",
+        Reject("type.runtime-formatted-string")),
+    DifferentialCase(
+        "formatted_string_with_runtime_call",
+        'i32 g() { return 1; } void f() { str s = f"{g()}"; }',
+        "Runtime formatted strings are only supported directly in print statements",
+        Reject("type.runtime-formatted-string")),
+    DifferentialCase(
+        "formatted_string_of_constant",
+        'const i32 k = comptime i32(2); void f() { str s = f"{k}"; }',
+        "Runtime formatted strings are only supported directly in print statements",
+        Reject("type.runtime-formatted-string")),
+    DifferentialCase(
+        "formatted_string_print_argument",
+        'void f(str n) { print(f"{n}"); print((f"{n}")); }', None, Check(())),
+    DifferentialCase(
+        "formatted_string_of_comptime_values",
+        'struct P { i32 x; } comptime P p = P { x = 2 }; comptime i32 k = 2; '
+        'void f() { str s = f"{k} {p.x} {1} {-1} {f"a"}"; }',
+        None, Check(())),
+    DifferentialCase(
+        "formatted_string_of_comptime_parameter",
+        'void f(comptime i32 k) { str s = f"{k}"; } void g() { f(1); }',
+        None, Check()),
+
+    # Constants are compile-time integers in an array extent.
     DifferentialCase(
         "constant_as_array_extent",
         "const usize N = comptime usize(4); void f() { i32[N] values; }",
-        "require a compile-time constant size",
-        Check(("comptime_value",)), decision=(
-            "Stage 0 accepts constants as generic value arguments and in comptime "
-            "expressions, but HIR lowering rejects them as array extents.")),
+        None, Check(("comptime_value",))),
+    DifferentialCase(
+        "constant_as_field_array_extent",
+        "const usize N = comptime usize(4); struct S { i32[N] values; }",
+        None, Check(("comptime_value",))),
+    DifferentialCase(
+        "constant_as_repeat_count",
+        "const usize N = comptime usize(4); void f() { i32[N] values = [1; N]; }",
+        None, Check(("comptime_value",))),
+    DifferentialCase(
+        "runtime_global_as_array_extent",
+        "usize n = 4; void f() { i32[n] values; }",
+        "require a compile-time constant size", Reject("type.runtime-dependency")),
+
+    # Only c_void erases the referent of a borrow.
     DifferentialCase(
         "c_char_borrow_erasure",
         'extern "c" void put(&in c_char c); i64 v = 1; put(v);',
-        None, Reject("type.incompatible-argument"), decision=(
-            "Stage 0 erases the referent of c_char borrows as it does for c_void, so any "
-            "borrow converts to &in c_char; the bootstrap erases only c_void.")),
+        "Cannot pass value", Reject("type.incompatible-argument")),
+    DifferentialCase(
+        "c_char_borrow_from_bytes",
+        'extern "c" void put(&in c_char c); void f(u8 v) { put(v); }',
+        "Cannot pass value", Reject("type.incompatible-argument")),
+    DifferentialCase(
+        "c_void_borrow_erasure",
+        'extern "c" void put(&in c_void c); void f(i64 v) { put(v); }', None, Check(())),
+    DifferentialCase(
+        "c_char_borrow_of_c_char",
+        'extern "c" void put(&in c_char c); void f(*in c_char p) { unsafe { put(*p); } }',
+        None, Check(())),
+
+    # Unary minus: signed integers and floats; a negated literal is range-checked whole.
     DifferentialCase(
         "unary_minus_expression",
-        'extern "c" i32 abs(i32 v); i32 y = abs(-3);',
-        "Expected expression", Check(), decision=(
-            "Stage 0's parser rejects unary minus; the bootstrap parser accepts it.")),
+        'extern "c" i32 abs(i32 v); i32 y = abs(-3);', None, Check(())),
+    DifferentialCase(
+        "unary_minus_operand_forms",
+        "struct P { i32 x; } i32 g() { return 1; } "
+        "void f(i32 x, f64 d, P p) { i32 a = -x; f64 b = -d; i32 c = -p.x; i32 e = -g(); "
+        "i32 h = x - -1; i32 i = - - x; i32 j = -x + -x * -x; bool k = x == -1; }",
+        None, Check(())),
+    DifferentialCase(
+        "negative_literal_targets",
+        "void f() { i64 a = -3; i8 b = -128; i32 c = -2147483648; f64 d = -1.5; f32 e = -1.5; "
+        "f64 g = -1; i8 h = i8(-1); }", None, Check(())),
+    DifferentialCase(
+        "negative_literal_below_range",
+        "void f() { i8 b = -129; }", "Cannot assign value", Reject("type.literal-out-of-range")),
+    DifferentialCase(
+        "negative_literal_for_unsigned",
+        "void f() { u8 b = -1; }", "Cannot assign value", Reject("type.literal-out-of-range")),
+    DifferentialCase(
+        "negate_unsigned",
+        "void f(u32 x) { u32 y = -x; }", "requires a signed integer",
+        Reject("type.invalid-unary-operator")),
+    DifferentialCase(
+        "negate_raw_byte",
+        "void f(b8 x) { b8 y = -x; }", "requires a signed integer",
+        Reject("type.invalid-unary-operator")),
+    DifferentialCase(
+        "negate_bool",
+        "void f(bool x) { bool y = -x; }", "requires a signed integer",
+        Reject("type.invalid-unary-operator")),
+    DifferentialCase(
+        "negative_array_extent",
+        "void f() { i32[-1] values; }", "must be non-negative", Reject("type.invalid-extent")),
 )
 
 # Features no implementation supports yet. They are reported as unsupported

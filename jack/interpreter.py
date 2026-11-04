@@ -12,6 +12,7 @@ try:
         is_bool_type,
         is_builtin_type,
         is_bitwise_type,
+        is_negatable_type,
         is_numeric_type,
         is_raw_byte_type,
         runtime_builtin_types,
@@ -85,6 +86,7 @@ except ImportError:
         is_bool_type,
         is_builtin_type,
         is_bitwise_type,
+        is_negatable_type,
         is_numeric_type,
         is_raw_byte_type,
         runtime_builtin_types,
@@ -1903,7 +1905,18 @@ class Interpreter:
     def _eval_primitive_unary_operator(self, operator: str, value: object) -> object:
         value = self._read_value(value)
         if not isinstance(value, JackPrimitiveValue):
-            raise EvaluationError('Unary bitwise operators require primitive values.')
+            raise EvaluationError('Unary operators require primitive values.')
+        if operator == '-':
+            if not is_negatable_type(value.type_name):
+                raise EvaluationError(
+                    'Unary operator "-" requires a signed integer or floating-point operand.'
+                )
+            try:
+                return self.global_scope.get(value.type_name)(-value.value)
+            except (TypeError, ValueError, OverflowError) as err:
+                raise EvaluationError(
+                    f'Cannot evaluate {value.type_name} operator "-".'
+                ) from err
         if operator != '~' or not is_bitwise_type(value.type_name):
             raise EvaluationError(
                 f'Unary operator "{operator}" requires an integer operand.'

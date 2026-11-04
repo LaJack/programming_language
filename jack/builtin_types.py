@@ -62,6 +62,11 @@ def is_bitwise_type(type_name: str) -> bool:
     return type_name in INTEGER_TYPES or type_name in RAW_BYTE_TYPES
 
 
+def is_negatable_type(type_name: str) -> bool:
+    spec = BUILTIN_TYPE_SPECS.get(type_name)
+    return spec is not None and spec.family in {'signed', 'endian_signed', 'float'}
+
+
 def bitwise_value(
     operator: str, left: int, type_name: str, right: int | None = None
 ) -> int:

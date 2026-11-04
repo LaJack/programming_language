@@ -16,6 +16,7 @@ try:
         is_bool_type,
         is_builtin_type,
         is_bitwise_type,
+        is_negatable_type,
         is_numeric_type,
         is_raw_byte_type,
     )
@@ -82,6 +83,7 @@ except ImportError:
         is_bool_type,
         is_builtin_type,
         is_bitwise_type,
+        is_negatable_type,
         is_numeric_type,
         is_raw_byte_type,
     )
@@ -898,7 +900,6 @@ class CompileTimePass:
                     raise CompileTimeError('Return is not allowed in a comptime raise statement.')
                 return []
             prelude, expr = self._apply_expression(node.expr, scope)
-            self._reject_runtime_formatted_string_expression(expr, 'raise payload')
             return [*prelude, Raise(expr)]
         if type(node) is Rethrow:
             if node.comptime:
@@ -917,7 +918,6 @@ class CompileTimePass:
             if node.expr is None:
                 return [Return()]
             prelude, expr = self._apply_expression(node.expr, scope)
-            self._reject_runtime_formatted_string_expression(expr, 'return value')
             return [*prelude, Return(expr)]
 
         raise CompileTimeError(f'Unknown statement type "{type(node).__name__}".')
@@ -1018,7 +1018,6 @@ class CompileTimePass:
             ]
 
         prelude, expr = self._apply_expression(declaration.expr, scope)
-        self._reject_runtime_formatted_string_expression(expr, f'initializer for "{declaration.name}"')
         return [
             *constructor_prelude,
             *prelude,
@@ -1221,7 +1220,6 @@ class CompileTimePass:
             target_label = self._expression_label(target_expr)
 
         prelude, expr = self._apply_expression(assignment.expr, scope)
-        self._reject_runtime_formatted_string_expression(expr, f'assignment to "{target_label}"')
         return [*prelude, Assignment(target, expr)]
 
     def _apply_if(self, statement: If, scope: CompileTimeScope) -> list[Statement]:
@@ -1237,7 +1235,6 @@ class CompileTimePass:
         branches: list[IfBranch] = []
         for branch in statement.branches:
             condition_prelude, condition = self._apply_expression(branch.condition, scope)
-            self._reject_runtime_formatted_string_expression(condition, 'if condition')
             prelude.extend(condition_prelude)
             branches.append(
                 IfBranch(condition, self._apply_statements(branch.body, CompileTimeScope(scope)))
@@ -1260,7 +1257,6 @@ class CompileTimePass:
             return lowered
 
         prelude, condition = self._apply_expression(statement.condition, scope)
-        self._reject_runtime_formatted_string_expression(condition, 'while condition')
         body = self._apply_statements(statement.body, CompileTimeScope(scope))
         return [*prelude, While(condition, body)]
 
@@ -1290,7 +1286,6 @@ class CompileTimePass:
         prelude: list[Statement] = []
         if statement.condition is not None:
             prelude, condition = self._apply_expression(statement.condition, loop_scope)
-            self._reject_runtime_formatted_string_expression(condition, 'for condition')
         update = self._apply_for_part(statement.update, loop_scope, 'update')
         body = self._apply_statements(statement.body, CompileTimeScope(loop_scope))
         return [*prelude, For(initializer, condition, update, body)]
@@ -1432,7 +1427,10 @@ class CompileTimePass:
 
     def _apply_print(self, prt: Print, scope: CompileTimeScope) -> Print:
         if prt.expr is not None:
-            prelude, expr = self._apply_expression(prt.expr, scope)
+            if type(prt.expr) is FormattedStringExpression:
+                prelude, expr = self._apply_formatted_string_expression(prt.expr, scope)
+            else:
+                prelude, expr = self._apply_expression(prt.expr, scope)
             if prelude:
                 raise CompileTimeError(
                     'Function specialization inside print expressions is not implemented yet.'
@@ -1533,7 +1531,13 @@ class CompileTimePass:
         if type(expression) is LiteralExpression:
             return [], copy.deepcopy(expression)
         if type(expression) is FormattedStringExpression:
-            return self._apply_formatted_string_expression(expression, scope)
+            prelude, lowered = self._apply_formatted_string_expression(expression, scope)
+            if type(lowered) is FormattedStringExpression:
+                raise CompileTimeError(
+                    'Runtime formatted strings are only supported directly in print statements.',
+                    expression.span,
+                )
+            return prelude, lowered
         if type(expression) is StructLiteralExpression:
             return self._apply_struct_literal_expression(expression, scope)
         if type(expression) is ArrayLiteralExpression:
@@ -1770,8 +1774,6 @@ class CompileTimePass:
             )
         if declaration is None or not any(parameter.comptime for parameter in declaration.parameters):
             self._reject_runtime_comptime_struct_literals(arguments, call.function_name)
-            for argument in arguments:
-                self._reject_runtime_formatted_string_expression(argument, f'call to "{call.function_name}"')
             return argument_preludes, FunctionCall(
                 call.function_name,
                 arguments,
@@ -1806,7 +1808,6 @@ class CompileTimePass:
                     raise CompileTimeError(
                         f'Runtime parameter "{parameter.name}" of function "{call.function_name}" cannot receive a comptime value.'
                     )
-                self._reject_runtime_formatted_string_expression(argument, f'call to "{call.function_name}"')
                 runtime_parameters.append(self._runtime_variable_declaration(parameter, body_scope))
                 runtime_arguments.append(argument)
 
@@ -1936,10 +1937,6 @@ class CompileTimePass:
         self._reject_runtime_comptime_struct_literals(
             arguments, f'{receiver_type_name}.{method_name}'
         )
-        for argument in arguments:
-            self._reject_runtime_formatted_string_expression(
-                argument, f'call to "{receiver_type_name}.{method_name}"'
-            )
 
         method_scope = CompileTimeScope(scope)
         method_scope.declare('self', copy.deepcopy(receiver))
@@ -2304,12 +2301,14 @@ class CompileTimePass:
     ) -> Expression | None:
         if expression is None:
             return None
-        if self._expression_has_comptime_root(expression, scope):
-            return self._eval_comptime_expression(expression, scope)
-        prelude, lowered = self._apply_expression(expression, scope)
-        if prelude:
-            raise CompileTimeError('Function specialization inside array sizes is not implemented yet.')
-        self._reject_runtime_formatted_string_expression(lowered, 'array size')
+        if self._expression_has_comptime_root(expression, scope, constants=True):
+            lowered = self._eval_comptime_expression(expression, scope)
+        else:
+            prelude, lowered = self._apply_expression(expression, scope)
+            if prelude:
+                raise CompileTimeError('Function specialization inside array sizes is not implemented yet.')
+        if type(lowered) is LiteralExpression and type(lowered.value) is int and lowered.value < 0:
+            raise CompileTimeError(f'Array size must be non-negative, got {lowered.value}.')
         return lowered
 
     def _eval_comptime_argument(
@@ -3228,61 +3227,9 @@ class CompileTimePass:
         lowered_arguments: list[Expression] = []
         for argument in arguments:
             argument_prelude, lowered_argument = self._apply_expression(argument, scope)
-            self._reject_runtime_formatted_string_expression(lowered_argument, 'constructor argument')
             prelude.extend(argument_prelude)
             lowered_arguments.append(lowered_argument)
         return prelude, lowered_arguments
-
-    def _reject_runtime_formatted_string_expression(
-        self, expression: Expression, context: str
-    ) -> None:
-        if self._contains_runtime_formatted_string_expression(expression):
-            raise CompileTimeError(
-                f'Runtime formatted strings are only supported directly in print statements; found in {context}.'
-            )
-
-    def _contains_runtime_formatted_string_expression(self, expression: Expression) -> bool:
-        if type(expression) is FormattedStringExpression:
-            return True
-        if type(expression) is CompositeExpression:
-            return (
-                self._contains_runtime_formatted_string_expression(expression.left)
-                or self._contains_runtime_formatted_string_expression(expression.right)
-            )
-        if type(expression) is FunctionCall:
-            return any(
-                self._contains_runtime_formatted_string_expression(argument)
-                for argument in expression.parameters
-                if type(argument) is not TypeExpression
-            )
-        if type(expression) is TypeExpression:
-            return False
-        if type(expression) is StructLiteralExpression:
-            return any(
-                self._contains_runtime_formatted_string_expression(field.expr)
-                for field in expression.fields
-            )
-        if type(expression) is ArrayLiteralExpression:
-            return any(
-                self._contains_runtime_formatted_string_expression(element)
-                for element in expression.elements
-            )
-        if type(expression) is ArrayRepeatExpression:
-            return self._contains_runtime_formatted_string_expression(expression.value)
-        if type(expression) is BorrowExpression:
-            return self._contains_runtime_formatted_string_expression(expression.expr)
-        if type(expression) is IndexExpression:
-            return (
-                self._contains_runtime_formatted_string_expression(expression.target)
-                or self._contains_runtime_formatted_string_expression(expression.index)
-            )
-        if type(expression) is SliceExpression:
-            return (
-                self._contains_runtime_formatted_string_expression(expression.target)
-                or (expression.start is not None and self._contains_runtime_formatted_string_expression(expression.start))
-                or (expression.end is not None and self._contains_runtime_formatted_string_expression(expression.end))
-            )
-        return False
 
     def _cast_comptime(
         self,
@@ -3616,7 +3563,7 @@ class CompileTimePass:
             return False
         if not borrow_mode_compatible(expected.borrow, actual.borrow):
             return False
-        if self._type_name(self._element_type(expected)) in {'c_char', 'c_void'}:
+        if self._type_name(self._element_type(expected)) == 'c_void':
             return True
         if self._is_array_type(expected):
             return self._same_array_type(expected, actual)
@@ -3820,29 +3767,35 @@ class CompileTimePass:
             )
         return int(type_ref.array_size.value)
 
-    def _expression_has_comptime_root(self, expression: Expression, scope: CompileTimeScope) -> bool:
+    def _expression_has_comptime_root(
+        self, expression: Expression, scope: CompileTimeScope, constants: bool = False
+    ) -> bool:
+        """Whether the expression reads a comptime value, or also a `const` if asked.
+
+        A `const` read stays a runtime read unless its position needs a compile-time value.
+        """
         if type(expression) is VariableExpression:
             return (
                 scope.contains_root(expression.name)
-                and not scope.is_runtime_constant(expression.name)
+                and (constants or not scope.is_runtime_constant(expression.name))
             )
         if type(expression) is IndexExpression:
-            return self._expression_has_comptime_root(expression.target, scope)
+            return self._expression_has_comptime_root(expression.target, scope, constants)
         if type(expression) is SliceExpression:
-            return self._expression_has_comptime_root(expression.target, scope)
+            return self._expression_has_comptime_root(expression.target, scope, constants)
         if type(expression) is BorrowExpression:
-            return self._expression_has_comptime_root(expression.expr, scope)
+            return self._expression_has_comptime_root(expression.expr, scope, constants)
         if type(expression) is MoveExpression:
-            return self._expression_has_comptime_root(expression.expr, scope)
+            return self._expression_has_comptime_root(expression.expr, scope, constants)
         if type(expression) is UnaryExpression:
-            return self._expression_has_comptime_root(expression.expr, scope)
+            return self._expression_has_comptime_root(expression.expr, scope, constants)
         if type(expression) is CompositeExpression:
             return (
-                self._expression_has_comptime_root(expression.left, scope)
-                or self._expression_has_comptime_root(expression.right, scope)
+                self._expression_has_comptime_root(expression.left, scope, constants)
+                or self._expression_has_comptime_root(expression.right, scope, constants)
             )
         if type(expression) is FunctionCall:
-            return any(self._expression_has_comptime_root(argument, scope) for argument in expression.parameters)
+            return any(self._expression_has_comptime_root(argument, scope, constants) for argument in expression.parameters)
         return False
 
     def _infer_all_raises(self, ast: list[Statement]) -> None:
@@ -5383,6 +5336,19 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
     def _eval_unary_operator(
         self, operator: str, value: LiteralExpression
     ) -> LiteralExpression:
+        if operator == '-':
+            if not is_negatable_type(value.type):
+                raise CompileTimeError(
+                    'Unary operator "-" requires a signed integer or floating-point operand.'
+                )
+            try:
+                return LiteralExpression(
+                    cast_builtin_value(-value.value, value.type), value.type
+                )
+            except (TypeError, ValueError, OverflowError) as err:
+                raise CompileTimeError(
+                    f'Cannot evaluate {value.type} operator "-".'
+                ) from err
         if operator != '~' or not is_bitwise_type(value.type):
             raise CompileTimeError(
                 f'Unary operator "{operator}" requires an integer operand.'

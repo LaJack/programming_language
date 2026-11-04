@@ -417,6 +417,8 @@ class HIRStaticCleanupLoweringPass:
         return errors
 
     def _has_deinit(self, type_ref: TypeReference, seen: set[str] | None = None) -> bool:
+        if type_ref.pointer_mode is not None:
+            return False
         if type_ref.borrow is not None or type_ref.is_slice:
             return False
         if type_ref.array_size is not None:
@@ -614,6 +616,10 @@ class HIRStaticCleanupLoweringPass:
                 inherited_names[:0] = self._begin_init_parameters(
                     [method.self_parameter, *method.parameters], flag_declarations
                 )
+                if method.self_parameter.type_ref.borrow == 'inout':
+                    self._begin_moved_borrow_places(
+                        method.body, {'self'}, flag_declarations, method.span
+                    )
                 body = self._lower_hir_block(
                     method.body,
                     env,
@@ -677,6 +683,13 @@ class HIRStaticCleanupLoweringPass:
                 statement = self._hir_assign_after_evaluation(
                     statement, assignment_place, lowered,
                     env, active_deinit_names, return_type,
+                )
+            elif isinstance(statement, HIRAssignment) and self._hir_writes_live_value(statement):
+                statement = self._hir_assign_after_evaluation(
+                    replace(statement, target=self._hir_stable_target(
+                        statement.target, lowered, env, active_deinit_names, return_type,
+                    )),
+                    None, lowered, env, active_deinit_names, return_type,
                 )
             lowered_statements = self._lower_hir_statement(
                 statement,
@@ -1590,10 +1603,97 @@ class HIRStaticCleanupLoweringPass:
                 ))
         return statements
 
+    def _hir_writes_live_value(self, statement: HIRAssignment) -> bool:
+        """An untracked target holds a live value, unless it is raw memory."""
+        # Rebinding a borrow local stores a reference, not a value.
+        if statement.target_type.borrow is not None or not self._has_deinit(statement.target_type):
+            return False
+        target = statement.target
+        while isinstance(target, (HIRFieldAccessExpression, HIRIndexExpression, HIRDereferenceExpression)):
+            if isinstance(target, HIRDereferenceExpression):
+                if target.expr.type_ref.pointer_mode is not None:
+                    return False
+                target = target.expr
+            else:
+                if target.target.type_ref.pointer_mode is not None:
+                    return False
+                target = target.target
+        return True
+
+    def _hir_stable_target(
+        self, target: HIRExpression, lowered: list[HIRStatement],
+        env: dict[str, TypeReference], active_deinit_names: list[str],
+        return_type: TypeReference | None,
+    ) -> HIRExpression:
+        """Evaluate a target's indexes and calls once: it is read, then written."""
+        def bind(value: HIRExpression) -> HIRVariableExpression:
+            name = self._next_generated_name('jack_assign_target')
+            symbol = HIRVariableSymbol(
+                name=name, type_ref=copy.deepcopy(value.type_ref), synthetic=True, span=value.span,
+            )
+            env[name] = value.type_ref
+            lowered.extend(self._lower_hir_statement(
+                HIRVariableDeclaration(symbol=symbol, initializer=value, span=value.span),
+                env, active_deinit_names, return_type,
+            ))
+            return self._hir_variable(name, value.type_ref, value.span)
+
+        if isinstance(target, HIRVariableExpression):
+            return target
+        if isinstance(target, HIRFieldAccessExpression):
+            return replace(target, target=self._hir_stable_target(
+                target.target, lowered, env, active_deinit_names, return_type,
+            ))
+        if isinstance(target, HIRIndexExpression):
+            base = self._hir_stable_target(
+                target.target, lowered, env, active_deinit_names, return_type,
+            )
+            index = target.index
+            if not isinstance(index, HIRLiteralExpression):
+                index = bind(index)
+            return replace(target, target=base, index=index)
+        if isinstance(target, HIRDereferenceExpression):
+            return replace(target, expr=self._hir_stable_target(
+                target.expr, lowered, env, active_deinit_names, return_type,
+            ))
+        if target.type_ref.borrow is not None:
+            return bind(target)
+        return target
+
+    def _begin_moved_borrow_places(
+        self, statements: Iterable[HIRStatement], names: set[str], flags: list[HIRStatement], span,
+    ) -> None:
+        """A part moved out of `&inout self` is not live until it is reassigned."""
+        for place in sorted(self._hir_moved_places_below(statements)):
+            if place.split('.')[0].split('[')[0] in names and place not in self.drop_flags:
+                flags.append(self._hir_create_drop_flag(place, True, span))
+
+    def _hir_moved_places_below(self, statements: Iterable[HIRStatement]) -> set[str]:
+        moved: set[str] = set()
+
+        def visit(value: object) -> None:
+            if isinstance(value, HIRMoveExpression):
+                place = self._hir_place_name(value.expr)
+                if place is not None:
+                    moved.add(place)
+            if isinstance(value, (str, int, float, bool, bytes, TypeReference)) or value is None:
+                return
+            if isinstance(value, (list, tuple)):
+                for item in value:
+                    visit(item)
+                return
+            if is_dataclass(value):
+                for item in fields(value):
+                    if item.name != 'span':
+                        visit(getattr(value, item.name))
+
+        visit(list(statements))
+        return moved
+
     def _hir_assign_after_evaluation(
         self,
         statement: HIRAssignment,
-        place: str,
+        place: str | None,
         lowered: list[HIRStatement],
         env: dict[str, TypeReference],
         active_deinit_names: list[str],
@@ -1606,7 +1706,9 @@ class HIRStaticCleanupLoweringPass:
         evaluation and destruction into `lowered` and returns the final store.
         """
         span = statement.span
-        cleanup = self._hir_cleanup_place(statement.target, statement.target_type, place, span)
+        cleanup = self._hir_cleanup_place(
+            statement.target, replace(statement.target_type, borrow=None), place, span
+        )
         if not cleanup:
             return statement
         name = self._next_generated_name('jack_assigned')
@@ -1762,8 +1864,21 @@ class HIRStaticCleanupLoweringPass:
         self, owner_name: str, type_ref: TypeReference,
         initialized: bool, span,
     ) -> list[HIRVariableDeclaration]:
+        # A struct without deinit is built field by field, so its own flag stays
+        # set and its field flags say what is live.
+        built_by_field = (
+            not initialized
+            and owner_name in self.expanded_places
+            and type_ref.array_size is None
+            and isinstance(self.types.get(self._type_name(type_ref)), HIRTypeDeclaration)
+            and not self.types[self._type_name(type_ref)].extern
+            and not any(
+                method.name == 'deinit'
+                for method in self.types[self._type_name(type_ref)].methods
+            )
+        )
         declarations = [
-            self._hir_create_drop_flag(owner_name, initialized, span)
+            self._hir_create_drop_flag(owner_name, initialized or built_by_field, span)
         ]
         if type_ref.array_size is not None and type(type_ref.array_size) is int:
             element_type = copy.deepcopy(type_ref)

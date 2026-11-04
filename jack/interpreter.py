@@ -875,9 +875,14 @@ class Interpreter:
 
         initialized = getattr(declaration, 'initialized', True)
         if not initialized:
+            value = self._uninitialized_value(symbol.type_ref, scope)
+            scope.declare(symbol.name, value, constant=symbol.constant)
+            if value is not None:
+                scope.mark_for_deinit(symbol.name)
+            return
+        if declaration.initializer is None:
+            # A constructor call starts the lifetime; until then there is no value.
             value = None
-        elif declaration.initializer is None:
-            value = self._default_value_for_type(symbol.type_ref, scope)
         else:
             value = self._eval_hir_expression_as_type(
                 declaration.initializer, symbol.type_ref, scope
@@ -888,6 +893,33 @@ class Interpreter:
         if declaration.constructor_call is not None:
             self._eval_hir_function_call(declaration.constructor_call, scope)
 
+    def _uninitialized_value(self, type_ref: TypeReference, scope: SymbolTable) -> object:
+        """Storage without a value: None, or a struct whose fields can be assigned singly."""
+        if type_ref.array_size is None and type_ref.borrow is None and type_ref.pointer_mode is None:
+            declaration = self.hir_types_by_name.get(self._type_name(type_ref))
+            if isinstance(declaration, HIRTypeDeclaration):
+                if declaration.language_item == 'MaybeUninit':
+                    return self._default_value_for_type(type_ref, scope)
+                if not declaration.extern and not any(
+                    method.name == 'deinit' for method in declaration.methods
+                ):
+                    return self._unset_struct(type_ref, declaration, scope)
+        return None
+
+    def _unset_struct(
+        self, type_ref: TypeReference, declaration: HIRTypeDeclaration, scope: SymbolTable
+    ) -> object:
+        struct_type = self._get_type(type_ref, scope)
+        value = struct_type.__new__(struct_type)
+        for field in declaration.fields:
+            field_declaration = self.hir_types_by_name.get(field.type_ref.name)
+            setattr(value, field.name, (
+                self._default_value_for_type(field.type_ref, scope)
+                if getattr(field_declaration, 'language_item', None) == 'MaybeUninit'
+                else _MOVED_VALUE
+            ))
+        return value
+
     def _execute_hir_assignment(self, assignment: HIRAssignment, scope: SymbolTable) -> None:
         assign, stored = self._resolve_hir_assignment_target(assignment.target, scope)
         # The new value is evaluated before the old one is destroyed: it may read
@@ -897,9 +929,9 @@ class Interpreter:
             name = assignment.target.name
             if scope.is_marked_for_deinit(name):
                 self._execute_deinit_name(scope, name)
-        elif stored is not None and self._owned_place(assignment.target):
+        elif stored is not None:
             previous = stored()
-            if self._value_needs_drop(previous):
+            if self._value_needs_drop(previous) and not getattr(previous, '_jack_unset', False):
                 self._execute_deinit_value(previous, scope)
         assign(value)
         if (
@@ -1286,6 +1318,10 @@ class Interpreter:
             return self._eval_hir_builtin_conversion(target_type, hir_call, scope)
         if target.kind == 'function':
             if target.extern:
+                # Host bindings store through the borrow into typed storage.
+                for parameter, argument in zip(target.parameters, hir_call.arguments):
+                    if parameter.type_ref.borrow == 'init' and isinstance(argument, HIRBorrowExpression):
+                        self._begin_initialization(argument.expr, scope)
                 return self._eval_hir_extern_function_call(target, hir_call, scope)
             declaration = self.hir_functions_by_name.get(target.name)
             if declaration is None:
@@ -1356,32 +1392,40 @@ class Interpreter:
                 self._destroy_partial_initialization(place, original, stored(), assign, scope)
             raise
         for place, _, stored, _ in started:
-            if isinstance(place, HIRVariableExpression) and self._value_needs_drop(stored()):
+            value = stored()
+            if getattr(value, '_jack_unset', False):
+                del value._jack_unset
+            if isinstance(place, HIRVariableExpression) and self._value_needs_drop(value):
                 owner = scope._scope_containing(place.name)
                 assert owner is not None
                 if not owner.is_marked_for_deinit(place.name):
                     owner.mark_for_deinit(place.name)
         return result
 
+    def _init_storage(self, type_ref: TypeReference, scope: SymbolTable) -> object:
+        declaration = self.hir_types_by_name.get(self._type_name(type_ref))
+        if isinstance(declaration, HIREnumDeclaration):
+            return None
+        if isinstance(declaration, HIRTypeDeclaration) and not declaration.extern and type_ref.array_size is None:
+            value = self._unset_struct(type_ref, declaration, scope)
+            # Holds no object yet, so overwriting it as a whole destroys nothing.
+            value._jack_unset = True
+            return value
+        return self._default_value_for_type(type_ref, scope)
+
     def _begin_initialization(
         self, place: HIRExpression, scope: SymbolTable
     ) -> tuple[HIRExpression, object, Callable[[], object], Callable[[object], None]]:
         assign, stored = self._resolve_hir_assignment_target(place, scope)
         value = stored()
-        if value is _MOVED_VALUE:
-            value = self._default_value_for_type(replace(place.type_ref, borrow=None), scope)
+        if value is _MOVED_VALUE or value is None:
+            value = self._init_storage(replace(place.type_ref, borrow=None), scope)
             assign(value)
         if isinstance(place, HIRVariableExpression):
             owner = scope._scope_containing(place.name)
             assert owner is not None
             while place.name in owner.deinit_names:
                 owner.deinit_names.remove(place.name)
-        declaration = self.hir_types_by_name.get(value.__class__.__name__)
-        if isinstance(declaration, HIRTypeDeclaration):
-            for field in declaration.fields:
-                current = getattr(value, field.name, None)
-                if current is not _MOVED_VALUE and self._value_needs_drop(current):
-                    setattr(value, field.name, _MOVED_VALUE)
         return place, value, stored, assign
 
     def _destroy_partial_initialization(
@@ -1391,7 +1435,7 @@ class Interpreter:
         if value is not original:
             if self._value_needs_drop(value):
                 self._execute_deinit_value(value, scope)
-        else:
+        elif original is not None:
             declaration = self.hir_types_by_name.get(value.__class__.__name__)
             if isinstance(declaration, HIRTypeDeclaration):
                 for field in reversed(declaration.fields):
@@ -2209,26 +2253,6 @@ class Interpreter:
         if self._type_name(element_type) != self._type_name(expected_type):
             raise EvaluationError(f'Cannot convert slice to type "{type_name}".')
 
-    def _owned_place(self, target: HIRExpression) -> bool:
-        """Whether a field or element place is statically named in an owned variable.
-
-        Matches native cleanup lowering, which tracks owned locals and their fields
-        and literal-index elements; dynamically indexed and borrowed places are not
-        destroyed on assignment by either runtime.
-        """
-        root = target
-        while isinstance(root, (HIRFieldAccessExpression, HIRIndexExpression)):
-            if isinstance(root, HIRIndexExpression) and not (
-                isinstance(root.index, HIRLiteralExpression) and type(root.index.value) is int
-            ):
-                return False
-            root = root.target
-        return (
-            isinstance(root, HIRVariableExpression)
-            and root.type_ref.borrow in {None, 'init'}
-            and not root.type_ref.is_slice
-        )
-
     def _resolve_hir_assignment_target(
         self, target: HIRExpression, scope: SymbolTable
     ) -> tuple[Callable[[object], None], Callable[[], object] | None]:
@@ -2271,13 +2295,15 @@ class Interpreter:
             if isinstance(indexed, JackArray):
                 self._check_array_index(indexed, index)
                 stored = lambda: indexed.values[index]
+            elif isinstance(indexed, (JackSlice, JackBorrow)):
+                stored = lambda: self._stored_element(indexed, index)
             return (lambda value: self._set_indexed_value(indexed, index, value)), stored
         if isinstance(target, HIRDereferenceExpression):
             pointer = self._eval_hir_expression(target.expr, scope)
             if isinstance(pointer, (JackBorrow, JackArrayElementBorrow)):
                 if not borrow_mode_can_write(pointer.mode):
                     raise EvaluationError('Cannot assign through a read-only borrow.')
-                return (lambda value: setattr(pointer, 'value', value)), None
+                return (lambda value: setattr(pointer, 'value', value)), (lambda: pointer.value)
             if pointer is None:
                 raise EvaluationError('Cannot assign through a null raw pointer.')
             if not isinstance(pointer, JackRawPointer):
@@ -2377,6 +2403,17 @@ class Interpreter:
             if value is _MOVED_VALUE:
                 raise EvaluationError(f'Cannot use moved array element {index}.')
             return value
+        raise EvaluationError(f'Cannot index value of type "{type(target).__name__}".')
+
+    def _stored_element(self, target: object, index: int) -> object:
+        """An element's stored value, including through write-only access."""
+        if isinstance(target, JackBorrow):
+            return self._stored_element(target.value, index)
+        if isinstance(target, JackSlice):
+            return self._stored_element(target.array, target.start + index)
+        if isinstance(target, JackArray):
+            self._check_array_index(target, index)
+            return target.values[index]
         raise EvaluationError(f'Cannot index value of type "{type(target).__name__}".')
 
     def _set_indexed_value(self, target: object, index: int, value: object) -> None:

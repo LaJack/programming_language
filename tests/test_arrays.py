@@ -17,7 +17,7 @@ class ArrayAndSliceTests(unittest.TestCase):
                 dst[0] = 42;
             }
 
-            u8[4] buffer;
+            u8[4] buffer = [0; 4];
             fill(buffer[..]);
         ''')
 
@@ -55,7 +55,7 @@ class ArrayAndSliceTests(unittest.TestCase):
                 dst[0] = 11;
             }
 
-            u8[2] buffer;
+            u8[2] buffer = [0; 2];
             fill(buffer[..]);
             print(buffer[0]);
         '''
@@ -82,7 +82,7 @@ class ArrayAndSliceTests(unittest.TestCase):
                 dst[0] = 42;
             }
 
-            u8[4] buffer;
+            u8[4] buffer = [0; 4];
             fill(buffer[..]);
             print(buffer[0]);
         '''
@@ -99,7 +99,7 @@ class ArrayAndSliceTests(unittest.TestCase):
                 dst[0] = 7;
             }
 
-            u8[4] buffer;
+            u8[4] buffer = [0; 4];
             set_first(buffer);
             print(buffer[0]);
         '''
@@ -116,7 +116,7 @@ class ArrayAndSliceTests(unittest.TestCase):
                 dst[0] = 42;
             }
 
-            u8[4] buffer;
+            u8[4] buffer = [0; 4];
             fill(buffer[..]);
         '''
 
@@ -131,7 +131,7 @@ class ArrayAndSliceTests(unittest.TestCase):
                 src[0] = 1;
             }
 
-            u8[4] buffer;
+            u8[4] buffer = [0; 4];
             nope(buffer[..]);
         '''
 
@@ -171,7 +171,7 @@ class ArrayAndSliceTests(unittest.TestCase):
 
     def test_parser_reads_borrowed_slice_variable_declaration(self):
         ast = parse('''
-            u8[4] buffer;
+            u8[4] buffer = [0; 4];
             &inout u8[] window = &inout buffer[..];
         ''')
 
@@ -182,7 +182,7 @@ class ArrayAndSliceTests(unittest.TestCase):
 
     def test_interpreter_inout_slice_variable_mutates_caller_array(self):
         source = '''
-            u8[4] buffer;
+            u8[4] buffer = [0; 4];
             &inout u8[] window = &inout buffer[1..3];
             window[0] = 9;
             print(window[0]);
@@ -201,7 +201,7 @@ class ArrayAndSliceTests(unittest.TestCase):
 
     def test_interpreter_rejects_assignment_through_in_slice_variable(self):
         source = '''
-            u8[4] buffer;
+            u8[4] buffer = [0; 4];
             &in u8[] window = &in buffer[..];
             window[0] = 9;
         '''

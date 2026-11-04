@@ -222,7 +222,7 @@ pub struct SymbolicTables {
         raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
         self.require_active();
         if (project.identity_value() != self.identity) { raise ProjectReferenceError {}; }
-        SystemAllocator allocator;
+        SystemAllocator allocator();
         Vector(SubstitutionBinding, SystemAllocator) ordered(allocator, usize(len(supplied)));
         usize index = usize(0);
         while (index < usize(len(supplied))) {
@@ -607,15 +607,15 @@ u64 invalid_aggregate_kind() raises ProjectReferenceError {
 }
 
 pub SymbolicTables symbolic_tables(usize identity) raises CapacityError, LayoutError, AllocationError {
-    SystemAllocator a; Vector(TermRecord, SystemAllocator) terms(a, usize(0));
-    SystemAllocator b; Vector(TermId, SystemAllocator) operands(b, usize(0));
-    SystemAllocator c; Vector(SubstitutionRecord, SystemAllocator) substitutions(c, usize(0));
-    SystemAllocator d; Vector(SubstitutionBinding, SystemAllocator) bindings(d, usize(0));
-    SystemAllocator e; Vector(TermOrigin, SystemAllocator) origins(e, usize(0));
-    SystemAllocator f; HashMap(SymbolicHash, usize, SystemAllocator) term_index(f, usize(0));
-    SystemAllocator g; HashMap(SymbolicHash, usize, SystemAllocator) substitution_index(g, usize(0));
-    SystemAllocator h; Vector(TermApplication, SystemAllocator) applications(h, usize(0));
-    SystemAllocator i; HashMap(SymbolicHash, usize, SystemAllocator) application_index(i, usize(0));
+    SystemAllocator a(); Vector(TermRecord, SystemAllocator) terms(a, usize(0));
+    SystemAllocator b(); Vector(TermId, SystemAllocator) operands(b, usize(0));
+    SystemAllocator c(); Vector(SubstitutionRecord, SystemAllocator) substitutions(c, usize(0));
+    SystemAllocator d(); Vector(SubstitutionBinding, SystemAllocator) bindings(d, usize(0));
+    SystemAllocator e(); Vector(TermOrigin, SystemAllocator) origins(e, usize(0));
+    SystemAllocator f(); HashMap(SymbolicHash, usize, SystemAllocator) term_index(f, usize(0));
+    SystemAllocator g(); HashMap(SymbolicHash, usize, SystemAllocator) substitution_index(g, usize(0));
+    SystemAllocator h(); Vector(TermApplication, SystemAllocator) applications(h, usize(0));
+    SystemAllocator i(); HashMap(SymbolicHash, usize, SystemAllocator) application_index(i, usize(0));
     return SymbolicTables { identity = identity, active = false, terms = move terms,
         operands = move operands, substitutions = move substitutions, bindings = move bindings,
         origins = move origins, term_index = move term_index, substitution_index = move substitution_index,

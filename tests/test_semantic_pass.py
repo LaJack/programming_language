@@ -82,7 +82,7 @@ class SemanticPassTests(unittest.TestCase):
                 dst[0] = 42;
             }
 
-            u8[4] buffer;
+            u8[4] buffer = [0; 4];
             fill(buffer[..]);
         ''')
 
@@ -96,17 +96,7 @@ class SemanticPassTests(unittest.TestCase):
 
     def test_checks_runtime_array_size_expression(self):
         with self.assertRaisesRegex(SemanticError, 'Unknown name "missing"'):
-            validate_source('u8[missing] buffer;')
-
-    def test_allows_local_runtime_sized_arrays(self):
-        ast = validate_source('''
-            void run(i32 n) {
-                u8[n] buffer;
-                buffer[0] = 1;
-            }
-        ''')
-
-        self.assertTrue(ast)
+            validate_source('u8[missing] buffer = [0; missing];')
 
     def test_rejects_indexing_scalar_borrow(self):
         with self.assertRaisesRegex(SemanticError, 'Cannot index value of type "&inout i32"'):
@@ -127,13 +117,13 @@ class SemanticPassTests(unittest.TestCase):
     def test_rejects_bare_slice_variable_declaration(self):
         with self.assertRaisesRegex(SemanticError, 'Bare slice type'):
             validate_source('''
-                u8[4] buffer;
+                u8[4] buffer = [0; 4];
                 u8[] window = buffer[..];
             ''')
 
     def test_allows_structurally_copyable_array_initialization(self):
         validate_source('''
-            u8[2] source;
+            u8[2] source = [0; 2];
             u8[2] copy = source;
         ''')
 

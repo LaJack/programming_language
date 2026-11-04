@@ -168,7 +168,7 @@ class CliTests(unittest.TestCase):
                 extern "c" &inout FILE stdout;
                 extern "c" usize fwrite(&in c_void data, usize size, usize count, &inout FILE stream);
 
-                u8[3] message;
+                u8[3] message = [0; 3];
                 message[0] = 104;
                 message[1] = 105;
                 message[2] = 10;

@@ -15,7 +15,7 @@ VECTOR_PROGRAM = """
     import std.memory;
 
     void run() raises CapacityError, LayoutError, AllocationError, BoundsError {
-        StaticAllocator(i32, 4) storage;
+        StaticAllocator(i32, 4) storage();
         Vector(i32, StaticAllocator(i32, 4)) values(storage, 3);
         values.push(10);
         values.push(20);
@@ -101,7 +101,7 @@ import std.collections.vector;
 import std.memory;
 
 void run() raises CapacityError, LayoutError, AllocationError, BoundsError {
-    StaticAllocator(i32, 2) storage;
+    StaticAllocator(i32, 2) storage();
     Vector(i32, StaticAllocator(i32, 2)) values(storage, 1);
     values.push(10);
     values.push(20);

@@ -1334,7 +1334,7 @@ void validate_error_payload(&inout ProjectBuilder builder, &inout TypeTables tab
                     "type.generic-arity", "error types require all generic arguments");
                 return;
             }
-            SystemAllocator allocator;
+            SystemAllocator allocator();
             Vector(TypeId, SystemAllocator) seen(allocator, usize(0));
             TypeCompatibility check = error_payload_legal(builder.project(), table, id, seen, usize(0));
             TypeShape shape = table.shape(id);
@@ -1676,7 +1676,7 @@ void validate_stored_layouts(&inout ProjectBuilder builder,
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
         NameReferenceError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(u8, SystemAllocator) marks(allocator, usize(0));
     usize index = usize(0);
     while (index < table.type_count()) {
@@ -1709,6 +1709,25 @@ void validate_stored_layouts(&inout ProjectBuilder builder,
             }
         }
         index = index + usize(1);
+    }
+}
+
+// MaybeUninit storage, or an array of it, begins no object lifetime.
+bool has_lifetime(&in FrontendProject project, &in TypeTables table, TypeResult result)
+    raises ProjectReferenceError {
+    match (&in result) {
+        .known(id) {
+            TypeShape shape = table.shape(id);
+            match (&in shape) {
+                .array(element, _) { return has_lifetime(project, table, TypeResult.known(element)); }
+                .symbolic_array(element, _) { return has_lifetime(project, table, TypeResult.known(element)); }
+                .nominal(owner, _, _) {
+                    return project.name(project.symbol(owner).symbol_name()) != "MaybeUninit";
+                }
+                _ { return true; }
+            }
+        }
+        _ { return false; }
     }
 }
 
@@ -2038,7 +2057,7 @@ TypeResult apply_call_type(&inout ProjectBuilder builder, &inout TypeTables tabl
             SyntaxData data = builder.project().frontend().node(call).payload();
             ChildRange arguments;
             match (&in data) { .call_expression(_, items) { arguments = items; } _ { raise ProjectReferenceError {}; } }
-            SystemAllocator allocator;
+            SystemAllocator allocator();
             Vector(SubstitutionBinding, SystemAllocator) supplied(allocator, usize(0));
             usize argument_index = usize(0);
             usize index = usize(0);
@@ -2289,7 +2308,7 @@ void validate_struct_literal(&inout ProjectBuilder builder, &inout TypeTables ta
             return;
         }
     }
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(SymbolId, SystemAllocator) seen(allocator, usize(0));
     usize index = usize(0);
     while (index < fields.len()) {
@@ -2611,6 +2630,19 @@ void validate_initializer_types(&inout ProjectBuilder builder,
         .variable_declaration(_, modifiers, _, initializer, arguments) {
             validate_initializer_value(builder, table, diagnostics, node, initializer);
             if (modifiers.constructor_flag()) { validate_constructor(builder, table, diagnostics, node, arguments); }
+            match (&in initializer) {
+                .absent {
+                    // Nothing can show a global is assigned before any function reads it.
+                    if (modifiers.constructor_flag() == false && modifiers.extern_flag() == false
+                        && modifiers.comptime_flag() == false
+                        && builder.project().symbol(builder.project().declaration_symbol(node)).symbol_kind() == SymbolKind.global
+                        && has_lifetime(builder.project(), table, table.result_for(node))) {
+                        record_check_error(builder, table, diagnostics, node, TypeCheckKind.declaration,
+                            "type.uninitialized-global", "a global needs an initializer");
+                    }
+                }
+                .present(_) { }
+            }
             if (modifiers.extern_flag()) {
                 bool initialized = modifiers.constructor_flag();
                 match (&in initializer) { .present(_) { initialized = true; } .absent { } }
@@ -3751,7 +3783,7 @@ void prepare_match(&inout ProjectBuilder builder, &inout TypeTables table,
         record_check_error(builder, table, diagnostics, value, TypeCheckKind.match_check,
             "type.match-ownership", "matching an owned place requires an explicit borrow or move");
     }
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(SymbolId, SystemAllocator) seen(allocator, usize(0));
     bool wildcard = false;
     usize index = usize(0);
@@ -3946,7 +3978,7 @@ void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, No
     bool dependent_fallthrough = false;
     TypeDeferred fallthrough_reason = TypeDeferred.dependent_match;
     bool unknown_errors = false;
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(TypeId, SystemAllocator) errors(allocator, usize(0));
     SyntaxData data = builder.project().frontend().node(node).payload();
     usize count = child_count(builder.project().frontend().node(node));
@@ -4271,7 +4303,7 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
             }
         }
         .try_statement(body, catches) {
-            SystemAllocator allocator;
+            SystemAllocator allocator();
             Vector(TypeResult, SystemAllocator) errors(allocator, usize(0));
             usize index = usize(0);
             while (index < context.caught_count) {
@@ -4772,21 +4804,27 @@ void validate_entry_point(&inout ProjectBuilder builder, &inout TypeTables table
         .none { return; }
     }
     usize count = builder.project().frontend().file(file).root_count();
-    NodeRef main;
-    bool found = false;
     usize index = usize(0);
-    while (index < count && found == false) {
+    while (index < count) {
         NodeRef root = builder.project().frontend().root(file, index);
         SyntaxData data = builder.project().frontend().node(root).payload();
         match (&in data) {
             .function_declaration(name, _, _, _, _, _) {
-                if (builder.project().frontend().source_map().text_equals(name, "main")) { main = root; found = true; }
+                if (builder.project().frontend().source_map().text_equals(name, "main")) {
+                    validate_main_function(builder, table, diagnostics, root, file, count);
+                    return;
+                }
             }
             _ { }
         }
         index = index + usize(1);
     }
-    if (found == false) { return; }
+}
+
+void validate_main_function(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef main, ParsedFileId file, usize count)
+    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
+        FrontendReferenceError, ProjectReferenceError, NameReferenceError {
     SymbolId symbol = builder.project().declaration_symbol(main);
     if (table.has_signature(symbol) == false) { return; }
     SignatureId signature = table.signature_for(symbol);
@@ -4812,7 +4850,7 @@ void validate_entry_point(&inout ProjectBuilder builder, &inout TypeTables table
         // The entry point is valid only if inference finds no errors.
         table.add_obligation(main, TypeCheckKind.declaration, TypeDeferred.inferred_errors, main);
     }
-    index = usize(0);
+    usize index = usize(0);
     while (index < count) {
         NodeRef root = builder.project().frontend().root(file, index);
         if (is_top_level_declaration(builder.project().frontend().node(root).kind()) == false) {

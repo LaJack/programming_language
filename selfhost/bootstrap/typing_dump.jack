@@ -120,7 +120,7 @@ str parameter_contract(&in TypedProject typed, SignatureParameter parameter)
 pub String(SystemAllocator) dump_types(&in TypedProject typed)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
         FrontendReferenceError, SourceMapError, Utf8Error, NameReferenceError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) output(allocator);
     usize index = usize(0);
     output.append("checking\texpressions\t"); output.append_usize(typed.expression_check_count());

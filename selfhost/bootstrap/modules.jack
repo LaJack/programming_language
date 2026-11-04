@@ -131,7 +131,7 @@ String(SystemAllocator) graph_spelling(&in ProjectBuilder builder,
     &in FrontendContext context = project.frontend();
     &in SourceMap sources = context.source_map();
     &in ParsedFile file = context.file(id);
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) output(allocator);
     usize index = project.token_lower_bound(id, span.start_offset());
     usize end_index = project.token_lower_bound(id, span.end_offset());
@@ -192,7 +192,7 @@ NameLink graph_module_name(&in ProjectBuilder builder, ModuleId id)
 String(SystemAllocator) graph_name_text(&in ProjectBuilder builder, NameId name)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
     &in FrontendProject project = builder.project();
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     String(SystemAllocator) result(allocator, project.name(name));
     return result;
 }
@@ -205,7 +205,7 @@ String(SystemAllocator) entry_directory(str path)
         if (jack_str_byte(path, index) == u8(47)) { end = index + usize(1); }
         index = index + usize(1);
     }
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) output(allocator);
     index = usize(0);
     while (index < end) {
@@ -226,7 +226,7 @@ String(SystemAllocator) entry_stem(str path)
         if (byte == u8(46) && index > start) { end = index; }
         index = index + usize(1);
     }
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) output(allocator);
     index = start;
     while (index < end) {
@@ -243,19 +243,19 @@ String(SystemAllocator) stub_replacement(&in ProjectOptions options, str request
         index = index - usize(1);
         &in ModuleOverride override = options.stub(index);
         if (override.requested_name() == requested) {
-            SystemAllocator allocator;
+            SystemAllocator allocator();
             String(SystemAllocator) result(allocator, override.replacement_name());
             return result;
         }
     }
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     String(SystemAllocator) result(allocator, requested);
     return result;
 }
 
 String(SystemAllocator) module_candidate(str root, str name, str suffix)
     raises CapacityError, LayoutError, AllocationError, Utf8Error {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) output(allocator);
     output.append(root);
     output.append("/");
@@ -429,7 +429,7 @@ ModuleResolution load_canonical_module(&inout ProjectBuilder builder, str path, 
     ParsedFileId file;
     try {
         File input = open_read(path);
-        SystemAllocator allocator;
+        SystemAllocator allocator();
         String(SystemAllocator) text = read_to_string(SystemAllocator, input, allocator);
         close(input);
         file = builder.parse_source(path, text, diagnostics, options.parser_options());

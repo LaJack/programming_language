@@ -74,14 +74,14 @@ class BorrowCheckerTests(unittest.TestCase):
     def test_rejects_index_read_while_inout_slice_borrow_is_live(self):
         with self.assertRaisesRegex(SemanticError, 'overlaps live &inout borrow'):
             validate_source('''
-                u8[2] buffer;
+                u8[2] buffer = [0; 2];
                 &inout u8[] window = &inout buffer[..];
                 u8 first = buffer[0];
             ''')
 
     def test_allows_read_through_inout_borrow_owner(self):
         ast = validate_source('''
-            u8[2] buffer;
+            u8[2] buffer = [0; 2];
             &inout u8[] window = &inout buffer[..];
             u8 first = window[0];
         ''')
@@ -106,7 +106,7 @@ class BorrowCheckerTests(unittest.TestCase):
                 i32 right;
             }
 
-            Pair pair;
+            Pair pair = Pair { left = 0, right = 0 };
             &inout i32 left = &inout pair.left;
             &inout i32 right = &inout pair.right;
         ''')
@@ -133,7 +133,7 @@ class BorrowCheckerTests(unittest.TestCase):
                     i32 right;
                 }
 
-                Pair pair;
+                Pair pair = Pair { left = 0, right = 0 };
                 &inout i32 left = &inout pair.left;
                 &inout Pair whole = &inout pair;
             ''')
@@ -163,7 +163,7 @@ class BorrowCheckerTests(unittest.TestCase):
     def test_reborrow_blocks_writes_through_original_borrow_owner(self):
         with self.assertRaisesRegex(SemanticError, 'overlaps live &in borrow'):
             validate_source('''
-                u8[2] buffer;
+                u8[2] buffer = [0; 2];
                 &inout u8[] window = &inout buffer[..];
                 &in u8[] reader = &in window;
                 window[0] = 1;
@@ -184,7 +184,7 @@ class BorrowCheckerTests(unittest.TestCase):
                 inout i32 payload;
             }
 
-            Packet packet;
+            Packet packet = Packet { header = 0, payload = 0 };
             &inout HeaderView header = &inout packet;
             &inout PayloadView payload = &inout packet;
         ''')
@@ -207,7 +207,7 @@ class BorrowCheckerTests(unittest.TestCase):
                     out i32 header;
                 }
 
-                Packet packet;
+                Packet packet = Packet { header = 0, payload = 0 };
                 &inout HeaderRead read = &inout packet;
                 &inout HeaderWrite write = &inout packet;
             ''')
@@ -249,7 +249,7 @@ class BorrowCheckerTests(unittest.TestCase):
 
     def test_allows_returning_borrow_derived_from_global(self):
         ast = validate_source('''
-            i32 global;
+            i32 global = 0;
 
             &in i32 global_ref() {
                 return &in global;
@@ -317,7 +317,7 @@ class BorrowCheckerTests(unittest.TestCase):
                     in i32 header;
                 }
 
-                Packet packet;
+                Packet packet = Packet { header = 0 };
                 &in HeaderView header = &in packet;
             ''')
 
@@ -362,7 +362,7 @@ class BorrowCheckerTests(unittest.TestCase):
                     }
                 }
 
-                Packet packet;
+                Packet packet = Packet { header = 0 };
                 &in i32 header = packet.header_ref();
                 packet.header = 1;
             ''')

@@ -37,7 +37,7 @@ struct ParserState {
         move Vector(Token, SystemAllocator) tokens
     ) raises CapacityError, LayoutError, AllocationError {
         SyntaxBuilder file(source, tokens);
-        SystemAllocator scratch_allocator;
+        SystemAllocator scratch_allocator();
         Vector(ArenaHandle(SyntaxNode), SystemAllocator) scratch(scratch_allocator, usize(0));
         self.scratch = move scratch;
         self.file = move file;

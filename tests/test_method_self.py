@@ -104,7 +104,7 @@ class ExplicitMethodSelfBorrowTests(unittest.TestCase):
                 out i32 checksum;
             }
 
-            Packet packet;
+            Packet packet = Packet { header = 0, checksum = 0 };
             packet.header = 41;
             packet.refresh();
         '''))
@@ -121,7 +121,7 @@ class ExplicitMethodSelfBorrowTests(unittest.TestCase):
                 }
             }
 
-            Counter counter;
+            Counter counter = Counter { value = 0 };
             counter.add(5);
         '''), print_handler=None)
         interpreter = Interpreter()

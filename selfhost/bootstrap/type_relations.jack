@@ -29,7 +29,7 @@ pub TypeId declared_owner_type(&in FrontendProject project,
                 .union_declaration(_, _, items, _) { parameters = items; }
                 _ { return table.intern(TypeShape.nominal(owner, start, usize(0))); }
             }
-            SystemAllocator allocator;
+            SystemAllocator allocator();
             Vector(TypeArgument, SystemAllocator) arguments(allocator, usize(0));
             usize index = usize(0);
             while (index < parameters.len()) {
@@ -212,7 +212,7 @@ pub SubstitutionId owner_substitution(&in FrontendProject project,
     raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
     SubstitutionLink cached = table.cached_owner_environment(owner_type);
     match (&in cached) { .present(value) { return value; } .absent { } }
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(SubstitutionBinding, SystemAllocator) bindings(allocator, length);
     SymbolOrigin origin = project.symbol(owner).declaration_origin();
     match (&in origin) {

@@ -133,7 +133,7 @@ class OwnershipTests(unittest.TestCase):
                 pair.left = 3;
                 print(pair.left);
 
-                i32[2] values;
+                i32[2] values = [0; 2];
                 values[0] = 4;
                 values[1] = 5;
                 i32 first = move values[0];
@@ -158,7 +158,7 @@ class OwnershipTests(unittest.TestCase):
         cases = (
             ('i32 global = 1; void run() { i32 value = move global; }', 'owned local'),
             (
-                'void run(i32 index) { i32[2] values; i32 value = move values[index]; }',
+                'void run(i32 index) { i32[2] values = [0; 2]; i32 value = move values[index]; }',
                 'compile-time fixed-array index',
             ),
             ('''

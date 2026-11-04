@@ -211,15 +211,22 @@ Implementation order (each step: reference, stage 0, bootstrap, parity tests):
    every field is assigned (partial views may relax this later); `MaybeUninit` fields
    need no assignment. Callers are not checked yet: that is step 3, which also replaces
    the `R x;` zero value that `&init` arguments currently start from.
-3. Definite initialization (built on stage 0's move dataflow, where an
-   uninitialized declaration starts as a moved place), then destroy-on-write
-   through `&inout`/`&out` and for dynamically indexed elements.
+3. **Done.** Definite initialization, in `tests/test_definite_initialization.py` and
+   the `local_*` and `global_*` corpus cases. A declaration without an initializer is
+   tracked as `uninitialized` by stage 0's semantic pass, field by field for a struct
+   without its own `deinit`; globals must be initialized because functions can read
+   them at any time (`type.uninitialized-global` in the bootstrap). `&init` arguments
+   must be definitely uninitialized, `&out` and `&inout` arguments must be initialized.
+   HIR declarations say `initialized=False`; `initialized` no longer zero-fills them.
+   Writes through `&inout`, `&out`, slices and dynamic indexes destroy the old value
+   (`_hir_writes_live_value`, `_hir_stable_target` evaluates the target once); raw
+   pointer writes do not. Catch handlers now start from the join of the states before
+   and after the `try` body, which fixes the handler move bug except for a place moved
+   and reassigned inside the body. Comptime variables are still zero-filled and their
+   reads unchecked. The bootstrap's ownership phase will own the flow rules.
 
 Awaiting decisions, each a skipped `decision` case:
 
-- Stage 0 types the target of an assignment through `&inout T[N]` as the element
-  type, so it rejects a whole-array store the bootstrap accepts. Settle it with
-  the `&out`/`&inout` write-access work.
 - Stage 0 restricts runtime formatted strings to `print` arguments. The
   reference does not state this rule.
 - Stage 0 accepts constants as generic value arguments and in comptime
@@ -228,11 +235,6 @@ Awaiting decisions, each a skipped `decision` case:
   borrows, so any borrow converts to `&in c_char`. The bootstrap erases only
   `c_void`, which matches C's `void *`; the `c_char` rule looks accidental.
 - Stage 0's parser rejects unary minus; the bootstrap parser accepts it.
-
-Stage-0 inconsistency, not a bootstrap gap: `test_allows_local_runtime_sized_arrays`
-in `tests/test_semantic_pass.py` accepts `u8[n]` with a runtime `n` in the
-semantic pass, but HIR lowering rejects it and the reference describes arrays as
-fixed-size. The full stage-0 pipeline and the bootstrap checker both reject it.
 
 The survey on the step-2 build reports one program stage 0 accepts that the
 bootstrap rejects: the `use` parser defect. Re-checking harvested acceptances
@@ -377,12 +379,10 @@ to stay until that phase exists.
 
 Separate stage-0 defects, deliberately kept out of these commits:
 
-- `_validate_try` in `jack/semantic_pass.py` starts every catch handler from the
-  ownership state before the `try`, not from the states at raising points. A
-  value moved and then followed by a raising call is readable in the handler.
-  The interpreter reports a moved value at runtime; C and LLVM read the value
-  after its destructor ran. The reference does not specify catch-entry
-  ownership either.
+- `_validate_try` starts catch handlers from the join of the states before and after
+  the `try` body, so a value moved in the body is not readable in a handler. A place
+  moved and then reassigned inside the body still looks live there, though the body
+  may have raised between the two; tracking every raising point would close that.
 - Fixed: native code destroyed an assigned owned place before evaluating the
   right-hand side, so `r = make(r.id);` read `r` after its destructor ran and a
   raising right-hand side destroyed the old value twice; the interpreter leaked

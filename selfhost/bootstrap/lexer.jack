@@ -350,7 +350,7 @@ pub Vector(Token, SystemAllocator) lex_range(
     if (start > end || end > sources.source_len(source)) { raise SourceMapError { }; }
     &in u8[] bytes = sources.bytes(source);
     &in u8[] range = &in bytes[start..end];
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(Token, SystemAllocator) tokens = lex(SystemAllocator, source, range, allocator);
     usize line = sources.line_for_offset(source, start);
     usize column = start - sources.line_start(source, line) + usize(1);

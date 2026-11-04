@@ -15,7 +15,7 @@ import std.string;
 import std.memory;
 
 void run() raises CapacityError, LayoutError, AllocationError, ParseIntError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     String(SystemAllocator) text(allocator, "value=");
     text.append_i64(i64(0) - i64(42));
     print(text.as_str());

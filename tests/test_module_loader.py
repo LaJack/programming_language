@@ -279,7 +279,7 @@ class ModuleLoaderTests(unittest.TestCase):
             entry.write_text('''
                 import geometry as geo;
 
-                geo.Point point;
+                geo.Point point = geo.Point { x = 0 };
             ''')
 
             Interpreter().eval_source_ast(load_source_file(entry))

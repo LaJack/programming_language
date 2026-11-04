@@ -101,7 +101,7 @@ pub NodeRef unparenthesized(&in FrontendProject project, NodeRef node)
 pub usize decimal_extent(&in FrontendProject project, SourceSpan span)
     raises SourceMapError, ParseIntError, CapacityError, LayoutError, AllocationError,
         Utf8Error {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) builder(allocator);
     usize offset = span.start_offset();
     while (offset < span.end_offset()) {
@@ -115,7 +115,7 @@ pub usize decimal_extent(&in FrontendProject project, SourceSpan span)
 pub u64 parse_integer_spelling(&in FrontendProject project, SourceSpan span)
     raises SourceMapError, ParseIntError, CapacityError, LayoutError,
         AllocationError, Utf8Error {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) builder(allocator);
     usize offset = span.start_offset();
     while (offset < span.end_offset()) {
@@ -175,6 +175,7 @@ pub bool opens_comptime_child(&in FrontendProject project, NodeRef owner, NodeRe
     return match (&in data) {
         .generic_type(_, _) => true,
         .array_type(_, extent) => linked_child(project, owner, extent).equals(child),
+        .struct_literal(declared_type, _) => linked_child(project, owner, declared_type).equals(child),
         _ => false,
     };
 }

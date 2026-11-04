@@ -404,10 +404,10 @@ pub TypeResult resolve_generic_status(&inout ProjectBuilder builder, &inout Type
         return type_failure(builder, diagnostics, builder.project().frontend().node(node).source_span(),
             "type.generic-arity", "incorrect number of generic arguments");
     }
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(TypeArgument, SystemAllocator) resolved(allocator, arguments.len());
     // Arguments bound so far, for value parameters whose types depend on earlier ones.
-    SystemAllocator bound_allocator;
+    SystemAllocator bound_allocator();
     Vector(SubstitutionBinding, SystemAllocator) bound(bound_allocator, arguments.len());
     usize index = usize(0);
     while (index < arguments.len()) {

@@ -85,7 +85,7 @@ class ViewDeclarationTests(unittest.TestCase):
                 out i32 checksum;
             }
 
-            Packet packet;
+            Packet packet = Packet { header = 0, checksum = 0 };
             &inout PacketView packet_view = &inout packet;
             i32 header = packet_view.header;
             packet_view.checksum = header;
@@ -143,7 +143,7 @@ class ViewDeclarationTests(unittest.TestCase):
                 packet.checksum = header + 1;
             }
 
-            Packet packet;
+            Packet packet = Packet { header = 0, checksum = 0 };
             packet.header = 41;
             update(packet);
         '''))

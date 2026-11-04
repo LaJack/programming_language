@@ -102,7 +102,7 @@ class ExternTests(unittest.TestCase):
             extern "c" &inout FILE stdout;
             extern "c" usize fwrite(&in c_void data, usize size, usize count, &inout FILE stream);
 
-            u8[4] buffer;
+            u8[4] buffer = [0; 4];
             usize written = fwrite(buffer[0], 1, len(buffer), stdout);
         ''')
 

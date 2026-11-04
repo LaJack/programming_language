@@ -26,7 +26,7 @@ Key implements HashKey {
 PROGRAM = PRELUDE + '''
 i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     HashMapCursorError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     HashMap(Key, i32, SystemAllocator) map(allocator, usize(0));
     usize index = usize(0);
     while (index < usize(30)) {
@@ -73,7 +73,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     rejected = false;
     try { moved.advance(old); } catch HashMapCursorError { rejected = true; }
     if (rejected == false) { return 12; }
-    SystemAllocator other_allocator;
+    SystemAllocator other_allocator();
     HashMap(Key, i32, SystemAllocator) other(other_allocator, usize(0));
     HashMapCursor foreign = other.cursor();
     rejected = false;
@@ -126,7 +126,7 @@ class HashMapLibraryTests(unittest.TestCase):
         source = PRELUDE + '''
 i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     HashMapCursorError {
-    StaticAllocator(HashMapBucket(Key, i32), 8) allocator;
+    StaticAllocator(HashMapBucket(Key, i32), 8) allocator();
     HashMap(Key, i32, StaticAllocator(HashMapBucket(Key, i32), 8)) map(allocator, usize(0));
     usize index = usize(0);
     while (index < usize(6)) {
@@ -169,7 +169,7 @@ pub struct Resource {
 i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     HashMapCursorError {
     {
-        SystemAllocator allocator;
+        SystemAllocator allocator();
         HashMap(Key, Resource, SystemAllocator) map(allocator, usize(0));
         map.insert(Key { id = 1 }, Resource { id = 1 });
         map.insert(Key { id = 2 }, Resource { id = 2 });
@@ -193,7 +193,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     def test_live_entry_borrow_blocks_insertion(self):
         source = PRELUDE + '''
 void run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     HashMap(Key, i32, SystemAllocator) map(allocator, usize(0));
     map.insert(Key { id = 1 }, 1);
     Key key = Key { id = 1 };
@@ -212,12 +212,12 @@ void run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError 
         source = PRELUDE + '''
 i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     HashMapCursorError {
-    StaticAllocator(HashMapBucket(Key, i32), 0) allocator;
+    StaticAllocator(HashMapBucket(Key, i32), 0) allocator();
     HashMap(Key, i32, StaticAllocator(HashMapBucket(Key, i32), 0)) empty(allocator, usize(0));
     bool failed = false;
     try { empty.insert(Key { id = 1 }, 1); } catch CapacityError { failed = true; }
     if (failed == false || empty.is_empty() == false) { return 1; }
-    SystemAllocator system;
+    SystemAllocator system();
     HashMap(Key, i32, SystemAllocator) map(system, usize(0));
     HashMapCursor cursor = map.cursor();
     failed = false;
@@ -232,7 +232,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     def test_storage_helpers_require_unsafe_context(self):
         source = PRELUDE + '''
 void run() raises CapacityError, LayoutError, AllocationError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     HashMap(Key, i32, SystemAllocator) map(allocator, usize(0));
     map.rehash(usize(0));
 }
@@ -253,7 +253,7 @@ pub struct Resource {
 }
 i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     HashMapCursorError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     HashMap(Key, Resource, SystemAllocator) map(allocator, usize(6));
     usize index = usize(0);
     while (index < usize(6)) {

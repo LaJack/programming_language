@@ -86,8 +86,26 @@ Variable declarations always require an explicit type:
 
 ```jack
 i32 count = 0;
-u8[16] buffer;
+u8[16] buffer = [0; 16];
 ```
+
+A declaration without an initializer creates no value. The variable must be
+definitely assigned before it is read, borrowed or passed, and it is destroyed
+only if it holds a value when its scope ends:
+
+```jack
+i32 width;
+if (wide) { width = 80; } else { width = 40; }
+print(width);
+```
+
+A struct without its own `deinit` can also be assigned one field at a time; each
+field is tracked separately, and the struct can be used once all are assigned.
+Anything else is assigned as a whole, so `u8[4] b; b[0] = 1;` is rejected.
+`MaybeUninit(T)` storage begins no lifetime and needs no assignment. A global
+must have an initializer or use constructor syntax, because nothing can show it
+is assigned before a function reads it. Comptime variables are still
+zero-filled; these rules do not yet apply to them.
 
 Constructed variables use direct construction syntax:
 
@@ -377,8 +395,9 @@ must be an owned place or an `&init` parameter being forwarded.
   destroys only what it assigned, and the caller's place holds no value. An
   object whose initialization did not finish never began its lifetime, so its own
   `deinit` does not run.
-
-Checking that the caller's place is uninitialized is not implemented yet.
+- The place passed by the caller must be definitely uninitialized: never
+  assigned, or moved out. Passing a place that may hold a value is rejected, so
+  `x.init(...)` cannot run on a live value.
 
 Destructors are named `deinit`. A destructor may only take the explicit `self`
 receiver and may not raise errors. Destructors cannot be called explicitly;

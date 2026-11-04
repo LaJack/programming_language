@@ -2,7 +2,7 @@ extern "c" type FILE;
 extern "c" &inout FILE stdout;
 extern "c" usize fwrite(&in c_void data, usize size, usize count, &inout FILE stream);
 
-u8[6] message;
+u8[6] message = [0; 6];
 message[0] = 104;
 message[1] = 101;
 message[2] = 108;

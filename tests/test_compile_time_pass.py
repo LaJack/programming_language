@@ -196,20 +196,20 @@ class CompileTimePassTests(unittest.TestCase):
 
     def test_keywords_are_reserved_as_names(self):
         for source in [
-            'i32 bool;',
-            'i32 comptime;',
-            'i32 false;',
-            'i32 print;',
-            'i32 return;',
-            'i32 struct;',
-            'i32 true;',
+            'i32 bool = 0;',
+            'i32 comptime = 0;',
+            'i32 false = 0;',
+            'i32 print = 0;',
+            'i32 return = 0;',
+            'i32 struct = 0;',
+            'i32 true = 0;',
         ]:
             with self.subTest(source=source):
                 with self.assertRaises(ParseError):
                     parse(source)
 
     def test_resource_is_not_a_reserved_keyword(self):
-        ast = parse('i32 resource;')
+        ast = parse('i32 resource = 0;')
 
         declaration = ast[0]
 
@@ -268,7 +268,7 @@ class CompileTimePassTests(unittest.TestCase):
                 return left + right;
             }
 
-            i32 runtime;
+            i32 runtime = 0;
             comptime i32 result = add(2, runtime);
         ''')
 
@@ -281,7 +281,7 @@ class CompileTimePassTests(unittest.TestCase):
                 T value;
             }
 
-            Box(i32, 4) box;
+            Box(i32, 4) box = Box(i32, 4) { value = 0 };
         ''')
 
         compiled = apply_compile_time_pass(ast)
@@ -302,7 +302,7 @@ class CompileTimePassTests(unittest.TestCase):
                 T value;
             }
 
-            Box(i32) box;
+            Box(i32) box = Box(i32) { value = 0 };
             box.value = 42;
         ''')
         compiled = apply_compile_time_pass(ast)
@@ -633,7 +633,7 @@ class CompileTimePassTests(unittest.TestCase):
             }
 
             comptime i32 number = 12;
-            Holder(i32, number) holder;
+            Holder(i32, number) holder = Holder(i32, number) { stored = 0 };
         ''')
 
         compiled = apply_compile_time_pass(ast)
@@ -810,7 +810,7 @@ class CompileTimePassTests(unittest.TestCase):
             }
 
             comptime CanDriver can1;
-            ExampleDriver(CanDriver, can1) exampleDriver;
+            ExampleDriver(CanDriver, can1) exampleDriver = ExampleDriver(CanDriver, can1) {  };
             exampleDriver.do_stuff();
         ''')
 
@@ -920,7 +920,7 @@ class CompileTimePassTests(unittest.TestCase):
                 }
             }
 
-            CanDriver device;
+            CanDriver device = CanDriver {  };
             ExampleDriver(CanDriver) driver(device);
         ''')
 
@@ -941,7 +941,7 @@ class CompileTimePassTests(unittest.TestCase):
                 T value;
             }
 
-            Box box;
+            Box box = Box { value = 0 };
         ''')
 
         with self.assertRaisesRegex(CompileTimeError, 'requires comptime arguments'):
@@ -1200,7 +1200,7 @@ class CompileTimePassTests(unittest.TestCase):
                 }
             }
 
-            Line line;
+            Line line = Line { p1 = 0, p2 = 0 };
             line.p1 = 3;
             line.p2 = 4;
             i32 total = line.sum();
@@ -1229,7 +1229,7 @@ class CompileTimePassTests(unittest.TestCase):
                 }
             }
 
-            Counter counter;
+            Counter counter = Counter { value = 0 };
             counter.value = 10;
             i32 value = counter.add(5);
         ''')
@@ -1251,7 +1251,7 @@ class CompileTimePassTests(unittest.TestCase):
                 }
             }
 
-            Box(i32) box;
+            Box(i32) box = Box(i32) { value = 0 };
             box.value = 42;
             i32 y = box.get();
         ''')
@@ -1283,7 +1283,7 @@ class CompileTimePassTests(unittest.TestCase):
 
     def test_void_function_call_can_be_interpreted(self):
         ast = parse('''
-            i32 target;
+            i32 target = 0;
 
             void set_target(i32 value) {
                 target = value;
@@ -1316,7 +1316,7 @@ class CompileTimePassTests(unittest.TestCase):
                 }
             }
 
-            Counter counter;
+            Counter counter = Counter { value = 0 };
             counter.value = 10;
             counter.add(5);
         ''')
@@ -1370,7 +1370,7 @@ class CompileTimePassTests(unittest.TestCase):
     def test_runtime_if_elif_else_can_be_interpreted(self):
         ast = parse('''
             i32 x = 2;
-            i32 result;
+            i32 result = 0;
 
             if (x == 1) {
                 result = 10;
@@ -1391,8 +1391,8 @@ class CompileTimePassTests(unittest.TestCase):
 
     def test_runtime_while_can_be_interpreted(self):
         ast = parse('''
-            i32 i;
-            i32 total;
+            i32 i = 0;
+            i32 total = 0;
 
             while (i < 4) {
                 total = total + i;
@@ -1408,7 +1408,7 @@ class CompileTimePassTests(unittest.TestCase):
 
     def test_runtime_for_can_be_interpreted(self):
         ast = parse('''
-            i32 total;
+            i32 total = 0;
 
             for (i32 i = 0; i < 4; i = i + 1) {
                 total = total + i;
@@ -1509,7 +1509,7 @@ class CompileTimePassTests(unittest.TestCase):
     def test_comptime_function_call_executes_control_flow(self):
         ast = parse('''
             i32 sum_to(i32 limit) {
-                i32 total;
+                i32 total = 0;
 
                 for (i32 i = 0; i < limit; i = i + 1) {
                     total = total + i;
@@ -1684,7 +1684,7 @@ class CompileTimePassTests(unittest.TestCase):
                 }
             }
 
-            Device("can0") device;
+            Device("can0") device = Device("can0") {  };
             device.show();
         ''')
 

@@ -174,7 +174,7 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
             try { owner.get_mut(false).value = replacement(true); }
             catch Failure { print(6); }
             print(owner.leaf.value);
-            i32[1] values;
+            i32[1] values = [0; 1];
             try { values[pick_index()] = replacement(false); }
             catch Failure { print(99); }
             print(values[0]);

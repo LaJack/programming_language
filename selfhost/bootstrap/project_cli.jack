@@ -21,9 +21,9 @@ import std.string;
 
 bool add_stub_option(&inout ProjectOptions options, str value)
     raises CapacityError, LayoutError, AllocationError, Utf8Error {
-    SystemAllocator left_allocator;
+    SystemAllocator left_allocator();
     StringBuilder(SystemAllocator) left(left_allocator);
-    SystemAllocator right_allocator;
+    SystemAllocator right_allocator();
     StringBuilder(SystemAllocator) right(right_allocator);
     bool separator = false;
     bool duplicate = false;
@@ -102,7 +102,7 @@ pub i32 run_project_mode(&in str[] arguments, str entry,
         }
         TypeStatus status = typed.status();
         if (typed.pending_count() > usize(0)) {
-            SystemAllocator allocator;
+            SystemAllocator allocator();
             StringBuilder(SystemAllocator) summary(allocator);
             bool stable = format == DiagnosticFormat.stable;
             append_deferred_summary(summary, typed, TypeDeferred.computed_type, stable);

@@ -189,7 +189,7 @@ void parse_spec(
                     previous_index = previous_index + usize(1);
                 }
                 if (skip == false) {
-                    SystemAllocator name_allocator;
+                    SystemAllocator name_allocator();
                     StringBuilder(SystemAllocator) name(name_allocator);
                     name.append_bytes(source[i32(name_start)..i32(at)]);
                     String(SystemAllocator) text = finish_string(SystemAllocator, name);
@@ -339,7 +339,7 @@ Fragment parse_atom(
     usize finish = add_state(states);
     if (source[position] == u8(91)) {
         position = position + usize(1);
-        bool[256] included;
+        bool[256] included = [false; 256];
         bool negate = false;
         if (position < end && source[position] == u8(94)) {
             negate = true;
@@ -423,20 +423,14 @@ Fragment parse_sequence(
     &inout Vector(NfaState, SystemAllocator) states,
     &inout Vector(NfaEdge, SystemAllocator) edges
 ) raises LexerSpecError, CapacityError, LayoutError, AllocationError {
-    bool has_value = false;
-    Fragment result;
+    if (position >= end || source[position] == u8(124) || source[position] == u8(41)) {
+        raise LexerSpecError { line = usize(1), column = position + usize(1) };
+    }
+    Fragment result = parse_repetition(source, position, end, states, edges);
     while (position < end && source[position] != u8(124) && source[position] != u8(41)) {
         Fragment next = parse_repetition(source, position, end, states, edges);
-        if (has_value) {
-            add_edge(edges, result.end, next.start, u16(256));
-            result.end = next.end;
-        } else {
-            result = next;
-            has_value = true;
-        }
-    }
-    if (has_value == false) {
-        raise LexerSpecError { line = usize(1), column = position + usize(1) };
+        add_edge(edges, result.end, next.start, u16(256));
+        result.end = next.end;
     }
     return result;
 }
@@ -522,15 +516,15 @@ pub CompiledLexer compile_lexer(
     &inout Vector(UnionVariant, SystemAllocator) variants
 ) raises LexerSpecError, Utf8Error, CapacityError, LayoutError, AllocationError,
          BoundsError {
-    SystemAllocator rule_allocator;
+    SystemAllocator rule_allocator();
     Vector(LexerRule, SystemAllocator) rules(rule_allocator, usize(0));
     parse_spec(generating, source, variants, rules);
 
-    SystemAllocator state_allocator;
+    SystemAllocator state_allocator();
     Vector(NfaState, SystemAllocator) states(state_allocator, usize(0));
-    SystemAllocator edge_allocator;
+    SystemAllocator edge_allocator();
     Vector(NfaEdge, SystemAllocator) edges(edge_allocator, usize(0));
-    SystemAllocator fragment_allocator;
+    SystemAllocator fragment_allocator();
     Vector(Fragment, SystemAllocator) fragments(fragment_allocator, usize(0));
     usize root = add_state(states);
     usize rule_index = usize(0);
@@ -561,7 +555,7 @@ pub CompiledLexer compile_lexer(
     }
     usize word_count = state_word_count(nfa_count);
 
-    SystemAllocator closure_allocator;
+    SystemAllocator closure_allocator();
     Vector(u64, SystemAllocator) closures(
         closure_allocator, nfa_count * word_count
     );
@@ -626,9 +620,9 @@ pub CompiledLexer compile_lexer(
         rule_index = rule_index + usize(1);
     }
 
-    SystemAllocator subset_allocator;
+    SystemAllocator subset_allocator();
     Vector(u64, SystemAllocator) subsets(subset_allocator, word_count);
-    SystemAllocator work_allocator;
+    SystemAllocator work_allocator();
     Vector(u64, SystemAllocator) work(work_allocator, word_count);
     index = usize(0);
     while (index < word_count) {
@@ -641,7 +635,7 @@ pub CompiledLexer compile_lexer(
         index = index + usize(1);
     }
 
-    SystemAllocator target_allocator;
+    SystemAllocator target_allocator();
     Vector(u64, SystemAllocator) targets(
         target_allocator, usize(256) * word_count
     );
@@ -651,11 +645,11 @@ pub CompiledLexer compile_lexer(
         index = index + usize(1);
     }
 
-    SystemAllocator transition_allocator;
+    SystemAllocator transition_allocator();
     Vector(u16, SystemAllocator) transitions(transition_allocator, usize(0));
-    SystemAllocator accept_allocator;
+    SystemAllocator accept_allocator();
     Vector(u16, SystemAllocator) accepts(accept_allocator, usize(0));
-    SystemAllocator winning_allocator;
+    SystemAllocator winning_allocator();
     Vector(bool, SystemAllocator) winning(winning_allocator, rules.len());
     index = usize(0);
     while (index < rules.len()) { winning.push(false); index = index + usize(1); }

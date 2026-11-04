@@ -90,7 +90,7 @@ class HIRInterpreterTests(unittest.TestCase):
             }
 
             void run() {
-                Resource resource;
+                Resource resource = Resource { };
             }
 
             run();

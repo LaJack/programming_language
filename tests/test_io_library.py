@@ -30,7 +30,7 @@ def io_program(path: Path) -> str:
 
         void run() raises IoError {{
             File file = open_read({jack_string_literal(str(path))});
-            u8[4] buffer;
+            u8[4] buffer = [0; 4];
             usize bytes_read = file.read(buffer[..]);
             close(file);
             print(bytes_read);

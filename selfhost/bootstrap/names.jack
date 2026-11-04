@@ -77,7 +77,7 @@ pub struct NameInterner {
                     position = (position + usize(1)) % self.buckets.len();
                 }
             }
-            SystemAllocator allocator;
+            SystemAllocator allocator();
             String(SystemAllocator) owned(allocator, text);
             usize index = self.names.len();
             self.names.push(InternedName { text = move owned, hash = hash });
@@ -133,9 +133,9 @@ pub NameInterner name_interner()
     if (next_interner_identity == usize(18446744073709551615)) {
         raise NameReferenceError { };
     }
-    SystemAllocator names_allocator;
+    SystemAllocator names_allocator();
     Vector(InternedName, SystemAllocator) names(names_allocator, usize(0));
-    SystemAllocator buckets_allocator;
+    SystemAllocator buckets_allocator();
     Vector(usize, SystemAllocator) buckets(buckets_allocator, usize(16));
     usize index = usize(0);
     while (index < usize(16)) {

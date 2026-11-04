@@ -87,7 +87,7 @@ class HIRLoweringPassTests(unittest.TestCase):
                 }
             }
 
-            Counter counter;
+            Counter counter = Counter { value = 0 };
             counter.bump(3);
         ''')
 
@@ -111,7 +111,7 @@ class HIRLoweringPassTests(unittest.TestCase):
 
     def test_lowers_builtin_len_and_conversions(self):
         hir = lower_source('''
-            u8[4] bytes;
+            u8[4] bytes = [0; 4];
             i32 n = len(bytes);
             u32 widened = u32(n);
         ''')
@@ -154,7 +154,7 @@ class HIRLoweringPassTests(unittest.TestCase):
                 dst[0] = 7;
             }
 
-            u8[4] bytes;
+            u8[4] bytes = [0; 4];
             fill(bytes[..]);
         ''')
 

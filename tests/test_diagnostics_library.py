@@ -25,11 +25,11 @@ import std.string;
 i32 run() raises CapacityError, LayoutError, AllocationError, Utf8Error,
     IoError, SourceMapError, BoundsError
 {
-    SystemAllocator first_allocator;
+    SystemAllocator first_allocator();
     String(SystemAllocator) first_text(
         first_allocator, "alpha\tbeta\r\nsecond\nthird"
     );
-    SystemAllocator second_allocator;
+    SystemAllocator second_allocator();
     String(SystemAllocator) second_text(second_allocator, "other\n");
     SourceMap sources = source_map();
     SourceId first = sources.add("first.jack", first_text);
@@ -164,7 +164,7 @@ import std.string;
 void run() raises CapacityError, LayoutError, AllocationError, Utf8Error,
     SourceMapError, BoundsError
 {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     String(SystemAllocator) text(allocator, "short");
     SourceMap sources = source_map();
     SourceId source = sources.add("short.jack", text);
@@ -222,10 +222,10 @@ void run() raises CapacityError, LayoutError, AllocationError, Utf8Error,
     SourceMapError, BoundsError
 {
     SourceMap sources = source_map();
-    SystemAllocator empty_allocator;
+    SystemAllocator empty_allocator();
     String(SystemAllocator) empty_text(empty_allocator, "");
     SourceId empty = sources.add("empty.jack", empty_text);
-    SystemAllocator text_allocator;
+    SystemAllocator text_allocator();
     String(SystemAllocator) text(text_allocator, "é\r\n");
     SourceId nonempty = sources.add("utf8.jack", text);
     inspect(sources, empty, nonempty);

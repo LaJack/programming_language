@@ -92,7 +92,7 @@ interface Sized { usize size(&in self); }
 struct Value { usize size(&in self) { return 1; } }
 Value implements Sized { use size; }
 void inspect(comptime type T: Sized, &in T value) { print(value.size()); }
-Value value;
+Value value = Value {  };
 ''')
 
         analysis = self.analyze(entry)

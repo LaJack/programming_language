@@ -511,17 +511,17 @@ pub struct SyntaxBuilder {
         self.scratch_high_water = usize(0);
         self.scratch_capacity = usize(0);
         self.tokens = move tokens;
-        SystemAllocator node_allocator;
+        SystemAllocator node_allocator();
         Arena(SyntaxNode, SystemAllocator) nodes(
             node_allocator, self.tokens.len()
         );
         self.nodes = move nodes;
-        SystemAllocator link_allocator;
+        SystemAllocator link_allocator();
         Vector(ArenaHandle(SyntaxNode), SystemAllocator) links(
             link_allocator, self.tokens.len()
         );
         self.links = move links;
-        SystemAllocator root_allocator;
+        SystemAllocator root_allocator();
         Vector(ArenaHandle(SyntaxNode), SystemAllocator) roots(
             root_allocator, usize(0)
         );
@@ -2986,9 +2986,9 @@ void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode
 pub void validate_syntax(&in SourceMap sources, &in ParsedFile file)
     raises SyntaxValidationError, BoundsError, ArenaHandleError, SourceMapError,
         CapacityError, LayoutError, AllocationError {
-    SystemAllocator pending_allocator;
+    SystemAllocator pending_allocator();
     Vector(ArenaHandle(SyntaxNode), SystemAllocator) pending(pending_allocator, file.root_count());
-    SystemAllocator seen_allocator;
+    SystemAllocator seen_allocator();
     Vector(bool, SystemAllocator) seen(seen_allocator, file.node_count());
     usize index = usize(0);
     while (index < file.node_count()) { seen.push(false); index = index + usize(1); }

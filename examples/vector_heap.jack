@@ -2,7 +2,7 @@ import std.collections.vector;
 import std.memory;
 
 void run() raises CapacityError, LayoutError, AllocationError, BoundsError {
-    SystemAllocator storage;
+    SystemAllocator storage();
     Vector(i32, SystemAllocator) values(storage, 1);
     values.push(10);
     values.push(20);

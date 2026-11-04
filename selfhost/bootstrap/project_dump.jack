@@ -102,7 +102,7 @@ usize scope_id(&in FrontendProject project, ScopeId id)
 pub String(SystemAllocator) dump_modules(&in FrontendProject project)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
         Utf8Error {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) output(allocator);
     usize index = usize(0);
     while (index < project.module_count()) {
@@ -161,7 +161,7 @@ void module_link(&inout StringBuilder(SystemAllocator) output,
 pub String(SystemAllocator) dump_symbols(&in FrontendProject project)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
         SourceMapError, Utf8Error, BoundsError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) output(allocator);
     usize index = usize(0);
     while (index < project.issue_count()) {

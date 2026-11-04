@@ -1,4 +1,4 @@
-u8[12] buffer;
+u8[12] buffer = [0; 12];
 buffer[8] = 120;
 
 &inout u8[] tail = &inout buffer[8..12];

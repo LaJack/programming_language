@@ -19,7 +19,7 @@ CONFORMANCE_CASES = (
             void update(&inout i32 number) { number = 9; }
             i32 number = 1;
             update(number);
-            i32[2] values;
+            i32[2] values = [0; 2];
             &inout i32 slot = &inout values[1];
             slot = 7;
             Value value = Value.item(3);
@@ -115,7 +115,7 @@ CONFORMANCE_CASES = (
                 }
             }
 
-            Resource[2] first;
+            Resource[2] first = [Resource { value = 0 }, Resource { value = 0 }];
             Resource[2] second = first;
         ''',
         expected_stdout=(
@@ -197,7 +197,7 @@ CONFORMANCE_CASES = (
 
             Packet packet(40);
             bump(packet);
-            u8[4] values;
+            u8[4] values = [0; 4];
             fill(values[1..3]);
             print(packet.value);
             print(values[1]);
@@ -224,7 +224,7 @@ CONFORMANCE_CASES = (
             }
 
             void forward() raises FirstError, SecondError {
-                Tracer tracer;
+                Tracer tracer = Tracer { value = 0 };
                 tracer.value = 9;
                 try {
                     i32 ignored = fail(true);
@@ -267,7 +267,7 @@ CONFORMANCE_CASES = (
             }
 
             void run() {
-                u8[2] values;
+                u8[2] values = [0; 2];
                 values[0] = 7;
                 u8[2] copied = values;
                 values[0] = 9;
@@ -344,7 +344,7 @@ CONFORMANCE_CASES = (
                 &in c_void data, usize size, usize count, &inout FILE stream
             );
 
-            u8[3] message;
+            u8[3] message = [0; 3];
             message[0] = 111;
             message[1] = 107;
             message[2] = 10;

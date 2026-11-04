@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import copy
 
 try:
@@ -237,6 +237,7 @@ class SemanticPass:
         self.borrow_return_summaries: dict[int, tuple[BorrowAccess, ...]] = {}
         self.ownership_states: dict[object, str] = {}
         self.current_init_parameters: list[tuple[object, str]] = []
+        self.constructed_global: str | None = None
         self.function_body_states: dict[int, str] = {}
         self.unsafe_depth = 0
         self.current_deinit_owner: str | None = None
@@ -946,20 +947,48 @@ class SemanticPass:
             self.ownership_states[key] = 'initialized'
             return
         init_parameters.append((key, name))
-        declaration = (
-            None if info.type_ref.array_size is not None
-            else self.types.get(info.type_ref.name)
-        )
+        self._mark_uninitialized(key, info.type_ref, by_field=True)
+
+    def _has_lifetime(self, type_ref: TypeReference) -> bool:
+        return getattr(self.types.get(type_ref.name), 'language_item', None) != 'MaybeUninit'
+
+    def _tracked_fields(self, type_ref: TypeReference) -> list[VariableDeclaration] | None:
+        """Fields initialized one by one, or None for a type initialized as a whole."""
+        declaration = None if type_ref.array_size is not None else self.types.get(type_ref.name)
         if type(declaration) is not TypeDeclaration or declaration.extern:
+            return None
+        return [field for field in declaration.fields if self._has_lifetime(field.type)]
+
+    def _mark_uninitialized(self, key: object, type_ref: TypeReference, *, by_field: bool) -> None:
+        if not self._has_lifetime(type_ref):
+            self.ownership_states[key] = 'initialized'
+            return
+        fields = self._tracked_fields(type_ref) if by_field else None
+        if fields is None:
             self.ownership_states[key] = 'uninitialized'
             return
-        fields = [
-            field for field in declaration.fields
-            if getattr(self.types.get(field.type.name), 'language_item', None) != 'MaybeUninit'
-        ]
         self.ownership_states[key] = 'partial' if fields else 'initialized'
         for field in fields:
             self.ownership_states[(key, (field.name,))] = 'uninitialized'
+
+    def _definitely_uninitialized(
+        self, place: tuple[object, str, tuple[str, ...]], type_ref: TypeReference
+    ) -> bool:
+        symbol_id, _, projections = place
+        for length in range(len(projections) + 1):
+            state = self.ownership_states.get(
+                (symbol_id, projections[:length]) if length else symbol_id, 'initialized'
+            )
+            if state in {'uninitialized', 'moved'}:
+                return True
+        fields = self._tracked_fields(type_ref)
+        if fields is None:
+            return False
+        return all(
+            self.ownership_states.get((symbol_id, (*projections, field.name)))
+            in {'uninitialized', 'moved'}
+            for field in fields
+        )
 
     def _require_init_parameters_complete(self) -> None:
         for key, name in self.current_init_parameters:
@@ -1257,17 +1286,38 @@ class SemanticPass:
             borrow_accesses=borrow_accesses,
             view_borrow_accesses=view_borrow_accesses,
             can_return_borrow=scope is self.global_scope,
-            owned_local=scope is not self.global_scope and not self._is_reference_type(declaration.type),
+            owned_local=scope is not self.global_scope and (
+                not self._is_reference_type(declaration.type) or declaration.expr is None
+            ),
             constant=declaration.constant,
         )
         scope.declare(declaration.name, info)
         self.ownership_states[info.ownership_key] = 'initialized'
+        if declaration.expr is None:
+            if info.owned_local:
+                # A type's deinit needs a complete value, so build it as a whole.
+                self._mark_uninitialized(
+                    info.ownership_key, declaration.type,
+                    by_field=not self._type_declares_deinit(declaration.type),
+                )
+            elif (
+                scope is self.global_scope
+                and declaration.constructor_args is None
+                and self._has_lifetime(declaration.type)
+            ):
+                raise SemanticError(f'Global "{declaration.name}" needs an initializer.')
         for access in borrow_accesses:
             scope.add_borrow(declaration.name, access)
         if declaration.constructor_args is not None:
-            self._validate_method_call(
-                FunctionCall(f'{declaration.name}.init', declaration.constructor_args), scope
-            )
+            previous_constructed = self.constructed_global
+            if not info.owned_local:
+                self.constructed_global = declaration.name
+            try:
+                self._validate_method_call(
+                    FunctionCall(f'{declaration.name}.init', declaration.constructor_args), scope
+                )
+            finally:
+                self.constructed_global = previous_constructed
 
     def _validate_assignment(self, assignment: Assignment, scope: SemanticScope) -> None:
         root = self._assignment_root_name(assignment.name)
@@ -1312,6 +1362,9 @@ class SemanticPass:
             self._require_assignment_base_initialized(base, scope)
             return
         symbol_id, _, projections = place
+        if type(target) is IndexExpression and type(target.index) is not LiteralExpression:
+            # A write through a dynamic index destroys whichever element it hits.
+            self._require_place_initialized(place)
         for length in range(len(projections) + 1):
             state = self.ownership_states.get(
                 (symbol_id, projections[:length]) if length else symbol_id
@@ -1450,9 +1503,11 @@ class SemanticPass:
         if not projections:
             self.ownership_states[symbol_id] = state
             if state == 'initialized':
+                # Kept rather than removed: control-flow joins read a missing part
+                # as the state it had before the branch.
                 for key in list(self.ownership_states):
                     if isinstance(key, tuple) and key[0] == symbol_id:
-                        del self.ownership_states[key]
+                        self.ownership_states[key] = 'initialized'
             return
         self.ownership_states[(symbol_id, projections)] = state
         outstanding = any(
@@ -1721,12 +1776,16 @@ class SemanticPass:
             self.ownership_states = dict(initial)
             self.current_caught_errors = previous_caught_errors | set(catch_error_names)
             self._validate_statements(statement.body, SemanticScope(scope), allow_return)
-            outcomes.append(dict(self.ownership_states))
+            body_end = dict(self.ownership_states)
+            if self._statements_fall_through(statement.body):
+                outcomes.append(body_end)
         finally:
             self.current_caught_errors = previous_caught_errors
 
+        # The body may have raised after any of its effects, or before them.
+        handler_start = self._join_ownership_states(initial, [initial, body_end])
         for catch, error_name in zip(statement.catches, catch_error_names):
-            self.ownership_states = dict(initial)
+            self.ownership_states = dict(handler_start)
             catch_scope = SemanticScope(scope)
             if catch.name is not None:
                 info = SymbolInfo(
@@ -1739,7 +1798,8 @@ class SemanticPass:
             self.current_rethrow_errors.append(error_name)
             try:
                 self._validate_statements(catch.body, catch_scope, allow_return)
-                outcomes.append(dict(self.ownership_states))
+                if self._statements_fall_through(catch.body):
+                    outcomes.append(dict(self.ownership_states))
             finally:
                 self.current_rethrow_errors.pop()
         self.ownership_states = self._join_ownership_states(initial, outcomes)
@@ -1975,12 +2035,25 @@ class SemanticPass:
                 raise SemanticError('Cannot read through a write-only borrow or slice.')
             if check_reads:
                 self._validate_read_access(expression, scope, 'indexed read')
+                # A dynamic index could reach any element.
+                indexed = self._ownership_place(
+                    expression if type(expression.index) is LiteralExpression else expression.target,
+                    scope, require_static_index=False,
+                )
+                if indexed is not None:
+                    self._require_place_initialized(indexed)
             return self._indexed_element_type(target_type)
         if type(expression) is SliceExpression:
             return self._slice_type(expression, scope)
         if type(expression) is BorrowExpression:
             root = self._assignment_root_name(expression.expr)
             info = scope.get(root) if root is not None else None
+            if expression.mode != 'init':
+                borrowed = self._ownership_place(
+                    expression.expr, scope, require_static_index=False
+                )
+                if borrowed is not None:
+                    self._require_place_initialized(borrowed)
             if (
                 info is not None
                 and info.constant
@@ -2559,12 +2632,21 @@ class SemanticPass:
             init_place = None
             if parameter.type.borrow == 'init':
                 init_place = self._ownership_place(argument, scope, require_static_index=False)
-                root_name = self._assignment_root_name(argument)
-                root_info = scope.get(root_name) if root_name is not None else None
-                if init_place is None and (root_info is None or root_info.type_ref.borrow is not None):
+                constructed = (
+                    type(argument) is VariableExpression
+                    and argument.name == self.constructed_global
+                )
+                if init_place is None and not constructed:
                     raise SemanticError(
                         f'Parameter "{parameter.name}" of type "{self._type_name(parameter.type)}" '
                         'requires an owned place.'
+                    )
+                if init_place is not None and not self._definitely_uninitialized(
+                    init_place, self._element_type(parameter.type)
+                ):
+                    raise SemanticError(
+                        f'Parameter "{parameter.name}" of type "{self._type_name(parameter.type)}" '
+                        f'requires "{self._ownership_place_label(init_place)}" to be uninitialized.'
                     )
             synthetic = BorrowExpression(parameter.type.borrow or 'in', argument)
             synthetic.span = argument.span
@@ -2578,7 +2660,7 @@ class SemanticPass:
                 expected_type=parameter.type,
             )
             mode = parameter.type.borrow or 'in'
-            if mode != 'init' and borrow_mode_can_read(mode):
+            if mode != 'init':
                 for access in borrow_accesses:
                     info = scope.get(access.path.root)
                     if info is not None and info.owned_local:
@@ -2595,10 +2677,6 @@ class SemanticPass:
             )
             if init_place is not None:
                 self._set_place_state(init_place, 'initialized')
-            if mode == 'out' and type(argument) is VariableExpression and '.' not in argument.name:
-                info = scope.get(argument.name)
-                if info is not None and info.owned_local:
-                    self.ownership_states[info.ownership_key] = 'initialized'
             return borrow_accesses
 
         expression = argument
@@ -3203,12 +3281,12 @@ class SemanticPass:
         if type(target) is str:
             resolved = self._resolve_name_type(target, scope)
             if self._is_borrow_type(resolved) and not self._is_slice_type(resolved):
-                return self._element_type(resolved)
+                return replace(resolved, borrow=None)
             return resolved
         if type(target) is VariableExpression:
             resolved = self._resolve_name_type(target.name, scope)
             if self._is_borrow_type(resolved) and not self._is_slice_type(resolved):
-                return self._element_type(resolved)
+                return replace(resolved, borrow=None)
             return resolved
         if type(target) is IndexExpression:
             index_type = self._expression_value_type(target.index, scope)

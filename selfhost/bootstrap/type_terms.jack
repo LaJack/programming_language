@@ -16,7 +16,7 @@ import std.string;
 
 pub NameId term_text(&inout ProjectBuilder builder, SourceSpan span, bool quoted)
     raises ProjectReferenceError, CapacityError, LayoutError, AllocationError, SourceMapError, Utf8Error {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) text(allocator);
     usize index = span.start_offset();
     usize end = span.end_offset();
@@ -193,7 +193,7 @@ TermShape lower_compound_term(&inout ProjectBuilder builder, &inout TypeTables t
     &inout DiagnosticBag diagnostics, NodeRef node, usize depth)
     raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
         AllocationError, BoundsError, SourceMapError, Utf8Error {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(TermId, SystemAllocator) operands(allocator, usize(0));
     SyntaxData data = builder.project().frontend().node(node).payload();
     bool aggregate = false;
@@ -284,7 +284,7 @@ pub SubstitutionId compose_substitutions(&in FrontendProject project, &inout Typ
     SubstitutionRecord b = table.terms().substitution(inner);
     if (a.binding_count() == usize(0)) { return inner; }
     if (b.binding_count() == usize(0)) { return outer; }
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(SubstitutionBinding, SystemAllocator) bindings(allocator, a.binding_count() + b.binding_count());
     usize index = usize(0);
     while (index < b.binding_count()) {
@@ -381,7 +381,7 @@ pub TermId apply_term(&in FrontendProject project, &inout TypeTables table,
 usize apply_operands(&in FrontendProject project, &inout TypeTables table,
     usize start, usize length, SubstitutionId environment, usize depth)
     raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(TermId, SystemAllocator) values(allocator, length);
     usize index = usize(0);
     while (index < length) {
@@ -430,7 +430,7 @@ pub TypeId apply_type(&in FrontendProject project, &inout TypeTables table,
         .borrow(element, access) { return table.intern(TypeShape.borrow(apply_type(project, table, element, environment, depth + usize(1)), access)); }
         .pointer(element, access, nullable) { return table.intern(TypeShape.pointer(apply_type(project, table, element, environment, depth + usize(1)), access, nullable)); }
         .nominal(symbol, start, length) {
-            SystemAllocator allocator;
+            SystemAllocator allocator();
             Vector(TypeArgument, SystemAllocator) arguments(allocator, length);
             usize index = usize(0);
             while (index < length) {
@@ -526,7 +526,7 @@ bool term_mentions(&in FrontendProject project, &inout TypeTables table, TermId 
 SubstitutionId computation_environment(&in FrontendProject project, &inout TypeTables table,
     SubstitutionId captured, usize start, usize length, SubstitutionId environment, usize depth)
     raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(SubstitutionBinding, SystemAllocator) relevant(allocator, usize(0));
     usize index = usize(0);
     while (index < table.terms().substitution(environment).binding_count()) {

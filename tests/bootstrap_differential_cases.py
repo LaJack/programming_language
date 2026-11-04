@@ -165,7 +165,7 @@ CASES = (
         None, Check()),
     DifferentialCase(
         "constant_as_generic_value_argument",
-        "struct Box(comptime i32 N) { i32 v; } const i32 answer = comptime i32(42); Box(answer) b;",
+        "struct Box(comptime i32 N) { i32 v; } const i32 answer = comptime i32(42); Box(answer) b = Box(answer) { v = 0 };",
         None, Check(("comptime_value",))),
     DifferentialCase(
         "comptime_extern_called_at_runtime",
@@ -219,7 +219,7 @@ CASES = (
         "cannot receive a comptime st", Reject("type.comptime-value-at-runtime")),
     DifferentialCase(
         "comptime_struct_as_generic_value_argument",
-        "struct P { i32 x; } struct D(comptime P cfg) { i32 v; } comptime P p; D(p) d;",
+        "struct P { i32 x; } struct D(comptime P cfg) { i32 v; } comptime P p; D(p) d = D(p) { v = 0 };",
         None, Check(("comptime_value",))),
     DifferentialCase(
         "comptime_struct_for_comptime_parameter",
@@ -250,7 +250,7 @@ CASES = (
         "void f(&inout i32 p) { &inout i32 w = &inout p; }", None, Check()),
     DifferentialCase(
         "implicit_borrow_to_inout_c_void_parameter",
-        'extern "c" void fill(&inout c_void d); u8[2] m; fill(m);', None, Check()),
+        'extern "c" void fill(&inout c_void d); u8[2] m = [0; 2]; fill(m);', None, Check()),
 
     DifferentialCase(
         "entry_point_signature",
@@ -285,7 +285,7 @@ CASES = (
         "generic_constraint_satisfaction",
         "interface Sized { usize size(&in self); } struct Message { } "
         "void inspect(comptime type T: Sized, &in T value) { } "
-        "Message value; inspect(Message, value);",
+        "Message value = Message { }; inspect(Message, value);",
         'does not implement "Sized"', Check(("interface_obligation",))),
     DifferentialCase(
         "implementation_conformance",
@@ -296,13 +296,13 @@ CASES = (
     DifferentialCase(
         "constrained_type_application",
         "interface Sized { usize size(&in self); } struct M { } "
-        "struct Box(comptime type T: Sized) { usize n; } Box(M) b;",
+        "struct Box(comptime type T: Sized) { usize n; } Box(M) b = Box(M) { n = usize(0) };",
         'does not implement "Sized"', Check(("interface_obligation",))),
     DifferentialCase(
         "conforming_constrained_type_application",
         "interface Sized { usize size(&in self); } struct M { } "
         "M implements Sized { usize size(&in self) { return usize(1); } } "
-        "struct Box(comptime type T: Sized) { usize n; } Box(M) b;",
+        "struct Box(comptime type T: Sized) { usize n; } Box(M) b = Box(M) { n = usize(0) };",
         None, Check(("interface_obligation",))),
 
     # Programs stage 0 accepts that the bootstrap once rejected; parser gaps remain open.
@@ -316,7 +316,7 @@ CASES = (
         None, Check(("comptime_value",))),
     DifferentialCase(
         "implicit_borrow_to_c_void_parameter",
-        FWRITE + "u8[2] message; usize written = fwrite(message[0], 1, len(message), stdout);",
+        FWRITE + "u8[2] message = [0; 2]; usize written = fwrite(message[0], 1, len(message), stdout);",
         None, Check()),
     DifferentialCase(
         "function_named_use",
@@ -343,7 +343,7 @@ CASES = (
                            "the language reference does not state this rule.")),
     DifferentialCase(
         "constant_as_array_extent",
-        "const usize N = comptime usize(4); i32[N] values;",
+        "const usize N = comptime usize(4); void f() { i32[N] values; }",
         "require a compile-time constant size",
         Check(("comptime_value",)), decision=(
             "Stage 0 accepts constants as generic value arguments and in comptime "
@@ -451,11 +451,7 @@ CASES += (
                      ARRAY_RESOURCE + "void f() { R[1] a = [make()]; i32 x = move a[0].id; }",
                      "declares deinit", Check(), later_pass=OWNERSHIP),
     DifferentialCase("whole_array_assignment_through_borrow",
-                     "void f(&inout u8[2] b) { u8[2] o = [1, 2]; b = o; }",
-                     "Cannot assign", Check(),
-                     decision="Stage 0 types the target of an assignment through `&inout T[N]` as "
-                              "the element type, so it rejects the whole-array store the bootstrap "
-                              "accepts. Settle it with `&out`/`&inout` write access (A2)."),
+                     "void f(&inout u8[2] b) { u8[2] o = [1, 2]; b = o; }", None, Check()),
 )
 
 INIT_RESOURCE = ("struct R { i32 id; deinit(move self) { } } "
@@ -526,4 +522,33 @@ CASES += (
     DifferentialCase("init_parameter_conditionally_assigned",
                      "void set(&init i32 value, bool c) { if (c) { value = 1; } }",
                      "must be initialized", Check(), later_pass=OWNERSHIP),
+)
+
+# Declarations without an initializer create no value. Tracking them is the
+# ownership phase's job; a global cannot be tracked, so it must be initialized.
+CASES += (
+    DifferentialCase("local_assigned_before_use", "void f() { i32 x; x = 1; i32 y = x; }", None, Check()),
+    DifferentialCase("local_read_before_assignment", "void f() { i32 x; i32 y = x; }",
+                     "because it is uninitialized", Check(), later_pass=OWNERSHIP),
+    DifferentialCase("local_possibly_uninitialized",
+                     "void f(bool c) { i32 x; if (c) { x = 1; } i32 y = x; }",
+                     "possibly uninitialized", Check(), later_pass=OWNERSHIP),
+    DifferentialCase("array_element_of_uninitialized_array", "void f() { u8[2] b; b[0] = 1; }",
+                     "initialize it as a whole", Check(), later_pass=OWNERSHIP),
+    DifferentialCase("init_argument_already_initialized",
+                     "void set(&init i32 v) { v = 1; } void f() { i32 x = 0; set(x); }",
+                     "to be uninitialized", Check(), later_pass=OWNERSHIP),
+    DifferentialCase("out_argument_uninitialized",
+                     "void set(&out i32 v) { v = 1; } void f() { i32 x; set(x); }",
+                     "because it is uninitialized", Check(), later_pass=OWNERSHIP),
+    DifferentialCase("global_without_initializer", "i32 g;",
+                     'Global "g" needs an initializer', Reject("type.uninitialized-global")),
+    DifferentialCase("global_array_without_initializer", "u8[4] g;",
+                     'Global "g" needs an initializer', Reject("type.uninitialized-global")),
+    DifferentialCase("global_struct_without_initializer", "struct P { i32 x; } P g;",
+                     'Global "g" needs an initializer', Reject("type.uninitialized-global")),
+    DifferentialCase("global_with_constructor",
+                     "struct P { i32 x; init(&init self) { self.x = 1; } } P g();", None, Check()),
+    DifferentialCase("global_maybe_uninit", "MaybeUninit(i32) g;", None, Check()),
+    DifferentialCase("global_comptime_without_initializer", "comptime i32 g;", None, Check()),
 )

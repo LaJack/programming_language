@@ -261,7 +261,7 @@ void append_unsigned(
     &inout ByteBuffer(A) destination,
     u64 value
 ) raises CapacityError, LayoutError, AllocationError {
-    u8[20] digits;
+    u8[20] digits = [0; 20];
     usize count = usize(0);
     if (value == u64(0)) {
         destination.push(u8(48));

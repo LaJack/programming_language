@@ -98,7 +98,7 @@ pub struct Diagnostic {
     void add_label(&inout self, SourceSpan span, bool primary, str message)
         raises CapacityError, LayoutError, AllocationError
     {
-        SystemAllocator message_allocator;
+        SystemAllocator message_allocator();
         String(SystemAllocator) owned_message(message_allocator, message);
         self.labels.push(DiagnosticLabel {
             span = span;
@@ -110,7 +110,7 @@ pub struct Diagnostic {
     void add_note(&inout self, str message)
         raises CapacityError, LayoutError, AllocationError
     {
-        SystemAllocator allocator;
+        SystemAllocator allocator();
         String(SystemAllocator) owned_message(allocator, message);
         self.notes.push(owned_message);
     }
@@ -157,13 +157,13 @@ Diagnostic make_diagnostic(
     str code,
     str message
 ) raises CapacityError, LayoutError, AllocationError {
-    SystemAllocator code_allocator;
+    SystemAllocator code_allocator();
     String(SystemAllocator) owned_code(code_allocator, code);
-    SystemAllocator message_allocator;
+    SystemAllocator message_allocator();
     String(SystemAllocator) owned_message(message_allocator, message);
-    SystemAllocator label_allocator;
+    SystemAllocator label_allocator();
     Vector(DiagnosticLabel, SystemAllocator) labels(label_allocator, usize(0));
-    SystemAllocator note_allocator;
+    SystemAllocator note_allocator();
     Vector(String(SystemAllocator), SystemAllocator) notes(note_allocator, usize(0));
     return Diagnostic {
         severity = severity;
@@ -183,7 +183,7 @@ pub struct DiagnosticBag {
     init(&init self, usize maximum)
         raises CapacityError, LayoutError, AllocationError
     {
-        SystemAllocator allocator;
+        SystemAllocator allocator();
         Vector(Diagnostic, SystemAllocator) diagnostics(allocator, usize(0));
         self.diagnostics = move diagnostics;
         if (maximum == usize(0)) { self.maximum = usize(1); }
@@ -476,7 +476,7 @@ pub String(SystemAllocator) render_diagnostics(
     DiagnosticFormat format
 ) raises CapacityError, LayoutError, AllocationError, Utf8Error,
          SourceMapError, BoundsError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) output(allocator);
     usize index = usize(0);
     while (index < diagnostics.len()) {

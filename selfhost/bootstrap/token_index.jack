@@ -54,7 +54,7 @@ void sift(&in ParsedFile file, &inout Vector(usize, SystemAllocator) order,
 
 pub TokenIndex token_index(&in ParsedFile file)
     raises CapacityError, LayoutError, AllocationError, BoundsError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(usize, SystemAllocator) order(allocator, file.token_count());
     usize index = usize(0);
     while (index < file.token_count()) { order.push(index + usize(0)); index = index + usize(1); }

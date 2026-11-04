@@ -22,7 +22,7 @@ import std.memory;
 pub struct Item { i32 value; }
 
 i32 run() raises CapacityError, LayoutError, AllocationError, ArenaHandleError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Arena(Item, SystemAllocator) arena(allocator, usize(0));
     ArenaHandle(Item) first = arena.insert(Item { value = 10 });
     ArenaHandle(Item) second = arena.insert(Item { value = 20 });
@@ -110,7 +110,7 @@ import std.collections.arena;
 import std.memory;
 
 void run() raises CapacityError, LayoutError, AllocationError, ArenaHandleError {
-    StaticAllocator(i32, 2) allocator;
+    StaticAllocator(i32, 2) allocator();
     Arena(i32, StaticAllocator(i32, 2)) arena(allocator, usize(0));
     ArenaHandle(i32) first = arena.insert(10);
     arena.insert(20);
@@ -143,14 +143,15 @@ import std.memory;
 import std.string;
 
 void run() raises CapacityError, LayoutError, AllocationError, SourceMapError {
-    SystemAllocator source_allocator;
+    SystemAllocator source_allocator();
     String(SystemAllocator) text(source_allocator, "abc");
     SourceMap sources = source_map();
     SourceId source = sources.add("fixture.jack", text);
-    SourceSpan[2] spans;
-    spans[0] = source_span(source, usize(0), usize(1), usize(1), usize(1));
-    spans[1] = source_span(source, usize(2), usize(3), usize(1), usize(3));
-    SystemAllocator allocator;
+    SourceSpan[2] spans = [
+        source_span(source, usize(0), usize(1), usize(1), usize(1)),
+        source_span(source, usize(2), usize(3), usize(1), usize(3)),
+    ];
+    SystemAllocator allocator();
     Arena(SourceSpan, SystemAllocator) arena =
         store_source_spans(SystemAllocator, spans[..], allocator);
     print(arena.len());
@@ -175,7 +176,7 @@ catch SourceMapError { }
 import std.collections.arena;
 import std.memory;
 void run() raises CapacityError, LayoutError, AllocationError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Arena(i32, SystemAllocator) arena(allocator, usize(0));
     ArenaHandle(i32) handle = arena.insert(1);
     print(handle.index);
@@ -193,10 +194,9 @@ void run() raises CapacityError, LayoutError, AllocationError {
         source = '''
 import std.collections.arena;
 import std.memory;
-void run() raises CapacityError, LayoutError, AllocationError, ArenaHandleError {
-    SystemAllocator allocator;
+void run(&in ArenaHandle(i64) handle) raises CapacityError, LayoutError, AllocationError, ArenaHandleError {
+    SystemAllocator allocator();
     Arena(i32, SystemAllocator) arena(allocator, usize(0));
-    ArenaHandle(i64) handle;
     arena.get(handle);
 }
 '''
@@ -213,7 +213,7 @@ void run() raises CapacityError, LayoutError, AllocationError, ArenaHandleError 
 import std.collections.arena;
 import std.memory;
 void run() raises CapacityError, LayoutError, AllocationError, ArenaHandleError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Arena(i32, SystemAllocator) arena(allocator, usize(1));
     ArenaHandle(i32) handle = arena.insert(1);
     &in i32 value = arena.get(handle);
@@ -252,11 +252,11 @@ void append(&in Arena(i32, SystemAllocator) arena)
 import std.collections.arena;
 import std.memory;
 void run() raises CapacityError, LayoutError, AllocationError, ArenaHandleError {
-    SystemAllocator first_allocator;
+    SystemAllocator first_allocator();
     Arena(i32, SystemAllocator) first(first_allocator, usize(2));
     first.insert(1);
     ArenaHandle(i32) handle = first.insert(2);
-    SystemAllocator second_allocator;
+    SystemAllocator second_allocator();
     Arena(i32, SystemAllocator) second(second_allocator, usize(0));
     second.get(handle);
 }
@@ -284,7 +284,7 @@ pub struct Resource {
 }
 
 void run() raises CapacityError, LayoutError, AllocationError {
-    StaticAllocator(Resource, 2) allocator;
+    StaticAllocator(Resource, 2) allocator();
     Arena(Resource, StaticAllocator(Resource, 2)) arena(allocator, usize(0));
     arena.insert(Resource { identifier = 1 });
     arena.insert(Resource { identifier = 2 });

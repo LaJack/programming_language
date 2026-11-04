@@ -814,7 +814,7 @@ pub String(SystemAllocator) dump_syntax(&in ParsedFile file)
     raises CapacityError, LayoutError, AllocationError, Utf8Error,
         BoundsError, ArenaHandleError
 {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) output(allocator);
     usize next = usize(0);
     usize index = usize(0);

@@ -43,6 +43,7 @@ try:
         ArrayLiteralExpression,
         ArrayRepeatExpression,
         StructLiteralExpression,
+        StructLiteralField,
         Try,
         UnsafeBlock,
         Block,
@@ -153,6 +154,7 @@ except ImportError:
         ArrayLiteralExpression,
         ArrayRepeatExpression,
         StructLiteralExpression,
+        StructLiteralField,
         Try,
         UnsafeBlock,
         Block,
@@ -463,42 +465,19 @@ class HIRLoweringPass(SemanticPass):
             helpers.append(wrapper)
             source_type = self._copy_type(type_ref)
             source_type.borrow = 'in'
-            index = VariableExpression('index')
             helper = FunctionDeclaration(
                 helper_name,
                 [VariableDeclaration('source', source_type)],
-                [
-                    VariableDeclaration('destination', TypeReference(wrapper_name)),
-                    For(
-                        VariableDeclaration(
-                            'index', TypeReference('usize'),
-                            LiteralExpression(0, 'usize'),
-                        ),
-                        CompositeExpression(
-                            VariableExpression('index'),
-                            LiteralExpression(
-                                self._copy_array_size(type_ref), 'usize'
-                            ),
-                            '<',
-                        ),
-                        Assignment(
-                            'index',
-                            CompositeExpression(
-                                VariableExpression('index'),
-                                LiteralExpression(1, 'usize'),
-                                '+',
-                            ),
-                        ),
-                        [Assignment(
-                            IndexExpression(VariableExpression('destination.value'), index),
-                            IndexExpression(
-                                VariableExpression('source'),
-                                VariableExpression('index'),
-                            ),
-                        )],
-                    ),
-                    Return(VariableExpression('destination')),
-                ],
+                [Return(StructLiteralExpression(
+                    TypeReference(wrapper_name),
+                    [StructLiteralField('value', ArrayLiteralExpression([
+                        IndexExpression(
+                            VariableExpression('source'),
+                            LiteralExpression(index, 'usize'),
+                        )
+                        for index in range(self._copy_array_size(type_ref))
+                    ]))],
+                ))],
                 TypeReference(wrapper_name),
                 synthetic=True,
             )
@@ -806,7 +785,7 @@ class HIRLoweringPass(SemanticPass):
                 lowered,
                 initializer=None,
                 constructor_call=None,
-                initialized=lowered.initializer is None,
+                initialized=lowered.initialized and lowered.initializer is None,
             )
             initialization: list[HIRStatement] = [*prelude]
             if lowered.initializer is not None:
@@ -974,10 +953,7 @@ class HIRLoweringPass(SemanticPass):
             symbol=symbol,
             initializer=initializer,
             constructor_call=constructor_call,
-            initialized=not (
-                initializer is None and constructor_call is None
-                and type(self.types.get(self._type_name(symbol.type_ref))) is EnumDeclaration
-            ),
+            initialized=initializer is not None or constructor_call is not None,
             span=declaration.span,
         )
 
@@ -1004,13 +980,12 @@ class HIRLoweringPass(SemanticPass):
             if (
                 expression.type_ref.borrow is not None
                 and not expression.type_ref.is_slice
-                and expression.type_ref.array_size is None
             ):
-                element_type = self._element_type(expression.type_ref)
+                value_type = replace(expression.type_ref, borrow=None)
                 return HIRDereferenceExpression(
                     expr=expression,
-                    type_ref=element_type,
-                    read_type=self._read_type(element_type),
+                    type_ref=value_type,
+                    read_type=self._read_type(value_type),
                     span=span,
                 )
             return expression

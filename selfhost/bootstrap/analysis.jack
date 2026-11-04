@@ -71,22 +71,22 @@ pub struct AnalysisState {
 
 AnalysisState analysis_state()
     raises CapacityError, LayoutError, AllocationError {
-    SystemAllocator binding_allocator;
+    SystemAllocator binding_allocator();
     Vector(AnalysisBinding, SystemAllocator) bindings(binding_allocator, usize(0));
-    SystemAllocator bucket_allocator;
+    SystemAllocator bucket_allocator();
     Vector(usize, SystemAllocator) buckets(bucket_allocator, usize(128));
     usize bucket_index = usize(0);
     while (bucket_index < usize(128)) {
         buckets.push(usize(0));
         bucket_index = bucket_index + usize(1);
     }
-    SystemAllocator module_allocator;
+    SystemAllocator module_allocator();
     Vector(AnalysisModuleScope, SystemAllocator) module_scopes(module_allocator, usize(0));
-    SystemAllocator alias_allocator;
+    SystemAllocator alias_allocator();
     Vector(AnalysisAlias, SystemAllocator) aliases(alias_allocator, usize(0));
-    SystemAllocator member_allocator;
+    SystemAllocator member_allocator();
     Vector(AnalysisMember, SystemAllocator) members(member_allocator, usize(0));
-    SystemAllocator member_bucket_allocator;
+    SystemAllocator member_bucket_allocator();
     Vector(usize, SystemAllocator) member_buckets(member_bucket_allocator, usize(128));
     usize member_index = usize(0);
     while (member_index < usize(128)) {
@@ -110,7 +110,7 @@ String(SystemAllocator) analysis_spelling(&in ProjectBuilder builder,
     &in FrontendContext context = project.frontend();
     &in SourceMap sources = context.source_map();
     &in ParsedFile file = context.file(file_id);
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     StringBuilder(SystemAllocator) output(allocator);
     usize index = project.token_lower_bound(file_id, span.start_offset());
     usize end_index = project.token_lower_bound(file_id, span.end_offset());
@@ -271,7 +271,7 @@ void ensure_binding_buckets(&inout AnalysisState state,
         raise LayoutError { };
     }
     usize count = state.buckets.len() * usize(2);
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(usize, SystemAllocator) grown(allocator, count);
     usize index = usize(0);
     while (index < count) { grown.push(usize(0)); index = index + usize(1); }
@@ -877,20 +877,25 @@ void bind_import_name(&inout ProjectBuilder builder, &inout AnalysisState state,
         ProjectReferenceError {
     bool conflict = false;
     usize previous_import = usize(0);
-    SymbolId previous;
+    SymbolLink previous = SymbolLink.none;
     usize bucket = binding_bucket(builder.project(), state.bindings, state.buckets,
         scope, name, usize(0));
     usize found = state.buckets.get(bucket);
     if (found != usize(0)) {
         {
             &in AnalysisBinding existing = state.bindings.get(found - usize(1));
-            previous = existing.symbol;
+            previous = SymbolLink.present(existing.symbol);
             previous_import = existing.import_record;
         }
         bool same_import = false;
         match (&in symbol) {
             .none { }
-            .present(target) { same_import = target.equals(previous); }
+            .present(target) {
+                match (&in previous) {
+                    .none { }
+                    .present(prior) { same_import = target.equals(prior); }
+                }
+            }
         }
         if (same_import == false) {
             &inout AnalysisBinding existing = state.bindings.get_mut(found - usize(1));
@@ -903,8 +908,13 @@ void bind_import_name(&inout ProjectBuilder builder, &inout AnalysisState state,
         Diagnostic diagnostic = source_diagnostic(DiagnosticSeverity.error,
             "module.import-conflict", span,
             "import conflicts with another binding in this module");
-        diagnostic.add_secondary(symbol_span(builder.project(), previous),
-            "the previous binding is here");
+        match (&in previous) {
+            .none { }
+            .present(prior) {
+                diagnostic.add_secondary(symbol_span(builder.project(), prior),
+                    "the previous binding is here");
+            }
+        }
         IssueId issue = builder.report_issue(diagnostics, diagnostic);
         cause = IssueLink.present(issue);
         &inout AnalysisBinding existing = state.bindings.get_mut(found - usize(1));
@@ -1155,7 +1165,7 @@ void ensure_member_buckets(&inout AnalysisState state, &in FrontendProject proje
         raise LayoutError { };
     }
     usize count = state.member_buckets.len() * usize(2);
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(usize, SystemAllocator) grown(allocator, count);
     usize index = usize(0);
     while (index < count) { grown.push(usize(0)); index = index + usize(1); }

@@ -81,7 +81,7 @@ class LLVMEmitPassTests(unittest.TestCase):
                 T value;
                 T get(&in self) { return self.value; }
             }
-            Box(i32) box;
+            Box(i32) box = Box(i32) { value = 0 };
             i32 value = box.get();
         '''
 
@@ -101,7 +101,7 @@ class LLVMEmitPassTests(unittest.TestCase):
                     return self.value;
                 }
             }
-            Box(i32) box;
+            Box(i32) box = Box(i32) { value = 0 };
             try {
                 i32 value = box.read(false);
                 print(value);
@@ -131,7 +131,7 @@ class LLVMEmitPassTests(unittest.TestCase):
                     return right;
                 }
             }
-            Choice(i32) choice;
+            Choice(i32) choice = Choice(i32) {  };
             try {
                 i32 first = choice.choose(3, 4, false);
                 print(first);
@@ -154,7 +154,7 @@ class LLVMEmitPassTests(unittest.TestCase):
                 T value;
                 T get(&in self) { return self.value; }
             }
-            Box(i32) box;
+            Box(i32) box = Box(i32) { value = 0 };
             i32 value = box.get();
         '''
 
@@ -178,7 +178,7 @@ class LLVMEmitPassTests(unittest.TestCase):
                     self.value = value;
                 }}
             }}
-            Box(i32) box;
+            Box(i32) box = Box(i32) {{ unused = 0, value = 0 }};
             box.work();
         '''
 
@@ -196,7 +196,7 @@ class LLVMEmitPassTests(unittest.TestCase):
                 T inner(&in self) { return self.value; }
                 T outer(&in self) { return self.inner(); }
             }
-            Chain(i32) chain;
+            Chain(i32) chain = Chain(i32) { value = 0 };
             i32 value = chain.outer();
         ''', optimization=2)
         recursive = self.emit('''
@@ -206,7 +206,7 @@ class LLVMEmitPassTests(unittest.TestCase):
                     if (count > 0) { self.descend(count - 1); }
                 }
             }
-            Counter(i32) counter;
+            Counter(i32) counter = Counter(i32) { value = 0 };
             counter.descend(2);
         ''', optimization=2)
 
@@ -256,7 +256,7 @@ class LLVMEmitPassTests(unittest.TestCase):
                 }
             }
 
-            i32[3] values;
+            i32[3] values = [0; 3];
             fill(values[..]);
             i32 total = values[0] + values[1] + values[2];
             print(total);
@@ -267,7 +267,7 @@ class LLVMEmitPassTests(unittest.TestCase):
 
     def test_dynamic_slice_bounds_compile_and_run(self):
         completed = self.compile_and_run('''
-            i32[5] values;
+            i32[5] values = [0; 5];
             i32 start = 1;
             i32 end = 4;
             &inout i32[] middle = &inout values[start..end];
@@ -338,7 +338,7 @@ class LLVMEmitPassTests(unittest.TestCase):
             u8 left = 8;
             u8 right = 9;
             u8 biggest = max_value(left, right);
-            Packet packet;
+            Packet packet = Packet { header = 0, checksum = 0 };
             packet.header = 41;
             update(packet);
             print(biggest);
@@ -358,7 +358,7 @@ class LLVMEmitPassTests(unittest.TestCase):
                 }
             }
 
-            Tracer tracer;
+            Tracer tracer = Tracer { value = 0 };
             tracer.value = 17;
         ''')
 
@@ -507,7 +507,7 @@ class LLVMEmitPassTests(unittest.TestCase):
 
                 i32 inspect(i32 input) {
                     Point point(input);
-                    u8[2] bytes;
+                    u8[2] bytes = [0; 2];
                     &inout u8[] slice = &inout bytes[..];
                     if (input == 1) {
                         i32 nested = point.x;

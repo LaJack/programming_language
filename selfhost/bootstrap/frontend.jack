@@ -44,7 +44,7 @@ pub struct FrontendContext {
         SourceMapError {
         SourceMap sources = source_map();
         self.sources = move sources;
-        SystemAllocator allocator;
+        SystemAllocator allocator();
         Vector(ParsedFile, SystemAllocator) files(allocator, usize(0));
         self.files = move files;
     }

@@ -201,7 +201,7 @@ class ArrayLiteralTests(unittest.TestCase):
             ('i32 a = [1];', SemanticError, 'cannot initialize'),
             ('print([1, 2]);', SemanticError, 'known array type'),
             ('i32 a = [1, 2][0];', SemanticError, 'known array type'),
-            ('u8[2] b; &in u8[2] a = [1, 2];', SemanticError, 'cannot initialize'),
+            ('u8[2] b = [0; 2]; &in u8[2] a = [1, 2];', SemanticError, 'cannot initialize'),
             ('i32 n = 2; u8[2] a = [1; n];', (SemanticError, CompileTimeError), 'compile-time'),
             (RESOURCES + 'R[2] a = [make(1); 2];', SemanticError, 'must be copyable'),
             (RESOURCES + 'R r = make(1); R[1] a = [r];', SemanticError, 'non-copyable'),

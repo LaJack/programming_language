@@ -441,7 +441,7 @@ class BootstrapTypingTests(unittest.TestCase):
                                  "--check-types", "--diagnostic-format", "stable")
         self.assertEqual(0, result.returncode, result.stderr)
         result = self.run_source("module app; comptime str[1] names; comptime names[0] = \"only\"; "
-                                 "comptime type Choice = Union(names[..]); Choice value;",
+                                 "comptime type Choice = Union(names[..]); void f() { Choice value; }",
                                  "--check-types", "--diagnostic-format", "stable")
         self.assertEqual(3, result.returncode, result.stderr)
         self.assertNotIn("diagnostic\t", result.stderr)
@@ -1045,7 +1045,7 @@ class BootstrapTypingTests(unittest.TestCase):
         self.assertEqual(first[3], first[4])
         self.assertNotEqual(first[3], first[5])
         self.assertNotEqual(first[1], second[1])
-        concrete = self.run_source("module app; i32[(4)] values;", "--check-types")
+        concrete = self.run_source("module app; i32[(4)] values = [0; 4];", "--check-types")
         self.assertEqual(0, concrete.returncode, concrete.stderr)
 
     def test_call_substitution_is_shared_by_effective_signature(self):

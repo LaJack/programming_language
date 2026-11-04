@@ -28,7 +28,7 @@ import std.string;
 
 SourceId add_text(&inout FrontendContext context, str text)
     raises CapacityError, LayoutError, AllocationError, SourceMapError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     String(SystemAllocator) source(allocator, text);
     return context.add_source("fixture.jack", source);
 }
@@ -36,7 +36,7 @@ Vector(Token, SystemAllocator) tokenize(&in FrontendContext context, SourceId so
     raises CapacityError, LayoutError, AllocationError, SourceMapError {
     &in SourceMap sources = context.source_map();
     &in u8[] bytes = sources.bytes(source);
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     return lex(SystemAllocator, source, bytes, allocator);
 }
 ParsedFileId parse_source(&inout FrontendContext context, SourceId source,

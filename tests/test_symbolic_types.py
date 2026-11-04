@@ -37,7 +37,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     ProjectBuilder builder = project_builder();
     ProjectOptions options = project_options();
     DiagnosticBag diagnostics(usize(10));
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     String(SystemAllocator) source(allocator,
         "void params(comptime usize N, comptime usize M) {}");
     ParsedFileId file = builder.parse_source("terms.jack", source, diagnostics, options.parser_options());
@@ -85,10 +85,10 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     tables.terms_mut().add_origin(project, sum, root, empty);
     TermId reversed = intern_term(project, tables, TermShape.binary(SyntaxOperator.add, one, m_term));
     if (sum.equals(reversed)) { return 5; }
-    SystemAllocator inner_allocator;
+    SystemAllocator inner_allocator();
     Vector(SubstitutionBinding, SystemAllocator) inner_bindings(inner_allocator, usize(1));
     inner_bindings.push(SubstitutionBinding { parameter = n, argument = TypeArgument.value(sum) });
-    SystemAllocator outer_allocator;
+    SystemAllocator outer_allocator();
     Vector(SubstitutionBinding, SystemAllocator) outer_bindings(outer_allocator, usize(1));
     outer_bindings.push(SubstitutionBinding { parameter = m, argument = TypeArgument.value(three) });
     SubstitutionId inner = tables.terms_mut().intern_substitution(project, inner_bindings.as_slice());
@@ -134,7 +134,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
         }
         _ { return 8; }
     }
-    SystemAllocator simultaneous_allocator;
+    SystemAllocator simultaneous_allocator();
     Vector(SubstitutionBinding, SystemAllocator) simultaneous_bindings(simultaneous_allocator, usize(2));
     simultaneous_bindings.push(SubstitutionBinding { parameter = n, argument = TypeArgument.value(m_term) });
     simultaneous_bindings.push(SubstitutionBinding { parameter = m, argument = TypeArgument.value(three) });
@@ -150,7 +150,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
         }
         _ { return 11; }
     }
-    SystemAllocator literal_allocator;
+    SystemAllocator literal_allocator();
     Vector(SubstitutionBinding, SystemAllocator) literal_binding(literal_allocator, usize(1));
     literal_binding.push(SubstitutionBinding { parameter = n, argument = TypeArgument.value(four) });
     SubstitutionId literal = tables.terms_mut().intern_substitution(project, literal_binding.as_slice());
@@ -159,7 +159,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     TypeShape fixed_shape = tables.shape(fixed);
     match (&in fixed_shape) { .array(element, count) { if (element.equals(byte_type) == false || count != usize(4)) { return 12; } } _ { return 13; } }
     bool rejected = false;
-    SystemAllocator invalid_allocator;
+    SystemAllocator invalid_allocator();
     Vector(SubstitutionBinding, SystemAllocator) invalid_bindings(invalid_allocator, usize(2));
     invalid_bindings.push(SubstitutionBinding { parameter = n, argument = TypeArgument.type_value(byte_type) });
     try { tables.terms_mut().intern_substitution(project, invalid_bindings.as_slice()); }

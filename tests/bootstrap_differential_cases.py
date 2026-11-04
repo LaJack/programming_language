@@ -552,3 +552,9 @@ CASES += (
     DifferentialCase("global_maybe_uninit", "MaybeUninit(i32) g;", None, Check()),
     DifferentialCase("global_comptime_without_initializer", "comptime i32 g;", None, Check()),
 )
+
+CASES += (
+    DifferentialCase("local_empty_constructor_syntax",
+                     "struct Q { i32 v; init(&init self) { self.v = 1; } } void f() { Q q(); }",
+                     None, Check()),
+)

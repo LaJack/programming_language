@@ -29,7 +29,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     ProjectBuilder builder = project_builder();
     ProjectOptions options = project_options();
     DiagnosticBag diagnostics(usize(1));
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     String(SystemAllocator) text(allocator, "i32 value = 1; i32 second = 2;");
     ParsedFileId file = builder.parse_source("fixture.jack", text, diagnostics,
         options.parser_options());

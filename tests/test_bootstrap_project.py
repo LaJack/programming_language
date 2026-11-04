@@ -26,7 +26,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     if (first.equals(again) == false) { return 1; }
     usize index = usize(0);
     while (index < usize(80)) {
-        SystemAllocator allocator;
+        SystemAllocator allocator();
         String(SystemAllocator) text(allocator, "name");
         text.append_usize(index);
         NameId id = names.intern(text.as_str());
@@ -59,7 +59,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     if (moved.contains(invalid)) { return 9; }
     index = usize(0);
     while (index < usize(80)) {
-        SystemAllocator allocator;
+        SystemAllocator allocator();
         String(SystemAllocator) text(allocator, "name");
         text.append_usize(index);
         NameId id = moved.intern(text.as_str());
@@ -85,8 +85,7 @@ import std.memory;
 
 i32 run(str input, str expected)
     raises IoError, Utf8Error, CapacityError, LayoutError, AllocationError {
-    u8[1] tiny;
-    tiny[0] = u8(77);
+    u8[1] tiny = [u8(77)];
     usize required = canonical_path_into(input, tiny[..]);
     if (required != len(expected) || tiny[0] != u8(77)) { return 1; }
     String(SystemAllocator) resolved = canonical_path(input);
@@ -121,7 +120,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     NameInterner names = name_interner();
     usize index = usize(0);
     while (index < usize(8)) {
-        SystemAllocator allocator;
+        SystemAllocator allocator();
         String(SystemAllocator) text(allocator, "existing");
         text.append_usize(index);
         names.intern(text.as_str());
@@ -193,7 +192,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     NameId module_name = builder.intern("fixture");
     NameId path = builder.intern("fixture.jack");
     NameId name = builder.intern("value");
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     String(SystemAllocator) source(allocator, "import hardware as hw; i32 value = 1;");
     DiagnosticBag diagnostics(usize(1));
     ParsedFileId file = builder.parse_source("fixture.jack", source, diagnostics, options.parser_options());

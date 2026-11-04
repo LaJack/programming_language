@@ -1014,7 +1014,6 @@ bool parenthesized_header_looks_like_signature(
 ) raises BoundsError, SourceMapError {
     if (parser.current + usize(1) >= parser.file.token_count()) { return false; }
     usize first = parser.current + usize(1);
-    if (token_at_is(parser, context, first, ")")) { return true; }
     if (token_at_is(parser, context, first, "&")
         || token_at_is(parser, context, first, "move")
         || token_at_is(parser, context, first, "comptime")) { return true; }

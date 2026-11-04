@@ -55,8 +55,6 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     try { moved.at(moved.len()); }
     catch NameReferenceError { rejected = true; }
     if (rejected == false) { return 8; }
-    NameId invalid;
-    if (moved.contains(invalid)) { return 9; }
     index = usize(0);
     while (index < usize(80)) {
         SystemAllocator allocator();
@@ -207,7 +205,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
         NameLink.present(requested), NameLink.present(effective), NameLink.present(alias));
     builder.resolve_import(edge_index, ModuleLink.present(module_id));
     SourceSpan span = node_span(builder, node);
-    DeclarationModifiers modifiers;
+    DeclarationModifiers modifiers = declaration_modifiers(u32(0), false);
     SymbolId symbol_id = builder.add_symbol(name, SymbolKind.global, scope_id,
         SymbolLink.none, SymbolOrigin.source(node, span), modifiers);
     ScopeId nested_scope = builder.add_lexical_scope(scope_id, SymbolLink.present(symbol_id), node);
@@ -243,8 +241,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     catch ProjectReferenceError { rejected = true; }
     if (rejected == false) { return 25; }
     rejected = false;
-    IssueId invalid_issue;
-    try { builder.bind_occurrence(usize(999), ReferenceStatus.invalid(invalid_issue)); }
+    try { builder.bind_occurrence(usize(999), ReferenceStatus.deferred(DeferredReason.receiver_type)); }
     catch ProjectReferenceError { rejected = true; }
     if (rejected == false) { return 26; }
     Diagnostic failure = locationless_diagnostic(DiagnosticSeverity.error, "test.poison", "poison");
@@ -273,7 +270,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
 
     SourceSpan outside = source_span(span.source_id(), usize(0), usize(999), usize(1), usize(1));
     rejected = false;
-    try { builder.add_occurrence(node, outside, scope_id, OccurrenceRole.read, ReferenceStatus.invalid(invalid_issue)); }
+    try { builder.add_occurrence(node, outside, scope_id, OccurrenceRole.read, ReferenceStatus.deferred(DeferredReason.receiver_type)); }
     catch ProjectReferenceError { rejected = true; }
     if (rejected == false) { return 28; }
     rejected = false;

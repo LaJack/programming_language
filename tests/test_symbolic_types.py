@@ -31,6 +31,21 @@ import std.collections.arena;
 import std.memory;
 import std.string;
 
+SymbolId declare_parameter(&inout ProjectBuilder builder, ParsedFileId file, ChildRange parameters,
+    ScopeId scope, usize index, str spelling)
+    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError,
+        FrontendReferenceError, NameReferenceError {
+    NodeRef node = builder.project().frontend().reference(file, builder.project().frontend().file(file).child(parameters, index));
+    SyntaxData parameter = builder.project().frontend().node(node).payload();
+    match (&in parameter) {
+        .parameter(name, modifiers, _, _) {
+            return builder.add_symbol(builder.intern(spelling), SymbolKind.parameter, scope,
+                SymbolLink.none, SymbolOrigin.source(node, name), modifiers);
+        }
+        _ { raise ProjectReferenceError { }; }
+    }
+}
+
 i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     ProjectReferenceError, FrontendReferenceError, SourceMapError,
     SyntaxValidationError, ArenaHandleError, NameReferenceError, Utf8Error {
@@ -46,24 +61,8 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     ChildRange parameters;
     match (&in data) { .function_declaration(_, _, _, items, _, _) { parameters = items; } _ { return 1; } }
     ScopeId scope = builder.add_scope(ScopeLink.none, ModuleLink.none, SymbolLink.none);
-    SymbolId n;
-    SymbolId m;
-    usize index = usize(0);
-    while (index < usize(2)) {
-        NodeRef node = builder.project().frontend().reference(file, builder.project().frontend().file(file).child(parameters, index));
-        SyntaxData parameter = builder.project().frontend().node(node).payload();
-        match (&in parameter) {
-            .parameter(name, modifiers, _, _) {
-                NameId text = builder.intern("N");
-                if (index == usize(1)) { text = builder.intern("M"); }
-                SymbolId symbol = builder.add_symbol(text, SymbolKind.parameter, scope,
-                    SymbolLink.none, SymbolOrigin.source(node, name), modifiers);
-                if (index == usize(0)) { n = symbol; } else { m = symbol; }
-            }
-            _ { return 2; }
-        }
-        index = index + usize(1);
-    }
+    SymbolId n = declare_parameter(builder, file, parameters, scope, usize(0), "N");
+    SymbolId m = declare_parameter(builder, file, parameters, scope, usize(1), "M");
     NameId byte_name = builder.intern("u8");
     NameId int_name = builder.intern("i32");
     FrontendProject project = finish_project(builder);

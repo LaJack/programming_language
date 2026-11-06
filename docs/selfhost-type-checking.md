@@ -245,6 +245,21 @@ No `decision` cases remain. Resolved 2026-11-04, each with corpus cases and
   natively, the same as subtraction; arithmetic overflow as a whole has no language
   rule yet.
 
+Open decision (2026-11-06): integer arithmetic has no language rule. Measured on
+`97d3562`, the interpreter and comptime reject overflow, division by zero and
+out-of-range conversions, while native code wraps and truncates. Native division by
+zero and `MIN / -1` are undefined behaviour (`-O2` printed 1). Proposed: trap in every
+build, with explicit wrapping, checked and saturating operations. Bugs found while
+measuring, which need fixing whatever the decision:
+
+- the interpreter and comptime use floor division and modulo for signed integers,
+  while native code truncates (`-7 / 2` is -4 against -3);
+- native `be_i32` and `le_i32` division and remainder use unsigned instructions;
+- native `print` passes the label into the printf format, so a `%` in the label
+  corrupts the output, which also differs between `-O0` and `-O2`;
+- the reference says integer conversions are range-checked, but native code
+  truncates them.
+
 The survey on the step-2 build reports one program stage 0 accepts that the
 bootstrap rejects: the `use` parser defect. Re-checking harvested acceptances
 through every static stage-0 pass exposed entry-point rules the bootstrap does

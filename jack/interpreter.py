@@ -2,6 +2,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, List, Self
 import copy
+import math
 try:
     from .borrow_modes import borrow_mode_can_read, borrow_mode_can_write, borrow_mode_compatible
     from .builtin_types import (
@@ -13,6 +14,8 @@ try:
         is_builtin_type,
         is_bitwise_type,
         is_negatable_type,
+        integer_quotient,
+        integer_remainder,
         is_numeric_type,
         is_raw_byte_type,
         runtime_builtin_types,
@@ -87,6 +90,8 @@ except ImportError:
         is_builtin_type,
         is_bitwise_type,
         is_negatable_type,
+        integer_quotient,
+        integer_remainder,
         is_numeric_type,
         is_raw_byte_type,
         runtime_builtin_types,
@@ -1878,8 +1883,8 @@ class Interpreter:
                 '+': lambda: left.value + right.value,
                 '-': lambda: left.value - right.value,
                 '*': lambda: left.value * right.value,
-                '/': lambda: left.value / right.value if left.type_name in {'f32', 'f64'} else left.value // right.value,
-                '%': lambda: left.value % right.value,
+                '/': lambda: left.value / right.value if left.type_name in {'f32', 'f64'} else integer_quotient(left.value, right.value),
+                '%': lambda: math.fmod(left.value, right.value) if left.type_name in {'f32', 'f64'} else integer_remainder(left.value, right.value),
             }
             try:
                 result = operations[operator]()

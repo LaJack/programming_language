@@ -1,4 +1,5 @@
 import copy
+import math
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,8 @@ try:
         is_builtin_type,
         is_bitwise_type,
         is_negatable_type,
+        integer_quotient,
+        integer_remainder,
         is_numeric_type,
         is_raw_byte_type,
     )
@@ -84,6 +87,8 @@ except ImportError:
         is_builtin_type,
         is_bitwise_type,
         is_negatable_type,
+        integer_quotient,
+        integer_remainder,
         is_numeric_type,
         is_raw_byte_type,
     )
@@ -5315,8 +5320,8 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                     '+': lambda: left.value + right.value,
                     '-': lambda: left.value - right.value,
                     '*': lambda: left.value * right.value,
-                    '/': lambda: left.value / right.value if merged_type in {'f32', 'f64'} else left.value // right.value,
-                    '%': lambda: left.value % right.value,
+                    '/': lambda: left.value / right.value if merged_type in {'f32', 'f64'} else integer_quotient(left.value, right.value),
+                    '%': lambda: math.fmod(left.value, right.value) if merged_type in {'f32', 'f64'} else integer_remainder(left.value, right.value),
                 }
                 result = operations[operator]()
                 return LiteralExpression(

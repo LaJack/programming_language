@@ -245,20 +245,27 @@ No `decision` cases remain. Resolved 2026-11-04, each with corpus cases and
   natively, the same as subtraction; arithmetic overflow as a whole has no language
   rule yet.
 
-Open decision (2026-11-06): integer arithmetic has no language rule. Measured on
-`97d3562`, the interpreter and comptime reject overflow, division by zero and
-out-of-range conversions, while native code wraps and truncates. Native division by
-zero and `MIN / -1` are undefined behaviour (`-O2` printed 1). Proposed: trap in every
-build, with explicit wrapping, checked and saturating operations. Bugs found while
-measuring, which need fixing whatever the decision:
+Integer arithmetic (decided 2026-11-06, in `tests/test_integer_arithmetic.py`):
+overflow, division by zero, `MIN / -1` and lossy conversions stop the program in
+every build. Comptime and the interpreter already raised; native code now uses the
+`llvm.*.with.overflow` intrinsics and explicit checks that branch to a bare
+`llvm.trap` (`_trap_if`, `_checked_arithmetic`, `_checked_division`,
+`_checked_integer_conversion`). The trap does not flush stdio; a reporting hook was
+deferred in favour of the bare trap. Bugs fixed with it:
 
-- the interpreter and comptime use floor division and modulo for signed integers,
-  while native code truncates (`-7 / 2` is -4 against -3);
-- native `be_i32` and `le_i32` division and remainder use unsigned instructions;
-- native `print` passes the label into the printf format, so a `%` in the label
-  corrupts the output, which also differs between `-O0` and `-O2`;
-- the reference says integer conversions are range-checked, but native code
-  truncates them.
+- the interpreter and comptime floored signed `/` and `%`, and float `%`; all now
+  round toward zero (`integer_quotient`, `integer_remainder`, `math.fmod`);
+- native `be_i32` and `le_i32` division and remainder used unsigned instructions;
+- native `print` used its label as part of the printf format, so a `%` corrupted it;
+- native conversions truncated instead of being range-checked;
+- native shifts narrowed the count before comparing it to the width, so `u8 << 256`
+  shifted by 0;
+- native float `%` did not link: `frem` needs `fmod`, and the driver now links `-lm`.
+
+Deferred until code needs them: wrapping, checked and saturating operations. Their
+spelling (library functions or operators) is still open. Not audited yet: implicit
+coercions in the LLVM backend's `_coerce`, which can narrow without a check (slice
+bounds are narrowed to `i32`, for example).
 
 The survey on the step-2 build reports one program stage 0 accepts that the
 bootstrap rejects: the `use` parser defect. Re-checking harvested acceptances

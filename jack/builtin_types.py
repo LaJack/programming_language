@@ -67,6 +67,19 @@ def is_negatable_type(type_name: str) -> bool:
     return spec is not None and spec.family in {'signed', 'endian_signed', 'float'}
 
 
+def integer_quotient(left: int, right: int) -> int:
+    """Divide rounding toward zero, as the hardware does; Python's // floors."""
+    if right == 0:
+        raise ZeroDivisionError('integer division by zero')
+    quotient = abs(left) // abs(right)
+    return quotient if (left < 0) == (right < 0) else -quotient
+
+
+def integer_remainder(left: int, right: int) -> int:
+    """The remainder of `integer_quotient`; its sign follows the dividend."""
+    return left - right * integer_quotient(left, right)
+
+
 def bitwise_value(
     operator: str, left: int, type_name: str, right: int | None = None
 ) -> int:

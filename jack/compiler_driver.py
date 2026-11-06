@@ -382,6 +382,8 @@ class CompilerDriver:
             *(['-g'] if debug else []),
             '-o',
             str(output),
+            # Float remainder lowers to frem, which calls fmod.
+            '-lm',
         ]
         try:
             result = self.toolchain_runner(command)

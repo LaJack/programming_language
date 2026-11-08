@@ -74,7 +74,9 @@ the language, the standard library, or the compiler itself.
 
 ## Sources Of Truth
 
-Read `docs/language-reference.md` for current language contracts,
+Read `docs/design-decisions.md` for the principles and key decisions behind the
+language and for questions still open, `docs/language-reference.md` for current
+language contracts,
 `selfhost/README.md` for bootstrap architecture and coverage, and
 `docs/selfhost-type-checking.md` for checker invariants, verification commands,
 and outstanding acceptance work. Resolve discrepancies explicitly with focused

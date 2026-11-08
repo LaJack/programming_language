@@ -1,0 +1,226 @@
+# Jack Design Decisions
+
+This document records the key decisions about the language, its standard
+library and its compiler, and why they were made. `language-reference.md`
+describes what the language is. This document describes why, and what is still
+being decided. `selfhost-type-checking.md` tracks the bootstrap work that
+follows from these decisions.
+
+Each decision has an identifier, a status and a date. The status is one of:
+
+- **Accepted**: the decision holds. Its implementation status is noted
+  separately.
+- **Under review**: the maintainer has questioned it. Code may still follow it
+  until the review ends.
+- **Superseded**: replaced by the decision named in its entry.
+
+To change a decision, add the new one, mark the old one superseded, and keep
+the old entry. Open questions are listed at the end with the options considered.
+
+## Principles
+
+These are stated by the maintainer. Decisions are checked against them.
+
+- **P1. Performance first.** Native code should be as fast as possible. A
+  language feature must not add runtime cost the programmer did not write.
+  Safety checks with a runtime cost do not belong in normal native builds.
+  Static analysis can come later, possibly outside the compiler as a plugin.
+  (2026-11-08)
+- **P2. A modern, object-oriented C.** This was the original design intent:
+  explicit, predictable code that stays close to the machine, with methods,
+  interfaces, generics and comptime. (2026-11-08)
+- **P3. Comptime and runtime follow the same rules** wherever possible. Code
+  should not be valid in one and invalid in the other. (2026-11-08)
+- **P4. Long-term quality over delivery speed.** No temporary representations,
+  duplicated mechanisms or silent deferrals. See `AGENTS.md`.
+
+`AGENTS.md` also names embedded and critical software as goals. P1 and the
+critical-software goal pull in different directions where a check costs time.
+The open questions below cover that tension.
+
+## Decisions
+
+### D1. The C backend is removed
+
+Accepted, implemented, 2026-11-02 (`047af51`). LLVM is the only native backend.
+Nobody relied on the C backend, and keeping two native backends doubled the
+work for every lowering change. `jack/c_runtime/jack_std_io.h` keeps the
+layouts the LLVM runtime still needs.
+
+### D2. A declaration without an initializer creates no value
+
+Accepted, implemented for runtime code, 2026-10-28 (`b701c01`). `T x;` leaves
+`x` uninitialized. It must be definitely assigned before it is read, borrowed or
+passed. A struct without its own `deinit` can be assigned one field at a time;
+anything else is assigned whole. There are no implicit zero values.
+
+Globals must have an initializer or use constructor syntax, because nothing can
+show that a global is assigned before a function reads it. This part was chosen
+during implementation, not by the maintainer, and should be confirmed.
+
+Rationale: zero values hide bugs and cost a store. Under P1 an implicit
+zero fill is a cost the programmer did not write.
+
+Depends on OPEN-1: definite assignment is currently built on the ownership
+states, though it does not need destructors.
+
+### D3. Array list and repeat literals
+
+Accepted, implemented, 2026-10-28 (`4cb4a02`). `[a, b, c]` and `[value; N]`
+initialize arrays. A literal has no type of its own and takes the type of the
+array it initializes. Comprehensions were considered and deferred.
+
+### D4. `&out` writes an existing value; `&init` initializes one
+
+Under review, 2026-11-08. Decided 2026-10-28 and implemented 2026-11-02
+(`86e1f7d`). `&out T` is write access to an initialized value, and writing
+through it destroys the old value. `&init T` initializes a definitely
+uninitialized place, and the callee must initialize it on every normal return.
+
+Why it is under review: the two modes differ only in whether an old value must
+be destroyed. If destructors go away (OPEN-1), that difference disappears and a
+single write-only mode would do.
+
+### D5. Constructors are `init(&init self, ...)`
+
+Accepted, implemented, 2026-11-02 (`86e1f7d`). Under review only to the extent
+that D4 is. `T x(args);` declares and runs `init`; `T x();` runs `init` with no
+arguments. An explicit `x.init(...)` call stays as an ordinary call.
+`self.method()` is rejected until every field is assigned; partial views may
+relax this later.
+
+### D6. Comptime methods, method parameters and fields are unsupported
+
+Accepted, 2026-10-28 (`fbfcea9`). They are an unfinished feature, not a
+language rule. Both implementations reject every form, and the bootstrap
+reports them in the `unsupported.*` diagnostic family.
+
+### D7. A runtime formatted string must be the whole argument of `print`
+
+Accepted, implemented, 2026-11-04 (`97d3562`). A formatted string whose
+placeholders are all literals or comptime values is a constant `str` and can be
+used anywhere. Any other formatted string can only be printed, because a
+runtime `str` would need storage that nothing owns. Formatting into owned
+storage belongs in the standard library, such as `StringBuilder`.
+
+### D8. Constants can size arrays
+
+Accepted, implemented, 2026-11-04 (`97d3562`). A `const` global declared
+earlier can be an array extent or a repeat count. Negative extents are rejected.
+
+### D9. Only `c_void` erases the referent type of a borrow
+
+Accepted, implemented, 2026-11-04 (`97d3562`). Any borrow converts to a
+`c_void` borrow, as C converts to `void *`. A `c_char` borrow accepts only a
+`c_char` borrow.
+
+### D10. Unary minus
+
+Accepted, implemented, 2026-11-04 (`97d3562`). `-x` applies to signed integers
+and floats. A minus on a numeric literal forms a negative literal, which takes
+its type from context and is range-checked as a whole. Negating an unsigned
+value is rejected; `0 - x` says what is meant. Its overflow behavior follows
+OPEN-2.
+
+### D11. Integer division rounds toward zero
+
+Accepted, implemented, 2026-11-06 (`72f6e86`). `-7 / 2` is `-3` and `-7 % 2`
+is `-1`: the remainder takes the sign of the dividend, as in C and as the
+hardware computes it. Float remainder follows the same rule.
+
+### D12. Overflow, division by zero and lossy conversions stop the program
+
+Under review, 2026-11-08. Decided and implemented 2026-11-06 (`72f6e86`).
+Native code checks every integer `+`, `-`, `*`, `/`, `%`, unary minus and
+integer conversion, and traps with `llvm.trap`.
+
+Why it is under review: these checks run on every operation, which conflicts
+with P1. See OPEN-2. The fixes made in the same commit hold regardless; D11
+records them.
+
+### D13. `len` returns `usize`
+
+Accepted, not implemented, 2026-11-08. `len` currently returns `usize` for
+`str` but `i32` for arrays and slices, and native slices store an `i32` length.
+Every length becomes `usize`, including the stored length of a slice.
+
+### D14. Comptime code follows the runtime rules
+
+Accepted, not implemented, 2026-11-08. This applies P3. In particular,
+comptime variables follow D2: no zero fill, and a read before assignment is an
+error. Comptime code runs during compilation, so it can check this exactly as it
+executes.
+
+## Open Questions
+
+### OPEN-1. Keep, reduce or drop ownership
+
+Raised 2026-11-08. Jack currently has automatic ownership. Values with a
+`deinit` are destroyed implicitly at scope exit, on reassignment and on error
+paths. Moves are tracked, including partial moves of fields and constant
+indexes. Drop flags record at run time whether a value still needs destroying.
+Borrows carry access modes and some escape checks.
+
+Measured on `72f6e86`:
+
+- **Compiler cost.** Cleanup lowering is 2,144 lines and exists mostly for
+  implicit destruction. The semantic pass has 42 methods about ownership,
+  moves, borrows or initialization. The bootstrap's next large phase would
+  reimplement these rules.
+- **Library and bootstrap use.** `jack/std` has 38 uses of `move` and 4
+  `deinit`s in 1,547 lines. `selfhost/bootstrap` has 135 uses of `move` and 7
+  `deinit`s in 22,645 lines.
+- **Bugs.** Recent defects came mostly from implicit destruction: destruction
+  on error paths, destruction order on assignment, partial moves, borrow
+  rebinding and raw-pointer locals treated as owners.
+
+Options:
+
+- **A. Keep it.** This gives compile-time protection against double frees and
+  use after move. The compiler and bootstrap carry the cost, and drop flags add
+  runtime work.
+- **B. Drop it and use explicit cleanup.** This is the C and Zig model. Values
+  copy as bytes and nothing is destroyed implicitly. Resources are released by
+  explicit calls, scheduled with `defer` and, on error paths, `errdefer`.
+  Borrow modes stay as parameter conventions. Definite assignment (D2) stays as
+  a separate check with no runtime cost. `&init` and `&out` merge (D4). This
+  loses the compile-time protection against leaks and double frees.
+- **C. Reduce it.** Keep non-copyable types and moves, but drop implicit
+  destruction in favor of `defer`. This keeps use-after-move checks but still
+  needs move tracking in the compiler and the bootstrap.
+
+### OPEN-2. Runtime checks under P1
+
+Raised 2026-11-08. This covers arithmetic overflow, division by zero, lossy
+conversions and array and slice bounds. Native bounds checks were proposed on
+2026-11-08 but never adopted; native code checks no bounds today.
+
+Options:
+
+- **A. No checks, and the result is defined.** Overflow wraps, and conversions
+  truncate. Out-of-range indexing and division by zero are undefined behavior,
+  as in C. This has no runtime cost.
+- **B. No checks, and overflow is undefined behavior, as for signed integers
+  in C.** This lets LLVM assume overflow never happens, which helps some loops.
+  Programs that overflow silently compute anything.
+- **C. Checks only in an opt-in checked build.** Normal builds follow A or B.
+
+Whatever the choice, the interpreter and comptime can keep reporting these as
+errors at no cost to native code, which makes the interpreter a checked mode.
+Some checks are much cheaper than others: a division-by-zero test costs little
+next to the division itself, while bounds and overflow checks sit inside hot
+loops. Measuring the bootstrap with and without checks would show the actual
+cost.
+
+### OPEN-3. Error handling and catch handlers
+
+Raised 2026-11-08. Functions declare `raises`, errors are raised with `raise`,
+and they are caught with `try { } catch (E e) { }` and `rethrow`. Raised errors
+travel as return values, not by unwinding. The maintainer wants the catch
+handler redesigned.
+
+Known problems: stage 0 decides which values are live in a handler from the
+states before and after the `try` body, which is wrong for a place moved and
+reassigned inside the body. It also judges reachability from the syntax rather
+than from the analysis. Most of this comes from tracking moves and
+destructors, so the shape of the redesign depends on OPEN-1.

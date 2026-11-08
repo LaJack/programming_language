@@ -1834,9 +1834,8 @@ class CompileTimePassTests(unittest.TestCase):
             output.getvalue(),
         )
 
-    def test_builtin_type_conversions_reject_invalid_values(self):
+    def test_builtin_type_conversions_reject_invalid_types(self):
         for source in [
-            'u8 value = u8(256);',
             'i32 value = i32(1.5);',
             'i32 value = i32(true);',
             'bool value = bool(1);',
@@ -1911,9 +1910,8 @@ class CompileTimePassTests(unittest.TestCase):
         self.assertEqual('b32', declarations['runtime_little'].expr.type)
         self.assertEqual(0x2d000000, declarations['runtime_little'].expr.value)
 
-    def test_comptime_builtin_type_conversions_reject_invalid_values(self):
+    def test_comptime_builtin_type_conversions_reject_invalid_types(self):
         for source in [
-            'comptime u8 value = u8(256);',
             'comptime i32 value = i32(1.5);',
             'comptime i32 value = i32(true);',
             'comptime bool value = bool(1);',

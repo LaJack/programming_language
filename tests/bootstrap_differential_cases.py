@@ -396,6 +396,15 @@ CASES = (
         "usize n = 4; void f() { i32[n] values; }",
         "require a compile-time constant size", Reject("type.runtime-dependency")),
 
+    # Explicit integer conversions truncate (D18); a literal that does not fit
+    # its declared type is still a type error.
+    DifferentialCase(
+        "explicit_conversion_truncates_literal",
+        "u8 a = u8(300); u32 b = u32(-1); i8 c = i8(200);", None, Check(())),
+    DifferentialCase(
+        "implicit_literal_out_of_range",
+        "u8 a = 300;", "Cannot assign value", Reject("type.literal-out-of-range")),
+
     # Only c_void erases the referent of a borrow.
     DifferentialCase(
         "c_char_borrow_erasure",

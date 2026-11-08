@@ -158,6 +158,12 @@ ordinary method that code calls explicitly. `defer` schedules a statement to run
 when the enclosing scope exits, and `errdefer` schedules one to run only when the
 scope exits because of a raised error.
 
+Rules, as in Zig: deferred statements run in reverse order at every exit from
+their block, including `return`, `break` and a raise. `errdefer` runs only when
+the block is left by a raised error, whether or not a handler catches it later.
+A deferred statement cannot `return`, `break` or raise. On `return`, the return
+value is evaluated before deferred statements run.
+
 Rationale: implicit destruction adds calls and drop flags the programmer did
 not write (P1), it was the main source of recent compiler defects, and it does
 not fit a modern C (P2). It also removes the largest remaining phase of the
@@ -173,6 +179,10 @@ over `&init`'s role for definite assignment: the caller may pass an unassigned
 place, which is assigned after the call, and the callee must assign it before
 every normal return.
 
+Borrowing a temporary (`&in f()`) stays rejected, because the pointer would
+dangle at once, as C rejects `&f()`. Returning a borrow of a local is allowed and
+dangles, as in C.
+
 ### D17. Definite assignment is a separate static check
 
 Accepted, 2026-11-08. D2's rules stay, checked by their own analysis instead of
@@ -181,10 +191,21 @@ variables.
 
 ### D18. Integer arithmetic is unchecked
 
-Accepted, not implemented, 2026-11-08. Supersedes D12. Overflow wraps
+Accepted, implemented, 2026-11-08. Supersedes D12. Overflow wraps
 (two's complement) and integer conversions truncate; both are defined results.
-Division or remainder by zero and `MIN / -1` are undefined behavior, as are
-out-of-range indexes. Native code performs no check for any of them (P1).
+Division or remainder by zero, `MIN / -1` and `MIN % -1` are undefined
+behavior, as are out-of-range indexes. Native code performs no check for any of
+them (P1).
+
+### D19. Comptime and the interpreter report only undefined behavior
+
+Accepted, implemented for arithmetic, 2026-11-08. Out-of-range indexes are
+already reported; reads of unassigned comptime values wait for D14. Resolves OPEN-4. Comptime and the
+interpreter wrap and truncate exactly as native code does (P3). They report
+undefined behavior as errors: division by zero, `MIN / -1`, `MIN % -1`,
+out-of-range indexes and reads of unassigned values. Implicit conversions are
+unaffected: a literal that does not fit its type is still a type error, and only
+an explicit conversion such as `u8(300)` truncates.
 
 ## Open Questions
 
@@ -265,7 +286,7 @@ destructors, so the shape of the redesign depends on OPEN-1.
 
 ### OPEN-4. What the interpreter and comptime report
 
-Raised 2026-11-08. D18 makes wrapping and truncation defined results. Under P3,
+Resolved 2026-11-08 by D19. D18 makes wrapping and truncation defined results. Under P3,
 comptime and the interpreter should produce the same defined results, so they
 could not report overflow as an error. They could still report undefined
 behavior: division by zero, out-of-range indexes and reads of unassigned values.

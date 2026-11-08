@@ -118,11 +118,11 @@ class UnaryMinusTests(unittest.TestCase):
                 with self.assertRaisesRegex(SemanticError, 'requires a signed integer or floating-point'):
                     compile_to_hir(parse(f'void f() {{ {declaration} {source} }}'))
 
-    def test_comptime_rejects_unsigned_and_overflow(self):
+    def test_comptime_rejects_unsigned_and_wraps_the_minimum(self):
         with self.assertRaisesRegex(CompileTimeError, 'requires a signed integer or floating-point'):
             compile_to_hir(parse('comptime u8 k = 3; comptime u8 m = -k;'))
-        with self.assertRaisesRegex(CompileTimeError, 'Cannot evaluate i8 operator "-"'):
-            compile_to_hir(parse('comptime i8 k = -128; comptime i8 m = -k;'))
+        self.assertEqual(["-128"], [line.split(" = ")[-1] for line in outputs(self, program(
+            'print(m);', 'comptime i8 k = -128; comptime i8 m = -k;'))])
 
     def test_rejects_literals_outside_the_target_range(self):
         for source in ('i8 y = -129;', 'i32 y = -2147483649;', 'u8 y = -1;', 'usize y = -1;'):
@@ -130,32 +130,13 @@ class UnaryMinusTests(unittest.TestCase):
                 with self.assertRaisesRegex(SemanticError, 'Cannot assign value'):
                     compile_to_hir(parse(f'void f() {{ {source} }}'))
 
-    def test_negating_the_minimum_matches_subtraction_from_zero(self):
-        source = program('''
+    def test_negating_the_minimum_wraps_like_subtraction_from_zero(self):
+        self.assertEqual(["-128", "-128"], [line.split(" = ")[-1] for line in outputs(self, program('''
             i8 x = -128;
-            i8 y = -x;
-            print(y);
-        ''')
-        with tempfile.TemporaryDirectory() as directory:
-            entry = Path(directory) / "program.jack"
-            entry.write_text(source)
-            driver = CompilerDriver(print_handler=None)
-            frontend = driver.compile_frontend(entry, CompilationOptions())
-            with self.assertRaises(EvaluationError):
-                with redirect_stdout(io.StringIO()):
-                    Interpreter().eval_hir_program(deepcopy(frontend.program), ["program"])
-            subtraction = program('''
-                i8 x = -128;
-                i8 zero = 0;
-                i8 y = zero - x;
-                print(y);
-            ''')
-            with self.assertRaises(EvaluationError):
-                other = Path(directory) / "subtraction.jack"
-                other.write_text(subtraction)
-                compiled = driver.compile_frontend(other, CompilationOptions())
-                with redirect_stdout(io.StringIO()):
-                    Interpreter().eval_hir_program(deepcopy(compiled.program), ["program"])
+            i8 zero = 0;
+            print(-x);
+            print(zero - x);
+        '''))])
 
     def test_formatter_round_trips(self):
         for source in ('i32 y = -3;', 'i32 y = -x;', 'i32 y = x - -1;', 'f64 y = -1.5;'):

@@ -151,7 +151,8 @@ rejected.
 
 Unary `-` negates signed integers, including endian-explicit ones, and floats.
 Unsigned, raw byte, and other operands are rejected. `-x` behaves like `0 - x`
-for integers, and float negation also flips the sign of zero. A minus applied to
+for integers, so negating the minimum wraps to itself, and float negation also
+flips the sign of zero. A minus applied to
 a numeric literal forms a negative literal, which takes its type from context
 and is range-checked as a whole, so `i8 x = -128;` is valid and `u8 y = -1;` is
 not. Unary `~` flips the bits of integers and raw bytes.
@@ -165,26 +166,28 @@ f32 ratio = f32(3);
 b32 raw = b32(be_i32(45));
 ```
 
-Integer conversions are range-checked. Converting endian-explicit integers to
-raw bytes exposes their byte order.
+Explicit integer conversions truncate; see Integer Arithmetic. Converting
+endian-explicit integers to raw bytes exposes their byte order.
 
 ### Integer Arithmetic
 
-Integer `+`, `-`, `*`, `/`, `%` and unary `-` either produce the exact result
-or stop the program. Overflow, division or remainder by zero, `MIN / -1`, and a
-conversion whose value does not fit the target all stop it. There is no build
-mode that wraps instead. Comptime evaluation reports these as compile errors,
-the interpreter reports them as evaluation errors, and native code executes a
-trap instruction (`llvm.trap`). The trap prints nothing and does not flush
-buffered output.
+Integer arithmetic is unchecked, so it costs no more than the machine
+instruction. Overflow in `+`, `-`, `*` and unary `-` wraps in two's complement,
+and an explicit conversion such as `u8(x)` keeps the low bits, so `u8(300)` is
+`44`. A literal must still fit the type it initializes: `u8 x = 300;` is an
+error.
+
+Division and remainder by zero, `MIN / -1` and `MIN % -1` are undefined
+behavior, as is an out-of-range index. Native code does not check them. The
+interpreter and comptime report them as errors, and otherwise compute exactly
+what native code computes.
 
 Division rounds toward zero, and the remainder takes the sign of the dividend:
-`-7 / 2` is `-3` and `-7 % 2` is `-1`. `MIN % -1` is `0`. Float remainder
-follows the same rule. Shifts are bit operations, not arithmetic: a count
-greater than or equal to the bit width gives `0`, and bits shifted out are
-discarded. Floats follow IEEE 754 and never stop the program.
+`-7 / 2` is `-3` and `-7 % 2` is `-1`. Float remainder follows the same rule.
+Shifts are bit operations: a count greater than or equal to the bit width gives
+`0`, and bits shifted out are discarded. Floats follow IEEE 754.
 
-Wrapping, checked and saturating operations are not provided yet.
+See D18 and D19 in `design-decisions.md`.
 
 ## Arrays, Slices, And `len`
 

@@ -1,7 +1,8 @@
-"""Integer arithmetic either produces the exact result or stops the program.
+"""Integer arithmetic is unchecked in native code (D18, D19 in docs/design-decisions.md).
 
-The interpreter raises EvaluationError, comptime reports a compile error, and
-native code executes llvm.trap. Results that do exist agree on every backend.
+Overflow wraps and explicit conversions truncate on every backend. Division by
+zero and MIN / -1 are undefined behavior: native code does not check them, while
+the interpreter and comptime report them as errors.
 """
 
 from copy import deepcopy
@@ -17,6 +18,7 @@ from jack.compiler_driver import CompilationOptions, CompilerDriver
 from jack.hir_lowering_pass import compile_to_hir
 from jack.interpreter import EvaluationError, Interpreter
 from jack.parser import parse
+from jack.semantic_pass import SemanticError
 
 
 def program(body, declarations=''):
@@ -66,57 +68,80 @@ def outputs(test, source):
         backends.close()
 
 
-def assert_stops(test, source):
-    """Require the interpreter to raise and native code to trap.
-
-    A bare trap does not flush stdio, so native output before it may be lost.
-    """
+def assert_interpreter_reports(test, source):
+    """Undefined behavior is an evaluation error; native code has no defined result to compare."""
     backends = Backends(test, source)
     try:
-        output = io.StringIO()
         with test.assertRaises(EvaluationError):
-            with redirect_stdout(output):
+            with redirect_stdout(io.StringIO()):
                 Interpreter().eval_hir_program(deepcopy(backends.frontend.program), ["program"])
-        for optimization in (0, 2):
-            with test.subTest(optimization=optimization):
-                result = backends.native(optimization)
-                test.assertLess(result.returncode, 0, result.stdout)
-                test.assertNotIn("after", result.stdout)
     finally:
         backends.close()
 
 
-class StoppingTests(unittest.TestCase):
-    def test_overflow_division_and_lossy_conversions_stop_the_program(self):
+class WrappingTests(unittest.TestCase):
+    def test_overflow_wraps_on_every_backend(self):
+        self.assertEqual(
+            ["-2147483648", "2147483647", "4294967295", "0", "-9223372036854775808", "0", "-128",
+             "-2147483648", "18446744073709551615"],
+            outputs(self, program('''
+                i32 a = 2147483647; i32 one = 1; print(a + one);
+                i32 b = -2147483648; print(b - one);
+                u32 c = 0; u32 d = 1; print(c - d);
+                u8 e = 16; print(e * e);
+                i64 f = 4611686018427387904; i64 two = 2; print(f * two);
+                u64 g = 18446744073709551615; u64 h = 1; print(g + h);
+                i8 i = -128; print(-i);
+                be_i32 j = 2147483647; be_i32 k = 1; print(j + k);
+                usize l = 0; usize m = 1; print(l - m);
+            ''')))
+
+    def test_explicit_conversions_truncate(self):
+        self.assertEqual(["44", "4294967295", "-1294967296", "0", "0x00", "44", "255"], outputs(self, program('''
+            i64 a = 300; print(i8(a));
+            i32 b = -1; print(u32(b));
+            u32 c = 3000000000; print(i32(c));
+            u64 d = 256; print(u8(d));
+            b32 e = b32(u32(300)); print(b8(e));
+            print(u8(300));
+            print(u8(-1));
+        ''')))
+
+    def test_comptime_wraps_and_truncates_like_runtime(self):
+        self.assertEqual(["-2147483648", "44", "-128"], outputs(self, program('''
+            print(a); print(b); print(c);
+        ''', '''
+            comptime i32 big = 2147483647;
+            comptime i32 a = big + 1;
+            comptime i64 wide = 300;
+            comptime i8 b = i8(wide);
+            comptime i8 low = -128;
+            comptime i8 c = -low;
+        ''')))
+
+    def test_a_literal_that_does_not_fit_is_still_a_type_error(self):
+        for source in ('u8 x = 300;', 'i8 x = -129;', 'u32 x = -1;'):
+            with self.subTest(source=source):
+                with self.assertRaisesRegex(SemanticError, 'Cannot assign value'):
+                    compile_to_hir(parse(f'void f() {{ {source} }}'))
+
+
+class UndefinedBehaviorTests(unittest.TestCase):
+    def test_interpreter_reports_division_by_zero_and_minimum_by_minus_one(self):
         for body in (
-            'i32 a = 2147483647; i32 b = 1; print(a + b);',
-            'i32 a = -2147483648; i32 b = 1; print(a - b);',
-            'u32 a = 0; u32 b = 1; print(a - b);',
-            'u8 a = 16; print(a * a);',
-            'i64 a = 4611686018427387904; i64 b = 2; print(a * b);',
-            'u64 a = 18446744073709551615; u64 b = 1; print(a + b);',
-            'usize a = 0; usize b = 1; print(a - b);',
-            'be_i32 a = 2147483647; be_i32 b = 1; print(a + b);',
-            'i8 a = -128; print(-a);',
             'i32 a = 1; i32 z = 0; print(a / z);',
             'u32 a = 1; u32 z = 0; print(a % z);',
             'i32 a = -2147483648; i32 m = -1; print(a / m);',
-            'i64 a = 300; print(i8(a));',
-            'i32 a = -1; print(u32(a));',
-            'u32 a = 3000000000; print(i32(a));',
-            'u64 a = 256; print(u8(a));',
-            'b32 a = b32(u32(300)); print(b8(a));',
+            'i8 a = -128; i8 m = -1; print(a % m);',
         ):
             with self.subTest(body=body):
-                assert_stops(self, program(f'print("before"); {body} print("after");'))
+                assert_interpreter_reports(self, program(body))
 
-    def test_comptime_reports_the_same_failures_as_errors(self):
+    def test_comptime_reports_them_as_errors(self):
         for source in (
-            'comptime i32 a = 2147483647; comptime i32 b = a + 1;',
-            'comptime u8 a = 0; comptime u8 b = a - u8(1);',
             'comptime i32 a = 1; comptime i32 b = a / 0;',
             'comptime i32 a = -2147483648; comptime i32 b = a / -1;',
-            'comptime i64 a = 300; comptime i8 b = i8(a);',
+            'comptime i32 a = -2147483648; comptime i32 b = a % -1;',
         ):
             with self.subTest(source=source):
                 with self.assertRaises(CompileTimeError):
@@ -141,10 +166,9 @@ class ExactResultTests(unittest.TestCase):
             ''')))
 
     def test_signed_division_rounds_toward_zero(self):
-        self.assertEqual(["-3", "-1", "-3", "1", "3", "-1", "0", "-3", "-1"], outputs(self, program('''
+        self.assertEqual(["-3", "-1", "-3", "1", "3", "-1", "-3", "-1"], outputs(self, program('''
             i32 a = -7; i32 b = 2; i32 c = 7; i32 d = -2;
             print(a / b); print(a % b); print(c / d); print(c % d); print(a / d); print(a % d);
-            i32 min = -2147483648; i32 neg = -1; print(min % neg);
             be_i32 e = -7; be_i32 f = 2; print(e / f); print(e % f);
         ''')))
 

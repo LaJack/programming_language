@@ -2531,6 +2531,7 @@ class SemanticPass:
                     target_type,
                     source_type=call.parameters[0].type,
                     memory_raw=True,
+                    truncate=True,
                 )
             except (TypeError, ValueError, OverflowError) as err:
                 raise SemanticError(

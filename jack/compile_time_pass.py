@@ -18,8 +18,7 @@ try:
         is_builtin_type,
         is_bitwise_type,
         is_negatable_type,
-        integer_quotient,
-        integer_remainder,
+        divide_integers,
         is_numeric_type,
         is_raw_byte_type,
     )
@@ -87,8 +86,7 @@ except ImportError:
         is_builtin_type,
         is_bitwise_type,
         is_negatable_type,
-        integer_quotient,
-        integer_remainder,
+        divide_integers,
         is_numeric_type,
         is_raw_byte_type,
     )
@@ -2793,6 +2791,7 @@ class CompileTimePass:
                     TypeReference(call.function_name),
                     source_type=parameter.type,
                     memory_raw=True,
+                    truncate=True,
                 )
                 self.literal_conversion_cache[key] = cached
             return LiteralExpression(cached, call.function_name)
@@ -2801,7 +2800,8 @@ class CompileTimePass:
         target_type = TypeReference(call.function_name)
         return LiteralExpression(
             self._cast_comptime(
-                value.value, target_type, source_type=value.type, memory_raw=True
+                value.value, target_type, source_type=value.type, memory_raw=True,
+                truncate=True,
             ),
             call.function_name,
         )
@@ -3242,6 +3242,7 @@ class CompileTimePass:
         type_ref: TypeReference,
         source_type: str | None = None,
         memory_raw: bool = False,
+        truncate: bool = False,
     ) -> object:
         if (
             isinstance(value, ComptimeBorrowValue)
@@ -3254,6 +3255,7 @@ class CompileTimePass:
                 type_ref,
                 source_type=value.cell.type,
                 memory_raw=memory_raw,
+                truncate=truncate,
             )
         if self._is_type_type(type_ref):
             if type(value) is TypeReference:
@@ -3325,7 +3327,8 @@ class CompileTimePass:
         if is_builtin_type(type_name):
             try:
                 return cast_builtin_value(
-                    value, type_name, source_type=source_type, memory_raw=memory_raw
+                    value, type_name, source_type=source_type, memory_raw=memory_raw,
+                    truncate=truncate,
                 )
             except (TypeError, ValueError, OverflowError) as err:
                 raise CompileTimeError(f'Cannot convert {value!r} to type "{type_name}".') from err
@@ -5320,14 +5323,14 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                     '+': lambda: left.value + right.value,
                     '-': lambda: left.value - right.value,
                     '*': lambda: left.value * right.value,
-                    '/': lambda: left.value / right.value if merged_type in {'f32', 'f64'} else integer_quotient(left.value, right.value),
-                    '%': lambda: math.fmod(left.value, right.value) if merged_type in {'f32', 'f64'} else integer_remainder(left.value, right.value),
+                    '/': lambda: left.value / right.value if merged_type in {'f32', 'f64'} else divide_integers('/', left.value, right.value, merged_type),
+                    '%': lambda: math.fmod(left.value, right.value) if merged_type in {'f32', 'f64'} else divide_integers('%', left.value, right.value, merged_type),
                 }
                 result = operations[operator]()
                 return LiteralExpression(
-                    cast_builtin_value(result, merged_type), merged_type
+                    cast_builtin_value(result, merged_type, truncate=True), merged_type
                 )
-            except (TypeError, ValueError, OverflowError, ZeroDivisionError) as err:
+            except (TypeError, ValueError, ArithmeticError) as err:
                 raise CompileTimeError(
                     f'Cannot evaluate {merged_type} operator "{operator}".'
                 ) from err
@@ -5348,7 +5351,7 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                 )
             try:
                 return LiteralExpression(
-                    cast_builtin_value(-value.value, value.type), value.type
+                    cast_builtin_value(-value.value, value.type, truncate=True), value.type
                 )
             except (TypeError, ValueError, OverflowError) as err:
                 raise CompileTimeError(

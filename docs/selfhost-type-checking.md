@@ -245,27 +245,16 @@ No `decision` cases remain. Resolved 2026-11-04, each with corpus cases and
   natively, the same as subtraction; arithmetic overflow as a whole has no language
   rule yet.
 
-Integer arithmetic (decided 2026-11-06, in `tests/test_integer_arithmetic.py`):
-overflow, division by zero, `MIN / -1` and lossy conversions stop the program in
-every build. Comptime and the interpreter already raised; native code now uses the
-`llvm.*.with.overflow` intrinsics and explicit checks that branch to a bare
-`llvm.trap` (`_trap_if`, `_checked_arithmetic`, `_checked_division`,
-`_checked_integer_conversion`). The trap does not flush stdio; a reporting hook was
-deferred in favour of the bare trap. Bugs fixed with it:
-
-- the interpreter and comptime floored signed `/` and `%`, and float `%`; all now
-  round toward zero (`integer_quotient`, `integer_remainder`, `math.fmod`);
-- native `be_i32` and `le_i32` division and remainder used unsigned instructions;
-- native `print` used its label as part of the printf format, so a `%` corrupted it;
-- native conversions truncated instead of being range-checked;
-- native shifts narrowed the count before comparing it to the width, so `u8 << 256`
-  shifted by 0;
-- native float `%` did not link: `frem` needs `fmod`, and the driver now links `-lm`.
-
-Deferred until code needs them: wrapping, checked and saturating operations. Their
-spelling (library functions or operators) is still open. Not audited yet: implicit
-coercions in the LLVM backend's `_coerce`, which can narrow without a check (slice
-bounds are narrowed to `i32`, for example).
+Integer arithmetic follows D18 and D19 in `design-decisions.md` (2026-11-08):
+native code is unchecked, overflow wraps and explicit conversions truncate on
+every backend, and the interpreter and comptime report only undefined behavior
+(division by zero, `MIN / -1`, `MIN % -1`). Shared helpers: `wrap_integer`,
+`divide_integers`, and `cast_builtin_value(..., truncate=True)` for explicit
+conversions. The bootstrap accepts any integer literal in an explicit conversion
+(`truncating_literal_conversion`). Tests: `tests/test_integer_arithmetic.py`. The
+checked arithmetic of `72f6e86` was removed; its bug fixes stay (division rounds
+toward zero everywhere, signed instructions for endian types, escaped `print`
+labels, shift counts compared before narrowing, `-lm` for `frem`).
 
 The survey on the step-2 build reports one program stage 0 accepts that the
 bootstrap rejects: the `use` parser defect. Re-checking harvested acceptances

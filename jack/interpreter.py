@@ -14,8 +14,7 @@ try:
         is_builtin_type,
         is_bitwise_type,
         is_negatable_type,
-        integer_quotient,
-        integer_remainder,
+        divide_integers,
         is_numeric_type,
         is_raw_byte_type,
         runtime_builtin_types,
@@ -90,8 +89,7 @@ except ImportError:
         is_builtin_type,
         is_bitwise_type,
         is_negatable_type,
-        integer_quotient,
-        integer_remainder,
+        divide_integers,
         is_numeric_type,
         is_raw_byte_type,
         runtime_builtin_types,
@@ -1883,13 +1881,13 @@ class Interpreter:
                 '+': lambda: left.value + right.value,
                 '-': lambda: left.value - right.value,
                 '*': lambda: left.value * right.value,
-                '/': lambda: left.value / right.value if left.type_name in {'f32', 'f64'} else integer_quotient(left.value, right.value),
-                '%': lambda: math.fmod(left.value, right.value) if left.type_name in {'f32', 'f64'} else integer_remainder(left.value, right.value),
+                '/': lambda: left.value / right.value if left.type_name in {'f32', 'f64'} else divide_integers('/', left.value, right.value, left.type_name),
+                '%': lambda: math.fmod(left.value, right.value) if left.type_name in {'f32', 'f64'} else divide_integers('%', left.value, right.value, left.type_name),
             }
             try:
                 result = operations[operator]()
                 return self.global_scope.get(left.type_name)(result)
-            except (TypeError, ValueError, OverflowError, ZeroDivisionError) as err:
+            except (TypeError, ValueError, ArithmeticError) as err:
                 raise EvaluationError(
                     f'Cannot evaluate {left.type_name} operator "{operator}".'
                 ) from err

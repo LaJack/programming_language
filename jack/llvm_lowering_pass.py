@@ -7,7 +7,7 @@ import sys
 from dataclasses import dataclass, fields, is_dataclass
 
 from .borrow_modes import borrow_mode_can_write
-from .builtin_types import BUILTIN_TYPE_SPECS
+from .builtin_types import BUILTIN_TYPE_SPECS, wrap_integer
 from .hir_nodes import (
     HIRAssignment,
     HIRBlock,
@@ -78,7 +78,6 @@ from .source_model import (
 
 
 SIGNED_FAMILIES = {'signed', 'endian_signed'}
-# Raw byte types convert like unsigned integers when widths differ.
 INTEGER_FAMILIES = {'signed', 'unsigned', 'endian_signed', 'raw'}
 
 class LLVMLoweringError(Exception):
@@ -277,7 +276,6 @@ class LLVMLoweringPass:
         self.module.declarations.extend([
             'declare i32 @printf(ptr, ...)',
             'declare void @abort() noreturn',
-            'declare void @llvm.trap() cold noreturn nounwind',
             'declare i32 @memcmp(ptr, ptr, i64)',
             'declare i16 @llvm.bswap.i16(i16)',
             'declare i32 @llvm.bswap.i32(i32)',
@@ -1185,7 +1183,8 @@ class LLVMLoweringPass:
                     result = self._b.temp('negate')
                     self._b.emit(f'{result} = fneg {value.type_name} {value.operand}')
                 else:
-                    result = self._checked_arithmetic('-', True, value.type_name, '0', value.operand)
+                    result = self._b.temp('negate')
+                    self._b.emit(f'{result} = sub {value.type_name} 0, {value.operand}')
                 return LLVMValue(value.type_name, result, expression.type_ref)
             result = self._b.temp('bit.not')
             self._b.emit(f'{result} = xor {value.type_name} {value.operand}, -1')
@@ -1362,14 +1361,13 @@ class LLVMLoweringPass:
             left_name in BUILTIN_TYPE_SPECS
             and BUILTIN_TYPE_SPECS[left_name].family in SIGNED_FAMILIES
         )
-        if operator in {'+', '-', '*'} and not float_op:
-            value = self._checked_arithmetic(operator, signed, left.type_name, left.operand, right.operand)
-            return LLVMValue(result_type, value, expression.type_ref)
-        if operator in {'/', '%'} and not float_op:
-            value = self._checked_division(operator, signed, left.type_name, left.operand, right.operand)
-            return LLVMValue(result_type, value, expression.type_ref)
         if operator in {'+', '-', '*', '/', '%'}:
-            instruction = {'+': 'fadd', '-': 'fsub', '*': 'fmul', '/': 'fdiv', '%': 'frem'}[operator]
+            # Integer overflow wraps; division by zero and MIN / -1 are undefined.
+            instruction = (
+                {'+': 'fadd', '-': 'fsub', '*': 'fmul', '/': 'fdiv', '%': 'frem'} if float_op
+                else {'+': 'add', '-': 'sub', '*': 'mul',
+                      '/': 'sdiv' if signed else 'udiv', '%': 'srem' if signed else 'urem'}
+            )[operator]
         elif operator in {'&', '|', '^'}:
             instruction = {'&': 'and', '|': 'or', '^': 'xor'}[operator]
         elif operator in {'<<', '>>'}:
@@ -1411,99 +1409,6 @@ class LLVMLoweringPass:
         value = self._b.temp('op')
         self._b.emit(f'{value} = {instruction} {left.type_name} {left.operand}, {right.operand}')
         return LLVMValue(result_type, value, expression.type_ref)
-
-    def _trap_if(self, condition: str) -> None:
-        """Stop the program when `condition` holds.
-
-        Integer overflow, division by zero and lossy conversions have no result;
-        the interpreter and comptime report them as errors instead.
-        """
-        trap = self._b.label('trap')
-        resume = self._b.label('checked')
-        self._b.terminate(f'br i1 {condition}, label %{trap}, label %{resume}')
-        self._b.start(trap)
-        self._b.emit('call void @llvm.trap()')
-        self._b.terminate('unreachable')
-        self._b.start(resume)
-
-    def _checked_arithmetic(
-        self, operator: str, signed: bool, type_name: str, left: str, right: str
-    ) -> str:
-        operation = {'+': 'add', '-': 'sub', '*': 'mul'}[operator]
-        intrinsic = f'llvm.{"s" if signed else "u"}{operation}.with.overflow.{type_name}'
-        declaration = f'declare {{ {type_name}, i1 }} @{intrinsic}({type_name}, {type_name})'
-        if declaration not in self.module.declarations:
-            self.module.declarations.append(declaration)
-        pair = self._b.temp('checked')
-        value = self._b.temp('checked.value')
-        overflow = self._b.temp('overflow')
-        self._b.emit(f'{pair} = call {{ {type_name}, i1 }} @{intrinsic}({type_name} {left}, {type_name} {right})')
-        self._b.emit(f'{value} = extractvalue {{ {type_name}, i1 }} {pair}, 0')
-        self._b.emit(f'{overflow} = extractvalue {{ {type_name}, i1 }} {pair}, 1')
-        self._trap_if(overflow)
-        return value
-
-    def _checked_division(
-        self, operator: str, signed: bool, type_name: str, left: str, right: str
-    ) -> str:
-        zero = self._b.temp('divisor.zero')
-        self._b.emit(f'{zero} = icmp eq {type_name} {right}, 0')
-        self._trap_if(zero)
-        divisor = right
-        if signed:
-            # MIN / -1 overflows. MIN % -1 is 0, but srem would overflow computing it.
-            minimum = -(1 << (int(type_name[1:]) - 1))
-            is_minimum = self._b.temp('dividend.min')
-            is_negative_one = self._b.temp('divisor.neg1')
-            both = self._b.temp('division.overflow')
-            self._b.emit(f'{is_minimum} = icmp eq {type_name} {left}, {minimum}')
-            self._b.emit(f'{is_negative_one} = icmp eq {type_name} {right}, -1')
-            self._b.emit(f'{both} = and i1 {is_minimum}, {is_negative_one}')
-            if operator == '/':
-                self._trap_if(both)
-            else:
-                divisor = self._b.temp('divisor')
-                self._b.emit(f'{divisor} = select i1 {both}, {type_name} 1, {type_name} {right}')
-        instruction = {
-            ('/', True): 'sdiv', ('/', False): 'udiv', ('%', True): 'srem', ('%', False): 'urem',
-        }[(operator, signed)]
-        value = self._b.temp('op')
-        self._b.emit(f'{value} = {instruction} {type_name} {left}, {divisor}')
-        return value
-
-    def _checked_integer_conversion(
-        self, source: LLVMValue, source_spec, target_spec, target_type: str
-    ) -> str:
-        """Convert between integer and raw byte types, trapping when the value does not fit."""
-        source_signed = source_spec.family in SIGNED_FAMILIES
-        target_signed = target_spec.family in SIGNED_FAMILIES
-        if source_signed and not target_signed:
-            negative = self._b.temp('conversion.negative')
-            self._b.emit(f'{negative} = icmp slt {source.type_name} {source.operand}, 0')
-            self._trap_if(negative)
-        bounded_above = False
-        if not source_signed and target_signed and target_spec.bits <= source_spec.bits:
-            too_large = self._b.temp('conversion.large')
-            limit = (1 << (target_spec.bits - 1)) - 1
-            self._b.emit(f'{too_large} = icmp ugt {source.type_name} {source.operand}, {limit}')
-            self._trap_if(too_large)
-            bounded_above = True
-        if target_spec.bits == source_spec.bits:
-            return source.operand
-        value = self._b.temp('cast')
-        if target_spec.bits > source_spec.bits:
-            extend = 'sext' if source_signed else 'zext'
-            self._b.emit(f'{value} = {extend} {source.type_name} {source.operand} to {target_type}')
-            return value
-        self._b.emit(f'{value} = trunc {source.type_name} {source.operand} to {target_type}')
-        if not bounded_above:
-            restored = self._b.temp('conversion.restored')
-            lost = self._b.temp('conversion.lost')
-            extend = 'sext' if source_signed and target_signed else 'zext'
-            self._b.emit(f'{restored} = {extend} {target_type} {value} to {source.type_name}')
-            self._b.emit(f'{lost} = icmp ne {source.type_name} {restored}, {source.operand}')
-            self._trap_if(lost)
-        return value
 
     def _call(
         self, call: HIRCallExpression, env, *, read_borrow: bool = True
@@ -1856,10 +1761,8 @@ class LLVMLoweringPass:
                 return LLVMValue(target_type, value, call.type_ref)
             return LLVMValue(target_type, source.operand, call.type_ref)
         if source.operand.lstrip('-').isdigit() and target_spec.family in INTEGER_FAMILIES:
-            # Compile-time conversion of a literal already checked its range.
-            return LLVMValue(target_type, source.operand, call.type_ref)
-        if source_spec.family in INTEGER_FAMILIES and target_spec.family in INTEGER_FAMILIES:
-            value = self._checked_integer_conversion(source, source_spec, target_spec, target_type)
+            # A literal operand may be spelled in a wider type than its own.
+            value = str(wrap_integer(int(source.operand), target_name))
             return LLVMValue(target_type, value, call.type_ref)
         if source.type_name == target_type:
             return LLVMValue(target_type, source.operand, call.type_ref)

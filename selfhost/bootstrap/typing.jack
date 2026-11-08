@@ -974,6 +974,28 @@ bool literal_range_candidate(&inout ProjectBuilder builder,
     return family == u32(2) || family == u32(3) || family == u32(5);
 }
 
+// An explicit integer conversion truncates (D18 in docs/design-decisions.md), so
+// an integer literal converts to any integer type, unlike an implicit use.
+bool truncating_literal_conversion(&inout ProjectBuilder builder, &inout TypeTables table,
+    NodeRef argument, TypeResult target)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    match (&in target) {
+        .known(target_id) {
+            if (literal_range_candidate(builder, table, argument, target_id) == false) { return false; }
+            TypeResult actual = table.result_for(argument);
+            match (&in actual) {
+                .known(actual_id) {
+                    table.add_conversion(argument, actual_id, target_id, TypeCheckKind.call);
+                    return true;
+                }
+                _ { return false; }
+            }
+        }
+        _ { return false; }
+    }
+}
+
 bool contextual_value_compatible(&inout ProjectBuilder builder,
     &inout TypeTables table, NodeRef value, TypeId expected, TypeId actual)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
@@ -2183,6 +2205,7 @@ void validate_call_types(&inout ProjectBuilder builder, &inout TypeTables table,
                                 "type.call-arity", "conversion requires exactly one value");
                         } else {
                             NodeRef argument = range_child(builder.project(), node, arguments, usize(0));
+                            if (truncating_literal_conversion(builder, table, argument, table.result_for(node))) { return; }
                             check_value_compatibility(builder, table, diagnostics, argument,
                                 table.result_for(node), TypeCheckKind.call,
                                 "type.invalid-conversion", "conversion is not defined for these types");

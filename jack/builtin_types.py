@@ -67,17 +67,30 @@ def is_negatable_type(type_name: str) -> bool:
     return spec is not None and spec.family in {'signed', 'endian_signed', 'float'}
 
 
-def integer_quotient(left: int, right: int) -> int:
-    """Divide rounding toward zero, as the hardware does; Python's // floors."""
+def wrap_integer(value: int, type_name: str) -> int:
+    """Reduce `value` to the range of an integer or raw byte type, as two's complement does."""
+    spec = BUILTIN_TYPE_SPECS[type_name]
+    value &= (1 << spec.bits) - 1
+    if spec.family in {'signed', 'endian_signed'} and value >= 1 << (spec.bits - 1):
+        value -= 1 << spec.bits
+    return value
+
+
+def divide_integers(operator: str, left: int, right: int, type_name: str) -> int:
+    """Integer `/` or `%`, rounding toward zero as the hardware does; Python's // floors.
+
+    The remainder takes the sign of the dividend. Division by zero and MIN / -1
+    or MIN % -1 are undefined behavior, reported as ArithmeticError.
+    """
     if right == 0:
         raise ZeroDivisionError('integer division by zero')
+    spec = BUILTIN_TYPE_SPECS[type_name]
+    if spec.family in {'signed', 'endian_signed'} and right == -1 and left == -(1 << (spec.bits - 1)):
+        raise ArithmeticError(f'{type_name} {operator} -1 overflows for the minimum value')
     quotient = abs(left) // abs(right)
-    return quotient if (left < 0) == (right < 0) else -quotient
-
-
-def integer_remainder(left: int, right: int) -> int:
-    """The remainder of `integer_quotient`; its sign follows the dividend."""
-    return left - right * integer_quotient(left, right)
+    if (left < 0) != (right < 0):
+        quotient = -quotient
+    return quotient if operator == '/' else left - right * quotient
 
 
 def bitwise_value(
@@ -155,7 +168,13 @@ def cast_builtin_value(
     type_name: str,
     source_type: str | None = None,
     memory_raw: bool = False,
+    truncate: bool = False,
 ) -> object:
+    """Convert `value` to a builtin type.
+
+    An implicit conversion requires the value to fit. An explicit one
+    (`truncate`) wraps integers to the target's range, as native code does.
+    """
     spec = BUILTIN_TYPE_SPECS[type_name]
     if isinstance(value, JackPrimitiveValue):
         source_type = value.type_name
@@ -187,6 +206,8 @@ def cast_builtin_value(
             return _memory_raw_integer_value(int(value), source_spec)
 
     converted = int(value)
+    if truncate:
+        return wrap_integer(converted, type_name)
     if spec.family in {'signed', 'endian_signed'}:
         lower = -(1 << (spec.bits - 1))
         upper = (1 << (spec.bits - 1)) - 1
@@ -240,8 +261,10 @@ class BuiltinType:
             value = default_builtin_value(self.name)
         return JackPrimitiveValue(
             self.name,
+            # Runtime values: conversions and arithmetic results wrap.
             cast_builtin_value(
-                value, self.name, source_type=source_type, memory_raw=memory_raw
+                value, self.name, source_type=source_type, memory_raw=memory_raw,
+                truncate=True,
             ),
         )
 

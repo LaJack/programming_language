@@ -484,6 +484,9 @@ class StageZeroBindings:
         if isinstance(node, ast.Block):
             self._visit(source, node.body, Scope(scope), aliases)
             return
+        if isinstance(node, ast.Defer):
+            self._visit(source, node.body, Scope(scope), aliases)
+            return
         if isinstance(node, ast.If):
             for branch in node.branches:
                 self._visit(source, branch.condition, scope, aliases)

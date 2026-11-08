@@ -24,7 +24,8 @@ GROUPS = {
     },
     "signature": {"function_declaration"},
     "flow": {
-        "block_statement", "unsafe_block", "comptime_statement", "expression_statement",
+        "block_statement", "unsafe_block", "comptime_statement", "defer_statement",
+        "errdefer_statement", "expression_statement",
         "assignment_statement", "if_statement", "if_branch", "else_branch",
         "while_statement", "for_statement", "try_statement", "return_statement",
         "raise_statement", "rethrow_statement", "print_statement", "match_statement",

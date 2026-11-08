@@ -600,6 +600,10 @@ void append_node_record(
         }
         .comptime_statement(statement) {
         }
+        .defer_statement(statement) {
+        }
+        .errdefer_statement(statement) {
+        }
         .expression_statement(expression) {
         }
         .assignment_statement(target, value) {

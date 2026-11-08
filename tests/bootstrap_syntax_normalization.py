@@ -150,6 +150,8 @@ def _python_node(value):
         return n('try', body=python_node(value.body), catches=python_node(value.catches))
     if isinstance(value, ast.CatchClause):
         return n('catch', name=value.name, error_type=python_type(value.error_type), body=python_node(value.body))
+    if isinstance(value, ast.Defer):
+        return n('defer', on_error=value.on_error, body=python_node(value.body))
     if isinstance(value, ast.Block):
         return n('block', body=python_node(value.body))
     if isinstance(value, ast.UnsafeBlock):
@@ -307,6 +309,8 @@ def bootstrap_nodes(source, output):
             return n('block', body=many('statements'))
         if kind == 'comptime_statement':
             return n('comptime', statement=one('statement'))
+        if kind in {'defer_statement', 'errdefer_statement'}:
+            return n('defer', on_error=kind == 'errdefer_statement', body=[one('statement')])
         if kind == 'unsafe_block':
             return n('unsafe', body=many('body'))
         if kind in {'integer_literal', 'floating_literal', 'string_literal'}:

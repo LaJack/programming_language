@@ -34,6 +34,8 @@ pub union SyntaxKind {
     block_statement;
     unsafe_block;
     comptime_statement;
+    defer_statement;
+    errdefer_statement;
     expression_statement;
     assignment_statement;
     if_statement;
@@ -237,6 +239,8 @@ pub union SyntaxData {
     block_statement(ChildRange statements);
     unsafe_block(ChildRange body);
     comptime_statement(NodeLink statement);
+    defer_statement(NodeLink statement);
+    errdefer_statement(NodeLink statement);
     expression_statement(NodeLink expression);
     assignment_statement(NodeLink target, NodeLink value);
     if_statement(ChildRange branches);
@@ -354,6 +358,8 @@ pub struct SyntaxNode {
             .block_statement(_) => SyntaxKind.block_statement,
             .unsafe_block(_) => SyntaxKind.unsafe_block,
             .comptime_statement(_) => SyntaxKind.comptime_statement,
+            .defer_statement(_) => SyntaxKind.defer_statement,
+            .errdefer_statement(_) => SyntaxKind.errdefer_statement,
             .expression_statement(_) => SyntaxKind.expression_statement,
             .assignment_statement(_, _) => SyntaxKind.assignment_statement,
             .if_statement(_) => SyntaxKind.if_statement,
@@ -436,6 +442,8 @@ pub struct SyntaxNode {
             .block_statement(_) => "block_statement",
             .unsafe_block(_) => "unsafe_block",
             .comptime_statement(_) => "comptime_statement",
+            .defer_statement(_) => "defer_statement",
+            .errdefer_statement(_) => "errdefer_statement",
             .expression_statement(_) => "expression_statement",
             .assignment_statement(_, _) => "assignment_statement",
             .if_statement(_) => "if_statement",
@@ -714,6 +722,12 @@ pub usize child_count(&in SyntaxNode node) {
             count = count + body.len();
         }
         .comptime_statement(statement) {
+            match (statement) { .absent { } .present(_) { count = count + usize(1); } }
+        }
+        .defer_statement(statement) {
+            match (statement) { .absent { } .present(_) { count = count + usize(1); } }
+        }
+        .errdefer_statement(statement) {
             match (statement) { .absent { } .present(_) { count = count + usize(1); } }
         }
         .expression_statement(expression) {
@@ -1124,6 +1138,18 @@ pub ArenaHandle(SyntaxNode) syntax_child(
             offset = offset + body.len();
         }
         .comptime_statement(statement) {
+            match (statement) {
+                .absent { }
+                .present(handle) { if (requested == offset) { return handle; } }
+            }
+        }
+        .defer_statement(statement) {
+            match (statement) {
+                .absent { }
+                .present(handle) { if (requested == offset) { return handle; } }
+            }
+        }
+        .errdefer_statement(statement) {
             match (statement) {
                 .absent { }
                 .present(handle) { if (requested == offset) { return handle; } }
@@ -1837,6 +1863,18 @@ pub str child_role(&in SyntaxNode node, usize requested) raises BoundsError {
                 .present(_) { if (requested == offset) { return "statement"; } }
             }
         }
+        .defer_statement(statement) {
+            match (statement) {
+                .absent { }
+                .present(_) { if (requested == offset) { return "statement"; } }
+            }
+        }
+        .errdefer_statement(statement) {
+            match (statement) {
+                .absent { }
+                .present(_) { if (requested == offset) { return "statement"; } }
+            }
+        }
         .expression_statement(expression) {
             match (expression) {
                 .absent { }
@@ -2410,6 +2448,8 @@ pub SyntaxNode materialize_node(
         .block_statement => SyntaxData.block_statement(children),
         .unsafe_block => SyntaxData.unsafe_block(children),
         .comptime_statement => SyntaxData.comptime_statement(draft_child(builder, children, usize(0))),
+        .defer_statement => SyntaxData.defer_statement(draft_child(builder, children, usize(0))),
+        .errdefer_statement => SyntaxData.errdefer_statement(draft_child(builder, children, usize(0))),
         .expression_statement => SyntaxData.expression_statement(draft_child(builder, children, usize(0))),
         .assignment_statement => SyntaxData.assignment_statement(draft_child(builder, children, usize(0)), draft_child(builder, children, usize(1))),
         .if_statement => SyntaxData.if_statement(children),
@@ -2609,6 +2649,8 @@ bool category_matches(SyntaxKind kind, str category) {
             .block_statement => true,
             .unsafe_block => true,
             .comptime_statement => true,
+            .defer_statement => true,
+            .errdefer_statement => true,
             .expression_statement => true,
             .assignment_statement => true,
             .if_statement => true,
@@ -2799,6 +2841,12 @@ void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode
             validate_range(file, node, body, "statement");
         }
         .comptime_statement(statement) {
+            validate_link(file, node, statement, "statement", false);
+        }
+        .defer_statement(statement) {
+            validate_link(file, node, statement, "statement", false);
+        }
+        .errdefer_statement(statement) {
             validate_link(file, node, statement, "statement", false);
         }
         .expression_statement(expression) {

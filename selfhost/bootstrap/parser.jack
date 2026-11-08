@@ -726,6 +726,18 @@ ArenaHandle(SyntaxNode) parse_statement(
         parser.current = parser.current - usize(1);
         return parse_block(parser, context, diagnostics, SyntaxKind.block_statement);
     }
+    if (token_is(parser, context, "defer") || token_is(parser, context, "errdefer")) {
+        bool on_error = token_is(parser, context, "errdefer");
+        parser.current = parser.current + usize(1);
+        ArenaHandle(SyntaxNode) deferred = parse_statement(parser, context, diagnostics);
+        SourceSpan span = cover_spans(first, node_span(parser, deferred));
+        if (on_error) {
+            return parser.file.insert(make_syntax_node(span,
+                SyntaxData.errdefer_statement(NodeLink.present(deferred))));
+        }
+        return parser.file.insert(make_syntax_node(span,
+            SyntaxData.defer_statement(NodeLink.present(deferred))));
+    }
     if (advance_if(parser, context, "unsafe") && token_is(parser, context, "{")) {
         return parse_block(parser, context, diagnostics, SyntaxKind.unsafe_block);
     }
@@ -1480,6 +1492,7 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
         || token_is(parser, context, "match") || token_is(parser, context, "return")
         || token_is(parser, context, "raise") || token_is(parser, context, "rethrow")
         || token_is(parser, context, "print") || token_is(parser, context, "unsafe")
+        || token_is(parser, context, "defer") || token_is(parser, context, "errdefer")
         || token_is(parser, context, "{")) {
         return parse_modified_statement(parser, context, diagnostics, first, flags);
     }
@@ -1898,8 +1911,10 @@ bool is_keyword(&in ParserState parser, &in SourceMap context) raises BoundsErro
         || token_is(parser, context, "catch")
         || token_is(parser, context, "comptime")
         || token_is(parser, context, "const")
+        || token_is(parser, context, "defer")
         || token_is(parser, context, "elif")
         || token_is(parser, context, "else")
+        || token_is(parser, context, "errdefer")
         || token_is(parser, context, "extern")
         || token_is(parser, context, "false")
         || token_is(parser, context, "for")

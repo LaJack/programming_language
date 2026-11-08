@@ -3067,12 +3067,24 @@ pub struct CheckingContext {
     usize caught_start;
     usize caught_count;
     bool in_catch;
+    // Inside a deferred statement, which cannot return or let an error escape.
+    bool in_defer;
     TypeResult rethrow_type;
     usize fact_start;
     usize fact_count;
 }
 
 CheckingContext copied_checking_context(CheckingContext context) { return context; }
+
+// A deferred statement runs at a block exit, so errors caught around the block
+// do not apply inside it and it cannot return (D15 in docs/design-decisions.md).
+CheckingContext deferred_context(CheckingContext context) {
+    CheckingContext deferred = context;
+    deferred.in_defer = true;
+    deferred.caught_count = usize(0);
+    deferred.in_catch = false;
+    return deferred;
+}
 
 SymbolLink expression_binding(&in FrontendProject project, NodeRef node)
     raises ProjectReferenceError, FrontendReferenceError {
@@ -3385,6 +3397,12 @@ void require_error(&inout ProjectBuilder builder, &inout TypeTables table,
                 }
                 index = index + usize(1);
             }
+            // Only a catch inside the deferred statement can handle its errors.
+            if (context.in_defer) {
+                record_check_error(builder, table, diagnostics, node, TypeCheckKind.call,
+                    "type.raise-from-defer", "an error cannot escape a deferred statement");
+                return;
+            }
             match (&in context.signature) {
                 .present(signature) {
                     if (table.signature(signature).raises_pending()) {
@@ -3667,6 +3685,11 @@ void validate_statement_types(&inout ProjectBuilder builder, &inout TypeTables t
             return;
         }
         .return_statement(_) {
+            if (context.in_defer) {
+                record_check_error(builder, table, diagnostics, node, TypeCheckKind.return_value,
+                    "type.return-from-defer", "a deferred statement cannot return");
+                return;
+            }
             check_return_statement(builder, table, diagnostics, node,
                 context.expected_return, context.in_function);
         }
@@ -4112,6 +4135,8 @@ void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, No
             match (&in context.rethrow_type) { .known(id) { append_unique_error(errors, id); } .deferred(_) { unknown_errors = true; } .invalid(_) { } }
         }
         .function_declaration(_, _, _, _, _, _) { falls = true; returns = false; can_raise = false; dependent = false; errors.clear(); unknown_errors = false; dependent_fallthrough = false; }
+        .defer_statement(_) { falls = true; returns = false; can_raise = false; dependent = false; errors.clear(); unknown_errors = false; dependent_fallthrough = false; }
+        .errdefer_statement(_) { falls = true; returns = false; can_raise = false; dependent = false; errors.clear(); unknown_errors = false; dependent_fallthrough = false; }
         .comptime_statement(statement) {
             falls = true; returns = false; can_raise = false; dependent = true;
             errors.clear(); unknown_errors = false;
@@ -4456,6 +4481,8 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
             }
         }
         .unsafe_block(_) { child_context.unsafe_context = true; }
+        .defer_statement(_) { child_context = deferred_context(child_context); }
+        .errdefer_statement(_) { child_context = deferred_context(child_context); }
         _ { }
     }
     // Children of a node share its comptime region; see opens_comptime_region.
@@ -5030,7 +5057,7 @@ pub void check_project_bodies(&inout ProjectBuilder builder, &inout TypeTables t
         expected_return = TypeResult.deferred(TypeDeferred.generic_body),
         in_function = false, unsafe_context = false,
         generic_region = false, comptime_region = false, runtime_value_exempt = false, print_argument = false,
-        caught_start = usize(0), caught_count = usize(0), in_catch = false,
+        caught_start = usize(0), caught_count = usize(0), in_catch = false, in_defer = false,
         rethrow_type = TypeResult.deferred(TypeDeferred.inferred_errors),
         fact_start = usize(0), fact_count = usize(0)
     };

@@ -699,7 +699,8 @@ void index_node(&inout ProjectBuilder builder, &inout AnalysisState state,
     } elif (kind == SyntaxKind.match_arm || kind == SyntaxKind.if_branch
         || kind == SyntaxKind.else_branch || kind == SyntaxKind.for_statement
         || kind == SyntaxKind.while_statement || kind == SyntaxKind.block_statement
-        || kind == SyntaxKind.unsafe_block) {
+        || kind == SyntaxKind.unsafe_block || kind == SyntaxKind.defer_statement
+        || kind == SyntaxKind.errdefer_statement) {
         child_scope = builder.add_lexical_scope(scope, SymbolLink.none, node);
     } elif (kind == SyntaxKind.binding_pattern) {
         declare_symbol(builder, state, diagnostics, node, declaration_name(data),

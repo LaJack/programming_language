@@ -445,6 +445,34 @@ CASES = (
         "float_literal_with_integer", "void f(i32 a) { i32 b = a + 1.5; }",
         "Cannot combine", Reject("type.invalid-operator")),
 
+    # defer and errdefer (D15): a deferred statement cannot leave its block.
+    DifferentialCase(
+        "defer_and_errdefer",
+        "struct Fault { i32 code; } void step() raises Fault { } "
+        "void f() raises Fault { defer print(1); errdefer { print(2); } step(); "
+        "defer { try { step(); } catch Fault e { print(e.code); } } }",
+        None, Check(())),
+    DifferentialCase(
+        "defer_return", "void f() { defer return; }",
+        "cannot return", Reject("type.return-from-defer")),
+    DifferentialCase(
+        "defer_escaping_error",
+        "struct Fault { i32 code; } void step() raises Fault { } void f() raises Fault { defer step(); }",
+        "deferred statement cannot raise", Reject("type.raise-from-defer")),
+    DifferentialCase(
+        "defer_escaping_raise",
+        "struct Fault { i32 code; } void f() raises Fault { defer raise Fault { code = 1 }; }",
+        "deferred statement cannot raise", Reject("type.raise-from-defer")),
+    DifferentialCase(
+        "defer_rethrow",
+        "struct Fault { i32 code; } void step() raises Fault { } "
+        "void f() raises Fault { try { step(); } catch Fault e { defer rethrow; } }",
+        "rethrow outside of a catch block", Reject("type.rethrow-outside-catch")),
+    DifferentialCase(
+        "defer_assigns_outer_unassigned",
+        "void f() { i32 x; defer x = 1; print(x); }",
+        "cannot move a value or assign", Check(), later_pass=OWNERSHIP),
+
     # Only c_void erases the referent of a borrow.
     DifferentialCase(
         "c_char_borrow_erasure",

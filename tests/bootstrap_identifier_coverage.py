@@ -40,6 +40,8 @@ FIELDS = {
     "block_statement": {},
     "unsafe_block": {},
     "comptime_statement": {},
+    "defer_statement": {},
+    "errdefer_statement": {},
     "expression_statement": {},
     "assignment_statement": {},
     "if_statement": {},

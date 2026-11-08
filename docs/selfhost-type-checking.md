@@ -275,7 +275,11 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    cleanup stack and `_raising` tells error exits apart; comptime blocks run them
    before their own value destruction. The semantic pass rejects `return`, escaping
    errors, and ownership or assignment changes inside a deferred statement. Tests:
-   `tests/test_scopes.py`. The bootstrap parser and checker do not know `defer` yet.
+   `tests/test_scopes.py`. The bootstrap parses `defer_statement` and
+   `errdefer_statement` (each opens a lexical scope) and its checker reports
+   `type.return-from-defer` and `type.raise-from-defer` through `deferred_context`;
+   the rule against assigning outer unassigned variables belongs to its ownership
+   phase (`defer_*` corpus cases).
    (c) Remove implicit destruction; migrate the library, bootstrap, examples and
    tests to explicit cleanup in the same commit. (d) Remove `move`, `Copyable` and
    move checks. (e) Borrows become plain pointers, `&init` becomes `&out`.

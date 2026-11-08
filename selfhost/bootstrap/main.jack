@@ -221,9 +221,9 @@ i32 main(&in str[] arguments) {
     i32 project_mode = i32(0);
     bool valid = true;
     usize index = usize(1);
-    while (index < usize(len(arguments)) && valid) {
+    while (index < len(arguments) && valid) {
         if (arguments[index] == "--diagnostic-format") {
-            if (format_set || index + usize(1) >= usize(len(arguments))) {
+            if (format_set || index + usize(1) >= len(arguments)) {
                 valid = false;
             } else {
                 format_set = true;
@@ -232,7 +232,7 @@ i32 main(&in str[] arguments) {
                 elif (arguments[index] != "human") { valid = false; }
             }
         } elif (arguments[index] == "--dump") {
-            if (dump_set || index + usize(1) >= usize(len(arguments))) {
+            if (dump_set || index + usize(1) >= len(arguments)) {
                 valid = false;
             } else {
                 dump_set = true;
@@ -254,7 +254,7 @@ i32 main(&in str[] arguments) {
         } elif (arguments[index] == "--module-root"
             || arguments[index] == "--stub") {
             project_options_seen = true;
-            if (index + usize(1) >= usize(len(arguments))) { valid = false; }
+            if (index + usize(1) >= len(arguments)) { valid = false; }
             else {
                 index = index + usize(1);
                 if (len(arguments[index]) == usize(0)

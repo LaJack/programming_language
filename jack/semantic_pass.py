@@ -2510,7 +2510,7 @@ class SemanticPass:
                 f'len expects an array, slice, or str, got '
                 f'"{self._type_name(value_type)}".'
             )
-        return TypeReference('i32')
+        return TypeReference('usize')
 
     def _validate_builtin_conversion(self, call: FunctionCall, scope: SemanticScope) -> TypeReference:
         if len(call.parameters) != 1:

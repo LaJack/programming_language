@@ -2018,17 +2018,8 @@ class HIRLoweringPass(SemanticPass):
         if '.' in call.function_name:
             return self._method_call_target(call, scope)
         if call.function_name == 'len':
-            argument_type = self._expression_type(call.parameters[0], scope)
             return (
-                HIRCallTarget(
-                    kind='len',
-                    name='len',
-                    return_type=TypeReference(
-                        'usize'
-                        if argument_type.name == 'str' and not argument_type.is_slice
-                        else 'i32'
-                    ),
-                ),
+                HIRCallTarget(kind='len', name='len', return_type=TypeReference('usize')),
                 None,
                 None,
             )

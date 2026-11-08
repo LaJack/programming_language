@@ -1901,9 +1901,9 @@ TypeResult intrinsic_result(&inout ProjectBuilder builder, &inout TypeTables tab
                     return primitive_result(builder, table, "usize");
                 }
                 match (&in shape) {
-                    .array(_, _) { return primitive_result(builder, table, "i32"); }
-                    .symbolic_array(_, _) { return primitive_result(builder, table, "i32"); }
-                    .slice(_) { return primitive_result(builder, table, "i32"); }
+                    .array(_, _) { return primitive_result(builder, table, "usize"); }
+                    .symbolic_array(_, _) { return primitive_result(builder, table, "usize"); }
+                    .slice(_) { return primitive_result(builder, table, "usize"); }
                     _ {
                         TypeDependency dependency = type_dependency(table, value);
                         match (&in dependency) {

@@ -14,17 +14,17 @@ typedef struct jack_str {
 
 typedef struct jack_slice_u8 {
     uint8_t *data;
-    int32_t len;
+    size_t len;
 } jack_slice_u8;
 
 typedef struct jack_in_slice_u8 {
     const uint8_t *data;
-    int32_t len;
+    size_t len;
 } jack_in_slice_u8;
 
 typedef struct jack_in_slice_str {
     const jack_str *data;
-    int32_t len;
+    size_t len;
 } jack_in_slice_str;
 
 jack_str jack_string_view(const uint8_t *data, size_t length);

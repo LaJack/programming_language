@@ -281,7 +281,7 @@ class LLVMLoweringPass:
             'declare i32 @llvm.bswap.i32(i32)',
             'declare i64 @llvm.bswap.i64(i64)',
             'declare i32 @jack_process_init_args(i32, ptr)',
-            'declare { ptr, i32 } @jack_process_arguments()',
+            'declare { ptr, i64 } @jack_process_arguments()',
             'declare void @jack_process_dispose_args()',
         ])
 
@@ -606,10 +606,10 @@ class LLVMLoweringPass:
         entry_status = None
         if typed and not builder.terminated:
             arguments = builder.temp('arguments')
-            builder.emit(f'{arguments} = call {{ ptr, i32 }} @jack_process_arguments()')
+            builder.emit(f'{arguments} = call {{ ptr, i64 }} @jack_process_arguments()')
             entry_status = builder.temp('entry.status')
             builder.emit(
-                f'{entry_status} = call i32 @{quoted(program.entry_function_name)}({{ ptr, i32 }} {arguments})'
+                f'{entry_status} = call i32 @{quoted(program.entry_function_name)}({{ ptr, i64 }} {arguments})'
             )
         if not builder.terminated:
             for declaration in reversed(program.declarations):
@@ -1161,9 +1161,8 @@ class LLVMLoweringPass:
             return self._slice(expression, env, mutable=True)
         if isinstance(expression, HIRInitializedSliceExpression):
             pointer = self._expression(expression.pointer, env)
-            length = self._coerce(
-                self._expression(expression.length, env), TypeReference('i32')
-            )
+            length = self._expression(expression.length, env)
+            length = LLVMValue('i64', self._integer_as_i64(length), TypeReference('usize'))
             slice_type = self._type(expression.type_ref)
             first = self._b.temp('slice')
             result = self._b.temp('slice')
@@ -1171,7 +1170,7 @@ class LLVMLoweringPass:
                 f'{first} = insertvalue {slice_type} poison, ptr {pointer.operand}, 0'
             )
             self._b.emit(
-                f'{result} = insertvalue {slice_type} {first}, i32 {length.operand}, 1'
+                f'{result} = insertvalue {slice_type} {first}, i64 {length.operand}, 1'
             )
             return LLVMValue(slice_type, result, expression.type_ref)
         if isinstance(expression, HIRCompositeExpression):
@@ -1601,7 +1600,6 @@ class LLVMLoweringPass:
         element_type = self._element_type(target_type)
         start = LLVMValue('i64', '0', TypeReference('usize')) if expression.start is None else self._expression(expression.start, env)
         start64 = self._integer_as_i64(start)
-        start32 = self._coerce(start, TypeReference('i32')).operand
         if self._is_slice(target_type):
             target = self._expression(expression.target, env)
             data = self._b.temp('slice.data')
@@ -1619,18 +1617,16 @@ class LLVMLoweringPass:
             length = total
             if start.operand != '0':
                 length = self._b.temp('slice.length')
-                self._b.emit(f'{length} = sub i32 {total}, {start32}')
+                self._b.emit(f'{length} = sub i64 {total}, {start64}')
         else:
-            end = self._coerce(
-                self._expression(expression.end, env), TypeReference('i32')
-            )
+            end64 = self._integer_as_i64(self._expression(expression.end, env))
             length = self._b.temp('slice.length')
-            self._b.emit(f'{length} = sub i32 {end.operand}, {start32}')
+            self._b.emit(f'{length} = sub i64 {end64}, {start64}')
         slice_type = self._type(expression.type_ref)
         first = self._b.temp('slice')
         value = self._b.temp('slice')
         self._b.emit(f'{first} = insertvalue {slice_type} poison, ptr {pointer}, 0')
-        self._b.emit(f'{value} = insertvalue {slice_type} {first}, i32 {length}, 1')
+        self._b.emit(f'{value} = insertvalue {slice_type} {first}, i64 {length}, 1')
         return LLVMValue(slice_type, value, expression.type_ref)
 
     def _struct_literal(self, expression: HIRStructLiteralExpression, env) -> LLVMValue:
@@ -1818,9 +1814,9 @@ class LLVMLoweringPass:
             value = self._slice(inner, env, True)
             length = self._b.temp('len')
             self._b.emit(f'{length} = extractvalue {value.type_name} {value.operand}, 1')
-            return LLVMValue('i32', length, call.type_ref)
+            return LLVMValue('i64', length, call.type_ref)
         if inner.type_ref.array_size is not None:
-            return LLVMValue('i32', str(inner.type_ref.array_size), call.type_ref)
+            return LLVMValue('i64', str(inner.type_ref.array_size), call.type_ref)
         value = self._expression(inner, env)
         length = self._b.temp('len')
         self._b.emit(f'{length} = extractvalue {value.type_name} {value.operand}, 1')
@@ -2200,7 +2196,7 @@ class LLVMLoweringPass:
         if type_ref.name == 'str':
             byte_key = self._debug_type(TypeReference('u8'))
             pointer_key = self._debug_pointer_type(byte_key)
-            length_key = self._debug_type(TypeReference('i32'))
+            length_key = self._debug_type(TypeReference('usize'))
             self.module.debug_types[key] = LLVMDebugType(
                 key, 'str', 'struct', 128, 64,
                 members=(
@@ -2340,7 +2336,7 @@ class LLVMLoweringPass:
     def _slice_type(self, type_ref: TypeReference) -> str:
         key = self._type(self._element_type(type_ref)).replace(' ', '').replace('%', '').replace('"', '')
         name = f'%jack.slice.{key}'
-        definition = f'{name} = type {{ ptr, i32 }}'
+        definition = f'{name} = type {{ ptr, i64 }}'
         if definition not in self.module.type_definitions:
             self.module.type_definitions.append(definition)
         return name

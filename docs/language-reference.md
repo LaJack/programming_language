@@ -231,7 +231,8 @@ void fill(&out u8[] dst) {
 }
 ```
 
-`len(value)` returns the length of an array or slice.
+`len(value)` returns the length of an array, slice or `str` as a `usize`. A
+slice stores its length as a `usize`.
 
 ## Borrows
 
@@ -678,7 +679,7 @@ while (i < limit) {
     i = i + 1;
 }
 
-for (usize i = 0; i < len(buffer); i = i + 1) {
+for (usize i = 0; i < len(buffer); i = i + usize(1)) {
     print(buffer[i]);
 }
 ```

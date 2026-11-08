@@ -256,6 +256,26 @@ checked arithmetic of `72f6e86` was removed; its bug fixes stay (division rounds
 toward zero everywhere, signed instructions for endian types, escaped `print`
 labels, shift counts compared before narrowing, `-lm` for `frem`).
 
+### Language Simplification Plan (2026-11-08)
+
+Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
+
+1. **Done** (`e7f1d8c`). Unchecked arithmetic: wraps and truncates everywhere; only
+   undefined behavior is reported, by the interpreter and comptime.
+2. **Done.** `len` returns `usize` for arrays, slices and `str`; slices store a
+   `usize` length natively and in the C runtime. HIR lowering no longer re-types the
+   `len` argument; it duplicated the semantic pass's result type.
+3. Remove ownership (D15 to D17), in this order: (a) definite assignment as its own
+   analysis, run beside the ownership states until they agree, with reachability
+   from the analysis instead of `_statements_fall_through`; (b) `defer` and
+   `errdefer`; (c) remove implicit destruction and migrate the library, bootstrap,
+   examples and tests to explicit cleanup in the same commit; (d) remove `move`,
+   `Copyable` and move checks; (e) borrows become plain pointers, `&init` becomes
+   `&out`; (f) the bootstrap checker follows.
+4. Comptime follows the runtime rules (D14).
+
+Deferred: `MaybeUninit` (judge after 3c), the catch-handler redesign (OPEN-3).
+
 The survey on the step-2 build reports one program stage 0 accepts that the
 bootstrap rejects: the `use` parser defect. Re-checking harvested acceptances
 through every static stage-0 pass exposed entry-point rules the bootstrap does

@@ -9,9 +9,9 @@ pub Arena(SourceSpan, A) store_source_spans(
     &in SourceSpan[] spans,
     move A allocator
 ) raises CapacityError, LayoutError, AllocationError {
-    Arena(SourceSpan, A) stored(allocator, usize(len(spans)));
+    Arena(SourceSpan, A) stored(allocator, len(spans));
     usize index = usize(0);
-    while (index < usize(len(spans))) {
+    while (index < len(spans)) {
         SourceSpan span = spans[index];
         stored.insert(span);
         index = index + usize(1);

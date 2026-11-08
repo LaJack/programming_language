@@ -645,7 +645,7 @@ pub TermId typed_value_argument(&inout ProjectBuilder builder, &inout TypeTables
         .known(id) { target = id; }
         _ { return value; }
     }
-    if (usize(len(earlier)) > usize(0)) {
+    if (len(earlier) > usize(0)) {
         SubstitutionId environment = table.terms_mut().intern_substitution(builder.project(), earlier);
         target = apply_type(builder.project(), table, target, environment, usize(0));
     }

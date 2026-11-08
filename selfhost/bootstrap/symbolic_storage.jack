@@ -223,9 +223,9 @@ pub struct SymbolicTables {
         self.require_active();
         if (project.identity_value() != self.identity) { raise ProjectReferenceError {}; }
         SystemAllocator allocator();
-        Vector(SubstitutionBinding, SystemAllocator) ordered(allocator, usize(len(supplied)));
+        Vector(SubstitutionBinding, SystemAllocator) ordered(allocator, len(supplied));
         usize index = usize(0);
-        while (index < usize(len(supplied))) {
+        while (index < len(supplied)) {
             SubstitutionBinding binding = supplied[index];
             SymbolKind kind = project.symbol(binding.declaration()).symbol_kind();
             if (kind != SymbolKind.type_parameter && kind != SymbolKind.self_type && kind != SymbolKind.parameter) {

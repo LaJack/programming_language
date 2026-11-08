@@ -74,7 +74,7 @@ pub i32 run_project_mode(&in str[] arguments, str entry,
         ProjectReferenceError, NameReferenceError, Utf8Error, IoError {
     ProjectOptions options = project_options();
     usize index = usize(1);
-    while (index < usize(len(arguments))) {
+    while (index < len(arguments)) {
         if (arguments[index] == "--module-root") {
             index = index + usize(1);
             options.add_module_root(arguments[index]);

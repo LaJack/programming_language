@@ -50,12 +50,12 @@ pub struct File {
     bool open;
 
     usize read(&inout self, &out u8[] destination) raises IoError {
-        if (len(destination) == 0) { return usize(0); }
+        if (len(destination) == usize(0)) { return usize(0); }
         usize count;
         unsafe {
             *inout u8 data = raw(&out destination[0]);
             i32 status = jack_io_read(
-                self.handle, data, usize(len(destination)), count
+                self.handle, data, len(destination), count
             );
             if (status != 0) { raise IoError { code = status }; }
         }
@@ -66,7 +66,7 @@ pub struct File {
         raises IoError, UnexpectedEofError
     {
         usize offset = usize(0);
-        while (offset < usize(len(destination))) {
+        while (offset < len(destination)) {
             usize count = self.read(destination[i32(offset)..]);
             if (count == usize(0)) { raise UnexpectedEofError { }; }
             offset = offset + count;
@@ -74,12 +74,12 @@ pub struct File {
     }
 
     usize write(&inout self, &in u8[] source) raises IoError {
-        if (len(source) == 0) { return usize(0); }
+        if (len(source) == usize(0)) { return usize(0); }
         usize count;
         unsafe {
             *in u8 data = raw(&in source[0]);
             i32 status = jack_io_write(
-                self.handle, data, usize(len(source)), count
+                self.handle, data, len(source), count
             );
             if (status != 0) { raise IoError { code = status }; }
         }
@@ -88,7 +88,7 @@ pub struct File {
 
     void write_all(&inout self, &in u8[] source) raises IoError {
         usize offset = usize(0);
-        while (offset < usize(len(source))) {
+        while (offset < len(source)) {
             usize count = self.write(source[i32(offset)..]);
             if (count == usize(0)) { raise IoError { code = 5 }; }
             offset = offset + count;
@@ -224,12 +224,12 @@ pub String(A) read_to_string(
 }
 
 pub usize read_stdin(&out u8[] destination) raises IoError {
-    if (len(destination) == 0) { return usize(0); }
+    if (len(destination) == usize(0)) { return usize(0); }
     usize count;
     unsafe {
         *inout u8 data = raw(&out destination[0]);
         i32 status = jack_io_read(
-            jack_io_stdin(), data, usize(len(destination)), count
+            jack_io_stdin(), data, len(destination), count
         );
         if (status != 0) { raise IoError { code = status }; }
     }

@@ -251,8 +251,8 @@ class LLVMEmitPassTests(unittest.TestCase):
     def test_arrays_slices_borrows_and_loops_compile_and_run(self):
         completed = self.compile_and_run('''
             void fill(&out i32[] values) {
-                for (i32 i = 0; i < len(values); i = i + 1) {
-                    values[i] = i + 1;
+                for (usize i = 0; i < len(values); i = i + usize(1)) {
+                    values[i] = i32(i) + 1;
                 }
             }
 

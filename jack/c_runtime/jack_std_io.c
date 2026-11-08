@@ -66,7 +66,7 @@ int32_t jack_process_init_args(int argc, char **argv) {
         }
         values[index] = (jack_str){argv[index], length};
     }
-    jack_process_args = (jack_in_slice_str){values, argc};
+    jack_process_args = (jack_in_slice_str){values, (size_t)argc};
     return 0;
 }
 

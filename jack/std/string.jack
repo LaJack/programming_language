@@ -53,7 +53,7 @@ pub struct ByteBuffer(comptime type A: Allocator) {
         raises CapacityError, LayoutError, AllocationError
     {
         usize index = usize(0);
-        while (index < usize(len(source))) {
+        while (index < len(source)) {
             u8 value = source[index];
             self.values.push(value);
             index = index + usize(1);

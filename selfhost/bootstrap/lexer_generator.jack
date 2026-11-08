@@ -84,7 +84,7 @@ bool ascii_digit(u8 value) { return value >= u8(48) && value <= u8(57); }
 bool name_byte(u8 value) { return ascii_alpha(value) || ascii_digit(value); }
 
 bool word_at(&in u8[] source, usize start, str word) {
-    if (start + len(word) > usize(len(source))) { return false; }
+    if (start + len(word) > len(source)) { return false; }
     usize index = usize(0);
     while (index < len(word)) {
         if (source[start + index] != jack_str_byte(word, index)) { return false; }
@@ -148,8 +148,8 @@ void parse_spec(
     bool saw_eof = false;
     bool saw_invalid = false;
     usize cursor = usize(0);
-    while (cursor <= usize(len(source))) {
-        bool complete = cursor == usize(len(source));
+    while (cursor <= len(source)) {
+        bool complete = cursor == len(source);
         if (complete == false) { complete = source[cursor] == u8(10); }
         if (complete) {
             usize end = cursor;

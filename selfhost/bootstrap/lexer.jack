@@ -175,7 +175,7 @@ HandlerResult scan_handler(
     bool scanning = true;
     if (handler == u8(3)) {
         emit_token = false;
-        while (index < usize(len(source)) && source[index] != u8(10)) {
+        while (index < len(source) && source[index] != u8(10)) {
             index = index + usize(1);
             current_column = current_column + usize(1);
         }
@@ -183,8 +183,8 @@ HandlerResult scan_handler(
     } elif (handler == u8(4)) {
         emit_token = false;
         valid = false;
-        while (index < usize(len(source)) && scanning) {
-            if (index + usize(1) < usize(len(source))) {
+        while (index < len(source) && scanning) {
+            if (index + usize(1) < len(source)) {
                 if (source[index] == u8(42) && source[index + usize(1)] == u8(47)) {
                     index = index + usize(2);
                     current_column = current_column + usize(2);
@@ -207,7 +207,7 @@ HandlerResult scan_handler(
     } else {
         usize expression_depth = usize(0);
         bool quoted_expression = false;
-        while (index < usize(len(source)) && scanning) {
+        while (index < len(source) && scanning) {
             u8 value = source[index];
             if (value == u8(10)) {
                 valid = false;
@@ -221,7 +221,7 @@ HandlerResult scan_handler(
             } elif (value == u8(92)) {
                 index = index + usize(1);
                 current_column = current_column + usize(1);
-                if (index >= usize(len(source))) {
+                if (index >= len(source)) {
                     valid = false;
                     scanning = false;
                 } else {
@@ -234,7 +234,7 @@ HandlerResult scan_handler(
             } else {
                 if (handler == u8(2) && quoted_expression == false) {
                     if (value == u8(123)) {
-                        if (expression_depth == usize(0) && index + usize(1) < usize(len(source))
+                        if (expression_depth == usize(0) && index + usize(1) < len(source)
                             && source[index + usize(1)] == u8(123)) {
                             index = index + usize(1);
                             current_column = current_column + usize(1);
@@ -268,7 +268,7 @@ pub Vector(Token, A) lex(
     usize index = usize(0);
     usize line = usize(1);
     usize column = usize(1);
-    while (index < usize(len(source))) {
+    while (index < len(source)) {
         usize start = index;
         usize start_line = line;
         usize start_column = column;
@@ -277,7 +277,7 @@ pub Vector(Token, A) lex(
         usize accepted_end = index;
         usize cursor = index;
         bool scanning = true;
-        while (cursor < usize(len(source)) && scanning) {
+        while (cursor < len(source) && scanning) {
             u16 next = lexer_tables.transition(state, source[cursor]);
             if (next == u16(65535)) {
                 scanning = false;

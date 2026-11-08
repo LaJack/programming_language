@@ -2677,9 +2677,9 @@ class CompileTimePass:
             raise CompileTimeError(f'len expects 1 argument, got {len(call.parameters)}.')
         value = self._eval_comptime_expression(call.parameters[0], scope)
         if type(value.value) is ComptimeArrayValue:
-            return LiteralExpression(len(value.value.elements), 'i32')
+            return LiteralExpression(len(value.value.elements), 'usize')
         if type(value.value) is ComptimeBorrowValue:
-            return LiteralExpression(value.value.window_length(), 'i32')
+            return LiteralExpression(value.value.window_length(), 'usize')
         if isinstance(value.value, str):
             return LiteralExpression(len(value.value.encode('utf-8')), 'usize')
         raise CompileTimeError(

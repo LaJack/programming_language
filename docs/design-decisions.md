@@ -138,7 +138,7 @@ with P1. The fixes made in the same commit hold regardless; D11 records them.
 
 ### D13. `len` returns `usize`
 
-Accepted, not implemented, 2026-11-08. `len` currently returns `usize` for
+Accepted, implemented, 2026-11-08. `len` currently returns `usize` for
 `str` but `i32` for arrays and slices, and native slices store an `i32` length.
 Every length becomes `usize`, including the stored length of a slice.
 

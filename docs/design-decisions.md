@@ -72,19 +72,18 @@ array it initializes. Comprehensions were considered and deferred.
 
 ### D4. `&out` writes an existing value; `&init` initializes one
 
-Under review, 2026-11-08. Decided 2026-10-28 and implemented 2026-11-02
+Superseded by D16 on 2026-11-08. Decided 2026-10-28 and implemented 2026-11-02
 (`86e1f7d`). `&out T` is write access to an initialized value, and writing
 through it destroys the old value. `&init T` initializes a definitely
 uninitialized place, and the callee must initialize it on every normal return.
 
-Why it is under review: the two modes differ only in whether an old value must
-be destroyed. If destructors go away (OPEN-1), that difference disappears and a
-single write-only mode would do.
+Why it was superseded: the two modes differed only in whether an old value
+had to be destroyed. Without destructors (D15) the difference disappears.
 
 ### D5. Constructors are `init(&init self, ...)`
 
-Accepted, implemented, 2026-11-02 (`86e1f7d`). Under review only to the extent
-that D4 is. `T x(args);` declares and runs `init`; `T x();` runs `init` with no
+Accepted, implemented, 2026-11-02 (`86e1f7d`). With D16, the receiver becomes
+`&out self`; the rest holds. `T x(args);` declares and runs `init`; `T x();` runs `init` with no
 arguments. An explicit `x.init(...)` call stays as an ordinary call.
 `self.method()` is rejected until every field is assigned; partial views may
 relax this later.
@@ -130,13 +129,12 @@ hardware computes it. Float remainder follows the same rule.
 
 ### D12. Overflow, division by zero and lossy conversions stop the program
 
-Under review, 2026-11-08. Decided and implemented 2026-11-06 (`72f6e86`).
+Superseded by D18 on 2026-11-08. Decided and implemented 2026-11-06 (`72f6e86`).
 Native code checks every integer `+`, `-`, `*`, `/`, `%`, unary minus and
 integer conversion, and traps with `llvm.trap`.
 
-Why it is under review: these checks run on every operation, which conflicts
-with P1. See OPEN-2. The fixes made in the same commit hold regardless; D11
-records them.
+Why it was superseded: these checks run on every operation, which conflicts
+with P1. The fixes made in the same commit hold regardless; D11 records them.
 
 ### D13. `len` returns `usize`
 
@@ -151,11 +149,48 @@ comptime variables follow D2: no zero fill, and a read before assignment is an
 error. Comptime code runs during compilation, so it can check this exactly as it
 executes.
 
+### D15. No ownership: resources are released explicitly with `defer` and `errdefer`
+
+Accepted, not implemented, 2026-11-08. Resolves OPEN-1 with option B. Values
+copy as bytes. Nothing is destroyed implicitly, so there are no moves, move
+tracking, drop flags or destructor calls inserted by the compiler. `deinit` is an
+ordinary method that code calls explicitly. `defer` schedules a statement to run
+when the enclosing scope exits, and `errdefer` schedules one to run only when the
+scope exits because of a raised error.
+
+Rationale: implicit destruction adds calls and drop flags the programmer did
+not write (P1), it was the main source of recent compiler defects, and it does
+not fit a modern C (P2). It also removes the largest remaining phase of the
+bootstrap. The cost is that the compiler no longer catches leaks, double
+releases or use after release; static analysis may cover these later.
+
+### D16. Borrows are plain pointers with an access mode
+
+Accepted, not implemented, 2026-11-08. Supersedes D4. The modes are `&in`
+(read), `&out` (write) and `&inout` (read and write); `&init` is removed. A
+borrow is a pointer with no lifetime, escape or aliasing analysis. `&out` takes
+over `&init`'s role for definite assignment: the caller may pass an unassigned
+place, which is assigned after the call, and the callee must assign it before
+every normal return.
+
+### D17. Definite assignment is a separate static check
+
+Accepted, 2026-11-08. D2's rules stay, checked by their own analysis instead of
+the ownership states. It has no runtime cost and catches reads of unassigned
+variables.
+
+### D18. Integer arithmetic is unchecked
+
+Accepted, not implemented, 2026-11-08. Supersedes D12. Overflow wraps
+(two's complement) and integer conversions truncate; both are defined results.
+Division or remainder by zero and `MIN / -1` are undefined behavior, as are
+out-of-range indexes. Native code performs no check for any of them (P1).
+
 ## Open Questions
 
 ### OPEN-1. Keep, reduce or drop ownership
 
-Raised 2026-11-08. Jack currently has automatic ownership. Values with a
+Resolved 2026-11-08 by D15 and D16. Kept for the record. Jack currently has automatic ownership. Values with a
 `deinit` are destroyed implicitly at scope exit, on reassignment and on error
 paths. Moves are tracked, including partial moves of fields and constant
 indexes. Drop flags record at run time whether a value still needs destroying.
@@ -191,7 +226,8 @@ Options:
 
 ### OPEN-2. Runtime checks under P1
 
-Raised 2026-11-08. This covers arithmetic overflow, division by zero, lossy
+Resolved 2026-11-08 by D18 (option A, without a division check). The question
+below remains about the interpreter and comptime. This covers arithmetic overflow, division by zero, lossy
 conversions and array and slice bounds. Native bounds checks were proposed on
 2026-11-08 but never adopted; native code checks no bounds today.
 
@@ -219,8 +255,17 @@ and they are caught with `try { } catch (E e) { }` and `rethrow`. Raised errors
 travel as return values, not by unwinding. The maintainer wants the catch
 handler redesigned.
 
+Deferred 2026-11-08: the maintainer will revisit it once ownership is removed.
+
 Known problems: stage 0 decides which values are live in a handler from the
 states before and after the `try` body, which is wrong for a place moved and
 reassigned inside the body. It also judges reachability from the syntax rather
 than from the analysis. Most of this comes from tracking moves and
 destructors, so the shape of the redesign depends on OPEN-1.
+
+### OPEN-4. What the interpreter and comptime report
+
+Raised 2026-11-08. D18 makes wrapping and truncation defined results. Under P3,
+comptime and the interpreter should produce the same defined results, so they
+could not report overflow as an error. They could still report undefined
+behavior: division by zero, out-of-range indexes and reads of unassigned values.

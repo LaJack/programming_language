@@ -160,6 +160,9 @@ class SymbolInfo:
     owned_local: bool = False
     constant: bool = False
     ownership_key: object = field(default_factory=object, compare=False, repr=False)
+    # The local's name in HIR, when it differs from the source name; see
+    # HIRLoweringPass._local_hir_name.
+    hir_name: str | None = None
 
 
 @dataclass(frozen=True)

@@ -262,6 +262,7 @@ class HIRLoweringPass(SemanticPass):
         self.copy_helper_results: dict[str, str] = {}
         self.entry_function: FunctionDeclaration | None = None
         self.match_temporary_counter = 0
+        self.shadow_counter = 0
         self.expression_temporary_counter = 0
         self.expression_preludes: list[list[HIRStatement]] = []
         self.lowering_return_type: TypeReference | None = None
@@ -926,6 +927,11 @@ class HIRLoweringPass(SemanticPass):
             )
         symbol = self._symbol(declaration)
         if not top_level:
+            symbol = replace(
+                symbol,
+                name=self._local_hir_name(declaration.name, scope),
+                source_name=declaration.source_name or declaration.name,
+            )
             scope.declare(
                 declaration.name,
                 SymbolInfo(
@@ -936,6 +942,7 @@ class HIRLoweringPass(SemanticPass):
                     source_name=declaration.source_name or declaration.name,
                     can_return_borrow=False,
                     owned_local=declaration.type.borrow is None,
+                    hir_name=symbol.name,
                 ),
             )
         constructor_call = None
@@ -1140,19 +1147,23 @@ class HIRLoweringPass(SemanticPass):
                         binding_type = self._copy_type(parameter.type)
                         if ownership in {'in', 'out', 'inout'}:
                             binding_type.borrow = ownership
+                        source_binding_name = binding_name
+                        binding_name = self._local_hir_name(binding_name, arm_scope)
                         symbol = HIRVariableSymbol(
                             name=binding_name,
+                            source_name=source_binding_name,
                             type_ref=binding_type,
                             synthetic=synthetic,
                             passing_mode=parameter.passing_mode,
                             span=binding.span,
                         )
                         arm_scope.declare(
-                            binding_name,
+                            source_binding_name,
                             SymbolInfo(
                                 'variable', binding_type,
                                 owned_local=ownership == 'move',
                                 passing_mode=parameter.passing_mode,
+                                hir_name=binding_name,
                             ),
                         )
                     bindings.append(HIRMatchBinding(
@@ -1266,19 +1277,22 @@ class HIRLoweringPass(SemanticPass):
         catches: list[HIRCatchClause] = []
         for catch in statement.catches:
             catch_scope = SemanticScope(scope)
+            catch_name = None
             if catch.name is not None:
+                catch_name = self._local_hir_name(catch.name, catch_scope)
                 catch_scope.declare(
                     catch.name,
                     SymbolInfo(
                         'variable',
                         catch.error_type,
                         module_name=self.current_module_name,
+                        hir_name=catch_name,
                     ),
                 )
             catches.append(
                 HIRCatchClause(
                     error_type=self._copy_type(catch.error_type),
-                    name=catch.name,
+                    name=catch_name,
                     body=self._block(catch.body, catch_scope),
                     span=catch.span,
                 )
@@ -1815,7 +1829,7 @@ class HIRLoweringPass(SemanticPass):
 
         current_type = info.type_ref
         expr: HIRExpression = HIRVariableExpression(
-            name=parts[0],
+            name=info.hir_name or parts[0],
             type_ref=self._copy_type(current_type),
             read_type=self._read_type(current_type),
             span=span,
@@ -2255,6 +2269,18 @@ class HIRLoweringPass(SemanticPass):
                 return None
             return self._copy_type(self._element_type(type_ref))
         return self._copy_type(type_ref)
+
+    def _local_hir_name(self, name: str, scope: SemanticScope) -> str:
+        """A HIR name for a local that differs from every name visible where it is declared.
+
+        HIR locals are named, and cleanup code is copied to scope exits. A local
+        that shadows a visible name gets a fresh name, so a copied statement that
+        refers to the outer name cannot reach the inner local.
+        """
+        if scope.get(name) is None:
+            return name
+        self.shadow_counter += 1
+        return f'{name}$shadow${self.shadow_counter}'
 
     def _symbol(self, declaration: VariableDeclaration) -> HIRVariableSymbol:
         return HIRVariableSymbol(

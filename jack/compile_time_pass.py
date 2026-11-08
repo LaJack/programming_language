@@ -64,6 +64,7 @@ try:
         Try,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -133,6 +134,7 @@ except ImportError:
         Try,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -362,6 +364,8 @@ class CompileTimeScope:
         self.runtime_constants: set[str] = set()
         self.runtime_names: set[str] = set()
         self.moved_names: set[str] = set()
+        # Deferred statements of this block, run in reverse when it exits.
+        self.deferred: list[Defer] = []
 
     def declare(self, name: str, value: LiteralExpression) -> None:
         if "." in name:
@@ -875,6 +879,11 @@ class CompileTimePass:
             return self._apply_for(node, scope)
         if type(node) is Try:
             return self._apply_try(node, scope)
+        if type(node) is Defer:
+            if node.comptime:
+                raise CompileTimeError('A deferred statement cannot be marked comptime.', node.span)
+            body = self._apply_statements(node.body, CompileTimeScope(scope))
+            return [Defer(body, node.on_error, span=node.span)]
         if type(node) is Block:
             self._validate_lexical_block(node)
             if node.comptime:
@@ -4396,6 +4405,8 @@ class CompileTimePass:
                 self._validate_returns(function_name, return_type, statement.body)
             elif type(statement) is For:
                 self._validate_returns(function_name, return_type, statement.body)
+            elif type(statement) is Defer:
+                self._validate_returns(function_name, return_type, statement.body)
             elif type(statement) is Try:
                 self._validate_returns(function_name, return_type, statement.body)
                 for catch in statement.catches:
@@ -4547,9 +4558,25 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         child = self._child_scope(scope)
         return self._execute_owned_statements(statements, child, allow_return)
 
+    def _defer(self, statement: Defer, scope: CompileTimeScope) -> None:
+        scope.deferred.append(statement)
+
+    def _run_deferred(self, scope: CompileTimeScope, raised: bool) -> None:
+        while scope.deferred:
+            statement = scope.deferred.pop()
+            if not statement.on_error or raised:
+                self._execute_block(statement.body, scope, allow_return=False)
+
     def _execute_owned_statements(self, statements, child, allow_return):
+        raised = False
         try:
-            returned = self._execute_statements(statements, child, allow_return)
+            try:
+                returned = self._execute_statements(statements, child, allow_return)
+            except ComptimeRaisedError:
+                raised = True
+                raise
+            finally:
+                self._run_deferred(child, raised)
             if self.lexical_depth:
                 owned = set()
                 for name, literal in child.variables.items():

@@ -764,6 +764,33 @@ Inside a catch block, `rethrow;` raises the caught error again.
 Error payloads are currently restricted to concrete struct types without
 borrows, slices, `str`, or `deinit`.
 
+### Deferred Statements
+
+`defer` schedules a statement to run when the enclosing block exits, and
+`errdefer` schedules one to run only when the block is left by a raised error:
+
+```jack
+Buffer load(&inout Allocator allocator) raises IoError {
+    File file = open(path);
+    defer file.close();
+    Buffer buffer = Buffer.init(allocator);
+    errdefer buffer.deinit();
+    read_into(file, buffer);
+    return buffer;
+}
+```
+
+Deferred statements run in reverse order at every exit from their block: its
+end, a `return`, or a raised error. An `errdefer` runs when an error leaves the
+block, whether or not a handler outside catches it later. On `return`, the
+return value is evaluated first. A deferred statement reads variables when it
+runs, not when it is scheduled.
+
+A deferred statement cannot `return`, and no error can escape it; a `try`
+inside it may catch errors. It cannot assign a variable declared outside it
+that is not yet assigned, nor move a value. Comptime blocks run deferred
+statements the same way, but a `defer` cannot itself be marked `comptime`.
+
 ## Strings And Formatting
 
 String literals have type `str`:

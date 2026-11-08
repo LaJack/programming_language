@@ -48,6 +48,7 @@ try:
         Try,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -104,6 +105,7 @@ except ImportError:
         Try,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -510,7 +512,8 @@ class Parser:
         'while',
     }
     STATEMENT_KEYWORDS = {
-        'for', 'if', 'match', 'print', 'raise', 'return', 'rethrow', 'try', 'while',
+        'defer', 'errdefer', 'for', 'if', 'match', 'print', 'raise', 'return', 'rethrow',
+        'try', 'while',
     }
 
     def __init__(self, tokens: list[Token]) -> None:
@@ -1242,6 +1245,12 @@ class Parser:
 
         if self._match_keyword('raise'):
             return self._raise_statement()
+
+        if self._match_keyword('defer'):
+            return Defer([self._statement()])
+
+        if self._match_keyword('errdefer'):
+            return Defer([self._statement()], on_error=True)
 
         if self._match_keyword('rethrow'):
             self._consume(';', 'Expected ; after rethrow statement.')

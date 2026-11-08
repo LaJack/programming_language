@@ -343,6 +343,17 @@ class Block(Statement):
 
 
 @dataclass
+class Defer(Statement):
+    """A statement run when the enclosing block exits (D15).
+
+    `on_error` makes it an `errdefer`, run only when the block is left by a
+    raised error.
+    """
+    body: List[Statement]
+    on_error: bool = False
+
+
+@dataclass
 class UnsafeBlock(Statement):
     body: List[Statement]
 

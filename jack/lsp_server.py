@@ -21,6 +21,7 @@ from .ast_nodes import (
     SourceSpan,
     Statement,
     Try,
+    Defer,
     TypeDeclaration,
     TypeReference,
     VariableDeclaration,
@@ -320,6 +321,11 @@ def _collect_statement_entries(
             _collect_statement_entries(statement.initializer, tokens, entries)
         if statement.update is not None:
             _collect_statement_entries(statement.update, tokens, entries)
+        for nested in statement.body:
+            _collect_statement_entries(nested, tokens, entries)
+        return
+
+    if isinstance(statement, Defer):
         for nested in statement.body:
             _collect_statement_entries(nested, tokens, entries)
         return

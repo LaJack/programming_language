@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import fields, is_dataclass, replace
+from dataclasses import dataclass, fields, is_dataclass, replace
 from typing import Iterable
 
 RaisedError = str
@@ -54,6 +54,7 @@ try:
         HIRStructLiteralExpression,
         HIRTry,
         HIRErrorCleanup,
+        HIRDefer,
         HIRUnsafeBlock,
         HIRTypeDeclaration,
         HIRVariableDeclaration,
@@ -111,6 +112,7 @@ except ImportError:
         HIRStructLiteralExpression,
         HIRTry,
         HIRErrorCleanup,
+        HIRDefer,
         HIRUnsafeBlock,
         HIRTypeDeclaration,
         HIRVariableDeclaration,
@@ -120,6 +122,17 @@ except ImportError:
         HIRWhile,
     )
     from ast_nodes import TypeReference
+
+
+@dataclass(frozen=True)
+class DeferredCleanup:
+    """A lowered deferred statement among a scope's cleanup entries.
+
+    Entries are copied to every exit in reverse order; `on_error` entries only
+    to exits by a raised error.
+    """
+    body: tuple[HIRStatement, ...]
+    on_error: bool
 
 
 class CleanupLoweringError(Exception):
@@ -664,6 +677,12 @@ class HIRStaticCleanupLoweringPass:
         cleanup_span = None
         for statement in statements:
             cleanup_span = statement.span or cleanup_span
+            if isinstance(statement, HIRDefer):
+                local_deinit_names.append(DeferredCleanup(
+                    tuple(self._lower_hir_block(statement.body, dict(env), [], return_type)),
+                    statement.on_error,
+                ))
+                continue
             active_deinit_names = [*inherited_deinit_names, *local_deinit_names]
             for moved_place in self._hir_moved_places_in_statement(statement):
                 for place in self._drop_places_below(moved_place):
@@ -1325,6 +1344,11 @@ class HIRStaticCleanupLoweringPass:
     ) -> list[HIRStatement]:
         statements: list[HIRStatement] = []
         for name in reversed(names):
+            if isinstance(name, DeferredCleanup):
+                if error_path or not name.on_error:
+                    # Each exit gets its own copy, in its own scope.
+                    statements.append(HIRBlock(body=copy.deepcopy(list(name.body)), span=span))
+                continue
             if name in self.init_parameters:
                 # A normal return hands the initialized value to the caller.
                 if error_path:
@@ -2134,6 +2158,8 @@ class HIRStaticCleanupLoweringPass:
             elif isinstance(statement, HIRErrorCleanup):
                 self._collect_hir_statement_names(statement.body, names)
                 self._collect_hir_statement_names(statement.cleanup, names)
+            elif isinstance(statement, HIRDefer):
+                self._collect_hir_statement_names(statement.body, names)
             elif isinstance(statement, HIRTry):
                 self._collect_hir_statement_names(statement.body, names)
                 for catch in statement.catches:

@@ -47,6 +47,7 @@ try:
         Try,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -104,6 +105,7 @@ try:
         HIRStructLiteralExpression,
         HIRStructLiteralField,
         HIRTry,
+        HIRDefer,
         HIRUnsafeBlock,
         HIRBlock,
         HIRSequence,
@@ -158,6 +160,7 @@ except ImportError:
         Try,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -215,6 +218,7 @@ except ImportError:
         HIRStructLiteralExpression,
         HIRStructLiteralField,
         HIRTry,
+        HIRDefer,
         HIRUnsafeBlock,
         HIRBlock,
         HIRSequence,
@@ -888,6 +892,12 @@ class HIRLoweringPass(SemanticPass):
             return self._for_statement(statement, scope)
         if type(statement) is Try:
             return self._try_statement(statement, scope)
+        if type(statement) is Defer:
+            return HIRDefer(
+                body=self._block(statement.body, SemanticScope(scope)),
+                on_error=statement.on_error,
+                span=statement.span,
+            )
         if type(statement) is Block:
             return HIRBlock(
                 body=self._block(statement.body, SemanticScope(scope)), span=statement.span

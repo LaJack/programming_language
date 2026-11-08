@@ -265,13 +265,23 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
 2. **Done.** `len` returns `usize` for arrays, slices and `str`; slices store a
    `usize` length natively and in the C runtime. HIR lowering no longer re-types the
    `len` argument; it duplicated the semantic pass's result type.
-3. Remove ownership (D15 to D17), in this order: (a) definite assignment as its own
-   analysis, run beside the ownership states until they agree, with reachability
-   from the analysis instead of `_statements_fall_through`; (b) `defer` and
-   `errdefer`; (c) remove implicit destruction and migrate the library, bootstrap,
-   examples and tests to explicit cleanup in the same commit; (d) remove `move`,
-   `Copyable` and move checks; (e) borrows become plain pointers, `&init` becomes
-   `&out`; (f) the bootstrap checker follows.
+3. Remove ownership (D15 to D17). Reordered 2026-11-08 so definite assignment is
+   refactored once moves are gone instead of duplicated beside them:
+   (a) **Done** (`690b632`). Shadowing locals get their own HIR names, since cleanup
+   code copied to a scope exit refers to locals by name.
+   (b) **Done in stage 0.** `defer` and `errdefer`: AST `Defer`, `HIRDefer`, cleanup
+   lowering turns it into a `DeferredCleanup` entry copied to every exit (errdefers
+   only to error paths); the interpreter keeps deferred statements on the scope's
+   cleanup stack and `_raising` tells error exits apart; comptime blocks run them
+   before their own value destruction. The semantic pass rejects `return`, escaping
+   errors, and ownership or assignment changes inside a deferred statement. Tests:
+   `tests/test_scopes.py`. The bootstrap parser and checker do not know `defer` yet.
+   (c) Remove implicit destruction; migrate the library, bootstrap, examples and
+   tests to explicit cleanup in the same commit. (d) Remove `move`, `Copyable` and
+   move checks. (e) Borrows become plain pointers, `&init` becomes `&out`.
+   (f) Definite assignment becomes its own component, with reachability from the
+   analysis instead of `_statements_fall_through` and handlers starting from every
+   state inside the `try` body. (g) The bootstrap checker follows.
 4. Comptime follows the runtime rules (D14).
 
 Deferred: `MaybeUninit` (judge after 3c), the catch-handler redesign (OPEN-3).

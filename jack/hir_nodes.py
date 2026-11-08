@@ -449,5 +449,15 @@ class HIRErrorCleanup(HIRStatement):
 
 
 @dataclass(frozen=True, kw_only=True)
+class HIRDefer(HIRStatement):
+    """A statement run when the enclosing block exits; `on_error` runs it only on a raised error.
+
+    Cleanup lowering replaces it with a copy at each exit of the block.
+    """
+    body: list[HIRStatement]
+    on_error: bool = False
+
+
+@dataclass(frozen=True, kw_only=True)
 class HIRUnsafeBlock(HIRStatement):
     body: list[HIRStatement]

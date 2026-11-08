@@ -151,7 +151,8 @@ executes.
 
 ### D15. No ownership: resources are released explicitly with `defer` and `errdefer`
 
-Accepted, not implemented, 2026-11-08. Resolves OPEN-1 with option B. Values
+Accepted, 2026-11-08. `defer` and `errdefer` are implemented in stage 0;
+implicit destruction and moves are not removed yet. Resolves OPEN-1 with option B. Values
 copy as bytes. Nothing is destroyed implicitly, so there are no moves, move
 tracking, drop flags or destructor calls inserted by the compiler. `deinit` is an
 ordinary method that code calls explicitly. `defer` schedules a statement to run

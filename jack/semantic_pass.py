@@ -60,6 +60,7 @@ try:
         Try,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -128,6 +129,7 @@ except ImportError:
         Try,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -244,6 +246,8 @@ class SemanticPass:
         self.current_raises: set[str] | None = None
         self.current_caught_errors: set[str] = set()
         self.current_rethrow_errors: list[str] = []
+        # Nesting depth of deferred statements being validated.
+        self.defer_depth = 0
         self.current_borrow_return_accesses: list[BorrowAccess] | None = None
         self.borrow_return_summaries: dict[int, tuple[BorrowAccess, ...]] = {}
         self.ownership_states: dict[object, str] = {}
@@ -1203,6 +1207,8 @@ class SemanticPass:
                 self._validate_for(statement, scope, allow_return)
             elif type(statement) is Try:
                 self._validate_try(statement, scope, allow_return)
+            elif type(statement) is Defer:
+                self._validate_defer(statement, scope)
             elif type(statement) is Block:
                 self._validate_statements(statement.body, SemanticScope(scope), allow_return)
             elif type(statement) is UnsafeBlock:
@@ -1589,6 +1595,10 @@ class SemanticPass:
             return
         if error_name in self.current_caught_errors:
             return
+        if self.defer_depth:
+            raise SemanticError(
+                f'{context} may raise "{error_name}", but a deferred statement cannot raise.'
+            )
         if self.current_function_name is None:
             raise SemanticError(
                 f'{context} may raise "{error_name}", but top-level code cannot propagate errors.'
@@ -1611,6 +1621,8 @@ class SemanticPass:
         raise SemanticError(f'Cannot print values of type "{self._type_name(value_type)}".')
 
     def _validate_return(self, statement: Return, scope: SemanticScope, allow_return: bool) -> None:
+        if self.defer_depth:
+            raise SemanticError('A deferred statement cannot return.')
         if not allow_return:
             raise SemanticError('Return statement outside of function.')
         if self.current_return_type is None:
@@ -1776,6 +1788,30 @@ class SemanticPass:
         self.ownership_states = self._join_ownership_states(
             initial, [initial, body_outcome]
         )
+
+    def _validate_defer(self, statement: Defer, scope: SemanticScope) -> None:
+        """A deferred statement runs at a block exit, so it cannot leave the block itself.
+
+        It is checked where it appears, against the state there. It cannot return
+        or let an error escape, and it cannot change what code after it sees as
+        moved or assigned.
+        """
+        before = dict(self.ownership_states)
+        saved = (self.current_raises, self.current_caught_errors, self.current_rethrow_errors)
+        self.current_raises = set()
+        self.current_caught_errors = set()
+        self.current_rethrow_errors = []
+        self.defer_depth += 1
+        try:
+            self._validate_statements(statement.body, SemanticScope(scope), allow_return=False)
+        finally:
+            self.defer_depth -= 1
+            self.current_raises, self.current_caught_errors, self.current_rethrow_errors = saved
+        if any(self.ownership_states.get(key) != state for key, state in before.items()):
+            raise SemanticError(
+                'A deferred statement cannot move a value or assign a variable declared outside it.'
+            )
+        self.ownership_states = before
 
     def _validate_try(self, statement: Try, scope: SemanticScope, allow_return: bool) -> None:
         catch_error_names = [self._validate_catch_clause(catch) for catch in statement.catches]

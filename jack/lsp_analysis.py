@@ -40,6 +40,7 @@ from .ast_nodes import (
     ArrayRepeatExpression,
     StructLiteralExpression,
     Try,
+    Defer,
     TypeDeclaration,
     TypeExpression,
     UnaryExpression,
@@ -71,7 +72,7 @@ JACK_KEYWORDS = {
     'as', 'catch', 'comptime', 'const', 'else', 'extern', 'false', 'for', 'if',
     'implements', 'import', 'in', 'inout', 'interface', 'match', 'module', 'move', 'out',
     'print', 'pub', 'raise', 'raises', 'rethrow', 'return', 'struct', 'true',
-    'try', 'union', 'unsafe', 'use', 'view', 'while',
+    'try', 'union', 'unsafe', 'use', 'view', 'while', 'defer', 'errdefer',
 }
 BUILTIN_TYPES = {
     'void', 'str', 'c_char', 'c_void', 'type', 'Copyable', 'MaybeUninit',
@@ -752,6 +753,12 @@ class _GraphIndexBuilder:
                 self._expression(node.condition, child_env)
             if node.update is not None:
                 self._statement(node.update, module_name, child_env, child, owner_type)
+            for statement in node.body:
+                self._statement(statement, module_name, child_env, child, owner_type)
+            return
+        if isinstance(node, Defer):
+            child = self._child_scope(node.span, scope)
+            child_env = dict(env)
             for statement in node.body:
                 self._statement(statement, module_name, child_env, child, owner_type)
             return

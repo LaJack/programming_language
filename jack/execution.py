@@ -5,6 +5,7 @@ try:
     from .ast_nodes import (
         Assignment,
         Block,
+        Defer,
         BorrowExpression,
         CompositeExpression,
         UnaryExpression,
@@ -40,6 +41,7 @@ except ImportError:
     from ast_nodes import (
         Assignment,
         Block,
+        Defer,
         BorrowExpression,
         CompositeExpression,
         UnaryExpression,
@@ -133,6 +135,8 @@ class ExecutionEngine(Generic[Value, Scope]):
             return self._execute_for(statement, scope, allow_return)
         elif type(statement) is Try:
             return self._execute_try(statement, scope, allow_return)
+        elif type(statement) is Defer:
+            self._defer(statement, scope)
         else:
             self._unknown_statement(statement)
 
@@ -184,6 +188,9 @@ class ExecutionEngine(Generic[Value, Scope]):
         self, statements: Iterable[Statement], scope: Scope, allow_return: bool
     ) -> ReturnSignal[Value] | None:
         return self._execute_statements(statements, self._child_scope(scope), allow_return)
+
+    def _defer(self, statement: Defer, scope: Scope) -> None:
+        raise NotImplementedError
 
     def _execute_try(
         self, statement: Try, scope: Scope, allow_return: bool

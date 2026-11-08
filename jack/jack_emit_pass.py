@@ -37,6 +37,7 @@ try:
         Try,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -82,6 +83,7 @@ except ImportError:
         Try,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -153,6 +155,11 @@ class JackEmitPass:
             return self._for_statement(statement, level)
         if type(statement) is Try:
             return self._try_statement(statement, level)
+        if type(statement) is Defer:
+            indent = self._line(level, '')
+            inner = self._statement(statement.body[0], level)
+            keyword = 'errdefer' if statement.on_error else 'defer'
+            return f'{indent}{keyword} {inner[len(indent):]}'
         if type(statement) in {UnsafeBlock, Block}:
             prefix = 'unsafe ' if type(statement) is UnsafeBlock else ('comptime ' if statement.comptime else '')
             lines = [self._line(level, prefix + '{')]

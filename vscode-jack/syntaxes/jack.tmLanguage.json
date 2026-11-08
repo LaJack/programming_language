@@ -367,7 +367,7 @@
       "patterns": [
         {
           "name": "keyword.control.jack",
-          "match": "\\b(?:if|elif|else|for|while|try|catch|return|raise|rethrow)\\b"
+          "match": "\\b(?:if|elif|else|for|while|try|catch|return|raise|rethrow|defer|errdefer)\\b"
         },
         {
           "name": "keyword.other.jack",

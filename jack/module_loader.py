@@ -39,6 +39,7 @@ try:
         UnaryExpression,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -85,6 +86,7 @@ except ImportError:
         UnaryExpression,
         UnsafeBlock,
         Block,
+        Defer,
         TypeDeclaration,
         TypeExpression,
         TypeReference,
@@ -513,6 +515,10 @@ class ModuleResolver:
                 )
             used_aliases.update(
                 self._rewrite_statement_list_names(statement.body, context, NameRewriteScope(loop_scope))
+            )
+        elif type(statement) is Defer:
+            used_aliases.update(
+                self._rewrite_statement_list_names(statement.body, context, NameRewriteScope(scope))
             )
         elif type(statement) is Try:
             used_aliases.update(

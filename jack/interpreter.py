@@ -2,6 +2,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, List, Self
 import copy
+import sys
 import math
 try:
     from .borrow_modes import borrow_mode_can_read, borrow_mode_can_write, borrow_mode_compatible
@@ -65,6 +66,7 @@ try:
         HIRSliceExpression,
         HIRStatement,
         HIRTry,
+        HIRDefer,
         HIRUnsafeBlock,
         HIRArrayLiteralExpression,
         HIRArrayRepeatExpression,
@@ -140,6 +142,7 @@ except ImportError:
         HIRSliceExpression,
         HIRStatement,
         HIRTry,
+        HIRDefer,
         HIRUnsafeBlock,
         HIRArrayLiteralExpression,
         HIRArrayRepeatExpression,
@@ -743,7 +746,7 @@ class Interpreter:
                         JackSlice(values, 0, len(values.values), mode='in'),
                     )
             finally:
-                self._execute_deinit_scope(self.global_scope)
+                self._execute_deinit_scope(self.global_scope, raised=self._raising())
         except JackRaisedError as err:
             raise EvaluationError(f'Unhandled error "{err.value}".') from err
         return int(status)
@@ -763,7 +766,7 @@ class Interpreter:
                 returned.value, declaration.return_type, self.global_scope
             )
         finally:
-            self._execute_deinit_scope(function_scope)
+            self._execute_deinit_scope(function_scope, raised=self._raising())
 
     def _execute_hir_type_declaration(
         self, type_decl: HIRTypeDeclaration, scope: SymbolTable
@@ -836,6 +839,8 @@ class Interpreter:
             return self._execute_hir_for(statement, scope, allow_return)
         elif isinstance(statement, HIRTry):
             return self._execute_hir_try(statement, scope, allow_return)
+        elif isinstance(statement, HIRDefer):
+            scope.deinit_names.append(statement)
         elif isinstance(statement, HIRBlock):
             return self._execute_hir_block(statement.body, scope, allow_return)
         elif isinstance(statement, HIRSequence):
@@ -862,7 +867,7 @@ class Interpreter:
         try:
             return self._execute_hir_statements(statements, child_scope, allow_return)
         finally:
-            self._execute_deinit_scope(child_scope)
+            self._execute_deinit_scope(child_scope, raised=self._raising())
 
     def _execute_hir_variable_declaration(
         self, declaration: HIRGlobalVariable | HIRVariableDeclaration, scope: SymbolTable
@@ -963,7 +968,8 @@ class Interpreter:
     def _execute_hir_rethrow(self) -> None:
         if not self.caught_errors:
             raise EvaluationError('rethrow used outside of a catch block.')
-        raise self.caught_errors[-1]
+        # A new propagation of the same error; see _raising.
+        raise JackRaisedError(self.caught_errors[-1].value)
 
     def _eval_hir_return(self, statement: HIRReturn, scope: SymbolTable) -> object:
         if statement.expr is None:
@@ -1019,7 +1025,7 @@ class Interpreter:
                 return ReturnSignal(self._eval_hir_expression(arm.expression, arm_scope))
             return self._execute_hir_statements(arm.body or [], arm_scope, allow_return)
         finally:
-            self._execute_deinit_scope(arm_scope)
+            self._execute_deinit_scope(arm_scope, raised=self._raising())
             if statement.ownership == 'move':
                 for index in reversed(range(len(value.payload))):
                     if index not in consumed and value.payload[index] is not _MOVED_VALUE:
@@ -1040,7 +1046,7 @@ class Interpreter:
                     self._eval_hir_expression(statement.condition, condition_scope)
                 )
             finally:
-                self._execute_deinit_scope(condition_scope)
+                self._execute_deinit_scope(condition_scope, raised=self._raising())
             if not condition:
                 break
             self._check_loop_limit(iterations, 'while')
@@ -1068,7 +1074,7 @@ class Interpreter:
                     self._eval_hir_expression(statement.condition, condition_scope)
                 )
             finally:
-                self._execute_deinit_scope(condition_scope)
+                self._execute_deinit_scope(condition_scope, raised=self._raising())
             if not condition:
                 break
             self._check_loop_limit(iterations, 'for')
@@ -1095,8 +1101,9 @@ class Interpreter:
                     try:
                         return self._execute_hir_statements(catch.body, catch_scope, allow_return)
                     finally:
+                        raised = self._raising()
                         self.caught_errors.pop()
-                        self._execute_deinit_scope(catch_scope)
+                        self._execute_deinit_scope(catch_scope, raised=raised)
             raise
 
 
@@ -1541,7 +1548,7 @@ class Interpreter:
                 return None
             return self._coerce_value(returned.value, declaration.return_type, scope)
         finally:
-            self._execute_deinit_scope(function_scope)
+            self._execute_deinit_scope(function_scope, raised=self._raising())
 
     def _eval_hir_declared_method_call(
         self,
@@ -1579,7 +1586,7 @@ class Interpreter:
                 return None
             return self._coerce_value(returned.value, declaration.return_type, scope)
         finally:
-            self._execute_deinit_scope(method_scope)
+            self._execute_deinit_scope(method_scope, raised=self._raising())
 
     def _validate_hir_call_arity(
         self, name: str, parameters: list[object], arguments: list[HIRExpression]
@@ -1966,9 +1973,28 @@ class Interpreter:
 
 
 
-    def _execute_deinit_scope(self, scope: SymbolTable) -> None:
+    def _raising(self) -> bool:
+        """Whether a Jack error is leaving the `try` whose `finally` calls this.
+
+        A catch body runs inside the Python handler for the error it caught, so
+        an error is only leaving when it is not one of the caught ones.
+        """
+        error = sys.exc_info()[1]
+        return isinstance(error, JackRaisedError) and not any(
+            error is caught for caught in self.caught_errors
+        )
+
+    def _execute_deinit_scope(self, scope: SymbolTable, *, raised: bool = False) -> None:
+        """Run a scope's deferred statements and destructors in reverse order.
+
+        `errdefer` statements run only when the scope is left by a raised error.
+        """
         while scope.deinit_names:
             name = scope.deinit_names.pop()
+            if isinstance(name, HIRDefer):
+                if raised or not name.on_error:
+                    self._execute_hir_block(name.body, scope, allow_return=False)
+                continue
             self._execute_deinit_value(scope.get(name), scope)
 
     def _execute_deinit_name(self, scope: SymbolTable, name: str) -> None:

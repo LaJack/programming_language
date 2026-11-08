@@ -12,7 +12,7 @@ class ProgramEntrypointTests(unittest.TestCase):
     SOURCE = '''
 i32 main(&in str[] arguments) {
     print(len(arguments));
-    return len(arguments);
+    return i32(len(arguments));
 }
 '''
 

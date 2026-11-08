@@ -243,9 +243,16 @@ TypeResult infer_expression_inner(&inout ProjectBuilder builder, &inout TypeTabl
                         .known(right_id) {
                             TypeId left_value = unborrowed_type(table, left_id);
                             TypeId right_value = unborrowed_type(table, right_id);
-                            if (left_value.equals(right_value)
-                                || operation == SyntaxOperator.shift_left
+                            if (operation == SyntaxOperator.shift_left
                                 || operation == SyntaxOperator.shift_right) {
+                                return TypeResult.known(left_value);
+                            }
+                            TypeId left_operand = adapted_operand_type(builder, table,
+                                linked_child(builder.project(), node, left), left_value, right_value);
+                            right_value = adapted_operand_type(builder, table,
+                                linked_child(builder.project(), node, right), right_value, left_value);
+                            left_value = left_operand;
+                            if (left_value.equals(right_value)) {
                                 return TypeResult.known(left_value);
                             }
                             TypeDependency dependency = type_dependency(table, left_value);
@@ -974,36 +981,69 @@ bool literal_range_candidate(&inout ProjectBuilder builder,
     return family == u32(2) || family == u32(3) || family == u32(5);
 }
 
-// An explicit integer conversion truncates (D18 in docs/design-decisions.md), so
-// an integer literal converts to any integer type, unlike an implicit use.
-bool truncating_literal_conversion(&inout ProjectBuilder builder, &inout TypeTables table,
-    NodeRef argument, TypeResult target)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
-    match (&in target) {
-        .known(target_id) {
-            if (literal_range_candidate(builder, table, argument, target_id) == false) { return false; }
-            TypeResult actual = table.result_for(argument);
-            match (&in actual) {
-                .known(actual_id) {
-                    table.add_conversion(argument, actual_id, target_id, TypeCheckKind.call);
-                    return true;
-                }
-                _ { return false; }
-            }
+// The literal at the root of an operand, through parentheses and a unary minus.
+SyntaxKind literal_operand_kind(&in FrontendProject project, NodeRef node)
+    raises ProjectReferenceError, FrontendReferenceError {
+    NodeRef value = unparenthesized(project, node);
+    SyntaxData data = project.frontend().node(value).payload();
+    match (&in data) {
+        .unary_expression(_, operation, operand) {
+            if (operation != SyntaxOperator.subtract) { return SyntaxKind.invalid_expression; }
+            value = unparenthesized(project, linked_child(project, value, operand));
         }
-        _ { return false; }
+        _ { }
     }
+    return project.frontend().node(value).kind();
 }
 
+// A numeric literal operand takes the other operand's type when that type is a
+// numeric primitive (D20 in docs/design-decisions.md). adapt_literal_operand
+// checks the value fits.
+TypeId adapted_operand_type(&inout ProjectBuilder builder, &inout TypeTables table,
+    NodeRef operand, TypeId own, TypeId other)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    if (own.equals(other)) { return own; }
+    SyntaxKind kind = literal_operand_kind(builder.project(), operand);
+    u32 family = primitive_family(builder, table, other);
+    if (kind == SyntaxKind.integer_literal && family != u32(0) && family != u32(1)) { return other; }
+    if (kind == SyntaxKind.floating_literal && family == u32(4)) { return other; }
+    return own;
+}
+
+// Records an adapted literal operand, or reports that its value does not fit.
+bool adapt_literal_operand(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef operand, TypeId own, TypeId adapted)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
+        NameReferenceError {
+    if (own.equals(adapted)) { return true; }
+    if (literal_range_candidate(builder, table, operand, adapted)
+        && numeric_literal_target(builder, table, operand, adapted) == false) {
+        record_check_error(builder, table, diagnostics, operand, TypeCheckKind.operator,
+            "type.literal-out-of-range", "numeric literal is outside the other operand's type range");
+        return false;
+    }
+    table.add_conversion(operand, own, adapted, TypeCheckKind.operator);
+    return true;
+}
+
+// An explicit conversion accepts any convertible primitive and any integer
+// literal, since integer conversions truncate (D18 in docs/design-decisions.md).
 bool contextual_value_compatible(&inout ProjectBuilder builder,
-    &inout TypeTables table, NodeRef value, TypeId expected, TypeId actual)
+    &inout TypeTables table, NodeRef value, TypeId expected, TypeId actual,
+    bool explicit_conversion)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
         NameReferenceError {
     if (literal_range_candidate(builder, table, value, expected)) {
-        return numeric_literal_target(builder, table, value, expected);
+        return explicit_conversion || numeric_literal_target(builder, table, value, expected);
     }
+    // A float literal takes any float type from context, as an integer literal
+    // takes any integer type that holds it.
+    if (literal_operand_kind(builder.project(), value) == SyntaxKind.floating_literal
+        && primitive_family(builder, table, expected) == u32(4)) { return true; }
+    if (explicit_conversion && primitive_convertible(builder, table, expected, actual)) { return true; }
     return type_compatible(builder, table, expected,
         effective_pointer_type(builder.project(), table, value, actual));
 }
@@ -1033,7 +1073,8 @@ TypeId effective_pointer_type(&in FrontendProject project, &inout TypeTables tab
 }
 
 TypeCompatibility value_compatibility(&inout ProjectBuilder builder,
-    &inout TypeTables table, NodeRef value, TypeResult expected, TypeResult actual)
+    &inout TypeTables table, NodeRef value, TypeResult expected, TypeResult actual,
+    bool explicit_conversion)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
         NameReferenceError {
@@ -1068,7 +1109,7 @@ TypeCompatibility value_compatibility(&inout ProjectBuilder builder,
                         .concrete { }
                     }
                     if (contextual_value_compatible(builder, table, value,
-                        expected_id, actual_id)) { return TypeCompatibility.compatible; }
+                        expected_id, actual_id, explicit_conversion)) { return TypeCompatibility.compatible; }
                     return TypeCompatibility.incompatible;
                 }
                 .deferred(reason) { return TypeCompatibility.dependent(reason, PendingDependency.unlinked); }
@@ -1220,6 +1261,15 @@ void check_value_compatibility(&inout ProjectBuilder builder,
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
         NameReferenceError {
+    check_value_relation(builder, table, diagnostics, value, expected, kind, code, message, false);
+}
+
+void check_value_relation(&inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef value,
+    TypeResult expected, TypeCheckKind kind, str code, str message, bool explicit_conversion)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
+        NameReferenceError {
     if (is_array_literal_value(builder.project(), value)) {
         check_array_literal(builder, table, diagnostics, value,
             unparenthesized(builder.project(), value), expected);
@@ -1256,7 +1306,8 @@ void check_value_compatibility(&inout ProjectBuilder builder,
             require_copyable(builder, table, diagnostics, value, copied);
         }
     }
-    TypeCompatibility compatibility = value_compatibility(builder, table, value, expected, actual);
+    TypeCompatibility compatibility = value_compatibility(builder, table, value, expected, actual,
+        explicit_conversion);
     match (&in compatibility) {
         .compatible {
             match (&in expected) {
@@ -2205,10 +2256,9 @@ void validate_call_types(&inout ProjectBuilder builder, &inout TypeTables table,
                                 "type.call-arity", "conversion requires exactly one value");
                         } else {
                             NodeRef argument = range_child(builder.project(), node, arguments, usize(0));
-                            if (truncating_literal_conversion(builder, table, argument, table.result_for(node))) { return; }
-                            check_value_compatibility(builder, table, diagnostics, argument,
+                            check_value_relation(builder, table, diagnostics, argument,
                                 table.result_for(node), TypeCheckKind.call,
-                                "type.invalid-conversion", "conversion is not defined for these types");
+                                "type.invalid-conversion", "conversion is not defined for these types", true);
                         }
                         return;
                     }
@@ -2807,6 +2857,26 @@ void validate_binary_operator(&inout ProjectBuilder builder,
                             }
                             TypeId left_value = unborrowed_type(table, left_id);
                             TypeId right_value = unborrowed_type(table, right_id);
+                            bool shift = operation == SyntaxOperator.shift_left
+                                || operation == SyntaxOperator.shift_right;
+                            if (shift) {
+                                // A literal shift count is a u32.
+                                if (literal_operand_kind(builder.project(), right_node) == SyntaxKind.integer_literal) {
+                                    TypeResult count = primitive_result(builder, table, "u32");
+                                    match (&in count) { .known(id) { right_value = id; } _ { } }
+                                    if (adapt_literal_operand(builder, table, diagnostics, right_node,
+                                            unborrowed_type(table, right_id), right_value) == false) { return; }
+                                }
+                            } else {
+                                TypeId left_operand = adapted_operand_type(builder, table, left_node, left_value, right_value);
+                                TypeId right_operand = adapted_operand_type(builder, table, right_node, right_value, left_value);
+                                if (adapt_literal_operand(builder, table, diagnostics, left_node, left_value, left_operand) == false
+                                    || adapt_literal_operand(builder, table, diagnostics, right_node, right_value, right_operand) == false) {
+                                    return;
+                                }
+                                left_value = left_operand;
+                                right_value = right_operand;
+                            }
                             u32 left_family = primitive_family(builder, table, left_value);
                             u32 right_family = primitive_family(builder, table, right_value);
                             bool valid = true;

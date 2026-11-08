@@ -1296,12 +1296,13 @@ class HIRLoweringPass(SemanticPass):
 
     def _expression(self, expression: Expression, scope: SemanticScope) -> HIRExpression:
         if type(expression) is LiteralExpression:
-            type_ref = TypeReference(expression.type)
+            literal_type = self.literal_types.get(id(expression), expression.type)
+            type_ref = TypeReference(literal_type)
             return self._record_expression(
                 expression,
                 HIRLiteralExpression(
                     value=expression.value,
-                    literal_type=expression.type,
+                    literal_type=literal_type,
                     type_ref=type_ref,
                     read_type=self._read_type(type_ref),
                     span=expression.span,

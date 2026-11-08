@@ -405,6 +405,46 @@ CASES = (
         "implicit_literal_out_of_range",
         "u8 a = 300;", "Cannot assign value", Reject("type.literal-out-of-range")),
 
+    # Only conversions that lose no value are implicit, and a literal operand takes
+    # the other operand's type (D20).
+    DifferentialCase(
+        "implicit_widening",
+        "void f(i8 a, u8 b, u32 c, usize d, f32 e, i32 g, u16 h) { i64 w = a; i32 x = b; "
+        "usize y = c; u64 z = d; f64 v = e; f64 u = g; f32 t = h; }",
+        None, Check(())),
+    DifferentialCase(
+        "implicit_narrowing", "void f(i64 a) { i8 b = a; }",
+        "Cannot assign value", Reject("type.incompatible-initializer")),
+    DifferentialCase(
+        "implicit_sign_change", "void f(i32 a) { u32 b = a; }",
+        "Cannot assign value", Reject("type.incompatible-initializer")),
+    DifferentialCase(
+        "implicit_usize_from_u64", "void f(u64 a) { usize b = a; }",
+        "Cannot assign value", Reject("type.incompatible-initializer")),
+    DifferentialCase(
+        "implicit_inexact_float", "void f(i32 a) { f32 b = a; }",
+        "Cannot assign value", Reject("type.incompatible-initializer")),
+    DifferentialCase(
+        "implicit_narrowing_argument", "void g(u8 x) { } void f(i64 a) { g(a); }",
+        "to parameter", Reject("type.incompatible-argument")),
+    DifferentialCase(
+        "explicit_narrowing", "void f(i64 a, i32 b, f64 c) { i8 x = i8(a); u32 y = u32(b); f32 z = f32(c); }",
+        None, Check(())),
+    DifferentialCase(
+        "literal_operands_take_the_other_type",
+        "void f(i64 a, usize i, f32 x, u64 m) { i64 b = a + 1; bool c = a < -1; i64 d = 2 * a; "
+        "usize j = i + 1; f32 y = x * 2; f32 z = x + 1.5; u64 n = m << 3; }",
+        None, Check(())),
+    DifferentialCase(
+        "literal_operand_out_of_range", "void f(u8 a) { u8 b = a + 300; }",
+        "does not fit", Reject("type.literal-out-of-range")),
+    DifferentialCase(
+        "negative_literal_operand_for_unsigned", "void f(u32 a) { bool b = a == -1; }",
+        "does not fit", Reject("type.literal-out-of-range")),
+    DifferentialCase(
+        "float_literal_with_integer", "void f(i32 a) { i32 b = a + 1.5; }",
+        "Cannot combine", Reject("type.invalid-operator")),
+
     # Only c_void erases the referent of a borrow.
     DifferentialCase(
         "c_char_borrow_erasure",

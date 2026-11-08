@@ -422,6 +422,15 @@ pub bool type_compatible(&inout ProjectBuilder builder, &inout TypeTables table,
         }
         _ { }
     }
+    return primitive_widens(builder, table, expected, actual);
+}
+
+// Explicit conversions: between numeric types, from integers to raw bytes, and
+// bool to bool. Integer conversions truncate (D18 in docs/design-decisions.md).
+pub bool primitive_convertible(&inout ProjectBuilder builder, &inout TypeTables table,
+    TypeId expected, TypeId actual)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, NameReferenceError {
     u32 target_family = primitive_family(builder, table, expected);
     u32 source_family = primitive_family(builder, table, actual);
     if (target_family == u32(1) || source_family == u32(1)) {
@@ -439,6 +448,41 @@ pub bool type_compatible(&inout ProjectBuilder builder, &inout TypeTables table,
             || source_family == u32(5);
     }
     return false;
+}
+
+str primitive_spelling(&in FrontendProject project, &in TypeTables table, TypeId id)
+    raises ProjectReferenceError, NameReferenceError {
+    TypeShape shape = table.shape(id);
+    match (&in shape) {
+        .primitive(name) { return project.name(name); }
+        _ { return ""; }
+    }
+}
+
+// Implicit conversions never lose a value (D20 in docs/design-decisions.md):
+// widening within a signedness, unsigned to a wider signed type, f32 to f64, and
+// integer to float when every value is exact. usize and isize are 32 to 64 bits
+// wide. Endian-explicit and raw byte types never convert implicitly.
+pub bool primitive_widens(&inout ProjectBuilder builder, &inout TypeTables table,
+    TypeId target, TypeId source)
+    raises ProjectReferenceError, NameReferenceError {
+    str to = primitive_spelling(builder.project(), table, target);
+    str from = primitive_spelling(builder.project(), table, source);
+    if (to == "" || from == "") { return false; }
+    if (to == from) { return true; }
+    if (from == "f32" || from == "f64") { return from == "f32" && to == "f64"; }
+    u32 from_bits = integer_width(from);
+    if (from_bits == u32(0) || integer_raw(from) || from == "be_i32" || from == "le_i32") { return false; }
+    bool from_signed = integer_signed(from);
+    if (to == "f32") { return from_bits <= u32(24); }
+    if (to == "f64") { return from_bits <= u32(53); }
+    u32 to_bits = integer_width(to);
+    if (to_bits == u32(0) || integer_raw(to) || to == "be_i32" || to == "le_i32") { return false; }
+    if (to == "usize" || to == "isize") { to_bits = u32(32); }
+    bool to_signed = integer_signed(to);
+    if (from_signed) { return to_signed && to_bits > from_bits; }
+    if (to_signed) { return to_bits > from_bits; }
+    return to_bits >= from_bits;
 }
 
 pub bool is_unsigned_type(&inout ProjectBuilder builder, &inout TypeTables table,

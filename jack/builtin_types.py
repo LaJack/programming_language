@@ -163,6 +163,64 @@ def builtin_conversion_allowed(source_type: str | None, target_type: str) -> boo
     return False
 
 
+# usize is at least 32 and at most 64 bits wide on every target.
+_USIZE_MIN_BITS = 32
+_USIZE_MAX_BITS = 64
+
+
+def implicit_conversion_allowed(source_type: str, target_type: str) -> bool:
+    """Whether a value converts without an explicit conversion (D20).
+
+    Only conversions that never lose a value are implicit: widening within a
+    signedness, unsigned to a wider signed type, and integer to float when every
+    value is exact. Endian-explicit and raw byte types never convert implicitly.
+    """
+    if source_type == target_type:
+        return True
+    source = BUILTIN_TYPE_SPECS[source_type]
+    target = BUILTIN_TYPE_SPECS[target_type]
+
+    def widest(name: str, spec: BuiltinTypeSpec) -> int:
+        return _USIZE_MAX_BITS if name == 'usize' else spec.bits
+
+    def narrowest(name: str, spec: BuiltinTypeSpec) -> int:
+        return _USIZE_MIN_BITS if name == 'usize' else spec.bits
+
+    if source.family == 'signed' and target.family == 'signed':
+        return target.bits > source.bits
+    if source.family == 'unsigned' and target.family == 'unsigned':
+        return narrowest(target_type, target) >= widest(source_type, source)
+    if source.family == 'unsigned' and target.family == 'signed':
+        return target.bits > widest(source_type, source)
+    if source.family == 'float' and target.family == 'float':
+        return target.bits > source.bits
+    if source.family in {'signed', 'unsigned'} and target.family == 'float':
+        mantissa = 24 if target_type == 'f32' else 53
+        return widest(source_type, source) <= mantissa
+    return False
+
+
+def adapted_literal_type(
+    operator: str, literal_type: str, other_type: str, literal_is_right: bool
+) -> str | None:
+    """The type a numeric literal operand takes from the other operand (D20).
+
+    The caller checks that the literal's value fits. A literal shift count is a u32.
+    """
+    if operator in {'&&', '||'} or literal_type not in {'i32', 'f64'}:
+        return None
+    if operator in {'<<', '>>'}:
+        return 'u32' if literal_is_right and literal_type == 'i32' else None
+    other = BUILTIN_TYPE_SPECS.get(other_type)
+    if other is None or other_type == literal_type:
+        return None
+    if literal_type == 'i32' and other.family in {'signed', 'unsigned', 'endian_signed', 'raw', 'float'}:
+        return other_type
+    if literal_type == 'f64' and other.family == 'float':
+        return other_type
+    return None
+
+
 def cast_builtin_value(
     value: object,
     type_name: str,

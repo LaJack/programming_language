@@ -11,6 +11,7 @@ try:
     from .builtin_types import (
         BUILTIN_TYPE_SPECS,
         bitwise_value,
+        adapted_literal_type,
         cast_builtin_value,
         default_builtin_value,
         format_builtin_value,
@@ -79,6 +80,7 @@ except ImportError:
     from builtin_types import (
         BUILTIN_TYPE_SPECS,
         bitwise_value,
+        adapted_literal_type,
         cast_builtin_value,
         default_builtin_value,
         format_builtin_value,
@@ -4753,6 +4755,24 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
             if value is not None and owner.parent is not None and not isinstance(value.value, ComptimeBorrowValue):
                 return self._take_variable(statement.expr, scope)
         return super()._eval_return(statement, scope)
+
+    def _adapt_literal_operands(
+        self, expression: CompositeExpression, left: LiteralExpression, right: LiteralExpression
+    ) -> tuple[LiteralExpression, LiteralExpression]:
+        """A numeric literal operand takes the other operand's type, as at runtime (D20)."""
+        operands = [left, right]
+        for index, (node, other) in enumerate(((expression.left, right), (expression.right, left))):
+            if type(node) is not LiteralExpression or type(other.value) not in {int, float}:
+                continue
+            target = adapted_literal_type(expression.operator, node.type, other.type, index == 1)
+            if target is None:
+                continue
+            try:
+                value = cast_builtin_value(operands[index].value, target, source_type=node.type)
+            except (TypeError, ValueError, OverflowError) as err:
+                raise CompileTimeError(f'Literal {node.value} does not fit type "{target}".') from err
+            operands[index] = LiteralExpression(value, target)
+        return operands[0], operands[1]
 
     def _execute_variable_declaration(
         self, declaration: VariableDeclaration, scope: CompileTimeScope

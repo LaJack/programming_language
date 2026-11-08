@@ -207,6 +207,19 @@ out-of-range indexes and reads of unassigned values. Implicit conversions are
 unaffected: a literal that does not fit its type is still a type error, and only
 an explicit conversion such as `u8(300)` truncates.
 
+### D20. Only lossless conversions are implicit; literal operands adapt
+
+Accepted, implemented, 2026-11-08. Resolves OPEN-5 with option B. A value
+converts implicitly only when no value can be lost: widening within a signedness,
+unsigned to a wider signed type, `f32` to `f64`, and integer to float when exact.
+`usize` counts as 32 to 64 bits wide. Endian-explicit and raw byte types never
+convert implicitly. A numeric literal in a binary operation takes the other
+operand's type when it fits. A literal shift count is a `u32`.
+
+Rationale: since D18 an implicit narrowing conversion silently truncates, while
+an explicit one costs nothing to write. Literal adaptation removes the `usize(1)`
+noise without hiding a conversion.
+
 ## Open Questions
 
 ### OPEN-1. Keep, reduce or drop ownership
@@ -293,7 +306,7 @@ behavior: division by zero, out-of-range indexes and reads of unassigned values.
 
 ### OPEN-5. Implicit numeric conversions and literal typing
 
-Raised 2026-11-08. Both implementations convert any numeric value implicitly
+Resolved 2026-11-08 by D20. Both implementations convert any numeric value implicitly
 where it is stored, passed or returned: `i8 b = a;` with `a: i64` compiles, as
 do `u32 b = a;` with `a: i32` and `f32 b = a;` with `a: f64`. Under D18 such a
 conversion silently truncates. Binary operators, by contrast, require both

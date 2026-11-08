@@ -52,6 +52,7 @@ from .builtin_types import (
     BUILTIN_TYPE_SPECS,
     builtin_conversion_allowed,
     cast_builtin_value,
+    implicit_conversion_allowed,
 )
 from .comptime_externs import default_comptime_externs
 from .compile_time_pass import ComptimeEffects
@@ -1132,7 +1133,7 @@ class _GraphIndexBuilder:
                             pass
                         else:
                             return
-                    else:
+                    elif implicit_conversion_allowed(actual_name, expected_name):
                         return
         if expected.borrow is not None and not isinstance(expression, BorrowExpression):
             return

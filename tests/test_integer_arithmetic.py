@@ -126,6 +126,45 @@ class WrappingTests(unittest.TestCase):
                     compile_to_hir(parse(f'void f() {{ {source} }}'))
 
 
+class ImplicitConversionTests(unittest.TestCase):
+    """Only conversions that lose no value are implicit (D20)."""
+
+    def test_lossless_conversions_are_implicit(self):
+        self.assertEqual(["-5", "200", "4000000000", "7", "1.5", "-3", "65535"], outputs(self, program('''
+            i8 a = -5; u8 b = 200; u32 c = 4000000000; usize d = 7; f32 e = 1.5; i32 g = -3; u16 h = 65535;
+            i64 w = a; i32 x = b; usize y = c; u64 z = d; f64 v = e; f64 u = g; f32 t = h;
+            print(w); print(x); print(y); print(z); print(v); print(u); print(t);
+        ''')))
+
+    def test_lossy_conversions_need_an_explicit_conversion(self):
+        for declaration in ('i64 a = 1; i8 b = a;', 'i32 a = 1; u32 b = a;', 'u64 a = 1; usize b = a;',
+                            'usize a = 1; i64 b = a;', 'f64 a = 1.0; f32 b = a;', 'i32 a = 1; f32 b = a;',
+                            'i32 a = 1; be_i32 b = a;', 'u8 a = 1; b8 b = a;'):
+            with self.subTest(declaration=declaration):
+                with self.assertRaisesRegex(SemanticError, 'Cannot assign value'):
+                    compile_to_hir(parse(f'void f() {{ {declaration} }}'))
+        compile_to_hir(parse('void f(i64 a, i32 b, f64 c) { i8 x = i8(a); u32 y = u32(b); f32 z = f32(c); }'))
+
+    def test_a_literal_operand_takes_the_other_operands_type(self):
+        self.assertEqual(["4294967297", "8589934592", "false", "6", "3", "8", "4"], outputs(self, program('''
+            i64 a = 4294967296; print(a + 1); print(a * 2); print(a < -1);
+            usize n = 0;
+            for (usize i = 0; i < 4; i = i + 1) { n = n + i; }
+            print(n);
+            f32 x = 1.5; print(x * 2);
+            u64 m = 1; print(m << 3);
+            print(comptime_sum);
+        ''', 'comptime usize base = 3; comptime usize comptime_sum = base + 1;')))
+
+    def test_a_literal_operand_must_fit_the_other_type(self):
+        for body, message in (('u8 a = 1; u8 b = a + 300;', 'does not fit type "u8"'),
+                              ('u32 a = 1; bool b = a == -1;', 'does not fit type "u32"'),
+                              ('i32 a = 1; i32 b = a + 1.5;', 'Cannot combine')):
+            with self.subTest(body=body):
+                with self.assertRaisesRegex(SemanticError, message):
+                    compile_to_hir(parse(f'void f() {{ {body} }}'))
+
+
 class UndefinedBehaviorTests(unittest.TestCase):
     def test_interpreter_reports_division_by_zero_and_minimum_by_minus_one(self):
         for body in (

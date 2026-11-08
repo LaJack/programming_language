@@ -169,6 +169,27 @@ b32 raw = b32(be_i32(45));
 Explicit integer conversions truncate; see Integer Arithmetic. Converting
 endian-explicit integers to raw bytes exposes their byte order.
 
+A conversion is implicit, where a value is stored, passed or returned, only if
+it never loses a value:
+
+- to a wider integer of the same signedness, such as `i8` to `i64`;
+- from an unsigned integer to a wider signed one, such as `u8` to `i32`;
+- from `f32` to `f64`;
+- from an integer to a float that represents every value exactly: up to 16
+  bits for `f32` and up to 32 bits for `f64`.
+
+`usize` counts as at least 32 and at most 64 bits wide, so `u32` converts to
+`usize` and `usize` to `u64`, but `u64` does not convert to `usize`.
+Endian-explicit and raw byte types never convert implicitly. Every other
+conversion needs a type call, such as `i8(x)`.
+
+Numeric literals take their type from context: `u8 x = 200;` and
+`f32 y = 1.5;` are valid when the value fits. In a binary operation, a literal
+takes the type of the other operand, so `count + 1` with `count: usize` is a
+`usize` addition. The literal must fit that type, and a float literal only takes
+a float type. A literal shift count is a `u32`. When both operands are literals,
+they keep their own types, `i32` and `f64`.
+
 ### Integer Arithmetic
 
 Integer arithmetic is unchecked, so it costs no more than the machine

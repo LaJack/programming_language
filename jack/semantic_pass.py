@@ -12,7 +12,9 @@ try:
     from .builtin_types import (
         BUILTIN_TYPE_SPECS,
         builtin_conversion_allowed,
+        adapted_literal_type,
         cast_builtin_value,
+        implicit_conversion_allowed,
         is_bool_type,
         is_bitwise_type,
         is_negatable_type,
@@ -78,7 +80,9 @@ except ImportError:
     from builtin_types import (
         BUILTIN_TYPE_SPECS,
         builtin_conversion_allowed,
+        adapted_literal_type,
         cast_builtin_value,
+        implicit_conversion_allowed,
         is_bool_type,
         is_bitwise_type,
         is_negatable_type,
@@ -232,6 +236,8 @@ class SemanticPass:
         self.current_return_type: TypeReference | None = None
         self.current_function_name: str | None = None
         self.expression_types: dict[int, tuple[Expression, TypeReference]] = {}
+        # Numeric literal operands that took the other operand's type, by node id.
+        self.literal_types: dict[int, str] = {}
         self.current_raises: set[str] | None = None
         self.current_caught_errors: set[str] = set()
         self.current_rethrow_errors: list[str] = []
@@ -2254,6 +2260,7 @@ class SemanticPass:
     def _composite_type(self, expression: CompositeExpression, scope: SemanticScope) -> TypeReference:
         left_type = self._expression_value_type(expression.left, scope)
         right_type = self._expression_value_type(expression.right, scope)
+        left_type, right_type = self._adapt_literal_operands(expression, left_type, right_type)
         left_name = self._type_name(left_type)
         right_name = self._type_name(right_type)
 
@@ -2324,6 +2331,43 @@ class SemanticPass:
             return TypeReference('bool')
 
         raise SemanticError(f'Unknown operator "{expression.operator}".')
+
+    def _adapt_literal_operands(
+        self, expression: CompositeExpression, left_type: TypeReference, right_type: TypeReference
+    ) -> tuple[TypeReference, TypeReference]:
+        """A numeric literal operand takes the other operand's type when it fits (D20).
+
+        The adapted type is recorded in `literal_types`, which HIR lowering reads.
+        """
+        operands = ((expression.left, right_type, False), (expression.right, left_type, True))
+        for literal, other, literal_is_right in operands:
+            if type(literal) is not LiteralExpression or not self._is_plain_value_type(other):
+                continue
+            target = adapted_literal_type(
+                expression.operator, literal.type, self._type_name(other), literal_is_right
+            )
+            if target is None:
+                continue
+            try:
+                cast_builtin_value(literal.value, target, source_type=literal.type)
+            except (TypeError, ValueError, OverflowError) as err:
+                raise SemanticError(f'Literal {literal.value} does not fit type "{target}".') from err
+            adapted = TypeReference(target)
+            self.literal_types[id(literal)] = target
+            self.expression_types[id(literal)] = (literal, adapted)
+            if literal_is_right:
+                right_type = adapted
+            else:
+                left_type = adapted
+        return left_type, right_type
+
+    def _is_plain_value_type(self, type_ref: TypeReference) -> bool:
+        return (
+            type_ref.borrow is None
+            and type_ref.pointer_mode is None
+            and type_ref.array_size is None
+            and not type_ref.is_slice
+        )
 
     def _function_call_type(self, call: FunctionCall, scope: SemanticScope) -> TypeReference:
         if not call.function_name:
@@ -3419,14 +3463,16 @@ class SemanticPass:
         target_name = self._type_name(target_type)
         source_name = self._type_name(source_type)
         if is_builtin_type(target_name) and is_builtin_type(source_name):
-            if not builtin_conversion_allowed(source_name, target_name):
-                return False
             if type(source_expression) is LiteralExpression:
+                # A literal takes its type from context when its value fits.
+                if not builtin_conversion_allowed(source_name, target_name):
+                    return False
                 try:
                     cast_builtin_value(source_expression.value, target_name, source_type=source_expression.type)
                 except (TypeError, ValueError, OverflowError):
                     return False
-            return True
+                return True
+            return implicit_conversion_allowed(source_name, target_name)
         return target_name == source_name
 
     def _is_copyable_type(

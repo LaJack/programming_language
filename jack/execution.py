@@ -190,6 +190,11 @@ class ExecutionEngine(Generic[Value, Scope]):
     ) -> ReturnSignal[Value] | None:
         raise NotImplementedError
 
+    def _adapt_literal_operands(
+        self, expression: CompositeExpression, left: Value, right: Value
+    ) -> tuple[Value, Value]:
+        return left, right
+
     def _eval_expression(self, expression: Expression, scope: Scope) -> Value:
         if type(expression) is LiteralExpression:
             return self._eval_literal(expression, scope)
@@ -200,6 +205,7 @@ class ExecutionEngine(Generic[Value, Scope]):
             if expression.operator == '||' and self._is_truthy(left):
                 return left
             right = self._eval_expression(expression.right, scope)
+            left, right = self._adapt_literal_operands(expression, left, right)
             return self._eval_composite_operator(expression.operator, left, right)
         if type(expression) is UnaryExpression:
             return self._eval_unary_operator(

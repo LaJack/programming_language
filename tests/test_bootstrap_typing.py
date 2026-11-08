@@ -873,11 +873,10 @@ class BootstrapTypingTests(unittest.TestCase):
                 )
                 self.assertEqual(1, result.returncode, result.stderr)
 
-    def test_builtin_conversions_validate_arity_categories_and_ranges(self):
+    def test_builtin_conversions_validate_arity_and_categories(self):
         for expression, code in (("i32()", "type.call-arity"),
                                  ("i32(1, 2)", "type.call-arity"),
-                                 ("i32(true)", "type.invalid-conversion"),
-                                 ("u8(256)", "type.literal-out-of-range")):
+                                 ("i32(true)", "type.invalid-conversion")):
             with self.subTest(expression=expression):
                 result = self.run_source(
                     f"module app; void check() {{ i32 value = {expression}; }}",

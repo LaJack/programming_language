@@ -290,3 +290,23 @@ Resolved 2026-11-08 by D19. D18 makes wrapping and truncation defined results. U
 comptime and the interpreter should produce the same defined results, so they
 could not report overflow as an error. They could still report undefined
 behavior: division by zero, out-of-range indexes and reads of unassigned values.
+
+### OPEN-5. Implicit numeric conversions and literal typing
+
+Raised 2026-11-08. Both implementations convert any numeric value implicitly
+where it is stored, passed or returned: `i8 b = a;` with `a: i64` compiles, as
+do `u32 b = a;` with `a: i32` and `f32 b = a;` with `a: f64`. Under D18 such a
+conversion silently truncates. Binary operators, by contrast, require both
+operands to have the same type, and a literal does not take the other operand's
+type: `a + 1` with `a: i64` is rejected, so code writes `i + usize(1)`.
+
+Options:
+
+- **A. Keep both rules as they are.**
+- **B. Implicit conversions only where no value is lost.** That means widening
+  within a signedness, unsigned to a wider signed type, and integer to float when
+  exact (such as `i32` to `f64`). Narrowing and sign changes need an explicit
+  conversion. Separately, an integer literal in a binary operation takes the other
+  operand's type when it fits.
+- **C. C's usual arithmetic conversions.** Mixed operands are promoted to a common
+  type.

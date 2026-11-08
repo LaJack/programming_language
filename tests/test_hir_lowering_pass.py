@@ -112,14 +112,14 @@ class HIRLoweringPassTests(unittest.TestCase):
     def test_lowers_builtin_len_and_conversions(self):
         hir = lower_source('''
             u8[4] bytes = [0; 4];
-            i32 n = len(bytes);
+            usize n = len(bytes);
             u32 widened = u32(n);
         ''')
 
         n_decl = hir.declarations[1]
         widened_decl = hir.declarations[2]
         self.assertEqual('len', n_decl.initializer.target.kind)
-        self.assertEqual('i32', n_decl.initializer.type_ref.name)
+        self.assertEqual('usize', n_decl.initializer.type_ref.name)
         self.assertEqual('builtin_conversion', widened_decl.initializer.target.kind)
         self.assertEqual('u32', widened_decl.initializer.type_ref.name)
 

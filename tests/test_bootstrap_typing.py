@@ -743,7 +743,7 @@ class BootstrapTypingTests(unittest.TestCase):
 
     def test_builtin_length_contract_and_result_types(self):
         result = self.run_source(
-            "module app; i32 count(&in u8[] values) { return len(values); } "
+            "module app; usize count(&in u8[] values) { return len(values); } "
             "usize text_length(str text) { return len(text); }",
             "--check-types", "--diagnostic-format", "stable",
         )

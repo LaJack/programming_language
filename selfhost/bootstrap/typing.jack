@@ -3207,13 +3207,36 @@ bool same_binding(&in FrontendProject project, NodeRef node, SymbolId binding)
     return match (&in link) { .present(symbol) => symbol.equals(binding), .none => false, };
 }
 
-bool may_mutate_binding(&in FrontendProject project, &in TypeTables table,
-    NodeRef node, SymbolId binding)
+// Whether writing `written` can change `refined`: it is the refined place or
+// contains it. Writes to sibling or inner places leave a refinement intact.
+bool overwrites_place(&in FrontendProject project, &in TypeTables table,
+    NodeRef written, NodeRef refined)
     raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    NodeRef current = refined;
+    bool searching = true;
+    while (searching) {
+        if (same_refined_place(project, table, written, current)) { return true; }
+        SyntaxData data = project.frontend().node(current).payload();
+        match (&in data) {
+            .parenthesized_expression(inner) { current = linked_child(project, current, inner); }
+            .member_expression(_, receiver) { current = linked_child(project, current, receiver); }
+            _ { searching = false; }
+        }
+    }
+    return false;
+}
+
+// Whether `node` may change the place a non-null fact refines: by assigning or
+// mutably borrowing it or a place containing it, or, for a global, by any call.
+bool may_mutate_place(&in FrontendProject project, &in TypeTables table,
+    NodeRef node, NonNullFact fact)
+    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    NodeRef place = fact.checked_place();
+    SymbolId binding = fact.root_binding();
     SyntaxData data = project.frontend().node(node).payload();
     match (&in data) {
         .assignment_statement(target, _) {
-            if (same_binding(project, linked_child(project, node, target), binding)) { return true; }
+            if (overwrites_place(project, table, linked_child(project, node, target), place)) { return true; }
         }
         .call_expression(callee, arguments) {
             if (project.symbol(binding).symbol_kind() == SymbolKind.global) { return true; }
@@ -3238,13 +3261,13 @@ bool may_mutate_binding(&in FrontendProject project, &in TypeTables table,
                                                 SyntaxData callee_data = project.frontend().node(callable).payload();
                                                 match (&in callee_data) {
                                                     .member_expression(_, value) {
-                                                        if (same_binding(project, linked_child(project, callable, value), binding)) { return true; }
+                                                        if (overwrites_place(project, table, linked_child(project, callable, value), place)) { return true; }
                                                     }
                                                     _ { }
                                                 }
                                             }
                                             if (access != TypeAccess.read && receiver == false && argument < arguments.len()) {
-                                                if (same_binding(project, range_child(project, node, arguments, argument), binding)) { return true; }
+                                                if (overwrites_place(project, table, range_child(project, node, arguments, argument), place)) { return true; }
                                             }
                                         }
                                         _ { }
@@ -3265,7 +3288,7 @@ bool may_mutate_binding(&in FrontendProject project, &in TypeTables table,
     usize index = usize(0);
     usize count = child_count(project.frontend().node(node));
     while (index < count) {
-        if (may_mutate_binding(project, table, project.frontend().child(node, index), binding)) { return true; }
+        if (may_mutate_place(project, table, project.frontend().child(node, index), fact)) { return true; }
         index = index + usize(1);
     }
     return false;
@@ -3347,7 +3370,7 @@ CheckingContext after_effects(&in FrontendProject project, &inout TypeTables tab
     usize index = usize(0);
     while (index < context.fact_count) {
         NonNullFact fact = table.fact(context.fact_start + index);
-        if (may_mutate_binding(project, table, node, fact.root_binding()) == false) {
+        if (may_mutate_place(project, table, node, fact) == false) {
             table.add_fact(fact);
             result.fact_count = result.fact_count + usize(1);
         }

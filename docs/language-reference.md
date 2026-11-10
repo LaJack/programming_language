@@ -904,7 +904,11 @@ not extend object or allocation lifetime. `raw(&in value)` and
 `raw(&inout value)` preserve the provenance of an existing place. Dereference,
 typed `offset`, and `cast(T)` require an unsafe context. Nullable pointers must
 first be refined by a `null` comparison; the refinement is lexical to the
-proven branch.
+proven branch. It ends where the refined place may change: when the place, or
+a place containing it, is assigned or passed to an `&out`, `&inout` or `&init`
+parameter (including an `&inout self` receiver), when a declaration shadows its
+root, and, for a global, at any call. Writes to sibling places keep it, so
+`self.used = n;` does not end a refinement of `self.current`.
 
 Unsafe code disables none of Jack's ownership or borrow checks. Native code has
 undefined behavior when a raw pointer is null, dangling, misaligned,

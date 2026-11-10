@@ -473,6 +473,32 @@ CASES = (
         "void f() { i32 x; defer x = 1; print(x); }",
         "cannot move a value or assign", Check(), later_pass=OWNERSHIP),
 
+    # A null refinement lasts until its place, or a place containing it, may change.
+    DifferentialCase(
+        "refinement_survives_sibling_write",
+        "struct S { ?*inout u8 p; usize n; void g(&inout self) { unsafe { "
+        "if (self.p != null) { self.n = 1; *inout u8 q = self.p.offset(1); } } } }",
+        None, Check(())),
+    DifferentialCase(
+        "refinement_ends_at_assignment",
+        "void g(?*inout u8 p) { unsafe { if (p != null) { p = null; *inout u8 q = p.offset(1); } } }",
+        "non-null raw pointer", Reject("type.nullable-pointer")),
+    DifferentialCase(
+        "refinement_ends_at_field_assignment",
+        "struct S { ?*inout u8 p; void g(&inout self) { unsafe { "
+        "if (self.p != null) { self.p = null; *inout u8 q = self.p.offset(1); } } } }",
+        "non-null raw pointer", Reject("type.nullable-pointer")),
+    DifferentialCase(
+        "refinement_ends_at_mutating_receiver",
+        "struct S { ?*inout u8 p; void reset(&inout self) { self.p = null; } void g(&inout self) { "
+        "unsafe { if (self.p != null) { self.reset(); *inout u8 q = self.p.offset(1); } } } }",
+        "non-null raw pointer", Reject("type.nullable-pointer")),
+    DifferentialCase(
+        "refinement_survives_unrelated_borrow",
+        "struct S { ?*inout u8 p; void bump(&inout self) { } } void g(&inout S s, &inout S t) { "
+        "unsafe { if (s.p != null) { t.bump(); *inout u8 q = s.p.offset(1); } } }",
+        None, Check(())),
+
     # Type aliases (D21): a type-shaped binding names its target transparently.
     DifferentialCase(
         "alias_primitive", "comptime type Int = i32; i32 f() { Int x = 3; i32 y = x; return y; }",

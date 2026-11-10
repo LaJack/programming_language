@@ -1307,6 +1307,11 @@ class SemanticPass:
             constant=declaration.constant,
         )
         scope.declare(declaration.name, info)
+        # A refinement of an outer place with this name does not apply to it.
+        self.refined_nonnull_pointers = {
+            refined for refined in self.refined_nonnull_pointers
+            if refined.split('.', 1)[0] != declaration.name
+        }
         self.ownership_states[info.ownership_key] = 'initialized'
         if declaration.expr is None:
             if info.owned_local:
@@ -1335,6 +1340,43 @@ class SemanticPass:
                 self.constructed_global = previous_constructed
 
     def _validate_assignment(self, assignment: Assignment, scope: SemanticScope) -> None:
+        self._validate_assignment_inner(assignment, scope)
+        # The value is checked first: it may still read the refined place.
+        self._end_refinements_of(assignment.name)
+
+    def _end_refinements_of(self, written: Expression | str) -> None:
+        """End null refinements a write or mutable borrow of `written` may break.
+
+        Writing a place changes it and every place inside it; sibling places
+        and places inside the written value's pointee are unaffected.
+        """
+        name = self._refinable_place_name(written)
+        if name is None:
+            return
+        self.refined_nonnull_pointers = {
+            refined for refined in self.refined_nonnull_pointers
+            if refined != name and not refined.startswith(name + '.')
+        }
+
+    def _refinable_place_name(self, expression: Expression | str) -> str | None:
+        if isinstance(expression, str):
+            return expression.split('[', 1)[0] if '[' not in expression else None
+        if type(expression) is VariableExpression:
+            return expression.name
+        if type(expression) is MemberExpression:
+            target = self._refinable_place_name(expression.target)
+            return None if target is None else f'{target}.{expression.member}'
+        return None
+
+    def _end_global_refinements(self, scope: SemanticScope) -> None:
+        """Any call may assign a global, so refinements of globals end at calls."""
+        self.refined_nonnull_pointers = {
+            refined for refined in self.refined_nonnull_pointers
+            if scope.get(refined.split('.', 1)[0]) is not self.global_scope.get(refined.split('.', 1)[0])
+            or self.global_scope.get(refined.split('.', 1)[0]) is None
+        }
+
+    def _validate_assignment_inner(self, assignment: Assignment, scope: SemanticScope) -> None:
         root = self._assignment_root_name(assignment.name)
         info = scope.get(root) if root is not None else None
         if info is not None and info.constant:
@@ -2407,6 +2449,12 @@ class SemanticPass:
         )
 
     def _function_call_type(self, call: FunctionCall, scope: SemanticScope) -> TypeReference:
+        try:
+            return self._function_call_type_inner(call, scope)
+        finally:
+            self._end_global_refinements(scope)
+
+    def _function_call_type_inner(self, call: FunctionCall, scope: SemanticScope) -> TypeReference:
         if not call.function_name:
             if not isinstance(call.callee, MemberExpression):
                 raise SemanticError('Calling function values is not supported.')
@@ -2717,6 +2765,8 @@ class SemanticPass:
                 f'Call arguments do not accept explicit borrow or move markers; '
                 f'parameter "{parameter.name}" determines its passing behavior.'
             )
+        if parameter.type.borrow in {'out', 'inout', 'init'}:
+            self._end_refinements_of(argument)
         if self._is_borrow_type(parameter.type):
             init_place = None
             if parameter.type.borrow == 'init':

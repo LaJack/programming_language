@@ -3708,16 +3708,17 @@ class SemanticPass:
         return name in RUNTIME_SCALAR_TYPES or name == 'void' or name in self.types
 
     def _require_type_visible(self, type_ref: TypeReference) -> None:
-        # Visibility applies to the name the source spelled: an alias stands
-        # for its target, whose own visibility was checked at the alias.
-        alias = type_ref.alias
-        if alias is not None:
-            if not self._is_public_or_same_module(
-                alias.module_name, alias.public, alias.source_name
-            ):
-                self._raise_visibility_error(
-                    'Type', alias.source_name, alias.module_name, alias.public
-                )
+        # Visibility applies to the names the source spelled (see SpelledName):
+        # an alias or type parameter stands for a type whose visibility was
+        # checked where the alias was declared or the generic instantiated.
+        if type_ref.spelled is not None:
+            for name in type_ref.spelled:
+                if not self._is_public_or_same_module(
+                    name.module_name, name.public, name.source_name
+                ):
+                    self._raise_visibility_error(
+                        'Type', name.source_name, name.module_name, name.public
+                    )
             return
         declaration = self.types.get(type_ref.name)
         if declaration is not None:

@@ -893,8 +893,7 @@ class _GraphIndexBuilder:
             member = self._member(owner_id, node.member) if owner_id is not None else None
             if member is not None:
                 self._occurrence_for_symbol(node.member_span or node.span, member, prefer_last=True)
-                return (TypeReference(member.resolved_type) if member.resolved_type is not None
-                        else _parse_type_label(member.type_label))
+                return _symbol_type(member)
             if owner_id is not None and node.span is not None:
                 self.diagnostics.append(AnalysisDiagnostic(
                     f'Unknown member "{node.member}".', node.member_span or node.span,
@@ -1078,11 +1077,7 @@ class _GraphIndexBuilder:
             ))
             return None
         self._occurrence_for_symbol(span, symbol, prefer_last=parts[0] not in env)
-        current_type = (
-            TypeReference(symbol.resolved_type)
-            if symbol.resolved_type is not None
-            else _parse_type_label(symbol.type_label)
-        )
+        current_type = _symbol_type(symbol)
         for member_name in parts[1:]:
             owner_id = self._type_symbol_id(current_type.name) if current_type is not None else None
             member = self._member(owner_id, member_name) if owner_id is not None else None
@@ -1094,11 +1089,7 @@ class _GraphIndexBuilder:
                 ))
                 break
             self._occurrence_for_symbol(span, member, prefer_last=True)
-            current_type = (
-                TypeReference(member.resolved_type)
-                if member.resolved_type is not None
-                else _parse_type_label(member.type_label)
-            )
+            current_type = _symbol_type(member)
         return current_type
 
     def _check_arity(self, node: FunctionCall, symbol: SemanticSymbol) -> None:
@@ -1439,6 +1430,8 @@ def _type_label(type_ref: TypeReference | None) -> str | None:
         name += '[]'
     if type_ref.borrow is not None:
         name = f'&{type_ref.borrow} {name}'
+    elif type_ref.pointer_mode is not None:
+        name = f'{"?" if type_ref.nullable else ""}*{type_ref.pointer_mode} {name}'
     return name
 
 
@@ -1447,11 +1440,27 @@ def _parse_type_label(label: str | None) -> TypeReference | None:
         return None
     value = label
     borrow = None
+    pointer_mode = None
+    nullable = value.startswith('?*')
     if value.startswith('&'):
         mode, _, value = value.partition(' ')
         borrow = mode[1:]
+    elif value.startswith('*') or nullable:
+        mode, _, value = value.partition(' ')
+        pointer_mode = mode.lstrip('?*')
     value = value.split('(', 1)[0].split('[', 1)[0]
-    return TypeReference(value, borrow=borrow)
+    return TypeReference(value, borrow=borrow, pointer_mode=pointer_mode, nullable=nullable)
+
+
+def _symbol_type(symbol: SemanticSymbol) -> TypeReference | None:
+    """A symbol's type: its label's shape with the resolved type name."""
+    type_ref = _parse_type_label(symbol.type_label)
+    if symbol.resolved_type is None:
+        return type_ref
+    if type_ref is None:
+        return TypeReference(symbol.resolved_type)
+    type_ref.name = symbol.resolved_type
+    return type_ref
 
 
 def _deduplicate_diagnostics(

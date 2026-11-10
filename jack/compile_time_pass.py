@@ -74,7 +74,7 @@ try:
         While,
     )
     from .execution import ExecutionEngine
-    from .source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue, TypeAliasUse
+    from .source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue, SpelledName
 except ImportError:
     from ast_nodes import MemberExpression
     from borrow_modes import borrow_mode_can_write, borrow_mode_compatible
@@ -144,7 +144,7 @@ except ImportError:
         While,
     )
     from execution import ExecutionEngine
-    from source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue, TypeAliasUse
+    from source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue, SpelledName
 
 
 class CompileTimeError(Exception):
@@ -367,7 +367,7 @@ class CompileTimeScope:
         # Deferred statements of this block, run in reverse when it exits.
         self.deferred: list[Defer] = []
         # Type bindings of this frame that are transparent aliases.
-        self.type_aliases: dict[str, TypeAliasUse] = {}
+        self.type_aliases: dict[str, SpelledName] = {}
 
     def declare(self, name: str, value: LiteralExpression) -> None:
         if "." in name:
@@ -377,12 +377,12 @@ class CompileTimeScope:
         self.variables[name] = value
 
     def declare_type_alias(
-        self, name: str, target: TypeReference, use: TypeAliasUse
+        self, name: str, target: TypeReference, use: SpelledName
     ) -> None:
         self.declare(name, LiteralExpression(target, 'type'))
         self.type_aliases[name] = use
 
-    def type_alias_use(self, name: str) -> TypeAliasUse | None:
+    def type_alias_use(self, name: str) -> SpelledName | None:
         """The alias bound to `name`, if the innermost binding is an alias."""
         scope = self._scope_containing(name)
         return None if scope is None else scope.type_aliases.get(name)
@@ -514,7 +514,11 @@ class CompileTimePass:
         self.synthetic_counter = 0
         self.generated_variants: list[FunctionDeclaration] = []
         self.generated_types: list[TypeDeclaration] = []
+        # Receivers whose interface methods dispatch through a constraint, by
+        # spelled receiver name, and the constraints of the type parameters in
+        # scope, so locals of a constrained parameter type dispatch too.
         self.active_interface_dispatch: dict[str, set[str]] = {}
+        self.active_type_constraints: dict[str, set[str]] = {}
         self.prospective_computed_types: set[str] = set()
         self.literal_conversion_cache: dict[tuple[str, str, object], object] = {}
 
@@ -784,6 +788,16 @@ class CompileTimePass:
     def _apply_statements(
         self, ast: Iterable[Statement], scope: CompileTimeScope
     ) -> list[Statement]:
+        # Locals registered for interface dispatch are visible only in their block.
+        enclosing_dispatch = self.active_interface_dispatch
+        try:
+            return self._apply_statement_list(ast, scope)
+        finally:
+            self.active_interface_dispatch = enclosing_dispatch
+
+    def _apply_statement_list(
+        self, ast: Iterable[Statement], scope: CompileTimeScope
+    ) -> list[Statement]:
         lowered: list[Statement] = []
 
         for node in ast:
@@ -1030,6 +1044,11 @@ class CompileTimePass:
                 )
             return []
 
+        constraints = self.active_type_constraints.get(declaration.type.name)
+        if constraints:
+            self.active_interface_dispatch = {
+                **self.active_interface_dispatch, declaration.name: set(constraints),
+            }
         constructor_prelude, constructor_args = self._apply_constructor_args(
             declaration.constructor_args, scope
         )
@@ -1128,9 +1147,9 @@ class CompileTimePass:
 
         target = self._type_alias_target(declaration.expr, scope)
         if target is not None:
-            target.alias = None
+            target.spelled = None
             self._require_alias_names_visible(declaration, declaration.expr, scope)
-            scope.declare_type_alias(declaration.name, target, TypeAliasUse(
+            scope.declare_type_alias(declaration.name, target, SpelledName(
                 declaration.source_name or declaration.name,
                 declaration.module_name,
                 declaration.public,
@@ -2013,11 +2032,14 @@ class CompileTimePass:
             body_scope.runtime_names.update(parameter.name for parameter in runtime_parameters)
             return_type = self._apply_type_reference(declaration.return_type, body_scope)
             previous_dispatch = self.active_interface_dispatch
+            previous_constraints = self.active_type_constraints
+            self.active_type_constraints = self._type_parameter_constraints(declaration.parameters)
             self.active_interface_dispatch = self._generic_interface_dispatch(declaration)
             try:
                 body = self._apply_statements(declaration.body, body_scope)
             finally:
                 self.active_interface_dispatch = previous_dispatch
+                self.active_type_constraints = previous_constraints
             self._validate_returns(call.function_name, return_type, body)
             variant = FunctionDeclaration(
                 variant_name,
@@ -2040,14 +2062,19 @@ class CompileTimePass:
 
         return argument_preludes, FunctionCall(variant_name, runtime_arguments)
 
+    def _type_parameter_constraints(
+        self, parameters: Iterable[VariableDeclaration]
+    ) -> dict[str, set[str]]:
+        return {
+            parameter.name: {constraint.name for constraint in parameter.constraints}
+            for parameter in parameters
+            if parameter.comptime and parameter.type.name == 'type'
+        }
+
     def _generic_interface_dispatch(
         self, declaration: FunctionDeclaration
     ) -> dict[str, set[str]]:
-        constraints = {
-            parameter.name: {constraint.name for constraint in parameter.constraints}
-            for parameter in declaration.parameters
-            if parameter.comptime and parameter.type.name == 'type'
-        }
+        constraints = self._type_parameter_constraints(declaration.parameters)
         return {
             parameter.name: set(constraints[parameter.type.name])
             for parameter in declaration.parameters
@@ -2203,6 +2230,7 @@ class CompileTimePass:
                     pointer_mode=type_ref.pointer_mode,
                     nullable=type_ref.nullable,
                     span=type_ref.span,
+                    spelled=type_ref.spelled,
                 )
         base_ref = TypeReference(type_ref.name, copy.deepcopy(type_ref.arguments))
         if base_ref.arguments:
@@ -2211,7 +2239,7 @@ class CompileTimePass:
             value = scope.get(base_ref.name)
             if value is not None and value.type == 'type':
                 lowered = copy.deepcopy(value.value)
-                lowered.alias = scope.type_alias_use(base_ref.name)
+                lowered.spelled = self._binding_spelling(base_ref.name, scope)
             else:
                 declaration = self.types.get(base_ref.name)
                 if declaration is not None and declaration.parameters:
@@ -2219,6 +2247,7 @@ class CompileTimePass:
                         f'Generic type "{base_ref.name}" requires comptime arguments.'
                     )
                 lowered = copy.deepcopy(base_ref)
+                lowered.spelled = type_ref.spelled
 
         if type_ref.array_size is not None or type_ref.is_slice:
             if lowered.array_size is not None or lowered.is_slice:
@@ -2253,6 +2282,7 @@ class CompileTimePass:
                 raise CompileTimeError(
                     f'MaybeUninit cannot contain "{self._type_name(element)}".'
                 )
+            spelled = self._spelled_names(element)
             key = (
                 'MaybeUninit',
                 (('T', self._key_value(element), 'type'),),
@@ -2273,7 +2303,7 @@ class CompileTimePass:
                 if self._type_name(element) not in {'UnionVariant', 'UnionField'}:
                     self.generated_types.append(generated_type)
                 self.types[variant_name] = generated_type
-            return TypeReference(variant_name, span=type_ref.span)
+            return TypeReference(variant_name, span=type_ref.span, spelled=spelled)
         declaration = self.types.get(type_ref.name)
         if declaration is None:
             raise CompileTimeError(f'Unknown generic type "{type_ref.name}".')
@@ -2286,10 +2316,15 @@ class CompileTimePass:
 
         field_scope = CompileTimeScope(scope)
         comptime_key: list[tuple[str, object, str]] = []
+        spelled = [SpelledName(
+            declaration.source_name or type_ref.name, declaration.module_name, declaration.public,
+        )]
         for parameter, argument in zip(declaration.parameters, type_ref.arguments):
             if not parameter.comptime:
                 raise CompileTimeFeatureNotImplemented('Runtime type parameters are not implemented yet.')
             value = self._eval_comptime_argument(argument, parameter.type, field_scope)
+            if value.type == 'type' and type(value.value) is TypeReference:
+                spelled.extend(self._spelled_names(value.value))
             self._validate_constraints(parameter, value, field_scope)
             comptime_key.append((parameter.name, self._key_value(value.value), value.type))
             field_scope.declare(parameter.name, value)
@@ -2315,17 +2350,14 @@ class CompileTimePass:
                 )
                 for variant in getattr(declaration, 'variants', [])
             ]
-            constraints = {
-                parameter.name: {constraint.name for constraint in parameter.constraints}
-                for parameter in declaration.parameters
-                if parameter.comptime and parameter.type.name == 'type'
-            }
-            previous_dispatch = self.active_interface_dispatch
-            self.active_interface_dispatch = {
+            constraints = self._type_parameter_constraints(declaration.parameters)
+            field_dispatch = {
                 f'self.{field.name}': set(constraints[field.type.name])
                 for field in getattr(declaration, 'fields', [])
                 if field.type.name in constraints
             }
+            previous_dispatch = self.active_interface_dispatch
+            self.active_interface_dispatch = field_dispatch
             try:
                 methods = [
                     self._runtime_method_declaration(
@@ -2351,12 +2383,22 @@ class CompileTimePass:
                         concrete, implementation.interface.name
                     )
                     self._replace_self_in_function(concrete, variant_name)
-                    methods.append(self._runtime_method_declaration(
-                        concrete,
-                        field_scope,
-                        owner_type=TypeReference(variant_name),
-                        owner_source_name=declaration.name,
-                    ))
+                    implementation_constraints = {
+                        **constraints,
+                        **self._type_parameter_constraints(implementation.parameters),
+                    }
+                    previous_dispatch = self.active_interface_dispatch
+                    self.active_interface_dispatch = field_dispatch
+                    try:
+                        methods.append(self._runtime_method_declaration(
+                            concrete,
+                            field_scope,
+                            owner_type=TypeReference(variant_name),
+                            owner_source_name=declaration.name,
+                            type_constraints=implementation_constraints,
+                        ))
+                    finally:
+                        self.active_interface_dispatch = previous_dispatch
             common = dict(
                 methods=methods,
                 public=declaration.public,
@@ -2391,7 +2433,7 @@ class CompileTimePass:
                 self.generated_types.append(generated_type)
             self.types[variant_name] = generated_type
 
-        return TypeReference(variant_name, span=type_ref.span)
+        return TypeReference(variant_name, span=type_ref.span, spelled=tuple(spelled))
 
     def _comptime_key_uses_metadata(
         self, key: Iterable[tuple[str, object, str]]
@@ -2565,9 +2607,27 @@ class CompileTimePass:
         if type(argument) is VariableExpression:
             value = scope.get(argument.name)
             if value is not None and value.type == 'type':
-                return copy.deepcopy(value.value)
+                resolved = copy.deepcopy(value.value)
+                resolved.spelled = self._binding_spelling(argument.name, scope)
+                return resolved
             return TypeReference(argument.name)
         raise CompileTimeError(f'Expected type argument, got {type(argument).__name__}.')
+
+    def _binding_spelling(self, name: str, scope: CompileTimeScope) -> tuple[SpelledName, ...]:
+        """What a type spelled through a binding names: the alias, or nothing for a parameter."""
+        use = scope.type_alias_use(name)
+        return () if use is None else (use,)
+
+    def _spelled_names(self, type_ref: TypeReference) -> tuple[SpelledName, ...]:
+        """The declared names a resolved type reference was spelled with."""
+        if type_ref.spelled is not None:
+            return type_ref.spelled
+        declaration = self.types.get(type_ref.name)
+        if declaration is None:
+            return ()
+        return (SpelledName(
+            declaration.source_name or type_ref.name, declaration.module_name, declaration.public,
+        ),)
 
     def _argument_as_expression(self, argument: object) -> Expression:
         if isinstance(argument, Expression):
@@ -3443,6 +3503,10 @@ class CompileTimePass:
         memory_raw: bool = False,
         truncate: bool = False,
     ) -> object:
+        if type_ref.pointer_mode is not None:
+            raise CompileTimeFeatureNotImplemented(
+                'Comptime raw pointer values are not implemented yet.'
+            )
         if (
             isinstance(value, ComptimeBorrowValue)
             and value.array is None
@@ -3548,6 +3612,10 @@ class CompileTimePass:
     def _default_value(
         self, type_ref: TypeReference, scope: CompileTimeScope | None = None
     ) -> object:
+        if type_ref.pointer_mode is not None:
+            raise CompileTimeFeatureNotImplemented(
+                'Comptime raw pointer values are not implemented yet.'
+            )
         type_name = self._type_name(type_ref)
         if type_name in {'UnionVariant', 'UnionField'}:
             return None
@@ -4515,6 +4583,8 @@ class CompileTimePass:
         body_scope.runtime_names.add('self')
         return_type = self._apply_type_reference(declaration.return_type, body_scope)
         previous_dispatch = self.active_interface_dispatch
+        previous_constraints = self.active_type_constraints
+        self.active_type_constraints = dict(type_constraints or {})
         self.active_interface_dispatch = {
             **previous_dispatch,
             **{
@@ -4527,6 +4597,7 @@ class CompileTimePass:
             body = self._apply_statements(declaration.body, body_scope)
         finally:
             self.active_interface_dispatch = previous_dispatch
+            self.active_type_constraints = previous_constraints
         self._validate_returns(declaration.name, return_type, body)
         return FunctionDeclaration(
             declaration.name,

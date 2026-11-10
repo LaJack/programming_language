@@ -940,6 +940,29 @@ writable resolution uses `address_mut(&inout self)`. `StaticAllocator(T, N)` own
 `MaybeUninit(T)[N]` storage and permits one live allocation; its first compatible
 request grants all `N` slots. `SystemAllocator` uses host `malloc` and `free`.
 
+Containers take their allocator by value. To share one allocator between
+containers, give each an `AllocatorRef(A)`: a copy of a raw pointer to an
+allocator owned elsewhere, which forwards every `Allocator` operation to it.
+`AllocatorRef(A) memory(allocator);` creates one. As with any borrow, the
+allocator must outlive every handle to it. Until moves are removed, a `move`
+parameter consumes a handle like any struct, so each container receives its
+own handle.
+
+`ArenaAllocator` is a bump allocator for values that live as long as the arena.
+`ArenaAllocator arena(chunk_size);` carves allocations from `malloc`'d chunks of
+`chunk_size` bytes, each starting with a 16-byte header that links the chunks.
+An allocation that does not fit in a chunk gets a dedicated chunk and leaves the
+current one in use. `deallocate` does nothing, so a growing `Vector` leaves its
+replaced buffers in the arena; destroying the arena frees every chunk at once.
+Alignments above 16 bytes, which no Jack type requires, raise
+`AllocationError`. Comptime code cannot use raw pointers yet, so arenas and
+handles are runtime-only for now.
+
+`CountingAllocator(A)` wraps an allocator and counts the allocations made
+through it that are not yet deallocated (`live_allocations()`) and in total
+(`total_allocations()`), so tests can check that code releases what it
+allocates.
+
 `Vector(T, A: Allocator)` owns its allocator and allocation token. `push` is
 constant time while capacity remains. When full it requests twice the current
 capacity (or one from zero), then moves elements in index order only after the

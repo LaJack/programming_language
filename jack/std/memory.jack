@@ -195,3 +195,245 @@ StaticAllocator(comptime type T, comptime usize N) implements Allocator {
         self.allocated = false;
     }
 }
+
+// A shared handle to an allocator owned elsewhere. Containers take their
+// allocator by value, so several containers share one allocator through copies
+// of a handle. The allocator must outlive every handle to it, as a borrow must
+// outlive its uses.
+pub struct AllocatorRef(comptime type A: Allocator) {
+    *inout A target;
+
+    init(&init self, &inout A allocator) {
+        unsafe {
+            self.target = raw(&inout allocator);
+        }
+    }
+}
+
+AllocatorRef(comptime type A: Allocator) implements Allocator {
+    Allocation allocate(&inout self, Layout minimum)
+        raises CapacityError, AllocationError
+    {
+        unsafe {
+            &inout A target = &inout *self.target;
+            return target.allocate(minimum);
+        }
+    }
+
+    unsafe *in b8 address(
+        &in self,
+        &in Allocation allocation
+    ) {
+        &in A target = &in *self.target;
+        return target.address(allocation);
+    }
+
+    unsafe *inout b8 address_mut(
+        &inout self,
+        &in Allocation allocation
+    ) {
+        &inout A target = &inout *self.target;
+        return target.address_mut(allocation);
+    }
+
+    unsafe void deallocate(&inout self, move Allocation allocation) {
+        &inout A target = &inout *self.target;
+        target.deallocate(allocation);
+    }
+}
+
+// The header at the start of every arena chunk.
+struct ArenaChunk {
+    ?*inout b8 previous;
+    usize size;
+}
+
+// Bytes reserved for a chunk header. Allocations start after it, so it is a
+// multiple of the largest supported alignment.
+usize arena_header_size() { return usize(16); }
+
+// The largest alignment an arena can grant: chunks come from malloc, whose
+// blocks are aligned for every fundamental type.
+usize arena_maximum_alignment() { return usize(16); }
+
+// A bump allocator for values that live as long as the arena. Allocations are
+// carved from malloc'd chunks; an allocation larger than a chunk gets a chunk
+// of its own. Deallocation does nothing: all memory is released together when
+// the arena is destroyed.
+pub struct ArenaAllocator {
+    ?*inout b8 chunks;
+    ?*inout b8 current;
+    usize used;
+    usize capacity;
+    usize chunk_size;
+    usize identity;
+
+    init(&init self, usize chunk_size) {
+        self.chunks = null;
+        self.current = null;
+        self.used = usize(0);
+        self.capacity = usize(0);
+        self.chunk_size = chunk_size;
+        self.identity = 3;
+    }
+
+    // Allocates a chunk of `size` bytes and links it into the chunk list.
+    unsafe *inout b8 add_chunk(&inout self, usize size) raises AllocationError {
+        ?*inout c_void storage = malloc(size);
+        if (storage != null) {
+            *inout b8 chunk = storage.cast(b8);
+            *inout MaybeUninit(ArenaChunk) header = chunk.cast(MaybeUninit(ArenaChunk));
+            &inout MaybeUninit(ArenaChunk) slot = &inout *header;
+            slot.write(ArenaChunk { previous = self.chunks, size = size });
+            self.chunks = chunk;
+            return chunk;
+        }
+        raise AllocationError { };
+    }
+
+    deinit(move self) {
+        ?*inout b8 chunk = self.chunks;
+        while (chunk != null) {
+            ?*inout b8 previous = null;
+            if (chunk != null) {
+                unsafe {
+                    *inout MaybeUninit(ArenaChunk) header = chunk.cast(MaybeUninit(ArenaChunk));
+                    &inout MaybeUninit(ArenaChunk) slot = &inout *header;
+                    ArenaChunk record = slot.take();
+                    previous = record.previous;
+                    free(chunk.cast(c_void));
+                }
+            }
+            chunk = previous;
+        }
+    }
+}
+
+ArenaAllocator implements Allocator {
+    Allocation allocate(&inout self, Layout minimum)
+        raises CapacityError, AllocationError
+    {
+        usize size = minimum.size();
+        usize alignment = minimum.alignment();
+        if (size == usize(0)) {
+            return Allocation {
+                host_address = null,
+                granted_layout = minimum,
+                allocator_identity = self.identity,
+                live = true
+            };
+        }
+        if (alignment > arena_maximum_alignment()) {
+            raise AllocationError { };
+        }
+        usize header = arena_header_size();
+        usize maximum = 18446744073709551615;
+        if (size > maximum - header) {
+            raise CapacityError { };
+        }
+        unsafe {
+            if (self.current != null) {
+                usize offset = (self.used + alignment - usize(1)) / alignment * alignment;
+                if (offset <= self.capacity && size <= self.capacity - offset) {
+                    self.used = offset + size;
+                    return Allocation {
+                        host_address = self.current.offset(offset),
+                        granted_layout = minimum,
+                        allocator_identity = self.identity,
+                        live = true
+                    };
+                }
+            }
+            if (size > self.chunk_size - header || self.chunk_size <= header) {
+                *inout b8 dedicated = self.add_chunk(header + size);
+                return Allocation {
+                    host_address = dedicated.offset(header),
+                    granted_layout = minimum,
+                    allocator_identity = self.identity,
+                    live = true
+                };
+            }
+            *inout b8 chunk = self.add_chunk(self.chunk_size);
+            self.current = chunk;
+            self.capacity = self.chunk_size;
+            self.used = header + size;
+            return Allocation {
+                host_address = chunk.offset(header),
+                granted_layout = minimum,
+                allocator_identity = self.identity,
+                live = true
+            };
+        }
+    }
+
+    unsafe *in b8 address(
+        &in self,
+        &in Allocation allocation
+    ) {
+        if (allocation.host_address != null) {
+            return allocation.host_address;
+        }
+        *in ArenaAllocator pointer = raw(&in self);
+        return pointer.cast(b8);
+    }
+
+    unsafe *inout b8 address_mut(
+        &inout self,
+        &in Allocation allocation
+    ) {
+        if (allocation.host_address != null) {
+            return allocation.host_address;
+        }
+        *inout ArenaAllocator pointer = raw(&inout self);
+        return pointer.cast(b8);
+    }
+
+    unsafe void deallocate(&inout self, move Allocation allocation) { }
+}
+
+// Counts the allocations made through it that are not yet deallocated, so tests
+// can check that code releases everything it allocates.
+pub struct CountingAllocator(comptime type A: Allocator) {
+    A inner;
+    usize live;
+    usize total;
+
+    init(&init self, move A inner) {
+        self.inner = move inner;
+        self.live = usize(0);
+        self.total = usize(0);
+    }
+
+    usize live_allocations(&in self) { return self.live; }
+    usize total_allocations(&in self) { return self.total; }
+}
+
+CountingAllocator(comptime type A: Allocator) implements Allocator {
+    Allocation allocate(&inout self, Layout minimum)
+        raises CapacityError, AllocationError
+    {
+        Allocation allocation = self.inner.allocate(minimum);
+        self.live = self.live + usize(1);
+        self.total = self.total + usize(1);
+        return allocation;
+    }
+
+    unsafe *in b8 address(
+        &in self,
+        &in Allocation allocation
+    ) {
+        return self.inner.address(allocation);
+    }
+
+    unsafe *inout b8 address_mut(
+        &inout self,
+        &in Allocation allocation
+    ) {
+        return self.inner.address_mut(allocation);
+    }
+
+    unsafe void deallocate(&inout self, move Allocation allocation) {
+        self.inner.deallocate(allocation);
+        self.live = self.live - usize(1);
+    }
+}

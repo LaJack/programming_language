@@ -476,19 +476,21 @@ class JackRawPointer:
             if isinstance(self.target, JackArrayElementBorrow)
             else 0
         )
-        if byte_offset % element_size:
-            raise EvaluationError('MaybeUninit pointer has invalid alignment.')
-        key = (element_key, element_size)
+        # A typed view starts at the byte where the pointer is cast, so an
+        # allocator may place values anywhere inside a block (an arena chunk
+        # holds many values of different types). Views of one block never
+        # overlap in a correct program.
+        key = (element_key, element_size, byte_offset)
         storage = self.allocation.typed_views.get(key)
         if storage is None:
-            count = len(self.allocation.storage.values) // element_size
+            count = (len(self.allocation.storage.values) - byte_offset) // element_size
             storage = JackArray(
                 TypeReference(element_key),
                 [MemoryMaybeUninit() for _ in range(count)],
             )
             self.allocation.typed_views[key] = storage
-        index = byte_offset // element_size
-        if index < 0 or index >= len(storage.values):
+        index = 0
+        if index >= len(storage.values):
             raise EvaluationError('Typed pointer is out of allocation bounds.')
         return JackRawPointer(
             JackArrayElementBorrow(
@@ -514,7 +516,8 @@ class JackAllocationRecord:
     storage: JackArray
     alignment: int
     live: bool = True
-    typed_views: dict[tuple[str, int], JackArray] = field(default_factory=dict)
+    # Keyed by element type, element size and the byte offset the view starts at.
+    typed_views: dict[tuple[str, int, int], JackArray] = field(default_factory=dict)
 
 
 _MOVED_VALUE = object()

@@ -300,10 +300,29 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    `type.private-alias-target`. The LSP expands aliases in
    `_GraphIndexBuilder._expand_alias`. Tests: `tests/test_type_aliases.py`,
    `alias_*` corpus cases.
-   Found while testing, not fixed: instantiating another module's generic with
-   a type private to the caller's module (`Box(Secret)`) fails in the semantic
-   pass with "Type Secret is private" and no span, because the specialized
-   fields are checked in the generic's module. That predates aliases.
+   (b3) **Done.** Shared allocators for the arena migration (option B):
+   `AllocatorRef(A)`, `ArenaAllocator` and `CountingAllocator(A)` in
+   `std.memory`; tests in `tests/test_allocator_library.py`, including an
+   AddressSanitizer leak check. Foundations fixed with it:
+   - Visibility follows spelling (`SpelledName`, which replaced the alias-only
+     record): a type substituted for a parameter names nothing, and an
+     instantiation names its generic and its type arguments. Library generics
+     now accept types private to the caller (previously `Vector(Local, A)`
+     failed with "Type Local is private" inside std), and a private type
+     argument from another module is now rejected; arguments were not checked
+     before.
+   - Interface dispatch in the compile-time pass follows
+     `active_type_constraints`: implementation methods of generic types get
+     their field and parameter dispatch, and locals of a constrained parameter
+     type dispatch, scoped to their block by `_apply_statements`.
+   - The interpreter anchors `MaybeUninit` typed views at the byte offset where
+     a pointer is cast, so allocations inside one block need only be aligned,
+     not a multiple of the element size.
+   - Comptime raw pointer values report "not implemented" instead of crashing.
+   Known duplication, not addressed: the interpreter computes type sizes in
+   `_interpreter_type_size` while `sizeof` uses the compile-time pass's
+   `_layout_of_type`; typed views rely on the two agreeing.
+   Until moves are removed (3d), each container receives its own handle.
    (c) Remove implicit destruction; migrate the library, bootstrap, examples and
    tests to explicit cleanup in the same commit. (d) Remove `move`, `Copyable` and
    move checks. (e) Borrows become plain pointers, `&init` becomes `&out`.

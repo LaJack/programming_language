@@ -35,11 +35,14 @@ class FrozenUnionValue:
 
 
 @dataclass(frozen=True)
-class TypeAliasUse:
-    """The type alias a type reference was spelled through.
+class SpelledName:
+    """A declared name that a type reference was spelled with.
 
-    Aliases are transparent: this records provenance for visibility checks and
-    is never part of the type's identity.
+    Visibility applies to what the source wrote. A reference spelled through an
+    alias names the alias, one spelled through a type parameter names nothing
+    (a parameter is visible wherever it is written), and an instantiation names
+    its generic declaration and the names in its type arguments. This records
+    provenance only and is never part of the type's identity.
     """
     source_name: str
     module_name: str | None
@@ -56,7 +59,9 @@ class TypeReference:
     pointer_mode: str | None = None
     nullable: bool = False
     span: SourceSpan | None = field(default=None, compare=False, kw_only=True)
-    alias: TypeAliasUse | None = field(default=None, compare=False, kw_only=True)
+    # The names this reference was spelled with, when they differ from its
+    # declaration; None means the declaration itself was spelled.
+    spelled: tuple[SpelledName, ...] | None = field(default=None, compare=False, kw_only=True)
 
     def __deepcopy__(self, memo):
         existing = memo.get(id(self))
@@ -71,7 +76,7 @@ class TypeReference:
             pointer_mode=self.pointer_mode,
             nullable=self.nullable,
             span=self.span,
-            alias=self.alias,
+            spelled=self.spelled,
         )
         memo[id(self)] = cloned
         cloned.arguments = [copy.deepcopy(argument, memo) for argument in self.arguments]

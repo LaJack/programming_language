@@ -1,5 +1,6 @@
 module bootstrap.source;
 
+import bootstrap.memory;
 import std.collections.vector;
 import std.memory;
 import std.string;
@@ -8,10 +9,10 @@ pub struct SourceMapError { }
 
 usize next_source_map_identity = usize(1);
 
-pub SourceMap source_map()
+pub SourceMap source_map(Memory memory)
     raises CapacityError, LayoutError, AllocationError, SourceMapError {
     SourceMap result;
-    result.init();
+    result.init(memory);
     return result;
 }
 
@@ -23,38 +24,42 @@ pub struct SourceId {
 }
 
 pub struct SourceFile {
-    String(SystemAllocator) path;
-    String(SystemAllocator) text;
-    Vector(usize, SystemAllocator) line_starts;
+    String(Memory) path;
+    String(Memory) text;
+    Vector(usize, Memory) line_starts;
 }
 
 pub struct SourceMap {
-    Vector(SourceFile, SystemAllocator) files;
+    Vector(SourceFile, Memory) files;
     usize identity;
+    Memory memory;
 
-    init(&init self)
+    init(&init self, Memory memory)
         raises CapacityError, LayoutError, AllocationError, SourceMapError
     {
+        self.memory = memory;
         if (next_source_map_identity == usize(18446744073709551615)) {
             raise SourceMapError { };
         }
         self.identity = next_source_map_identity;
         next_source_map_identity = next_source_map_identity + usize(1);
-        SystemAllocator allocator();
-        Vector(SourceFile, SystemAllocator) files(allocator, usize(0));
+        Memory allocator = memory;
+        Vector(SourceFile, Memory) files(allocator, usize(0));
         self.files = move files;
     }
+
+    Memory memory(&in self) { return self.memory; }
 
     SourceId add(
         &inout self,
         str path,
-        move String(SystemAllocator) text
+        move String(Memory) text
     ) raises CapacityError, LayoutError, AllocationError, SourceMapError {
         if (self.identity == usize(0)) { raise SourceMapError { }; }
-        SystemAllocator path_allocator();
-        String(SystemAllocator) owned_path(path_allocator, path);
-        SystemAllocator line_allocator();
-        Vector(usize, SystemAllocator) line_starts(line_allocator, usize(1));
+        Memory path_allocator = self.memory;
+        String(Memory) owned_path(path_allocator, path);
+        Memory line_allocator = self.memory;
+        Vector(usize, Memory) line_starts(line_allocator, usize(1));
         line_starts.push(usize(0));
         usize index = usize(0);
         while (index < text.len()) {

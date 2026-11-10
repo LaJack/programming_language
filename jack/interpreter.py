@@ -407,12 +407,66 @@ class JackArrayElementBorrow:
         return self.mode
 
 
-@dataclass
+class LazySlots:
+    """Storage of a typed view whose `MaybeUninit` slots exist once touched.
+
+    A view spans from its cast offset to the end of its block, which for an
+    arena chunk is far more than one allocation uses; creating every slot up
+    front would make each allocation cost the rest of its chunk.
+    """
+
+    def __init__(self, count: int) -> None:
+        self.count = count
+        self.slots: dict[int, object] = {}
+
+    def __len__(self) -> int:
+        return self.count
+
+    def _index(self, index: int) -> int:
+        if index < 0:
+            index += self.count
+        if not 0 <= index < self.count:
+            raise IndexError('typed view index out of range')
+        return index
+
+    def _slot(self, index: int) -> object:
+        index = self._index(index)
+        slot = self.slots.get(index)
+        if slot is None:
+            slot = self.slots[index] = MemoryMaybeUninit()
+        return slot
+
+    def __getitem__(self, index):
+        if isinstance(index, slice):
+            return [self._slot(item) for item in range(*index.indices(self.count))]
+        return self._slot(index)
+
+    def __setitem__(self, index: int, value: object) -> None:
+        self.slots[self._index(index)] = value
+
+    def __iter__(self):
+        return (self._slot(index) for index in range(self.count))
+
+
+@dataclass(eq=False)
 class JackRawPointer:
     target: JackBorrow | JackArrayElementBorrow
     mutable: bool
     allocation: 'JackAllocationRecord | None' = None
     unwrap_storage: bool = False
+
+    def __eq__(self, other: object) -> bool:
+        # Pointers are equal when they address the same place: the same
+        # storage at the same index, not storage with equal contents.
+        if not isinstance(other, JackRawPointer):
+            return NotImplemented
+        return self._address() == other._address()
+
+    def _address(self) -> tuple[int, int]:
+        if isinstance(self.target, JackArrayElementBorrow):
+            return (id(self.target.array), self.target.index)
+        # `raw(&x)` makes a new borrow each time; the address is what it borrows.
+        return (id(self.target.value), -1)
 
     def __deepcopy__(self, memo):
         return JackRawPointer(
@@ -484,10 +538,7 @@ class JackRawPointer:
         storage = self.allocation.typed_views.get(key)
         if storage is None:
             count = (len(self.allocation.storage.values) - byte_offset) // element_size
-            storage = JackArray(
-                TypeReference(element_key),
-                [MemoryMaybeUninit() for _ in range(count)],
-            )
+            storage = JackArray(TypeReference(element_key), LazySlots(count))
             self.allocation.typed_views[key] = storage
         index = 0
         if index >= len(storage.values):
@@ -533,7 +584,8 @@ class SymbolTable:
     def __init__(self, parent: Self | None = None) -> None:
         self.parent = parent
         self.symbols: dict[str, object] = dict(self.BUILTINS)
-        self.deinit_names: list[str] = []
+        # Deferred statements of this scope, run in reverse when it exits.
+        self.deferred: list[HIRDefer] = []
         self.constant_names: set[str] = set()
 
     def get(self, name: str) -> object:
@@ -579,15 +631,6 @@ class SymbolTable:
         if constant:
             self.constant_names.add(name)
 
-    def mark_for_deinit(self, name: str) -> None:
-        if name not in self.symbols:
-            raise NameResolutionError(f'Cannot deinit undeclared name "{name}".')
-        self.deinit_names.append(name)
-
-    def is_marked_for_deinit(self, name: str) -> bool:
-        target_scope = self._scope_containing(name)
-        return target_scope is not None and name in target_scope.deinit_names
-
     def take(self, name: str) -> object:
         parts = self._split_name(name)
         if len(parts) != 1:
@@ -598,8 +641,6 @@ class SymbolTable:
         if name in target_scope.constant_names:
             raise EvaluationError(f'Cannot move constant "{name}".')
         value = target_scope.symbols[name]
-        while name in target_scope.deinit_names:
-            target_scope.deinit_names.remove(name)
         target_scope.symbols[name] = _MOVED_VALUE
         return value
 
@@ -749,7 +790,7 @@ class Interpreter:
                         JackSlice(values, 0, len(values.values), mode='in'),
                     )
             finally:
-                self._execute_deinit_scope(self.global_scope, raised=self._raising())
+                self._run_deferred(self.global_scope, raised=self._raising())
         except JackRaisedError as err:
             raise EvaluationError(f'Unhandled error "{err.value}".') from err
         return int(status)
@@ -769,7 +810,7 @@ class Interpreter:
                 returned.value, declaration.return_type, self.global_scope
             )
         finally:
-            self._execute_deinit_scope(function_scope, raised=self._raising())
+            self._run_deferred(function_scope, raised=self._raising())
 
     def _execute_hir_type_declaration(
         self, type_decl: HIRTypeDeclaration, scope: SymbolTable
@@ -843,7 +884,7 @@ class Interpreter:
         elif isinstance(statement, HIRTry):
             return self._execute_hir_try(statement, scope, allow_return)
         elif isinstance(statement, HIRDefer):
-            scope.deinit_names.append(statement)
+            scope.deferred.append(statement)
         elif isinstance(statement, HIRBlock):
             return self._execute_hir_block(statement.body, scope, allow_return)
         elif isinstance(statement, HIRSequence):
@@ -870,7 +911,7 @@ class Interpreter:
         try:
             return self._execute_hir_statements(statements, child_scope, allow_return)
         finally:
-            self._execute_deinit_scope(child_scope, raised=self._raising())
+            self._run_deferred(child_scope, raised=self._raising())
 
     def _execute_hir_variable_declaration(
         self, declaration: HIRGlobalVariable | HIRVariableDeclaration, scope: SymbolTable
@@ -890,8 +931,6 @@ class Interpreter:
         if not initialized:
             value = self._uninitialized_value(symbol.type_ref, scope)
             scope.declare(symbol.name, value, constant=symbol.constant)
-            if value is not None:
-                scope.mark_for_deinit(symbol.name)
             return
         if declaration.initializer is None:
             # A constructor call starts the lifetime; until then there is no value.
@@ -901,8 +940,6 @@ class Interpreter:
                 declaration.initializer, symbol.type_ref, scope
             )
         scope.declare(symbol.name, value, constant=symbol.constant)
-        if initialized and self._value_needs_drop(value):
-            scope.mark_for_deinit(symbol.name)
         if declaration.constructor_call is not None:
             self._eval_hir_function_call(declaration.constructor_call, scope)
 
@@ -913,9 +950,7 @@ class Interpreter:
             if isinstance(declaration, HIRTypeDeclaration):
                 if declaration.language_item == 'MaybeUninit':
                     return self._default_value_for_type(type_ref, scope)
-                if not declaration.extern and not any(
-                    method.name == 'deinit' for method in declaration.methods
-                ):
+                if not declaration.extern:
                     return self._unset_struct(type_ref, declaration, scope)
         return None
 
@@ -934,27 +969,9 @@ class Interpreter:
         return value
 
     def _execute_hir_assignment(self, assignment: HIRAssignment, scope: SymbolTable) -> None:
-        assign, stored = self._resolve_hir_assignment_target(assignment.target, scope)
-        # The new value is evaluated before the old one is destroyed: it may read
-        # the target, or move it out.
+        assign, _ = self._resolve_hir_assignment_target(assignment.target, scope)
         value = self._eval_hir_expression_as_type(assignment.expr, assignment.target_type, scope)
-        if isinstance(assignment.target, HIRVariableExpression):
-            name = assignment.target.name
-            if scope.is_marked_for_deinit(name):
-                self._execute_deinit_name(scope, name)
-        elif stored is not None:
-            previous = stored()
-            if self._value_needs_drop(previous) and not getattr(previous, '_jack_unset', False):
-                self._execute_deinit_value(previous, scope)
         assign(value)
-        if (
-            isinstance(assignment.target, HIRVariableExpression)
-            and self._value_needs_drop(value)
-            and not scope.is_marked_for_deinit(assignment.target.name)
-        ):
-            target_scope = scope._scope_containing(assignment.target.name)
-            assert target_scope is not None
-            target_scope.mark_for_deinit(assignment.target.name)
 
     def _execute_hir_print(self, prt: HIRPrint, scope: SymbolTable) -> None:
         value = self._read_value(self._eval_hir_expression(prt.expr, scope))
@@ -1006,7 +1023,6 @@ class Interpreter:
         if arm is None:
             raise EvaluationError(f'No match arm for variant "{value.variant_name}".')
         arm_scope = self._child_scope(scope)
-        consumed: set[int] = set()
         try:
             for binding in arm.bindings:
                 if binding.symbol is None:
@@ -1015,10 +1031,7 @@ class Interpreter:
                 if statement.ownership == 'move':
                     payload = value.payload[index]
                     value.payload[index] = _MOVED_VALUE
-                    consumed.add(index)
                     arm_scope.declare(binding.symbol.name, payload)
-                    if self._value_needs_drop(payload):
-                        arm_scope.mark_for_deinit(binding.symbol.name)
                 else:
                     arm_scope.declare(
                         binding.symbol.name,
@@ -1028,12 +1041,10 @@ class Interpreter:
                 return ReturnSignal(self._eval_hir_expression(arm.expression, arm_scope))
             return self._execute_hir_statements(arm.body or [], arm_scope, allow_return)
         finally:
-            self._execute_deinit_scope(arm_scope, raised=self._raising())
+            self._run_deferred(arm_scope, raised=self._raising())
             if statement.ownership == 'move':
-                for index in reversed(range(len(value.payload))):
-                    if index not in consumed and value.payload[index] is not _MOVED_VALUE:
-                        self._execute_deinit_value(value.payload[index], scope)
-                        value.payload[index] = _MOVED_VALUE
+                for index in range(len(value.payload)):
+                    value.payload[index] = _MOVED_VALUE
 
     def _execute_hir_while(
         self, statement: HIRWhile, scope: SymbolTable, allow_return: bool
@@ -1049,7 +1060,7 @@ class Interpreter:
                     self._eval_hir_expression(statement.condition, condition_scope)
                 )
             finally:
-                self._execute_deinit_scope(condition_scope, raised=self._raising())
+                self._run_deferred(condition_scope, raised=self._raising())
             if not condition:
                 break
             self._check_loop_limit(iterations, 'while')
@@ -1077,7 +1088,7 @@ class Interpreter:
                     self._eval_hir_expression(statement.condition, condition_scope)
                 )
             finally:
-                self._execute_deinit_scope(condition_scope, raised=self._raising())
+                self._run_deferred(condition_scope, raised=self._raising())
             if not condition:
                 break
             self._check_loop_limit(iterations, 'for')
@@ -1106,7 +1117,7 @@ class Interpreter:
                     finally:
                         raised = self._raising()
                         self.caught_errors.pop()
-                        self._execute_deinit_scope(catch_scope, raised=raised)
+                        self._run_deferred(catch_scope, raised=raised)
             raise
 
 
@@ -1396,25 +1407,21 @@ class Interpreter:
     ) -> object:
         """Run a call that starts object lifetimes in `places`.
 
-        Each place holds nothing droppable during the call. If the call raises, it
-        destroys only what was assigned, and the place stays without a value.
+        If the call raises, a place other than a whole variable is left without
+        a value; nothing is destroyed (D15).
         """
         started = [self._begin_initialization(place, scope) for place in places]
         try:
             result = call()
         except JackRaisedError:
-            for place, original, stored, assign in reversed(started):
-                self._destroy_partial_initialization(place, original, stored(), assign, scope)
+            for place, _, _, assign in reversed(started):
+                if not isinstance(place, HIRVariableExpression):
+                    assign(_MOVED_VALUE)
             raise
-        for place, _, stored, _ in started:
+        for _, _, stored, _ in started:
             value = stored()
             if getattr(value, '_jack_unset', False):
                 del value._jack_unset
-            if isinstance(place, HIRVariableExpression) and self._value_needs_drop(value):
-                owner = scope._scope_containing(place.name)
-                assert owner is not None
-                if not owner.is_marked_for_deinit(place.name):
-                    owner.mark_for_deinit(place.name)
         return result
 
     def _init_storage(self, type_ref: TypeReference, scope: SymbolTable) -> object:
@@ -1423,7 +1430,6 @@ class Interpreter:
             return None
         if isinstance(declaration, HIRTypeDeclaration) and not declaration.extern and type_ref.array_size is None:
             value = self._unset_struct(type_ref, declaration, scope)
-            # Holds no object yet, so overwriting it as a whole destroys nothing.
             value._jack_unset = True
             return value
         return self._default_value_for_type(type_ref, scope)
@@ -1436,30 +1442,7 @@ class Interpreter:
         if value is _MOVED_VALUE or value is None:
             value = self._init_storage(replace(place.type_ref, borrow=None), scope)
             assign(value)
-        if isinstance(place, HIRVariableExpression):
-            owner = scope._scope_containing(place.name)
-            assert owner is not None
-            while place.name in owner.deinit_names:
-                owner.deinit_names.remove(place.name)
         return place, value, stored, assign
-
-    def _destroy_partial_initialization(
-        self, place: HIRExpression, original: object, value: object,
-        assign: Callable[[object], None], scope: SymbolTable,
-    ) -> None:
-        if value is not original:
-            if self._value_needs_drop(value):
-                self._execute_deinit_value(value, scope)
-        elif original is not None:
-            declaration = self.hir_types_by_name.get(value.__class__.__name__)
-            if isinstance(declaration, HIRTypeDeclaration):
-                for field in reversed(declaration.fields):
-                    current = getattr(value, field.name, None)
-                    if current is not _MOVED_VALUE and self._value_needs_drop(current):
-                        self._execute_deinit_value(current, scope)
-                        setattr(value, field.name, _MOVED_VALUE)
-        if not isinstance(place, HIRVariableExpression):
-            assign(_MOVED_VALUE)
 
     def _eval_hir_len_function_call(
         self, hir_call: HIRCallExpression, scope: SymbolTable
@@ -1538,8 +1521,6 @@ class Interpreter:
         for parameter, argument in zip(declaration.parameters, hir_call.arguments):
             value = self._hir_call_argument_value(parameter, argument, scope)
             function_scope.declare(parameter.name, value)
-            if parameter.type_ref.borrow is None and self._value_needs_drop(value):
-                function_scope.mark_for_deinit(parameter.name)
 
         try:
             returned = self._execute_hir_statements(
@@ -1551,7 +1532,7 @@ class Interpreter:
                 return None
             return self._coerce_value(returned.value, declaration.return_type, scope)
         finally:
-            self._execute_deinit_scope(function_scope, raised=self._raising())
+            self._run_deferred(function_scope, raised=self._raising())
 
     def _eval_hir_declared_method_call(
         self,
@@ -1576,8 +1557,6 @@ class Interpreter:
         for parameter, argument in zip(declaration.parameters, hir_call.arguments):
             value = self._hir_call_argument_value(parameter, argument, scope)
             method_scope.declare(parameter.name, value)
-            if parameter.type_ref.borrow is None and self._value_needs_drop(value):
-                method_scope.mark_for_deinit(parameter.name)
 
         try:
             returned = self._execute_hir_statements(
@@ -1589,7 +1568,7 @@ class Interpreter:
                 return None
             return self._coerce_value(returned.value, declaration.return_type, scope)
         finally:
-            self._execute_deinit_scope(method_scope, raised=self._raising())
+            self._run_deferred(method_scope, raised=self._raising())
 
     def _validate_hir_call_arity(
         self, name: str, parameters: list[object], arguments: list[HIRExpression]
@@ -1987,89 +1966,16 @@ class Interpreter:
             error is caught for caught in self.caught_errors
         )
 
-    def _execute_deinit_scope(self, scope: SymbolTable, *, raised: bool = False) -> None:
-        """Run a scope's deferred statements and destructors in reverse order.
+    def _run_deferred(self, scope: SymbolTable, *, raised: bool = False) -> None:
+        """Run a scope's deferred statements in reverse order.
 
         `errdefer` statements run only when the scope is left by a raised error.
+        Nothing is destroyed implicitly (D15).
         """
-        while scope.deinit_names:
-            name = scope.deinit_names.pop()
-            if isinstance(name, HIRDefer):
-                if raised or not name.on_error:
-                    self._execute_hir_block(name.body, scope, allow_return=False)
-                continue
-            self._execute_deinit_value(scope.get(name), scope)
-
-    def _execute_deinit_name(self, scope: SymbolTable, name: str) -> None:
-        target_scope = scope._scope_containing(name)
-        if target_scope is None:
-            raise NameResolutionError(f'Cannot deinit undeclared name "{name}".')
-        target_scope.deinit_names.remove(name)
-        self._execute_deinit_value(target_scope.get(name), target_scope)
-
-    def _execute_deinit_value(self, value: object, scope: SymbolTable) -> None:
-        if value is _MOVED_VALUE:
-            return
-        if isinstance(value, JackEnumValue):
-            for item in reversed(value.payload):
-                if item is not _MOVED_VALUE and self._value_needs_drop(item):
-                    self._execute_deinit_value(item, scope)
-            return
-        hir_deinit = self._hir_method_for_value(value, 'deinit')
-        if hir_deinit is not None:
-            target = HIRCallTarget(
-                kind='method',
-                name=f'{value.__class__.__name__}.deinit',
-                return_type=copy.deepcopy(hir_deinit.return_type),
-                parameters=list(hir_deinit.parameters),
-                self_parameter=hir_deinit.self_parameter,
-                raises=list(hir_deinit.raises),
-                owner_type_name=value.__class__.__name__,
-            )
-            call = HIRCallExpression(
-                target=target,
-                arguments=[],
-                type_ref=copy.deepcopy(hir_deinit.return_type),
-                read_type=copy.deepcopy(hir_deinit.return_type),
-            )
-            self._eval_hir_declared_method_call(value, hir_deinit, call, scope)
-
-        declaration = self.hir_types_by_name.get(value.__class__.__name__)
-        if declaration is None:
-            if isinstance(value, JackArray):
-                for item in reversed(value.values):
-                    if item is not _MOVED_VALUE and self._value_needs_drop(item):
-                        self._execute_deinit_value(item, scope)
-            return
-        for field in reversed(declaration.fields):
-            if field.type_ref.borrow is not None or field.type_ref.is_slice:
-                continue
-            field_value = getattr(value, field.name)
-            if field_value is not _MOVED_VALUE and self._value_needs_drop(field_value):
-                self._execute_deinit_value(field_value, scope)
-
-    def _value_needs_drop(self, value: object) -> bool:
-        if value is _MOVED_VALUE:
-            return False
-        if isinstance(value, MemoryMaybeUninit):
-            return False
-        if isinstance(value, (JackBorrow, JackArrayElementBorrow, JackSlice)):
-            return False
-        if isinstance(value, JackArray):
-            return any(self._value_needs_drop(item) for item in value.values)
-        if isinstance(value, JackEnumValue):
-            return any(self._value_needs_drop(item) for item in value.payload)
-        declaration = self.hir_types_by_name.get(value.__class__.__name__)
-        if declaration is None:
-            return False
-        if any(method.name == 'deinit' for method in declaration.methods):
-            return True
-        return any(
-            field.type_ref.borrow is None
-            and not field.type_ref.is_slice
-            and self._value_needs_drop(getattr(value, field.name))
-            for field in declaration.fields
-        )
+        while scope.deferred:
+            statement = scope.deferred.pop()
+            if raised or not statement.on_error:
+                self._execute_hir_block(statement.body, scope, allow_return=False)
 
     def _hir_method_for_value(
         self, value: object, name: str

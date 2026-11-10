@@ -16,18 +16,22 @@ ROOT = Path(__file__).resolve().parents[1]
 INTERNER = '''
 import bootstrap.names;
 import std.memory;
+import bootstrap.memory;
 import std.string;
 
 i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError {
-    NameInterner names = name_interner();
+    ArenaAllocator arena(usize(4096));
+    defer arena.deinit();
+    Memory memory(arena);
+    NameInterner names = name_interner(memory);
     NameId empty = names.intern("");
     NameId first = names.intern("alpha");
     NameId again = names.intern("alpha");
     if (first.equals(again) == false) { return 1; }
     usize index = usize(0);
     while (index < usize(80)) {
-        SystemAllocator allocator();
-        String(SystemAllocator) text(allocator, "name");
+        Memory allocator = memory;
+        String(Memory) text(allocator, "name");
         text.append_usize(index);
         NameId id = names.intern(text.as_str());
         if (names.text(id) != text.as_str()) { return 2; }
@@ -38,7 +42,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     NameId indexed = moved.at(usize(1));
     if (indexed.equals(first) == false) { return 4; }
     if (moved.len() != usize(82)) { return 5; }
-    NameInterner other = name_interner();
+    NameInterner other = name_interner(memory);
     NameId foreign = other.intern("alpha");
     NameId collision_left = other.intern("aA");
     NameId collision_right = other.intern("b!");
@@ -57,8 +61,8 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     if (rejected == false) { return 8; }
     index = usize(0);
     while (index < usize(80)) {
-        SystemAllocator allocator();
-        String(SystemAllocator) text(allocator, "name");
+        Memory allocator = memory;
+        String(Memory) text(allocator, "name");
         text.append_usize(index);
         NameId id = moved.intern(text.as_str());
         if (id.equals(moved.at(index + usize(2))) == false) { return 19; }
@@ -86,14 +90,16 @@ i32 run(str input, str expected)
     u8[1] tiny = [u8(77)];
     usize required = canonical_path_into(input, tiny[..]);
     if (required != len(expected) || tiny[0] != u8(77)) { return 1; }
-    String(SystemAllocator) resolved = canonical_path(input);
+    SystemAllocator resolved_allocator();
+    String(SystemAllocator) resolved = canonical_path(SystemAllocator, input, resolved_allocator);
+    defer resolved.deinit();
     if (resolved.as_str() != expected) { return 2; }
     bool rejected = false;
-    try { canonical_path(""); }
+    try { SystemAllocator empty_allocator(); canonical_path(SystemAllocator, "", empty_allocator); }
     catch IoError { rejected = true; }
     if (rejected == false) { return 3; }
     rejected = false;
-    try { canonical_path("missing-bootstrap-project-file"); }
+    try { SystemAllocator missing_allocator(); canonical_path(SystemAllocator, "missing-bootstrap-project-file", missing_allocator); }
     catch IoError { rejected = true; }
     if (rejected == false) { return 4; }
     return 0;
@@ -111,15 +117,21 @@ i32 main(&in str[] arguments) {
 FAILURE_PROGRAM = '''
 import bootstrap.names;
 import std.memory;
+import bootstrap.memory;
 import std.string;
 extern "c" void arm_failure();
 
 i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError {
-    NameInterner names = name_interner();
+    // A chunk no larger than its header gives every allocation its own
+    // malloc, so the test can fail each allocation point in turn.
+    ArenaAllocator arena(usize(16));
+    defer arena.deinit();
+    Memory memory(arena);
+    NameInterner names = name_interner(memory);
     usize index = usize(0);
     while (index < usize(8)) {
-        SystemAllocator allocator();
-        String(SystemAllocator) text(allocator, "existing");
+        Memory allocator = memory;
+        String(Memory) text(allocator, "existing");
         text.append_usize(index);
         names.intern(text.as_str());
         index = index + usize(1);
@@ -158,6 +170,7 @@ import std.collections.vector;
 import std.collections.arena;
 import std.string;
 import std.memory;
+import bootstrap.memory;
 
 NodeRef project_root(&in ProjectBuilder builder, ParsedFileId file, usize index)
     raises FrontendReferenceError {
@@ -175,7 +188,10 @@ SourceSpan node_span(&in ProjectBuilder builder, NodeRef reference)
 i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError,
     SourceMapError, ProjectReferenceError, FrontendReferenceError, BoundsError,
     ArenaHandleError, SyntaxValidationError {
-    ProjectOptions options = project_options();
+    ArenaAllocator arena(usize(4096));
+    defer arena.deinit();
+    Memory memory(arena);
+    ProjectOptions options = project_options(memory);
     if (options.maximum_diagnostics() != usize(100)) { return 1; }
     options.set_maximum_diagnostics(usize(0));
     if (options.maximum_diagnostics() != usize(1)) { return 2; }
@@ -186,13 +202,13 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     &in ModuleOverride override = options.stub(usize(0));
     if (override.replacement_name() != "test.hardware") { return 4; }
 
-    ProjectBuilder builder = project_builder();
+    ProjectBuilder builder = project_builder(memory);
     NameId module_name = builder.intern("fixture");
     NameId path = builder.intern("fixture.jack");
     NameId name = builder.intern("value");
-    SystemAllocator allocator();
-    String(SystemAllocator) source(allocator, "import hardware as hw; i32 value = 1;");
-    DiagnosticBag diagnostics(usize(1));
+    Memory allocator = memory;
+    String(Memory) source(allocator, "import hardware as hw; i32 value = 1;");
+    DiagnosticBag diagnostics(memory, usize(1));
     ParsedFileId file = builder.parse_source("fixture.jack", source, diagnostics, options.parser_options());
     ModuleId module_id = builder.add_module(module_name, path, file, ModuleState.loaded);
     ScopeId scope_id = builder.add_scope(ScopeLink.none, ModuleLink.present(module_id), SymbolLink.none);
@@ -222,7 +238,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     builder.set_module_state(module_id, ModuleState.loading);
     builder.set_module_state(module_id, ModuleState.loaded);
 
-    ProjectBuilder other = project_builder();
+    ProjectBuilder other = project_builder(memory);
     ScopeId foreign_scope = other.add_scope(ScopeLink.none, ModuleLink.none, SymbolLink.none);
     NameId foreign_name = other.intern("foreign");
     SymbolId foreign_symbol = other.add_symbol(foreign_name, SymbolKind.builtin_type,
@@ -244,7 +260,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     try { builder.bind_occurrence(usize(999), ReferenceStatus.deferred(DeferredReason.receiver_type)); }
     catch ProjectReferenceError { rejected = true; }
     if (rejected == false) { return 26; }
-    Diagnostic failure = locationless_diagnostic(DiagnosticSeverity.error, "test.poison", "poison");
+    Diagnostic failure = locationless_diagnostic(memory, DiagnosticSeverity.error, "test.poison", "poison");
     IssueId foreign_issue = other.report_issue(diagnostics, failure);
     other.poison(foreign_symbol, foreign_issue);
     rejected = false;
@@ -252,9 +268,9 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     catch ProjectReferenceError { rejected = true; }
     if (rejected == false) { return 34; }
     other.set_diagnostic_budget(usize(1));
-    Diagnostic omitted = locationless_diagnostic(DiagnosticSeverity.error, "test.omitted", "omitted");
+    Diagnostic omitted = locationless_diagnostic(memory, DiagnosticSeverity.error, "test.omitted", "omitted");
     IssueId omitted_issue = other.report_issue(diagnostics, omitted);
-    Diagnostic repeated = locationless_diagnostic(DiagnosticSeverity.error, "test.omitted", "omitted");
+    Diagnostic repeated = locationless_diagnostic(memory, DiagnosticSeverity.error, "test.omitted", "omitted");
     IssueId repeated_issue = other.report_issue(diagnostics, repeated);
     if (omitted_issue.equals(repeated_issue) == false) { return 35; }
     if (diagnostics.len() != usize(1) || diagnostics.omitted() != usize(1)) { return 36; }
@@ -348,6 +364,7 @@ import bootstrap.syntax;
 import std.collections.arena;
 import std.collections.vector;
 import std.memory;
+import bootstrap.memory;
 import std.string;
 
 i32 verify(str bad_path, str good_path)
@@ -356,16 +373,19 @@ i32 verify(str bad_path, str good_path)
            FrontendReferenceError, ProjectReferenceError, NameReferenceError,
            Utf8Error
 {
-    ProjectOptions options = project_options();
+    ArenaAllocator arena(usize(4096));
+    defer arena.deinit();
+    Memory memory(arena);
+    ProjectOptions options = project_options(memory);
     options.set_maximum_diagnostics(usize(1));
 
-    DiagnosticBag full(usize(1));
-    full.add(locationless_diagnostic(DiagnosticSeverity.error,
+    DiagnosticBag full(memory, usize(1));
+    full.add(locationless_diagnostic(memory, DiagnosticSeverity.error,
         "test.preexisting", "preexisting"));
-    full.add(locationless_diagnostic(DiagnosticSeverity.error,
+    full.add(locationless_diagnostic(memory, DiagnosticSeverity.error,
         "test.preexisting", "preexisting"));
     if (full.len() != usize(1)) { return 1; }
-    FrontendProject first = analyze_project(bad_path, options, full);
+    FrontendProject first = analyze_project(memory, bad_path, options, full);
     if (first.has_errors() == false || first.issue_count() != usize(2)) { return 2; }
     if (full.len() != usize(1) || full.omitted() != usize(2)) { return 3; }
 
@@ -381,8 +401,8 @@ i32 verify(str bad_path, str good_path)
     }
     if (invalid != usize(2)) { return 4; }
 
-    DiagnosticBag empty(usize(0));
-    FrontendProject second = analyze_project(bad_path, options, empty);
+    DiagnosticBag empty(memory, usize(0));
+    FrontendProject second = analyze_project(memory, bad_path, options, empty);
     if (empty.len() != usize(1) || empty.omitted() != usize(1)
         || second.has_errors() == false || second.issue_count() != usize(2)) {
         return 5;
@@ -396,10 +416,10 @@ i32 verify(str bad_path, str good_path)
     FrontendProject moved = move first;
     moved.issue(foreign);
 
-    DiagnosticBag unrelated(usize(2));
-    unrelated.add(locationless_diagnostic(DiagnosticSeverity.error,
+    DiagnosticBag unrelated(memory, usize(2));
+    unrelated.add(locationless_diagnostic(memory, DiagnosticSeverity.error,
         "test.preexisting", "preexisting"));
-    FrontendProject valid = analyze_project(good_path, options, unrelated);
+    FrontendProject valid = analyze_project(memory, good_path, options, unrelated);
     if (valid.has_errors() || valid.issue_count() != usize(0)
         || unrelated.len() != usize(1) || unrelated.omitted() != usize(0)) {
         return 7;

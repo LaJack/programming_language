@@ -21,12 +21,15 @@ pub usize canonical_path_into(str path, &out u8[] destination) raises IoError {
     return length;
 }
 
-pub String(SystemAllocator) canonical_path(str path)
+// The result is allocated from `allocator`; the scratch buffer is released.
+pub String(A) canonical_path(comptime type A: Allocator, str path, move A allocator)
     raises IoError, CapacityError, LayoutError, AllocationError, Utf8Error {
-    SystemAllocator allocator();
-    ByteBuffer(SystemAllocator) buffer(allocator);
+    SystemAllocator scratch_allocator();
+    ByteBuffer(SystemAllocator) buffer(scratch_allocator);
+    defer buffer.deinit();
     usize required = usize(128);
-    while (true) {
+    bool fits = false;
+    while (fits == false) {
         // Slice lengths currently use i32 even though string lengths use usize.
         if (required > usize(2147483647)) { raise LayoutError { }; }
         buffer.reserve(required);
@@ -35,12 +38,13 @@ pub String(SystemAllocator) canonical_path(str path)
             &inout u8[] destination = buffer.bytes_mut();
             required = canonical_path_into(path, destination);
         }
-        if (required <= buffer.len()) {
-            SystemAllocator result_allocator();
-            StringBuilder(SystemAllocator) result(result_allocator);
-            &in u8[] bytes = buffer.bytes();
-            result.append_bytes(bytes[0..i32(required)]);
-            return finish_string(SystemAllocator, result);
-        }
+        fits = required <= buffer.len();
     }
+    StringBuilder(A) result(allocator);
+    {
+        errdefer result.deinit();
+        &in u8[] bytes = buffer.bytes();
+        result.append_bytes(bytes[0..i32(required)]);
+    }
+    return finish_string(A, result);
 }

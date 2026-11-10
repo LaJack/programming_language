@@ -58,8 +58,8 @@ string expressions. This is a compiler AST, not a lossless formatting tree or
 a semantic model.
 
 `bootstrap.frontend.FrontendContext` owns both the shared `SourceMap` and all
-completed `ParsedFile` values. Construct it with `frontend_context()`; standalone
-source maps use `source_map()`. These factories allocate checked process-local
+completed `ParsedFile` values. Construct it with `frontend_context(memory)`; standalone
+source maps use `source_map(memory)`. These factories allocate checked process-local
 identities. Default-zero storage is not an initialized source map.
 
 Each file owns its tokens, one heterogeneous node arena, a flat child-link
@@ -115,15 +115,20 @@ open-addressed hash index never determines public iteration order. `NameId`
 values survive growth and movement; lookups reject default, out-of-range, and
 foreign-interner identities. Names are copied into owned UTF-8 storage, and
 failed insertion leaves existing IDs and text valid. Construct the interner
-with `name_interner()`, not default initialization.
+with `name_interner(memory)`, not default initialization.
 
-`std.path.canonical_path` resolves an existing path, including symlinks, into an
-owned UTF-8 string. Relative paths use the process working directory. The
+`std.path.canonical_path(A, path, allocator)` resolves an existing path,
+including symlinks, into a UTF-8 string allocated from `allocator`; its scratch
+buffer is released before it returns. Relative paths use the process working directory. The
 lower-level `canonical_path_into` accepts caller-owned byte storage and returns
 the required length; undersized buffers are left untouched. Neither API scans
 directories or invokes a shell. Empty or NUL-containing paths are rejected.
 
-`bootstrap.project` now owns checked project storage. `project_options()` sets
+All bootstrap storage comes from one arena (`bootstrap.memory.Memory`, an
+`AllocatorRef(ArenaAllocator)`): the entry point creates it, hands the handle to
+the factories above, and releases everything with `arena.deinit()`.
+
+`bootstrap.project` now owns checked project storage. `project_options(memory)` sets
 ordered roots/stubs, parser options, and a default diagnostic maximum of 100.
 `project_builder()` constructs a `ProjectBuilder` owning its frontend context,
 interner, modules, import edges, symbols, scopes, and reference occurrences.
@@ -145,7 +150,7 @@ survive diagnostic omission and project movement. Loading, parsing, indexing,
 and resolution share the project's diagnostic budget; the caller's bag may
 impose a smaller display limit. Repeated issues do not increase omitted counts.
 
-`bootstrap.modules.load_module_graph(entry, options, diagnostics)` builds the
+`bootstrap.modules.load_module_graph(memory, entry, options, diagnostics)` builds the
 recovering transitive import graph without executing comptime code. Search uses
 the canonical entry directory followed by explicit roots, trying `.jack` before
 `.jk` in each root. The self-hosted loader does not add a standard-library root;
@@ -160,7 +165,7 @@ edges and never supply guessed paths. Dotted names are reconstructed from tokens
 so whitespace and comments do not change their identity. Parsing and graph errors
 remain recorded even when the caller's diagnostic bag is full.
 
-`bootstrap.analysis.analyze_project(entry, options, diagnostics)` composes the
+`bootstrap.analysis.analyze_project(memory, entry, options, diagnostics)` composes the
 loader with declaration indexing, import binding, lexical scopes, and source-name
 resolution. It indexes declarations in intact regions of recovered files and
 continues through independent modules after errors. Builtins have non-source
@@ -231,9 +236,9 @@ Constructors validate arity, substituted arguments and explicit errors. Structur
 copyability rejects plain resource copies; custom `Copyable` behavior remains an
 interface obligation. Effective generic function, constructor and variant
 parameters are checked again after substitution: a resource argument cannot
-silently satisfy a plain-copy contract. Explicit destructor calls are rejected
-both at runtime validation and during comptime execution; cleanup alone invokes
-destructors. Interface receivers retain symbolic `Self`; implementation receivers
+silently satisfy a plain-copy contract. `deinit` is an ordinary method (D15):
+explicit calls are accepted, and only constructors keep a special signature.
+Interface receivers retain symbolic `Self`; implementation receivers
 and explicit `Self` types resolve to their target, including parameter-declaring
 generic patterns. Invalid and self-dependent targets are diagnosed. Implementation
 conformance remains deferred. Flow records account for falling-through paths and

@@ -1,5 +1,6 @@
 module bootstrap.lexer;
 
+import bootstrap.memory;
 import bootstrap.source;
 import bootstrap.lexer_generator;
 import std.collections.vector;
@@ -344,14 +345,14 @@ pub Vector(Token, A) lex(
     return tokens;
 }
 
-pub Vector(Token, SystemAllocator) lex_range(
+pub Vector(Token, Memory) lex_range(
     &in SourceMap sources, SourceId source, usize start, usize end
 ) raises SourceMapError, CapacityError, LayoutError, AllocationError, BoundsError {
     if (start > end || end > sources.source_len(source)) { raise SourceMapError { }; }
     &in u8[] bytes = sources.bytes(source);
     &in u8[] range = &in bytes[start..end];
-    SystemAllocator allocator();
-    Vector(Token, SystemAllocator) tokens = lex(SystemAllocator, source, range, allocator);
+    Memory allocator = sources.memory();
+    Vector(Token, Memory) tokens = lex(Memory, source, range, allocator);
     usize line = sources.line_for_offset(source, start);
     usize column = start - sources.line_start(source, line) + usize(1);
     usize index = usize(0);

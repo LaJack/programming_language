@@ -24,26 +24,27 @@ import bootstrap.diagnostics;
 import std.collections.vector;
 import std.collections.arena;
 import std.memory;
+import bootstrap.memory;
 import std.string;
 
 SourceId add_text(&inout FrontendContext context, str text)
     raises CapacityError, LayoutError, AllocationError, SourceMapError {
-    SystemAllocator allocator();
-    String(SystemAllocator) source(allocator, text);
+    Memory allocator = context.memory();
+    String(Memory) source(allocator, text);
     return context.add_source("fixture.jack", source);
 }
-Vector(Token, SystemAllocator) tokenize(&in FrontendContext context, SourceId source)
+Vector(Token, Memory) tokenize(&in FrontendContext context, SourceId source)
     raises CapacityError, LayoutError, AllocationError, SourceMapError {
     &in SourceMap sources = context.source_map();
     &in u8[] bytes = sources.bytes(source);
-    SystemAllocator allocator();
-    return lex(SystemAllocator, source, bytes, allocator);
+    Memory allocator = context.memory();
+    return lex(Memory, source, bytes, allocator);
 }
 ParsedFileId parse_source(&inout FrontendContext context, SourceId source,
     &inout DiagnosticBag diagnostics)
     raises CapacityError, LayoutError, AllocationError, SourceMapError,
         BoundsError, ArenaHandleError, SyntaxValidationError, ParseFailed {
-    Vector(Token, SystemAllocator) tokens = tokenize(context, source);
+    Vector(Token, Memory) tokens = tokenize(context, source);
     return parse_strict(context, source, tokens, diagnostics);
 }
 bool is_variable(&in FrontendContext context, NodeRef reference)
@@ -70,9 +71,9 @@ i32 main(&in str[] arguments) {
 
 IDENTITIES = '''
 bool rejects_invalid_tree(&in FrontendContext context, SourceId source,
-    move Vector(Token, SystemAllocator) tokens, usize mode)
+    move Vector(Token, Memory) tokens, usize mode)
     raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
-    SyntaxBuilder builder(source, tokens);
+    SyntaxBuilder builder(context.memory(), source, tokens);
     SourceSpan span = source_span(source, usize(0), usize(1), usize(1), usize(1));
     ArenaHandle(SyntaxNode) root;
     if (mode == usize(0)) {
@@ -103,19 +104,22 @@ bool rejects_invalid_tree(&in FrontendContext context, SourceId source,
 
 i32 run() raises CapacityError, LayoutError, AllocationError, SourceMapError,
     BoundsError, ArenaHandleError, SyntaxValidationError, ParseFailed, FrontendReferenceError {
-    FrontendContext first = frontend_context();
-    FrontendContext second = frontend_context();
+    ArenaAllocator arena(usize(4096));
+    defer arena.deinit();
+    Memory memory(arena);
+    FrontendContext first = frontend_context(memory);
+    FrontendContext second = frontend_context(memory);
     SourceId source = add_text(first, "i32 first = 1;");
     SourceId other = add_text(second, "i32 other = 2;");
     if (source.equals(other)) { return 22; }
-    DiagnosticBag diagnostics(usize(1));
+    DiagnosticBag diagnostics(memory, usize(1));
     usize invalid_case = usize(0);
     while (invalid_case < usize(5)) {
-        Vector(Token, SystemAllocator) invalid_tokens = tokenize(first, source);
+        Vector(Token, Memory) invalid_tokens = tokenize(first, source);
         if (rejects_invalid_tree(first, source, invalid_tokens, invalid_case) == false) { return 24; }
         invalid_case = invalid_case + usize(1);
     }
-    Vector(Token, SystemAllocator) missing_eof = tokenize(first, source);
+    Vector(Token, Memory) missing_eof = tokenize(first, source);
     missing_eof.pop();
     try { parse_strict(first, source, missing_eof, diagnostics); return 23; }
     catch SourceMapError { }
@@ -134,7 +138,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, SourceMapError,
     if (is_variable(moved, reference) == false) { return 5; }
     try { moved.root(original, usize(1)); return 6; }
     catch FrontendReferenceError { }
-    Diagnostic existing = locationless_diagnostic(DiagnosticSeverity.error, "test.existing", "existing");
+    Diagnostic existing = locationless_diagnostic(memory, DiagnosticSeverity.error, "test.existing", "existing");
     diagnostics.add(existing);
     parse_source(moved, source, diagnostics);
     SourceId invalid = add_text(moved, "i32 broken = ;");
@@ -144,11 +148,11 @@ i32 run() raises CapacityError, LayoutError, AllocationError, SourceMapError,
     try { parse_source(moved, invalid, diagnostics); return 8; }
     catch ParseFailed { }
     if (files_before != moved.file_count() || diagnostics.omitted() == usize(0)) { return 9; }
-    Vector(Token, SystemAllocator) tokens = tokenize(moved, invalid);
+    Vector(Token, Memory) tokens = tokenize(moved, invalid);
     ParsedFileId recovered = parse_recovering(moved, invalid, tokens, diagnostics);
     if (moved.file_count() != files_before + usize(1)) { return 20; }
     SourceId deep = add_text(moved, "i32 value = (((1)));");
-    Vector(Token, SystemAllocator) deep_tokens = tokenize(moved, deep);
+    Vector(Token, Memory) deep_tokens = tokenize(moved, deep);
     ParserOptions options(usize(2));
     try { parse_strict_with_options(moved, deep, deep_tokens, diagnostics, options); return 21; }
     catch ParseFailed { }
@@ -160,10 +164,13 @@ ALLOCATION_FAILURE = '''
 extern "c" void arm_failure();
 i32 run() raises CapacityError, LayoutError, AllocationError, SourceMapError,
     BoundsError, ArenaHandleError, SyntaxValidationError, ParseFailed, FrontendReferenceError {
-    FrontendContext context = frontend_context();
+    ArenaAllocator arena(usize(4096));
+    defer arena.deinit();
+    Memory memory(arena);
+    FrontendContext context = frontend_context(memory);
     SourceId source = add_text(context, "void f(i32 value) { print(value + 1); }");
-    DiagnosticBag diagnostics(usize(4));
-    Vector(Token, SystemAllocator) tokens = tokenize(context, source);
+    DiagnosticBag diagnostics(memory, usize(4));
+    Vector(Token, Memory) tokens = tokenize(context, source);
     arm_failure();
     try { parse_strict(context, source, tokens, diagnostics); }
     catch AllocationError {

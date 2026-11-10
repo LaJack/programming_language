@@ -69,54 +69,31 @@ class LexicalBlockTests(unittest.TestCase):
             with self.assertRaises(HIRLoweringError):
                 CompilerDriver().compile_hir(entry, CompilationOptions())
 
-    def test_comptime_cleanup_moves_overwrites_and_propagation(self):
+    def test_comptime_blocks_run_deferred_statements_on_every_exit(self):
         source = '''
             struct Failure { }
-            struct Resource { i32 tag; deinit(move self) { print(self.tag); } }
-            void consume(move Resource value) { }
-            void fail() raises Failure { { Resource r = Resource { tag = 3 }; raise Failure { }; } }
-            Resource make() { { Resource r = Resource { tag = 4 }; return r; } }
+            void fail() raises Failure { { defer print(3); raise Failure { }; } }
+            i32 make() { { defer print(4); return 5; } }
             comptime {
-                Resource first = Resource { tag = 1 };
-                first = Resource { tag = 2 };
+                defer print(1);
+                { defer print(2); }
                 try { fail(); } catch Failure { }
-                Resource returned = make();
-                consume(returned);
-                Resource second = move first;
-                first = Resource { tag = 5 };
+                i32 made = make();
+                print(made);
             }
         '''
         lines = []
         CompileTimePass(print_handler=lines.append).apply(parse(source))
-        self.assertEqual(['self.tag = 1', 'self.tag = 3', 'self.tag = 4',
-                          'self.tag = 2', 'self.tag = 5'], lines)
+        self.assertEqual(['2', '3', '4', '5', '1'], [line.rsplit(' = ', 1)[1] for line in lines])
 
     def test_comptime_rejects_use_after_move_and_local_borrow_return(self):
         for source in (
             'comptime { i32 a = 1; i32 b = move a; print(a); }',
             '&in i32 bad() { { i32 local = 1; return &in local; } } comptime { &in i32 value = bad(); }',
-            'struct R { deinit(move self) {} } comptime { R first; R second = first; }',
+            'struct R { void deinit(&inout self) {} } comptime { R first; R second = first; }',
         ):
             with self.subTest(source=source), self.assertRaises(CompileTimeError):
                 CompileTimePass().apply(parse(source))
-
-    def test_comptime_failed_push_destroys_consumed_value(self):
-        with tempfile.TemporaryDirectory() as directory:
-            entry = Path(directory) / 'capacity.jack'
-            entry.write_text('''
-                import std.memory;
-                import std.collections.vector;
-                struct Resource { i32 tag; deinit(move self) { print(self.tag); } }
-                comptime {
-                    StaticAllocator(Resource, 0) allocator;
-                    Vector(Resource, StaticAllocator(Resource, 0)) values(allocator, 0);
-                    Resource value = Resource { tag = 9 };
-                    try { values.push(value); } catch CapacityError { }
-                }
-            ''')
-            lines = []
-            CompileTimePass(print_handler=lines.append).apply(load_source_file(entry))
-            self.assertEqual(['self.tag = 9'], lines)
 
     def test_comptime_io_and_owned_string_views(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -171,21 +148,20 @@ class LexicalBlockTests(unittest.TestCase):
         self.assertIn('DILexicalBlock', ir)
         self.assertIn('name: "local"', ir)
 
-    def test_runtime_cleanup_matches_native_backends(self):
+    def test_runtime_deferred_statements_match_native_backends(self):
         source = '''
             struct Failure { }
-            struct Resource { i32 tag; deinit(move self) { print(self.tag); } }
-            void fail() raises { { Resource r = Resource { tag = 3 }; raise Failure { }; } }
-            i32 value() { { Resource r = Resource { tag = 4 }; return 9; } }
+            void fail() raises { { defer print(3); raise Failure { }; } }
+            i32 value() { { defer print(4); return 9; } }
             void relay() raises {
-                try { { Resource r = Resource { tag = 6 }; fail(); } }
-                catch Failure { { Resource r = Resource { tag = 7 }; rethrow; } }
+                try { { defer print(6); fail(); } }
+                catch Failure { { defer print(7); rethrow; } }
             }
-            { Resource outer = Resource { tag = 1 };
-              { Resource inner = Resource { tag = 2 }; }
+            { defer print(1);
+              { defer print(2); }
               try { fail(); } catch Failure { print(value()); }
               try { relay(); } catch Failure { }
-              for (i32 i = 0; i < 2; i = i + 1) { { Resource r = Resource { tag = 8 }; } }
+              for (i32 i = 0; i < 2; i = i + 1) { { defer print(8); } }
             }
         '''
         with tempfile.TemporaryDirectory() as directory:
@@ -198,8 +174,8 @@ class LexicalBlockTests(unittest.TestCase):
             with redirect_stdout(output):
                 Interpreter().eval_hir_program(program)
             expected = output.getvalue()
-            self.assertEqual(['2', '3', '4', '3', '6', '7', '8', '8', '1'], [line.rsplit(' = ', 1)[1]
-                for line in expected.splitlines() if line.startswith('self.tag')])
+            self.assertEqual(['2', '3', '4', '9', '3', '6', '7', '8', '8', '1'],
+                             [line.rsplit(' = ', 1)[1] for line in expected.splitlines()])
             for backend in ('llvm',):
                 for optimization in (0, 2):
                     executable = Path(directory) / f'{backend}-{optimization}'

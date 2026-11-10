@@ -137,15 +137,19 @@ catch ArenaHandleError { print("handle"); }
     def test_bootstrap_fixture_stores_source_spans(self):
         source = '''
 import bootstrap.arena_fixture;
+import bootstrap.memory;
 import bootstrap.source;
 import std.collections.arena;
 import std.memory;
 import std.string;
 
 void run() raises CapacityError, LayoutError, AllocationError, SourceMapError {
-    SystemAllocator source_allocator();
-    String(SystemAllocator) text(source_allocator, "abc");
-    SourceMap sources = source_map();
+    ArenaAllocator bootstrap_arena(usize(4096));
+    defer bootstrap_arena.deinit();
+    Memory memory(bootstrap_arena);
+    Memory source_allocator = memory;
+    String(Memory) text(source_allocator, "abc");
+    SourceMap sources = source_map(memory);
     SourceId source = sources.add("fixture.jack", text);
     SourceSpan[2] spans = [
         source_span(source, usize(0), usize(1), usize(1), usize(1)),
@@ -154,6 +158,7 @@ void run() raises CapacityError, LayoutError, AllocationError, SourceMapError {
     SystemAllocator allocator();
     Arena(SourceSpan, SystemAllocator) arena =
         store_source_spans(SystemAllocator, spans[..], allocator);
+    defer arena.deinit();
     print(arena.len());
 }
 try { run(); }
@@ -273,19 +278,17 @@ catch ArenaHandleError { print("invalid handle"); }
                 Interpreter(externs=default_runtime_externs()).eval_hir_program(program)
         self.assertEqual('"invalid handle" = invalid handle\n', output.getvalue())
 
-    def test_failed_insert_and_teardown_destroy_values_once_in_reverse_order(self):
+    def test_failed_insert_reports_capacity_and_keeps_the_arena_usable(self):
         source = '''
 import std.collections.arena;
 import std.memory;
 
-pub struct Resource {
-    i32 identifier;
-    deinit(move self) { print(self.identifier); }
-}
+pub struct Resource { i32 identifier; }
 
 void run() raises CapacityError, LayoutError, AllocationError {
     StaticAllocator(Resource, 2) allocator();
     Arena(Resource, StaticAllocator(Resource, 2)) arena(allocator, usize(0));
+    defer arena.deinit();
     arena.insert(Resource { identifier = 1 });
     arena.insert(Resource { identifier = 2 });
     try { arena.insert(Resource { identifier = 3 }); }
@@ -297,12 +300,7 @@ catch CapacityError { print("unexpected capacity"); }
 catch LayoutError { print("layout"); }
 catch AllocationError { print("allocation"); }
 '''
-        expected = (
-            'self.identifier = 3\n'
-            '"failed" = failed\n'
-            'self.identifier = 2\n'
-            'self.identifier = 1\n'
-        )
+        expected = '"failed" = failed\n'
         temporary, entry, program = self._program(source)
         with temporary:
             interpreted = io.StringIO()

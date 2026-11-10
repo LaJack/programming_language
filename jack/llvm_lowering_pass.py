@@ -612,19 +612,6 @@ class LLVMLoweringPass:
                 f'{entry_status} = call i32 @{quoted(program.entry_function_name)}({{ ptr, i64 }} {arguments})'
             )
         if not builder.terminated:
-            for declaration in reversed(program.declarations):
-                if (
-                    not isinstance(declaration, HIRGlobalVariable)
-                    or declaration.symbol.extern
-                    or declaration.symbol.constant
-                ):
-                    continue
-                type_declaration = self.types.get(declaration.symbol.type_ref.name)
-                self._emit_global_deinit_value(
-                    self._global_name(declaration.symbol.name),
-                    declaration.symbol.type_ref,
-                )
-        if not builder.terminated:
             if typed:
                 builder.emit('call void @jack_process_dispose_args()')
                 builder.terminate(f'ret i32 {entry_status}')
@@ -639,76 +626,6 @@ class LLVMLoweringPass:
         )
         self.builder = None
         return function
-
-    def _emit_global_deinit_value(
-        self, pointer: str, type_ref: TypeReference
-    ) -> None:
-        if type_ref.borrow is not None or type_ref.is_slice:
-            return
-        if type_ref.array_size is not None:
-            if type(type_ref.array_size) is not int:
-                raise LLVMLoweringError('Owned array cleanup requires a normalized extent.')
-            element_type = copy.deepcopy(type_ref)
-            element_type.array_size = None
-            for index in reversed(range(type_ref.array_size)):
-                item = self._b.temp('global.item.ptr')
-                self._b.emit(
-                    f'{item} = getelementptr inbounds {self._type(type_ref)}, '
-                    f'ptr {pointer}, i32 0, i64 {index}'
-                )
-                self._emit_global_deinit_value(item, element_type)
-            return
-        declaration = self.types.get(type_ref.name)
-        if declaration is None or getattr(declaration, 'extern', False):
-            return
-        if isinstance(declaration, HIREnumDeclaration):
-            tag_ptr = self._b.temp('global.enum.tag.ptr')
-            self._b.emit(
-                f'{tag_ptr} = getelementptr inbounds {self._type(type_ref)}, '
-                f'ptr {pointer}, i32 0, i32 0'
-            )
-            tag = self._b.temp('global.enum.tag')
-            self._b.emit(f'{tag} = load i32, ptr {tag_ptr}')
-            end = self._b.label('global.enum.drop.end')
-            labels = [self._b.label('global.enum.drop') for _ in declaration.variants]
-            cases = ' '.join(
-                f'i32 {variant.discriminant}, label %{labels[index]}'
-                for index, variant in enumerate(declaration.variants)
-            )
-            self._b.terminate(f'switch i32 {tag}, label %{end} [ {cases} ]')
-            for variant_index, variant in enumerate(declaration.variants):
-                self._b.start(labels[variant_index])
-                payload = self._b.temp('global.enum.payload')
-                self._b.emit(
-                    f'{payload} = getelementptr inbounds {self._type(type_ref)}, '
-                    f'ptr {pointer}, i32 0, i32 1'
-                )
-                variant_type = self._enum_variant_type(declaration.name, variant.name)
-                for field_index, field in reversed(list(enumerate(variant.fields))):
-                    field_pointer = self._b.temp('global.enum.field.ptr')
-                    self._b.emit(
-                        f'{field_pointer} = getelementptr inbounds {variant_type}, '
-                        f'ptr {payload}, i32 0, i32 {field_index}'
-                    )
-                    self._emit_global_deinit_value(field_pointer, field.type_ref)
-                self._b.branch(end)
-            self._b.start(end)
-            return
-        deinit = next(
-            (method for method in declaration.methods if method.name == 'deinit'),
-            None,
-        )
-        if deinit is not None:
-            self._b.emit(
-                f'call void @{quoted(f"{declaration.name}.deinit")}(ptr {pointer})'
-            )
-        for index, field in reversed(list(enumerate(declaration.fields))):
-            field_pointer = self._b.temp('global.field.ptr')
-            self._b.emit(
-                f'{field_pointer} = getelementptr inbounds '
-                f'{self._named_type(declaration.name)}, ptr {pointer}, i32 0, i32 {index}'
-            )
-            self._emit_global_deinit_value(field_pointer, field.type_ref)
 
     def _statements(self, statements: list[HIRStatement], env: dict[str, tuple[str, TypeReference]]) -> None:
         for statement in statements:
@@ -927,11 +844,6 @@ class LLVMLoweringPass:
                 self._b.emit(
                     f'store {self._type(statement.type_ref)} {result.operand}, ptr {result_slot}'
                 )
-                for binding in reversed(arm.bindings):
-                    if binding.symbol is None or not binding.symbol.synthetic:
-                        continue
-                    slot, binding_type = arm_env[binding.symbol.name]
-                    self._emit_global_deinit_value(slot, binding_type)
             if arm.body is not None:
                 self._scoped_statements(arm.body, arm_env, arm.span or statement.span)
             self._b.branch(merge)

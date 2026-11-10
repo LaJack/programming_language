@@ -22,19 +22,23 @@ import bootstrap.diagnostics;
 import std.collections.vector;
 import std.collections.arena;
 import std.memory;
+import bootstrap.memory;
 import std.string;
 
 i32 run(str entry, str root)
     raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
         ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
         ProjectReferenceError, NameReferenceError, Utf8Error {
-    ProjectOptions options = project_options();
+    ArenaAllocator arena(usize(4096));
+    defer arena.deinit();
+    Memory memory(arena);
+    ProjectOptions options = project_options(memory);
     if (root != "-") { options.add_module_root(root); }
     options.add_stub("hardware", "stubs.hardware");
     options.add_stub("stubs.hardware", "must_not_chain");
     options.add_stub("bad_stub", "../escape");
-    DiagnosticBag diagnostics(usize(100));
-    FrontendProject project = load_module_graph(entry, options, diagnostics);
+    DiagnosticBag diagnostics(memory, usize(100));
+    FrontendProject project = load_module_graph(memory, entry, options, diagnostics);
     print(project.module_count());
     print(project.import_count());
     usize index = usize(0);

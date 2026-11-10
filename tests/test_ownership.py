@@ -18,7 +18,7 @@ def validate_source(source: str):
 class OwnershipTests(unittest.TestCase):
     def test_returning_branch_does_not_move_value_on_continuing_path(self):
         validate_source('''
-            struct Resource { i32 value; deinit(move self) {} }
+            struct Resource { i32 value; void deinit(&inout self) {} }
             Resource choose(bool first, move Resource value) {
                 if (first) { return value; }
                 print(value.value);
@@ -28,7 +28,7 @@ class OwnershipTests(unittest.TestCase):
 
     def test_nested_terminating_branch_does_not_poison_continuation(self):
         validate_source('''
-            struct Resource { i32 value; deinit(move self) {} }
+            struct Resource { i32 value; void deinit(&inout self) {} }
             struct Fault {}
             Resource choose(bool first, bool second, move Resource value) raises Fault {
                 if (first) {
@@ -43,7 +43,7 @@ class OwnershipTests(unittest.TestCase):
     def test_returning_match_arm_does_not_move_value_on_continuing_arm(self):
         validate_source('''
             union Flag { first; second; }
-            struct Resource { i32 value; deinit(move self) {} }
+            struct Resource { i32 value; void deinit(&inout self) {} }
             Resource choose(&in Flag flag, move Resource value) {
                 match (flag) {
                     .first { return value; }
@@ -103,7 +103,7 @@ class OwnershipTests(unittest.TestCase):
         with self.assertRaisesRegex((SemanticError, CompileTimeError), 'Copyable|copyable|non-copyable'):
             validate_source('''
                 struct Resource {
-                    deinit(move self) { }
+                    void deinit(&inout self) { }
                 }
 
                 void inspect(comptime type T, T value) { }
@@ -154,20 +154,13 @@ class OwnershipTests(unittest.TestCase):
                 }
             ''')
 
-    def test_rejects_global_dynamic_and_destructor_partial_moves(self):
+    def test_rejects_global_and_dynamic_partial_moves(self):
         cases = (
             ('i32 global = 1; void run() { i32 value = move global; }', 'owned local'),
             (
                 'void run(i32 index) { i32[2] values = [0; 2]; i32 value = move values[index]; }',
                 'compile-time fixed-array index',
             ),
-            ('''
-                struct Resource {
-                    i32 value;
-                    deinit(move self) { }
-                }
-                void run() { Resource value; i32 field = move value.value; }
-            ''', 'declares deinit'),
         )
         for source, message in cases:
             with self.subTest(source=source), self.assertRaisesRegex(SemanticError, message):
@@ -177,7 +170,7 @@ class OwnershipTests(unittest.TestCase):
         validate_source('''
             struct Resource {
                 i32 value;
-                deinit(move self) {
+                void deinit(&inout self) {
                     i32 extracted = move self.value;
                     print(extracted);
                 }
@@ -221,14 +214,14 @@ class OwnershipTests(unittest.TestCase):
                 }
             ''')
 
-    def test_interpreter_transfers_returns_and_destroys_once(self):
+    def test_interpreter_transfers_returns_and_runs_only_explicit_deinit(self):
         output = io.StringIO()
         with redirect_stdout(output):
             Interpreter().eval_source_ast(parse('''
                 struct Resource {
                     i32 id;
                     init(&init self, i32 id) { self.id = id; }
-                    deinit(move self) { print(self.id); }
+                    void deinit(&inout self) { print(self.id); }
                 }
 
                 Resource make(i32 id) {
@@ -242,14 +235,13 @@ class OwnershipTests(unittest.TestCase):
                     Resource resource = make(1);
                     consume(resource);
                     resource = make(2);
+                    resource.deinit();
                 }
                 run();
             '''))
 
-        self.assertEqual(
-            'resource.id = 1\nself.id = 1\nself.id = 2\n',
-            output.getvalue(),
-        )
+        # Nothing is destroyed implicitly (D15); only the explicit call runs.
+        self.assertEqual('resource.id = 1\nself.id = 2\n', output.getvalue())
 
 
 if __name__ == '__main__':

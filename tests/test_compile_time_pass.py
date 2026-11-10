@@ -43,16 +43,17 @@ def assert_no_comptime(test_case: unittest.TestCase, nodes):
 
 
 class CompileTimePassTests(unittest.TestCase):
-    def test_comptime_destructors_cannot_be_called_explicitly(self):
-        prefix = 'struct Resource { deinit(move self) {} } '
+    def test_comptime_code_calls_deinit_like_any_method(self):
+        prefix = 'struct Resource { i32 id; void deinit(&inout self) { print(self.id); } } '
         for body in (
-            'comptime Resource value; comptime value.deinit();',
-            'comptime { Resource value; value.deinit(); }',
-            'comptime { Resource value; (value).deinit(); }',
+            'comptime Resource value = Resource { id = 1 }; comptime value.deinit();',
+            'comptime { Resource value = Resource { id = 1 }; defer value.deinit(); }',
+            'comptime { Resource value = Resource { id = 1 }; (value).deinit(); }',
         ):
             with self.subTest(body=body):
-                with self.assertRaisesRegex(CompileTimeError, 'Destructors cannot be called explicitly'):
-                    apply_compile_time_pass(parse(prefix + body), print_handler=None)
+                printed = []
+                apply_compile_time_pass(parse(prefix + body), print_handler=printed.append)
+                self.assertEqual(['self.id = 1'], printed)
 
     def test_comptime_statements_are_consumed_and_values_are_substituted(self):
         ast = parse('''
@@ -462,13 +463,12 @@ class CompileTimePassTests(unittest.TestCase):
         )
         self.assertEqual(7, declaration.expr.value)
 
-    def test_comptime_owned_receiver_is_destroyed_after_chain(self):
+    def test_comptime_temporary_receiver_is_read(self):
         output = []
         ast = parse('''
             struct Resource {
                 i32 value;
                 i32 read(&in self) { comptime print(2); return self.value; }
-                deinit(move self) { comptime print(3); }
             }
             Resource make_resource() {
                 comptime print(1);
@@ -484,9 +484,9 @@ class CompileTimePassTests(unittest.TestCase):
             if type(node) is VariableDeclaration and node.name == 'runtime_result'
         )
         self.assertEqual(7, declaration.expr.value)
-        self.assertEqual(['1 = 1', '2 = 2', '3 = 3'], output[-3:])
+        self.assertEqual(['1 = 1', '2 = 2'], output[-2:])
 
-    def test_comptime_nested_owned_receivers_live_until_expression_end(self):
+    def test_comptime_nested_receivers_evaluate_in_order(self):
         output = []
         ast = parse('''
             struct Resource {
@@ -496,7 +496,6 @@ class CompileTimePassTests(unittest.TestCase):
                     return Resource { value = self.value + 1 };
                 }
                 i32 read(&in self) { comptime print(3); return self.value; }
-                deinit(move self) { comptime print(4); }
             }
             Resource make_resource() {
                 comptime print(1);
@@ -513,17 +512,14 @@ class CompileTimePassTests(unittest.TestCase):
         )
         self.assertEqual(8, declaration.expr.value)
         self.assertEqual(
-            ['1 = 1', '2 = 2', '3 = 3', '4 = 4', '4 = 4'],
-            output[-5:],
+            ['1 = 1', '2 = 2', '3 = 3'],
+            output[-3:],
         )
 
     def test_comptime_chained_assignment_evaluates_target_before_value(self):
         output = []
         ast = parse('''
-            struct Resource {
-                i32 value;
-                deinit(move self) { comptime print(3); }
-            }
+            struct Resource { i32 value; }
             Resource make_resource() {
                 comptime print(1);
                 return Resource { value = 0 };
@@ -533,14 +529,14 @@ class CompileTimePassTests(unittest.TestCase):
         ''')
 
         apply_compile_time_pass(ast, print_handler=output.append)
-        self.assertEqual(['1 = 1', '2 = 2', '3 = 3'], output[-3:])
+        self.assertEqual(['1 = 1', '2 = 2'], output[-2:])
 
     def test_comptime_borrow_cannot_escape_owned_receiver(self):
         ast = parse('''
             struct Resource {
                 i32 value;
                 &in i32 borrow_value(&in self) { return &in self.value; }
-                deinit(move self) { }
+                void deinit(&inout self) { }
             }
             Resource make_resource() { return Resource { value = 7 }; }
             comptime &in i32 escaped = make_resource().borrow_value();
@@ -1112,7 +1108,7 @@ class CompileTimePassTests(unittest.TestCase):
         self.assertEqual(42, interpreter.global_scope.get('box.value'))
         self.assertEqual(42, interpreter.global_scope.get('value'))
 
-    def test_destructor_runs_at_scope_exit_in_reverse_declaration_order(self):
+    def test_deferred_deinit_calls_run_at_scope_exit_in_reverse_order(self):
         ast = parse('''
             struct Tracer {
                 i32 value;
@@ -1121,14 +1117,16 @@ class CompileTimePassTests(unittest.TestCase):
                     self.value = value;
                 }
 
-                deinit(move self) {
+                void deinit(&inout self) {
                     print(self.value);
                 }
             }
 
             void run() {
                 Tracer first(1);
+                defer first.deinit();
                 Tracer second(2);
+                defer second.deinit();
                 return;
             }
 
@@ -1141,53 +1139,16 @@ class CompileTimePassTests(unittest.TestCase):
 
         self.assertEqual('self.value = 2\nself.value = 1\n', output.getvalue())
 
-    def test_deinit_cannot_take_parameters(self):
-        ast = parse('''
-            struct Nope {
-                deinit(&init self, i32 value) {
-                    return;
+    def test_deinit_is_an_ordinary_method(self):
+        # D15: it may take parameters and raise like any other method.
+        apply_compile_time_pass(parse('''
+            struct CleanupError { i32 code; }
+            struct Pool {
+                void deinit(&inout self, i32 reason) raises CleanupError {
+                    raise CleanupError { code = reason };
                 }
             }
-        ''')
-
-        with self.assertRaisesRegex(CompileTimeError, 'deinit'):
-            apply_compile_time_pass(ast)
-
-    def test_deinit_cannot_declare_raises(self):
-        ast = parse('''
-            struct CleanupError {
-                i32 code;
-            }
-
-            struct Nope {
-                deinit(move self) raises CleanupError {
-                    CleanupError err;
-                    err.code = 1;
-                    raise err;
-                }
-            }
-        ''')
-
-        with self.assertRaisesRegex(CompileTimeError, 'deinit.*cannot raise'):
-            apply_compile_time_pass(ast)
-
-    def test_deinit_cannot_use_inferred_raises(self):
-        ast = parse('''
-            struct CleanupError {
-                i32 code;
-            }
-
-            struct Nope {
-                deinit(move self) raises {
-                    CleanupError err;
-                    err.code = 1;
-                    raise err;
-                }
-            }
-        ''')
-
-        with self.assertRaisesRegex(CompileTimeError, 'deinit.*cannot raise'):
-            apply_compile_time_pass(ast)
+        '''))
 
     def test_type_method_can_be_interpreted(self):
         ast = parse('''

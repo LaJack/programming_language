@@ -17,7 +17,7 @@ from jack.semantic_pass import SemanticError
 
 
 RESOURCES = '''
-struct R { i32 id; deinit(move self) { print(self.id); } }
+struct R { i32 id; void deinit(&inout self) { print(self.id); } }
 struct Fault { }
 R make(i32 id) { print(id); return R { id = id }; }
 R fail_make() raises Fault { raise Fault { }; }
@@ -105,18 +105,8 @@ class ArrayLiteralTests(unittest.TestCase):
             print(x); print(y); print(z); print(w);
         ''', declarations)))
 
-    def test_resources_are_destroyed_exactly_once(self):
-        self.assertEqual([
-            "id = 1", "id = 2", "self.id = 2", "self.id = 1",
-            "id = 3", "id = 4", "self.id = 3", "self.id = 4",
-        ], outputs(self, RESOURCES + '''
-            void whole() { R[2] a = [make(1), make(2)]; }
-            void partial() { R[2] a = [make(3), make(4)]; R taken = move a[0]; consume(taken); }
-            i32 main(&in str[] arguments) { whole(); partial(); return 0; }
-        '''))
-
     def test_moved_places_become_elements(self):
-        self.assertEqual(["id = 1", "id = 2", "x = 2", "self.id = 2", "self.id = 1"], outputs(self, RESOURCES + '''
+        self.assertEqual(["id = 1", "id = 2", "x = 2"], outputs(self, RESOURCES + '''
             i32 main(&in str[] arguments) {
                 R first = make(1);
                 R second = make(2);
@@ -127,21 +117,9 @@ class ArrayLiteralTests(unittest.TestCase):
             }
         '''))
 
-    def test_raising_element_destroys_elements_already_built(self):
-        self.assertEqual(["id = 1", "self.id = 1", "99 = 99"], outputs(self, RESOURCES + '''
-            void build() raises Fault { R[2] a = [make(1), fail_make()]; print(0); }
-            i32 main(&in str[] arguments) {
-                try { build(); } catch Fault { print(99); }
-                return 0;
-            }
-        '''))
-
     def test_custom_copy_runs_for_each_repeated_element(self):
         declarations = '''
-            struct Tracked {
-                i32 value;
-                deinit(move self) { print(f"drop {self.value}"); }
-            }
+            struct Tracked { i32 value; }
             Tracked implements Copyable {
                 init(&init self, &in Self other) {
                     self.value = other.value + 100;
@@ -150,9 +128,8 @@ class ArrayLiteralTests(unittest.TestCase):
             }
         '''
         self.assertEqual(
-            # The value is copied out of `source` once, then once per element,
-            # and the intermediate local is destroyed with the statement.
-            ["copy 10", "copy 110", "copy 110", "drop 110", "drop 210", "drop 210", "drop 10"],
+            # The value is copied out of `source` once, then once per element.
+            ["copy 10", "copy 110", "copy 110"],
             outputs(self, program('''
                 Tracked source = Tracked { value = 10 };
                 Tracked[2] a = [source; 2];
@@ -185,13 +162,13 @@ class ArrayLiteralTests(unittest.TestCase):
             print(x); print(y);
         ''', declarations)))
 
-    def test_partial_move_rejects_a_part_of_a_type_declaring_deinit(self):
+    def test_parts_of_a_type_declaring_deinit_can_be_moved(self):
+        # Nothing destroys the rest implicitly (D15), so partial moves are allowed.
         for body in ('R[2] a = [make(1), make(2)]; i32 x = move a[0].id;',
                      'Holder h = Holder { r = make(1) }; i32 x = move h.r.id;'):
             with self.subTest(body=body):
-                with self.assertRaisesRegex(SemanticError, 'type "R" declares deinit'):
-                    compile_to_hir(parse(RESOURCES + 'struct Holder { R r; }\n' + program(body)),
-                                   print_handler=None)
+                compile_to_hir(parse(RESOURCES + 'struct Holder { R r; }\n' + program(body)),
+                               print_handler=None)
 
     def test_rejections(self):
         for source, error, message in (

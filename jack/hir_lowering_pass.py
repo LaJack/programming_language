@@ -2168,8 +2168,7 @@ class HIRLoweringPass(SemanticPass):
         """Evaluate an effectful operand now, into a synthetic local.
 
         Operands of one expression run left to right, and a value already
-        produced stays owned by its local, so scope cleanup destroys it if a
-        later operand raises. `slot_type` is the declared type of the parameter,
+        produced stays in its local if a later operand raises. `slot_type` is the declared type of the parameter,
         field or element receiving the operand, when it has one.
         """
         if not self._hir_expression_has_call(operand):
@@ -2310,10 +2309,7 @@ class HIRLoweringPass(SemanticPass):
     def _hir_method_self_parameter(
         self, type_decl: TypeDeclaration, method: FunctionDeclaration
     ) -> VariableDeclaration:
-        parameter = copy.deepcopy(self._method_self_parameter(type_decl, method))
-        if method.name == 'deinit' and parameter.passing_mode == 'move':
-            parameter.type.borrow = 'inout'
-        return parameter
+        return copy.deepcopy(self._method_self_parameter(type_decl, method))
 
     def _copy_type(self, type_ref: TypeReference) -> TypeReference:
         array_size = type_ref.array_size

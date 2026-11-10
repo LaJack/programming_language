@@ -1,5 +1,6 @@
 module bootstrap.type_resolution;
 
+import bootstrap.memory;
 import bootstrap.project;
 import bootstrap.frontend;
 import bootstrap.names;
@@ -429,11 +430,11 @@ pub TypeResult resolve_generic_status(&inout ProjectBuilder builder, &inout Type
         return type_failure(builder, diagnostics, builder.project().frontend().node(node).source_span(),
             "type.generic-arity", "incorrect number of generic arguments");
     }
-    SystemAllocator allocator();
-    Vector(TypeArgument, SystemAllocator) resolved(allocator, arguments.len());
+    Memory allocator = table.memory();
+    Vector(TypeArgument, Memory) resolved(allocator, arguments.len());
     // Arguments bound so far, for value parameters whose types depend on earlier ones.
-    SystemAllocator bound_allocator();
-    Vector(SubstitutionBinding, SystemAllocator) bound(bound_allocator, arguments.len());
+    Memory bound_allocator = table.memory();
+    Vector(SubstitutionBinding, Memory) bound(bound_allocator, arguments.len());
     usize index = usize(0);
     while (index < arguments.len()) {
         NodeRef argument = unparenthesized(builder.project(), range_child(builder.project(), node, arguments, index));

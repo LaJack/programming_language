@@ -1,5 +1,6 @@
 module bootstrap.project_dump;
 
+import bootstrap.memory;
 import bootstrap.diagnostics;
 import bootstrap.frontend;
 import bootstrap.project;
@@ -8,19 +9,19 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
-void field(&inout StringBuilder(SystemAllocator) output, str text)
+void field(&inout StringBuilder(Memory) output, str text)
     raises CapacityError, LayoutError, AllocationError {
     output.append("\t");
     append_escaped(output, text);
 }
 
-void number(&inout StringBuilder(SystemAllocator) output, usize value)
+void number(&inout StringBuilder(Memory) output, usize value)
     raises CapacityError, LayoutError, AllocationError {
     output.append("\t");
     output.append_usize(value);
 }
 
-void append_module_name(&inout StringBuilder(SystemAllocator) output,
+void append_module_name(&inout StringBuilder(Memory) output,
     &in FrontendProject project, ModuleLink link)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
     match (&in link) {
@@ -29,7 +30,7 @@ void append_module_name(&inout StringBuilder(SystemAllocator) output,
     }
 }
 
-void append_name(&inout StringBuilder(SystemAllocator) output,
+void append_name(&inout StringBuilder(Memory) output,
     &in FrontendProject project, NameLink link)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
     match (&in link) {
@@ -99,11 +100,11 @@ usize scope_id(&in FrontendProject project, ScopeId id)
     return project.scope_index(id);
 }
 
-pub String(SystemAllocator) dump_modules(&in FrontendProject project)
+pub String(Memory) dump_modules(&in FrontendProject project)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
         Utf8Error {
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) output(allocator);
+    Memory allocator = project.memory();
+    StringBuilder(Memory) output(allocator);
     usize index = usize(0);
     while (index < project.module_count()) {
         ModuleId id = project.module_at(index);
@@ -128,10 +129,10 @@ pub String(SystemAllocator) dump_modules(&in FrontendProject project)
         output.append("\n");
         index = index + usize(1);
     }
-    return finish_string(SystemAllocator, output);
+    return finish_string(Memory, output);
 }
 
-void symbol_link(&inout StringBuilder(SystemAllocator) output,
+void symbol_link(&inout StringBuilder(Memory) output,
     &in FrontendProject project, SymbolLink link)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
     match (&in link) {
@@ -140,7 +141,7 @@ void symbol_link(&inout StringBuilder(SystemAllocator) output,
     }
 }
 
-void scope_link(&inout StringBuilder(SystemAllocator) output,
+void scope_link(&inout StringBuilder(Memory) output,
     &in FrontendProject project, ScopeLink link)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
     match (&in link) {
@@ -149,7 +150,7 @@ void scope_link(&inout StringBuilder(SystemAllocator) output,
     }
 }
 
-void module_link(&inout StringBuilder(SystemAllocator) output,
+void module_link(&inout StringBuilder(Memory) output,
     &in FrontendProject project, ModuleLink link)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
     match (&in link) {
@@ -158,11 +159,11 @@ void module_link(&inout StringBuilder(SystemAllocator) output,
     }
 }
 
-pub String(SystemAllocator) dump_symbols(&in FrontendProject project)
+pub String(Memory) dump_symbols(&in FrontendProject project)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
         SourceMapError, Utf8Error, BoundsError {
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) output(allocator);
+    Memory allocator = project.memory();
+    StringBuilder(Memory) output(allocator);
     usize index = usize(0);
     while (index < project.issue_count()) {
         IssueId id = project.issue_at(index);
@@ -243,5 +244,5 @@ pub String(SystemAllocator) dump_symbols(&in FrontendProject project)
         output.append("\n");
         index = index + usize(1);
     }
-    return finish_string(SystemAllocator, output);
+    return finish_string(Memory, output);
 }

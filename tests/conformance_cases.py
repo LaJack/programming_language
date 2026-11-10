@@ -33,10 +33,7 @@ CONFORMANCE_CASES = (
     ConformanceCase(
         name='nested_borrowed_matches_return_and_ignore_resources',
         source='''
-            struct Resource {
-                i32 value;
-                deinit(move self) { print(f"drop {self.value}"); }
-            }
+            struct Resource { i32 value; }
             union Inner { empty; some(move Resource value); }
             union Outer { item(move Inner inner); }
             i32 inspect(&in Outer outer) {
@@ -60,7 +57,7 @@ CONFORMANCE_CASES = (
             }
             run();
         ''',
-        expected_stdout='inspect(outer) = 7\ndrop 7\n',
+        expected_stdout='inspect(outer) = 7\n',
     ),
     ConformanceCase(
         name='interfaces_and_custom_copyable',
@@ -73,7 +70,6 @@ CONFORMANCE_CASES = (
                 i32 value;
 
                 init(&init self, i32 value) { self.value = value; }
-                deinit(move self) { print(f"drop {self.value}"); }
             }
 
             Resource implements Tagged {
@@ -97,16 +93,12 @@ CONFORMANCE_CASES = (
         ''',
         expected_stdout=(
             'copy 7\nvalue.tag() = 107\ncopy 107\nvalue.value = 207\n'
-            'drop 207\ndrop 107\ndrop 7\n'
         ),
     ),
     ConformanceCase(
         name='custom_copyable_arrays',
         source='''
-            struct Resource {
-                i32 value;
-                deinit(move self) { print(f"drop {self.value}"); }
-            }
+            struct Resource { i32 value; }
 
             Resource implements Copyable {
                 init(&init self, &in Self other) {
@@ -119,7 +111,7 @@ CONFORMANCE_CASES = (
             Resource[2] second = first;
         ''',
         expected_stdout=(
-            'copy 0\ncopy 0\ndrop 10\ndrop 10\ndrop 0\ndrop 0\n'
+            'copy 0\ncopy 0\n'
         ),
     ),
     ConformanceCase(
@@ -177,7 +169,7 @@ CONFORMANCE_CASES = (
                     self.value = value;
                 }
 
-                deinit(move self) {
+                void deinit(&inout self) {
                     print(self.value);
                 }
             }
@@ -202,6 +194,7 @@ CONFORMANCE_CASES = (
             print(packet.value);
             print(values[1]);
             print(values[2]);
+            packet.deinit();
         ''',
         expected_stdout='packet.value = 41\nvalues[1] = 8\nvalues[2] = 9\nself.value = 41\n',
     ),
@@ -213,7 +206,7 @@ CONFORMANCE_CASES = (
 
             struct Tracer {
                 i32 value;
-                deinit(move self) { print(self.value); }
+                void deinit(&inout self) { print(self.value); }
             }
 
             i32 fail(bool should_fail) raises FirstError, SecondError {
@@ -225,6 +218,7 @@ CONFORMANCE_CASES = (
 
             void forward() raises FirstError, SecondError {
                 Tracer tracer = Tracer { value = 0 };
+                defer tracer.deinit();
                 tracer.value = 9;
                 try {
                     i32 ignored = fail(true);
@@ -254,7 +248,7 @@ CONFORMANCE_CASES = (
             struct Resource {
                 i32 id;
                 init(&init self, i32 id) { self.id = id; }
-                deinit(move self) { print(self.id); }
+                void deinit(&inout self) { print(self.id); }
             }
 
             Resource make(i32 id) {
@@ -276,29 +270,33 @@ CONFORMANCE_CASES = (
                 Resource resource(1);
                 consume(resource);
                 resource = make(2);
+                resource.deinit();
                 resource = make(3);
+                defer resource.deinit();
             }
             run();
         ''',
         expected_stdout=(
-            'copied[0] = 7\nresource.id = 1\nself.id = 1\n'
+            'copied[0] = 7\nresource.id = 1\n'
             'self.id = 2\nself.id = 3\n'
         ),
     ),
     ConformanceCase(
-        name='partial_moves_consuming_destructor_and_raw_pointer_write',
+        name='partial_moves_explicit_deinit_and_raw_pointer_write',
         source='''
             struct Resource {
                 i32 id;
-                deinit(move self) { print(self.id); }
+                void deinit(&inout self) { print(self.id); }
             }
 
             struct Owner {
                 Resource first;
                 Resource second;
 
-                deinit(move self) {
+                void deinit(&inout self) {
                     Resource extracted = move self.first;
+                    extracted.deinit();
+                    self.second.deinit();
                 }
             }
 
@@ -307,6 +305,7 @@ CONFORMANCE_CASES = (
                     first = Resource { id = 1 },
                     second = Resource { id = 2 }
                 };
+                defer owner.deinit();
                 i32 value = 3;
                 *inout i32 pointer = raw(&inout value);
                 unsafe { *pointer = 9; }

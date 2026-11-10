@@ -29,6 +29,7 @@ import bootstrap.type_terms;
 import std.collections.vector;
 import std.collections.arena;
 import std.memory;
+import bootstrap.memory;
 import std.string;
 
 SymbolId declare_parameter(&inout ProjectBuilder builder, ParsedFileId file, ChildRange parameters,
@@ -49,11 +50,14 @@ SymbolId declare_parameter(&inout ProjectBuilder builder, ParsedFileId file, Chi
 i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     ProjectReferenceError, FrontendReferenceError, SourceMapError,
     SyntaxValidationError, ArenaHandleError, NameReferenceError, Utf8Error {
-    ProjectBuilder builder = project_builder();
-    ProjectOptions options = project_options();
-    DiagnosticBag diagnostics(usize(10));
-    SystemAllocator allocator();
-    String(SystemAllocator) source(allocator,
+    ArenaAllocator arena(usize(4096));
+    defer arena.deinit();
+    Memory memory(arena);
+    ProjectBuilder builder = project_builder(memory);
+    ProjectOptions options = project_options(memory);
+    DiagnosticBag diagnostics(memory, usize(10));
+    Memory allocator = memory;
+    String(Memory) source(allocator,
         "void params(comptime usize N, comptime usize M) {}");
     ParsedFileId file = builder.parse_source("terms.jack", source, diagnostics, options.parser_options());
     NodeRef root = builder.project().frontend().root(file, usize(0));
@@ -66,7 +70,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     NameId byte_name = builder.intern("u8");
     NameId int_name = builder.intern("i32");
     FrontendProject project = finish_project(builder);
-    TypeTables tables = type_tables(project.identity_value());
+    TypeTables tables = type_tables(project.identity_value(), memory);
     tables.prepare(project);
     TypeId byte_type = tables.intern(TypeShape.primitive(byte_name));
     TypeId int_type = tables.intern(TypeShape.primitive(int_name));
@@ -84,11 +88,11 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     tables.terms_mut().add_origin(project, sum, root, empty);
     TermId reversed = intern_term(project, tables, TermShape.binary(SyntaxOperator.add, one, m_term));
     if (sum.equals(reversed)) { return 5; }
-    SystemAllocator inner_allocator();
-    Vector(SubstitutionBinding, SystemAllocator) inner_bindings(inner_allocator, usize(1));
+    Memory inner_allocator = memory;
+    Vector(SubstitutionBinding, Memory) inner_bindings(inner_allocator, usize(1));
     inner_bindings.push(SubstitutionBinding { parameter = n, argument = TypeArgument.value(sum) });
-    SystemAllocator outer_allocator();
-    Vector(SubstitutionBinding, SystemAllocator) outer_bindings(outer_allocator, usize(1));
+    Memory outer_allocator = memory;
+    Vector(SubstitutionBinding, Memory) outer_bindings(outer_allocator, usize(1));
     outer_bindings.push(SubstitutionBinding { parameter = m, argument = TypeArgument.value(three) });
     SubstitutionId inner = tables.terms_mut().intern_substitution(project, inner_bindings.as_slice());
     SubstitutionId outer = tables.terms_mut().intern_substitution(project, outer_bindings.as_slice());
@@ -133,8 +137,8 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
         }
         _ { return 8; }
     }
-    SystemAllocator simultaneous_allocator();
-    Vector(SubstitutionBinding, SystemAllocator) simultaneous_bindings(simultaneous_allocator, usize(2));
+    Memory simultaneous_allocator = memory;
+    Vector(SubstitutionBinding, Memory) simultaneous_bindings(simultaneous_allocator, usize(2));
     simultaneous_bindings.push(SubstitutionBinding { parameter = n, argument = TypeArgument.value(m_term) });
     simultaneous_bindings.push(SubstitutionBinding { parameter = m, argument = TypeArgument.value(three) });
     SubstitutionId simultaneous = tables.terms_mut().intern_substitution(project, simultaneous_bindings.as_slice());
@@ -149,8 +153,8 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
         }
         _ { return 11; }
     }
-    SystemAllocator literal_allocator();
-    Vector(SubstitutionBinding, SystemAllocator) literal_binding(literal_allocator, usize(1));
+    Memory literal_allocator = memory;
+    Vector(SubstitutionBinding, Memory) literal_binding(literal_allocator, usize(1));
     literal_binding.push(SubstitutionBinding { parameter = n, argument = TypeArgument.value(four) });
     SubstitutionId literal = tables.terms_mut().intern_substitution(project, literal_binding.as_slice());
     TypeId direct_array = tables.intern(TypeShape.symbolic_array(byte_type, n_term));
@@ -158,8 +162,8 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     TypeShape fixed_shape = tables.shape(fixed);
     match (&in fixed_shape) { .array(element, count) { if (element.equals(byte_type) == false || count != usize(4)) { return 12; } } _ { return 13; } }
     bool rejected = false;
-    SystemAllocator invalid_allocator();
-    Vector(SubstitutionBinding, SystemAllocator) invalid_bindings(invalid_allocator, usize(2));
+    Memory invalid_allocator = memory;
+    Vector(SubstitutionBinding, Memory) invalid_bindings(invalid_allocator, usize(2));
     invalid_bindings.push(SubstitutionBinding { parameter = n, argument = TypeArgument.type_value(byte_type) });
     try { tables.terms_mut().intern_substitution(project, invalid_bindings.as_slice()); }
     catch ProjectReferenceError { rejected = true; }
@@ -175,9 +179,9 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     usize origins_before = tables.terms().origin_count();
     tables.terms_mut().add_origin(project, one, root, empty);
     if (tables.terms().origin_count() != origins_before) { return 14; }
-    ProjectBuilder foreign_builder = project_builder();
+    ProjectBuilder foreign_builder = project_builder(memory);
     FrontendProject foreign = finish_project(foreign_builder);
-    SymbolicTables foreign_terms = symbolic_tables(foreign.identity_value());
+    SymbolicTables foreign_terms = symbolic_tables(foreign.identity_value(), memory);
     foreign_terms.begin(foreign.identity_value());
     TermId foreign_term = foreign_terms.intern(foreign, TermShape.integer(usize(1), int_type));
     rejected = false;

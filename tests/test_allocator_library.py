@@ -12,7 +12,7 @@ import unittest
 from jack.compile_time_pass import CompileTimeFeatureNotImplemented
 from jack.compiler_driver import CompilationOptions, CompilerDriver
 from jack.interpreter import Interpreter
-from jack.runtime_externs import default_runtime_externs
+from jack.runtime_externs import default_runtime_externs, malloc
 
 
 ERRORS = 'CapacityError, LayoutError, AllocationError, BoundsError'
@@ -40,6 +40,7 @@ struct Wide { u64 a; u32 b; }
 
 void run() raises ''' + ERRORS + ''' {
     ArenaAllocator arena(usize(96));
+    defer arena.deinit();
     AllocatorRef(ArenaAllocator) bytes_memory(arena);
     AllocatorRef(ArenaAllocator) wide_memory(arena);
     AllocatorRef(ArenaAllocator) square_memory(arena);
@@ -76,7 +77,9 @@ void run() raises ''' + ERRORS + ''' {
         AllocatorRef(CountingAllocator(SystemAllocator)) first_memory(counter);
         AllocatorRef(CountingAllocator(SystemAllocator)) second_memory(counter);
         Vector(i32, AllocatorRef(CountingAllocator(SystemAllocator))) first(first_memory, usize(0));
+        defer first.deinit();
         Vector(u8, AllocatorRef(CountingAllocator(SystemAllocator))) second(second_memory, usize(4));
+        defer second.deinit();
         first.push(1);
         first.push(2);
         first.push(3);
@@ -126,6 +129,28 @@ def address_sanitizer_available() -> bool:
         return result.returncode == 0
 
 
+def sanitized_run(source: str) -> subprocess.CompletedProcess:
+    """Build `source` with AddressSanitizer and leak detection, then run it."""
+    with tempfile.TemporaryDirectory() as directory:
+        entry = Path(directory) / 'program.jack'
+        entry.write_text(source)
+        temps = Path(directory) / 'temps'
+        driver = CompilerDriver(print_handler=None)
+        frontend = driver.compile_frontend(entry, CompilationOptions())
+        driver.emit_executable(
+            driver.lower_backend_program(frontend), entry,
+            CompilationOptions(output=Path(directory) / 'program', save_temps=temps))
+        sanitized = Path(directory) / 'sanitized'
+        subprocess.run(
+            ['clang', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+             '-Wno-override-module', str(temps / 'main.ll'), str(temps / 'jack_std_io.c'),
+             '-lm', '-o', str(sanitized)],
+            check=True, capture_output=True)
+        return subprocess.run(
+            [sanitized], capture_output=True, text=True, timeout=30,
+            env={'ASAN_OPTIONS': 'detect_leaks=1'})
+
+
 class AllocatorLibraryTests(unittest.TestCase):
     def test_arena_backs_containers_of_mixed_alignment(self):
         self.assertEqual(['353100', '99', '171'], run_program(self, ARENA_PROGRAM))
@@ -135,26 +160,74 @@ class AllocatorLibraryTests(unittest.TestCase):
         # 4; the second allocates once. Every buffer is released.
         self.assertEqual(['2', '10', '0', '5'], run_program(self, COUNTING_PROGRAM))
 
-    @unittest.skipUnless(address_sanitizer_available(), 'clang with AddressSanitizer is required')
-    def test_arena_releases_every_chunk_without_invalid_accesses(self):
+    def test_arena_deinit_frees_every_chunk(self):
+        # The interpreter tracks every malloc'd block, so this is exact: with
+        # the explicit deinit nothing stays live, and without it chunks leak.
+        def live_blocks(source):
+            allocations = []
+
+            def allocate(size):
+                pointer = malloc(size)
+                allocations.append(pointer)
+                return pointer
+
+            with tempfile.TemporaryDirectory() as directory:
+                entry = Path(directory) / 'program.jack'
+                entry.write_text(source)
+                program = CompilerDriver(print_handler=None).compile_hir(entry)
+                with redirect_stdout(io.StringIO()):
+                    status = Interpreter(externs={**default_runtime_externs(), 'malloc': allocate}
+                                         ).eval_hir_program(program, ['program'])
+            self.assertEqual(0, status)
+            self.assertGreater(len(allocations), 2)
+            return sum(1 for pointer in allocations if pointer.allocation.live)
+
+        self.assertEqual(0, live_blocks(ARENA_PROGRAM))
+        self.assertGreater(live_blocks(ARENA_PROGRAM.replace('    defer arena.deinit();\n', '')), 0)
+
+    def test_arena_frees_replaced_large_buffers_before_deinit(self):
+        # Buffers too large for a chunk get chunks of their own, which growth
+        # frees as soon as it replaces them; only the last one stays live.
+        allocations = []
+
+        def allocate(size):
+            pointer = malloc(size)
+            allocations.append(pointer)
+            return pointer
+
+        source = '''
+import std.memory;
+import std.collections.vector;
+void run() raises ''' + ERRORS + ''' {
+    ArenaAllocator arena(usize(64));
+    AllocatorRef(ArenaAllocator) memory(arena);
+    Vector(u64, AllocatorRef(ArenaAllocator)) values(memory, usize(0));
+    usize i = usize(0);
+    while (i < usize(1000)) { values.push(u64(i)); i = i + usize(1); }
+    print(values.get(999));
+}
+''' + MAIN
         with tempfile.TemporaryDirectory() as directory:
             entry = Path(directory) / 'program.jack'
-            entry.write_text(ARENA_PROGRAM)
-            temps = Path(directory) / 'temps'
-            driver = CompilerDriver(print_handler=None)
-            frontend = driver.compile_frontend(entry, CompilationOptions())
-            driver.emit_executable(
-                driver.lower_backend_program(frontend), entry,
-                CompilationOptions(output=Path(directory) / 'program', save_temps=temps))
-            sanitized = Path(directory) / 'sanitized'
-            subprocess.run(
-                ['clang', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
-                 '-Wno-override-module', str(temps / 'main.ll'), str(temps / 'jack_std_io.c'),
-                 '-lm', '-o', str(sanitized)],
-                check=True, capture_output=True)
-            result = subprocess.run(
-                [sanitized], capture_output=True, text=True, timeout=30,
-                env={'ASAN_OPTIONS': 'detect_leaks=1'})
+            entry.write_text(source)
+            program = CompilerDriver(print_handler=None).compile_hir(entry)
+            output = io.StringIO()
+            with redirect_stdout(output):
+                status = Interpreter(externs={**default_runtime_externs(), 'malloc': allocate}
+                                     ).eval_hir_program(program, ['program'])
+        self.assertEqual((0, 'values.get(999) = 999\n'), (status, output.getvalue()))
+        live = [pointer for pointer in allocations if pointer.allocation.live]
+        self.assertGreater(len(allocations), 8)
+        # The arena is never deinitialized here. The 8- and 16-byte buffers
+        # share the first 64-byte chunk, the 32-byte one needs a second, and
+        # only the final dedicated buffer of the larger ones remains.
+        self.assertEqual(3, len(live))
+
+    @unittest.skipUnless(address_sanitizer_available(), 'clang with AddressSanitizer is required')
+    def test_native_arena_has_no_invalid_accesses_or_detected_leaks(self):
+        # LeakSanitizer scans stacks conservatively and can miss a leak, so
+        # chunk release is proven above; this checks native memory safety.
+        result = sanitized_run(ARENA_PROGRAM)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual('', result.stderr)
 

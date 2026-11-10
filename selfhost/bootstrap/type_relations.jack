@@ -1,5 +1,6 @@
 module bootstrap.type_relations;
 
+import bootstrap.memory;
 import bootstrap.frontend;
 import bootstrap.project;
 import bootstrap.names;
@@ -29,8 +30,8 @@ pub TypeId declared_owner_type(&in FrontendProject project,
                 .union_declaration(_, _, items, _) { parameters = items; }
                 _ { return table.intern(TypeShape.nominal(owner, start, usize(0))); }
             }
-            SystemAllocator allocator();
-            Vector(TypeArgument, SystemAllocator) arguments(allocator, usize(0));
+            Memory allocator = table.memory();
+            Vector(TypeArgument, Memory) arguments(allocator, usize(0));
             usize index = usize(0);
             while (index < parameters.len()) {
                 NodeRef parameter;
@@ -212,8 +213,8 @@ pub SubstitutionId owner_substitution(&in FrontendProject project,
     raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
     SubstitutionLink cached = table.cached_owner_environment(owner_type);
     match (&in cached) { .present(value) { return value; } .absent { } }
-    SystemAllocator allocator();
-    Vector(SubstitutionBinding, SystemAllocator) bindings(allocator, length);
+    Memory allocator = table.memory();
+    Vector(SubstitutionBinding, Memory) bindings(allocator, length);
     SymbolOrigin origin = project.symbol(owner).declaration_origin();
     match (&in origin) {
         .source(declaration, _) {
@@ -740,7 +741,7 @@ pub bool complete_type_application(&in FrontendProject project, &in TypeTables t
 }
 
 pub TypeCompatibility error_payload_legal(&in FrontendProject project, &inout TypeTables table,
-    TypeId id, &inout Vector(TypeId, SystemAllocator) seen, usize depth)
+    TypeId id, &inout Vector(TypeId, Memory) seen, usize depth)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError {
     if (depth >= usize(128)) { return TypeCompatibility.incompatible; }
@@ -785,7 +786,6 @@ pub TypeCompatibility error_payload_legal(&in FrontendProject project, &inout Ty
                 if (member.member_owner().equals(owner)) {
                     SymbolId symbol = member.member_symbol();
                     SymbolKind member_kind = project.symbol(symbol).symbol_kind();
-                    if (member_kind == SymbolKind.inherent_method && project.name(project.symbol(symbol).symbol_name()) == "deinit") { return TypeCompatibility.incompatible; }
                     SymbolOrigin member_origin = project.symbol(symbol).declaration_origin();
                     match (&in member_origin) {
                         .source(declaration, _) {

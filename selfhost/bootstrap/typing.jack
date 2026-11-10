@@ -1,5 +1,6 @@
 module bootstrap.typing;
 
+import bootstrap.memory;
 import bootstrap.analysis;
 import bootstrap.diagnostics;
 import bootstrap.frontend;
@@ -1457,8 +1458,8 @@ void validate_error_payload(&inout ProjectBuilder builder, &inout TypeTables tab
                     "type.generic-arity", "error types require all generic arguments");
                 return;
             }
-            SystemAllocator allocator();
-            Vector(TypeId, SystemAllocator) seen(allocator, usize(0));
+            Memory allocator = table.memory();
+            Vector(TypeId, Memory) seen(allocator, usize(0));
             TypeCompatibility check = error_payload_legal(builder.project(), table, id, seen, usize(0));
             TypeShape shape = table.shape(id);
             match (&in shape) {
@@ -1469,7 +1470,7 @@ void validate_error_payload(&inout ProjectBuilder builder, &inout TypeTables tab
             match (&in check) {
                 .compatible { }
                 .incompatible { record_check_error(builder, table, diagnostics, node, TypeCheckKind.declaration,
-                    "type.invalid-error-payload", "error payloads require fixed, copyable values without borrows, text or destructors"); }
+                    "type.invalid-error-payload", "error payloads require fixed values without borrows or text"); }
                 .dependent(reason, link) { table.add_linked_obligation(node, TypeCheckKind.declaration, reason, link); }
                 .invalid(cause) { table.add_failure(node, TypeCheckKind.declaration, cause); }
             }
@@ -1512,7 +1513,6 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
     SymbolKind kind = builder.project().symbol(symbol).symbol_kind();
     bool method = kind == SymbolKind.inherent_method || kind == SymbolKind.interface_requirement
         || kind == SymbolKind.implementation_method;
-    bool destructor = builder.project().name(name) == "deinit";
     bool constructor = builder.project().name(name) == "init";
     DeclarationModifiers modifiers = table.signature(signature).contracts();
     SourceSpan abi = modifiers.abi_span();
@@ -1523,22 +1523,16 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
     }
     require_storage(builder, table, diagnostics, node, table.signature(signature).result_type(), true, true);
     if (method) { validate_supported_method(builder, table, diagnostics, node, signature, modifiers); }
-    if (method && (constructor || destructor)) {
+    if (method && constructor) {
         TypeResult result = table.signature(signature).result_type();
         match (&in result) {
             .known(id) {
                 if (is_primitive_type(builder, table, id, "void") == false) {
                     record_check_error(builder, table, diagnostics, node, TypeCheckKind.declaration,
-                        "type.invalid-signature", "constructors and destructors must return void");
+                        "type.invalid-signature", "constructors must return void");
                 }
             }
             _ { }
-        }
-        if (destructor && (table.signature(signature).parameter_count() != usize(1)
-            || table.signature(signature).raises_count() != usize(0)
-            || modifiers.raises_inferred_flag() || modifiers.unsafe_flag())) {
-            record_check_error(builder, table, diagnostics, node, TypeCheckKind.declaration,
-                "type.invalid-destructor", "deinit must consume only self, cannot raise, and cannot be unsafe");
         }
     }
     usize index = usize(0);
@@ -1579,10 +1573,9 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
                             record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
                                 "type.invalid-parameter-contract", "move cannot be combined with a borrow type");
                         }
-                        if (self_parameter && ((destructor && (parameter.is_move() == false || borrowed))
-                            || (destructor == false && borrowed == false))) {
+                        if (self_parameter && borrowed == false) {
                             record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
-                                "type.invalid-receiver", "self must be borrowed, except consuming deinit self");
+                                "type.invalid-receiver", "self must be borrowed");
                         }
                         if (self_parameter && constructor && initializes == false) {
                             record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
@@ -1656,7 +1649,7 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
 }
 
 bool visit_stored_layout(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, &inout Vector(u8, SystemAllocator) marks,
+    &inout DiagnosticBag diagnostics, &inout Vector(u8, Memory) marks,
     TypeId id, NodeRef origin, usize depth)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
@@ -1799,8 +1792,8 @@ void validate_stored_layouts(&inout ProjectBuilder builder,
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
         NameReferenceError {
-    SystemAllocator allocator();
-    Vector(u8, SystemAllocator) marks(allocator, usize(0));
+    Memory allocator = table.memory();
+    Vector(u8, Memory) marks(allocator, usize(0));
     usize index = usize(0);
     while (index < table.type_count()) {
         marks.push(u8(0));
@@ -2180,8 +2173,8 @@ TypeResult apply_call_type(&inout ProjectBuilder builder, &inout TypeTables tabl
             SyntaxData data = builder.project().frontend().node(call).payload();
             ChildRange arguments;
             match (&in data) { .call_expression(_, items) { arguments = items; } _ { raise ProjectReferenceError {}; } }
-            SystemAllocator allocator();
-            Vector(SubstitutionBinding, SystemAllocator) supplied(allocator, usize(0));
+            Memory allocator = table.memory();
+            Vector(SubstitutionBinding, Memory) supplied(allocator, usize(0));
             usize argument_index = usize(0);
             usize index = usize(0);
             while (index < table.signature(signature).parameter_count()) {
@@ -2320,12 +2313,6 @@ void validate_call_types(&inout ProjectBuilder builder, &inout TypeTables table,
                         return;
                     }
                     if (table.has_signature(symbol) == false) { return; }
-                    if (builder.project().symbol(symbol).symbol_kind() == SymbolKind.inherent_method
-                        && builder.project().name(builder.project().symbol(symbol).symbol_name()) == "deinit") {
-                        record_check_error(builder, table, diagnostics, node, TypeCheckKind.call,
-                            "type.explicit-destructor-call", "destructors cannot be called explicitly");
-                        return;
-                    }
                     SignatureId signature_id = table.signature_for(symbol);
                     SignatureRecord signature = table.signature(signature_id);
                     usize effective_start = table.call_type_count();
@@ -2434,8 +2421,8 @@ void validate_struct_literal(&inout ProjectBuilder builder, &inout TypeTables ta
             return;
         }
     }
-    SystemAllocator allocator();
-    Vector(SymbolId, SystemAllocator) seen(allocator, usize(0));
+    Memory allocator = table.memory();
+    Vector(SymbolId, Memory) seen(allocator, usize(0));
     usize index = usize(0);
     while (index < fields.len()) {
         NodeRef field = range_child(builder.project(), node, fields, index);
@@ -3280,7 +3267,9 @@ bool may_mutate_place(&in FrontendProject project, &in TypeTables table,
                         }
                     }
                 }
-                .none { return true; }
+                // Calls without a declared target are intrinsics and conversions, which
+                // take no mutable arguments; their operands are scanned below.
+                .none { }
             }
         }
         _ { }
@@ -3983,8 +3972,8 @@ void prepare_match(&inout ProjectBuilder builder, &inout TypeTables table,
         record_check_error(builder, table, diagnostics, value, TypeCheckKind.match_check,
             "type.match-ownership", "matching an owned place requires an explicit borrow or move");
     }
-    SystemAllocator allocator();
-    Vector(SymbolId, SystemAllocator) seen(allocator, usize(0));
+    Memory allocator = table.memory();
+    Vector(SymbolId, Memory) seen(allocator, usize(0));
     bool wildcard = false;
     usize index = usize(0);
     while (index < arms.len()) {
@@ -4153,14 +4142,14 @@ TypeResult match_expression_result(&inout ProjectBuilder builder, &inout TypeTab
     }
 }
 
-void append_unique_error(&inout Vector(TypeId, SystemAllocator) errors, TypeId id)
+void append_unique_error(&inout Vector(TypeId, Memory) errors, TypeId id)
     raises CapacityError, LayoutError, AllocationError, BoundsError {
     usize index = usize(0);
     while (index < errors.len()) { if (errors.get(index).equals(id)) { return; } index = index + usize(1); }
     errors.push(id);
 }
 
-void append_flow_errors(&in TypeTables table, &inout Vector(TypeId, SystemAllocator) errors, TypeFlow flow)
+void append_flow_errors(&in TypeTables table, &inout Vector(TypeId, Memory) errors, TypeFlow flow)
     raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError {
     usize index = usize(0);
     while (index < flow.error_count()) {
@@ -4178,8 +4167,8 @@ void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, No
     bool dependent_fallthrough = false;
     TypeDeferred fallthrough_reason = TypeDeferred.dependent_match;
     bool unknown_errors = false;
-    SystemAllocator allocator();
-    Vector(TypeId, SystemAllocator) errors(allocator, usize(0));
+    Memory allocator = table.memory();
+    Vector(TypeId, Memory) errors(allocator, usize(0));
     SyntaxData data = builder.project().frontend().node(node).payload();
     usize count = child_count(builder.project().frontend().node(node));
     usize index = usize(0);
@@ -4505,8 +4494,8 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
             }
         }
         .try_statement(body, catches) {
-            SystemAllocator allocator();
-            Vector(TypeResult, SystemAllocator) errors(allocator, usize(0));
+            Memory allocator = table.memory();
+            Vector(TypeResult, Memory) errors(allocator, usize(0));
             usize index = usize(0);
             while (index < context.caught_count) {
                 errors.push(table.error_at(context.caught_start + index));
@@ -4951,7 +4940,7 @@ pub TypeTables collect_project_types(&inout ProjectBuilder builder,
     &inout DiagnosticBag diagnostics)
     raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
         FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
-    TypeTables table = type_tables(builder.project().identity_value());
+    TypeTables table = type_tables(builder.project().identity_value(), builder.memory());
     table.prepare(builder.project());
     mark_comptime_regions(builder.project(), table);
     usize module_index = usize(0);
@@ -5154,12 +5143,12 @@ pub void check_project_bodies(&inout ProjectBuilder builder, &inout TypeTables t
     table.finish_bodies(builder.project().identity_value());
 }
 
-pub TypedProject analyze_typed_project(str entry, &in ProjectOptions options,
+pub TypedProject analyze_typed_project(Memory memory, str entry, &in ProjectOptions options,
     &inout DiagnosticBag diagnostics)
     raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
         ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
         ProjectReferenceError, NameReferenceError, Utf8Error {
-    ProjectBuilder builder = project_builder();
+    ProjectBuilder builder = project_builder(memory);
     load_module_graph_into(builder, entry, options, diagnostics);
     AnalysisState state = index_project(builder, diagnostics);
     resolve_project(builder, state, diagnostics);

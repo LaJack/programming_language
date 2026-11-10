@@ -1,5 +1,6 @@
 module bootstrap.syntax_dump;
 
+import bootstrap.memory;
 import bootstrap.source;
 import bootstrap.syntax;
 import std.collections.arena;
@@ -8,7 +9,7 @@ import std.memory;
 import std.string;
 
 void append_node_record(
-    &inout StringBuilder(SystemAllocator) output,
+    &inout StringBuilder(Memory) output,
     usize id,
     &in SyntaxNode node
 ) raises CapacityError, LayoutError, AllocationError {
@@ -778,7 +779,7 @@ void append_node_record(
 }
 
 usize append_tree(
-    &inout StringBuilder(SystemAllocator) output,
+    &inout StringBuilder(Memory) output,
     &in ParsedFile file,
     ArenaHandle(SyntaxNode) handle,
     usize id,
@@ -814,12 +815,12 @@ usize append_tree(
     return next;
 }
 
-pub String(SystemAllocator) dump_syntax(&in ParsedFile file)
+pub String(Memory) dump_syntax(&in ParsedFile file)
     raises CapacityError, LayoutError, AllocationError, Utf8Error,
         BoundsError, ArenaHandleError
 {
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) output(allocator);
+    Memory allocator = file.memory();
+    StringBuilder(Memory) output(allocator);
     usize next = usize(0);
     usize index = usize(0);
     while (index < file.root_count()) {
@@ -833,5 +834,5 @@ pub String(SystemAllocator) dump_syntax(&in ParsedFile file)
         next = append_tree(output, file, file.root(index), id, next);
         index = index + usize(1);
     }
-    return finish_string(SystemAllocator, output);
+    return finish_string(Memory, output);
 }

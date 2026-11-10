@@ -154,42 +154,6 @@ i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
 ''' + PROGRAM[PROGRAM.index("i32 main("):]
         self.check_program(source)
 
-    def test_noncopyable_entries_destroy_once_on_replace_remove_and_clear(self):
-        prelude = PRELUDE.replace(
-            "pub struct Key { i32 id; }",
-            "i32 key_drops = 0; pub struct Key { i32 id; "
-            "deinit(move self) { key_drops = key_drops + self.id; } }",
-        )
-        source = prelude + '''
-i32 destroyed = 0;
-pub struct Resource {
-    i32 id;
-    deinit(move self) { destroyed = destroyed + self.id; }
-}
-i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
-    HashMapCursorError {
-    {
-        SystemAllocator allocator();
-        HashMap(Key, Resource, SystemAllocator) map(allocator, usize(0));
-        map.insert(Key { id = 1 }, Resource { id = 1 });
-        map.insert(Key { id = 2 }, Resource { id = 2 });
-        map.insert(Key { id = 1 }, Resource { id = 4 });
-        if (destroyed != 1) { return 1; }
-        Key key = Key { id = 2 };
-        map.remove(key);
-        if (destroyed != 3) { return 2; }
-        map.clear();
-        if (destroyed != 7) { return 3; }
-        map.insert(Key { id = 3 }, Resource { id = 8 });
-    }
-    print(destroyed);
-    print(key_drops);
-    if (destroyed != 15 || key_drops != 9) { return 4; }
-    return 0;
-}
-''' + PROGRAM[PROGRAM.index("i32 main("):]
-        self.check_program(source)
-
     def test_live_entry_borrow_blocks_insertion(self):
         source = PRELUDE + '''
 void run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError {
@@ -243,18 +207,15 @@ void run() raises CapacityError, LayoutError, AllocationError {
             with self.assertRaisesRegex(SemanticError, "unsafe"):
                 CompilerDriver(print_handler=None).compile_hir(entry)
 
-    def test_failed_host_allocation_preserves_entries_cursor_and_destroys_argument(self):
+    def test_failed_host_allocation_preserves_entries_and_cursor(self):
         source = PRELUDE + '''
 extern "c" void arm_failure();
-i32 destroyed = 0;
-pub struct Resource {
-    i32 id;
-    deinit(move self) { destroyed = destroyed + self.id; }
-}
+pub struct Resource { i32 id; }
 i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     HashMapCursorError {
     SystemAllocator allocator();
     HashMap(Key, Resource, SystemAllocator) map(allocator, usize(6));
+    defer map.deinit();
     usize index = usize(0);
     while (index < usize(6)) {
         map.insert(Key { id = i32(index) }, Resource { id = 1 });
@@ -265,12 +226,12 @@ i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     bool failed = false;
     try { map.insert(Key { id = 99 }, Resource { id = 8 }); }
     catch AllocationError { failed = true; }
-    if (failed == false || map.len() != usize(6) || destroyed != 8) { return 1; }
+    if (failed == false || map.len() != usize(6)) { return 1; }
     if (map.advance(cursor) == false) { return 2; }
     Key first = Key { id = 0 };
     if (map.get(first).id != 1) { return 3; }
     map.clear();
-    if (destroyed != 14) { return 4; }
+    if (map.len() != usize(0)) { return 4; }
     return 0;
 }
 ''' + PROGRAM[PROGRAM.index("i32 main("):]

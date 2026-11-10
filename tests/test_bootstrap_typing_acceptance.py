@@ -21,22 +21,26 @@ import bootstrap.diagnostics;
 import std.collections.arena;
 import std.collections.vector;
 import std.memory;
+import bootstrap.memory;
 import std.string;
 
 i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     ProjectReferenceError, FrontendReferenceError, NameReferenceError,
     SourceMapError, ArenaHandleError, SyntaxValidationError {
-    ProjectBuilder builder = project_builder();
-    ProjectOptions options = project_options();
-    DiagnosticBag diagnostics(usize(1));
-    SystemAllocator allocator();
-    String(SystemAllocator) text(allocator, "i32 value = 1; i32 second = 2;");
+    ArenaAllocator arena(usize(4096));
+    defer arena.deinit();
+    Memory memory(arena);
+    ProjectBuilder builder = project_builder(memory);
+    ProjectOptions options = project_options(memory);
+    DiagnosticBag diagnostics(memory, usize(1));
+    Memory allocator = memory;
+    String(Memory) text(allocator, "i32 value = 1; i32 second = 2;");
     ParsedFileId file = builder.parse_source("fixture.jack", text, diagnostics,
         options.parser_options());
     NameId integer_name = builder.intern("i32");
     FrontendProject project = finish_project(builder);
     NodeRef node = project.frontend().root(file, usize(0));
-    TypeTables tables = type_tables(project.identity_value());
+    TypeTables tables = type_tables(project.identity_value(), memory);
     bool rejected = false;
     try { tables.intern(TypeShape.primitive(integer_name)); }
     catch BoundsError { rejected = true; }
@@ -59,13 +63,13 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     tables.add_pending(node, TypeDeferred.computed_type);
     if (tables.pending_count() != usize(1)) { return 5; }
     if (tables.has_result(node) == false) { return 6; }
-    ProjectBuilder other_builder = project_builder();
+    ProjectBuilder other_builder = project_builder(memory);
     NameId other_integer_name = other_builder.intern("i32");
     FrontendProject other = finish_project(other_builder);
-    TypeTables foreign = type_tables(other.identity_value());
+    TypeTables foreign = type_tables(other.identity_value(), memory);
     foreign.prepare(other);
     TypeId foreign_type = foreign.intern(TypeShape.primitive(other_integer_name));
-    TypeTables invalid = type_tables(project.identity_value());
+    TypeTables invalid = type_tables(project.identity_value(), memory);
     invalid.prepare(project);
     invalid.enter_bodies(project.identity_value());
     invalid.intern(TypeShape.array(foreign_type, usize(1)));
@@ -204,11 +208,11 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
 
     def test_optimized_concrete_checking_matches_native_backends(self):
         fixtures = (
-            ("module app; struct Resource { deinit(move self) {} } "
+            ("module app; struct Resource { void deinit(&inout self) {} } "
              "void accept(comptime type T, T value) {} "
              "void check() { Resource value; accept(Resource, value); }", 1),
-            ("module app; struct Resource { deinit(move self) {} } "
-             "void check() { Resource value; value.deinit(); }", 1),
+            ("module app; struct Resource { i32 id; void deinit(&inout self) {} } "
+             "void check() { Resource value = Resource { id = 1 }; value.deinit(); }", 0),
             ("module app; union Choice { first(i32 value); second; } "
              "i32 choose(&in Choice value) { "
              "return match (value) { .first(item) => item, .second => 0, }; }", 0),
@@ -257,14 +261,14 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
 
     def test_contextual_checker_matches_interpreter_and_llvm(self):
         fixtures = (
-            ("module app; struct Resource { deinit(move self) {} } "
+            ("module app; struct Resource { void deinit(&inout self) {} } "
              "void accept(comptime type T, T value) {} "
              "void check() { Resource value; accept(Resource, value); }", 1),
-            ("module app; struct Resource { deinit(move self) {} } "
+            ("module app; struct Resource { void deinit(&inout self) {} } "
              "union Choice(comptime type T) { item(T value); } "
              "void check() { Resource value; Choice(Resource) choice = Choice(Resource).item(value); }", 1),
-            ("module app; struct Resource { deinit(move self) {} } "
-             "void check() { Resource value; value.deinit(); }", 1),
+            ("module app; struct Resource { i32 id; void deinit(&inout self) {} } "
+             "void check() { Resource value = Resource { id = 1 }; value.deinit(); }", 0),
             ("module app; u8 narrow() { u8 value = 42; return 7; }", 0),
             ("module app; bool flag = 42;", 1),
             ("module app; union Choice { first; second; } "
@@ -283,7 +287,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
              "bool same(Choice a, Choice b) { return a == b; }", 0),
             ("module app; unsafe i32 read(?*in i32 pointer) { "
              "if (pointer == null) { return 0; } return *pointer; }", 0),
-            ("module app; struct Resource { deinit(move self) {} } "
+            ("module app; struct Resource { void deinit(&inout self) {} } "
              "void consume(Resource value) {}", 1),
             ("module app; struct Fault {} i32 fail() raises Fault { raise Fault {}; } "
              "i32 check() { try { return fail(); } catch Fault { return 0; } }", 0),

@@ -1,4 +1,4 @@
-"""`&init T` parameters: definite assignment and partial-initialization cleanup."""
+"""`&init T` parameters: definite assignment, and releasing partial state with errdefer."""
 
 import unittest
 
@@ -9,7 +9,7 @@ from tests.test_array_literals import outputs
 
 
 RESOURCES = '''
-struct R { i32 id; deinit(move self) { print(self.id); } }
+struct R { i32 id; void deinit(&inout self) { print(self.id); } }
 struct Fault { }
 void fail(bool really) raises Fault { if (really) { raise Fault { }; } }
 R make(i32 id) { return R { id = id }; }
@@ -72,9 +72,11 @@ class InitParameterRuleTests(unittest.TestCase):
 
 
 class PartialInitializationCleanupTests(unittest.TestCase):
+    """Nothing is destroyed implicitly (D15): a raising constructor releases
+    what it has already built with `errdefer`."""
     maxDiff = None
 
-    def test_raising_constructor_destroys_only_assigned_fields(self):
+    def test_errdefer_releases_fields_built_before_a_raise(self):
         self.assertEqual(
             ["self.id = 1", "91 = 91", "0 = 0", "self.id = 2", "self.id = 1"],
             outputs(self, RESOURCES + '''
@@ -82,144 +84,19 @@ class PartialInitializationCleanupTests(unittest.TestCase):
                     R a; R b;
                     init(&init self, bool bad) raises Fault {
                         self.a = make(1);
+                        errdefer self.a.deinit();
                         fail(bad);
                         self.b = make(2);
                     }
+                    void deinit(&inout self) { self.b.deinit(); self.a.deinit(); }
                 }
-                void build(bool bad) raises Fault { Two t(bad); print(0); }
+                void build(bool bad) raises Fault { Two t(bad); defer t.deinit(); print(0); }
                 i32 main(&in str[] arguments) {
                     try { build(true); } catch Fault { print(91); }
                     try { build(false); } catch Fault { print(92); }
                     return 0;
                 }
             '''))
-
-    def test_failure_before_any_field_destroys_nothing(self):
-        self.assertEqual(["91 = 91"], outputs(self, RESOURCES + '''
-            struct One { R a; init(&init self) raises Fault { fail(true); self.a = make(1); } }
-            void build() raises Fault { One o(); print(0); }
-            i32 main(&in str[] arguments) {
-                try { build(); } catch Fault { print(91); }
-                return 0;
-            }
-        '''))
-
-    def test_raise_statement_and_conditionally_assigned_fields(self):
-        self.assertEqual(["self.id = 2", "91 = 91", "92 = 92"], outputs(self, RESOURCES + '''
-            struct Two {
-                R a; R b;
-                init(&init self, bool first) raises Fault {
-                    if (first) { self.b = make(2); }
-                    raise Fault { };
-                }
-            }
-            void build(bool first) raises Fault { Two t(first); }
-            i32 main(&in str[] arguments) {
-                try { build(true); } catch Fault { print(91); }
-                try { build(false); } catch Fault { print(92); }
-                return 0;
-            }
-        '''))
-
-    def test_type_deinit_does_not_run_for_an_unfinished_object(self):
-        self.assertEqual(["self.id = 1", "91 = 91"], outputs(self, RESOURCES + '''
-            struct Owner {
-                R a;
-                init(&init self) raises Fault { self.a = make(1); fail(true); }
-                deinit(move self) { print(1000); }
-            }
-            void build() raises Fault { Owner o(); }
-            i32 main(&in str[] arguments) {
-                try { build(); } catch Fault { print(91); }
-                return 0;
-            }
-        '''))
-
-    def test_moved_and_reassigned_fields_are_destroyed_once(self):
-        self.assertEqual(["self.id = 1", "self.id = 2", "91 = 91"], outputs(self, RESOURCES + '''
-            void consume(move R r) { }
-            struct One {
-                R a;
-                init(&init self) raises Fault {
-                    self.a = make(1);
-                    consume(self.a);
-                    self.a = make(2);
-                    fail(true);
-                }
-            }
-            void build() raises Fault { One o(); }
-            i32 main(&in str[] arguments) {
-                try { build(); } catch Fault { print(91); }
-                return 0;
-            }
-        '''))
-
-    def test_reassigned_field_destroys_its_old_value(self):
-        self.assertEqual(["self.id = 1", "0 = 0", "self.id = 2"], outputs(self, RESOURCES + '''
-            struct One { R a; init(&init self) { self.a = make(1); self.a = make(2); } }
-            i32 main(&in str[] arguments) {
-                One o();
-                print(0);
-                return 0;
-            }
-        '''))
-
-    def test_forwarded_parameter_destroys_once_when_raising(self):
-        self.assertEqual(["self.id = 3", "91 = 91", "x.id = 4", "self.id = 4"], outputs(self, RESOURCES + '''
-            void fill(&init R target, i32 id, bool bad) raises Fault { target = make(id); fail(bad); }
-            void forward(&init R target, i32 id, bool bad) raises Fault { fill(target, id, bad); }
-            void build(bool bad, i32 id) raises Fault { R x; forward(x, id, bad); print(x.id); }
-            i32 main(&in str[] arguments) {
-                try { build(true, 3); } catch Fault { print(91); }
-                try { build(false, 4); } catch Fault { print(92); }
-                return 0;
-            }
-        '''))
-
-    def test_field_initialized_by_its_own_constructor(self):
-        self.assertEqual(["self.id = 5", "91 = 91"], outputs(self, RESOURCES + '''
-            struct Inner { R r; init(&init self) { self.r = make(5); } }
-            struct Outer {
-                Inner inner;
-                init(&init self) raises Fault { self.inner.init(); fail(true); }
-            }
-            void build() raises Fault { Outer o(); }
-            i32 main(&in str[] arguments) {
-                try { build(); } catch Fault { print(91); }
-                return 0;
-            }
-        '''))
-
-    def test_init_parameter_raising_after_whole_assignment(self):
-        self.assertEqual(["self.id = 7", "91 = 91", "x.id = 8", "self.id = 8"], outputs(self, RESOURCES + '''
-            void fill(&init R target, i32 id, bool bad) raises Fault {
-                target = make(id);
-                fail(bad);
-            }
-            void build(bool bad, i32 id) raises Fault {
-                R x;
-                fill(x, id, bad);
-                print(x.id);
-            }
-            i32 main(&in str[] arguments) {
-                try { build(true, 7); } catch Fault { print(91); }
-                try { build(false, 8); } catch Fault { print(92); }
-                return 0;
-            }
-        '''))
-
-    def test_return_transfers_a_complete_value_to_the_caller(self):
-        self.assertEqual(["0 = 0", "self.id = 2", "self.id = 1"], outputs(self, RESOURCES + '''
-            struct Two {
-                R a; R b;
-                init(&init self) { self.a = make(1); self.b = make(2); return; }
-            }
-            i32 main(&in str[] arguments) {
-                Two t();
-                print(0);
-                return 0;
-            }
-        '''))
 
 
 if __name__ == "__main__":

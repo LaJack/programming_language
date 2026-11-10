@@ -1,5 +1,6 @@
 module bootstrap.syntax;
 
+import bootstrap.memory;
 import bootstrap.lexer;
 import bootstrap.source;
 import std.collections.arena;
@@ -504,38 +505,42 @@ pub struct SyntaxBuilder {
     bool errors;
     usize scratch_high_water;
     usize scratch_capacity;
-    Vector(Token, SystemAllocator) tokens;
-    Arena(SyntaxNode, SystemAllocator) nodes;
-    Vector(ArenaHandle(SyntaxNode), SystemAllocator) links;
-    Vector(ArenaHandle(SyntaxNode), SystemAllocator) roots;
+    Vector(Token, Memory) tokens;
+    Arena(SyntaxNode, Memory) nodes;
+    Vector(ArenaHandle(SyntaxNode), Memory) links;
+    Vector(ArenaHandle(SyntaxNode), Memory) roots;
+    Memory memory;
 
     init(
         &init self,
+        Memory memory,
         SourceId source,
-        move Vector(Token, SystemAllocator) tokens
+        move Vector(Token, Memory) tokens
     ) raises CapacityError, LayoutError, AllocationError {
+        self.memory = memory;
         self.source = source;
         self.errors = false;
         self.scratch_high_water = usize(0);
         self.scratch_capacity = usize(0);
         self.tokens = move tokens;
-        SystemAllocator node_allocator();
-        Arena(SyntaxNode, SystemAllocator) nodes(
+        Memory node_allocator = memory;
+        Arena(SyntaxNode, Memory) nodes(
             node_allocator, self.tokens.len()
         );
         self.nodes = move nodes;
-        SystemAllocator link_allocator();
-        Vector(ArenaHandle(SyntaxNode), SystemAllocator) links(
+        Memory link_allocator = memory;
+        Vector(ArenaHandle(SyntaxNode), Memory) links(
             link_allocator, self.tokens.len()
         );
         self.links = move links;
-        SystemAllocator root_allocator();
-        Vector(ArenaHandle(SyntaxNode), SystemAllocator) roots(
+        Memory root_allocator = memory;
+        Vector(ArenaHandle(SyntaxNode), Memory) roots(
             root_allocator, usize(0)
         );
         self.roots = move roots;
     }
 
+    Memory memory(&in self) { return self.memory; }
     bool has_errors(&in self) { return self.errors; }
     void set_errors(&inout self, bool value) { self.errors = value; }
     void set_scratch_statistics(&inout self, usize peak, usize capacity) {
@@ -545,7 +550,7 @@ pub struct SyntaxBuilder {
 
     SourceId source_id(&in self) { return self.source; }
     usize token_count(&in self) { return self.tokens.len(); }
-    usize append_tokens(&inout self, &in Vector(Token, SystemAllocator) tokens)
+    usize append_tokens(&inout self, &in Vector(Token, Memory) tokens)
         raises CapacityError, LayoutError, AllocationError, BoundsError {
         usize start = self.tokens.len();
         usize index = usize(0);
@@ -601,6 +606,7 @@ pub struct ParsedFile {
     SyntaxBuilder storage;
 
     init(&init self, move SyntaxBuilder storage) { self.storage = move storage; }
+    Memory memory(&in self) { return self.storage.memory(); }
     bool has_errors(&in self) { return self.storage.has_errors(); }
     usize node_size(&in self) { return sizeof(SyntaxNode); }
     usize link_count(&in self) { return self.storage.links.len(); }
@@ -3034,10 +3040,10 @@ void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode
 pub void validate_syntax(&in SourceMap sources, &in ParsedFile file)
     raises SyntaxValidationError, BoundsError, ArenaHandleError, SourceMapError,
         CapacityError, LayoutError, AllocationError {
-    SystemAllocator pending_allocator();
-    Vector(ArenaHandle(SyntaxNode), SystemAllocator) pending(pending_allocator, file.root_count());
-    SystemAllocator seen_allocator();
-    Vector(bool, SystemAllocator) seen(seen_allocator, file.node_count());
+    Memory pending_allocator = file.memory();
+    Vector(ArenaHandle(SyntaxNode), Memory) pending(pending_allocator, file.root_count());
+    Memory seen_allocator = file.memory();
+    Vector(bool, Memory) seen(seen_allocator, file.node_count());
     usize index = usize(0);
     while (index < file.node_count()) { seen.push(false); index = index + usize(1); }
     index = usize(0);

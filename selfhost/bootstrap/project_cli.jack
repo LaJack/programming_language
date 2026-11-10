@@ -1,5 +1,6 @@
 module bootstrap.project_cli;
 
+import bootstrap.memory;
 import bootstrap.analysis;
 import bootstrap.diagnostics;
 import bootstrap.frontend;
@@ -21,10 +22,10 @@ import std.string;
 
 bool add_stub_option(&inout ProjectOptions options, str value)
     raises CapacityError, LayoutError, AllocationError, Utf8Error {
-    SystemAllocator left_allocator();
-    StringBuilder(SystemAllocator) left(left_allocator);
-    SystemAllocator right_allocator();
-    StringBuilder(SystemAllocator) right(right_allocator);
+    Memory left_allocator = options.memory();
+    StringBuilder(Memory) left(left_allocator);
+    Memory right_allocator = options.memory();
+    StringBuilder(Memory) right(right_allocator);
     bool separator = false;
     bool duplicate = false;
     usize index = usize(0);
@@ -39,15 +40,15 @@ bool add_stub_option(&inout ProjectOptions options, str value)
     }
     if (separator == false || duplicate || left.len() == usize(0)
         || right.len() == usize(0)) { return false; }
-    String(SystemAllocator) requested = finish_string(SystemAllocator, left);
-    String(SystemAllocator) replacement = finish_string(SystemAllocator, right);
+    String(Memory) requested = finish_string(Memory, left);
+    String(Memory) replacement = finish_string(Memory, right);
     if (valid_module_path(requested.as_str()) == false
         || valid_module_path(replacement.as_str()) == false) { return false; }
     options.add_stub(requested.as_str(), replacement.as_str());
     return true;
 }
 
-void append_deferred_summary(&inout StringBuilder(SystemAllocator) output,
+void append_deferred_summary(&inout StringBuilder(Memory) output,
     &in TypedProject typed, TypeDeferred reason, bool stable)
     raises CapacityError, LayoutError, AllocationError, BoundsError {
     usize count = typed.deferred_count(reason);
@@ -67,12 +68,12 @@ void append_deferred_summary(&inout StringBuilder(SystemAllocator) output,
     }
 }
 
-pub i32 run_project_mode(&in str[] arguments, str entry,
+pub i32 run_project_mode(Memory memory, &in str[] arguments, str entry,
     DiagnosticFormat format, i32 mode)
     raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
         ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
         ProjectReferenceError, NameReferenceError, Utf8Error, IoError {
-    ProjectOptions options = project_options();
+    ProjectOptions options = project_options(memory);
     usize index = usize(1);
     while (index < len(arguments)) {
         if (arguments[index] == "--module-root") {
@@ -87,23 +88,23 @@ pub i32 run_project_mode(&in str[] arguments, str entry,
         }
         index = index + usize(1);
     }
-    DiagnosticBag diagnostics(options.maximum_diagnostics());
+    DiagnosticBag diagnostics(memory, options.maximum_diagnostics());
     if (mode == i32(4) || mode == i32(5)) {
-        TypedProject typed = analyze_typed_project(entry, options, diagnostics);
+        TypedProject typed = analyze_typed_project(memory, entry, options, diagnostics);
         if (mode == i32(5)) {
-            String(SystemAllocator) dump = dump_types(typed);
+            String(Memory) dump = dump_types(typed);
             write_stdout(dump.as_str());
         }
         if (diagnostics.is_empty() == false || diagnostics.omitted() > usize(0)) {
             &in SourceMap sources = typed.project().frontend().source_map();
-            String(SystemAllocator) rendered =
+            String(Memory) rendered =
                 render_diagnostics(sources, diagnostics, format);
             write_stderr(rendered.as_str());
         }
         TypeStatus status = typed.status();
         if (typed.pending_count() > usize(0)) {
-            SystemAllocator allocator();
-            StringBuilder(SystemAllocator) summary(allocator);
+            Memory allocator = memory;
+            StringBuilder(Memory) summary(allocator);
             bool stable = format == DiagnosticFormat.stable;
             append_deferred_summary(summary, typed, TypeDeferred.computed_type, stable);
             append_deferred_summary(summary, typed, TypeDeferred.comptime_value, stable);
@@ -114,24 +115,24 @@ pub i32 run_project_mode(&in str[] arguments, str entry,
             append_deferred_summary(summary, typed, TypeDeferred.dependent_match, stable);
             append_deferred_summary(summary, typed, TypeDeferred.dependent_expression, stable);
             append_deferred_summary(summary, typed, TypeDeferred.array_literal_context, stable);
-            String(SystemAllocator) text = finish_string(SystemAllocator, summary);
+            String(Memory) text = finish_string(Memory, summary);
             write_stderr(text.as_str());
         }
         if (status == TypeStatus.invalid) { return 1; }
         if (status == TypeStatus.incomplete) { return 3; }
         return 0;
     }
-    FrontendProject project = analyze_project(entry, options, diagnostics);
+    FrontendProject project = analyze_project(memory, entry, options, diagnostics);
     if (mode == i32(2)) {
-        String(SystemAllocator) output = dump_modules(project);
+        String(Memory) output = dump_modules(project);
         write_stdout(output.as_str());
     } elif (mode == i32(3)) {
-        String(SystemAllocator) output = dump_symbols(project);
+        String(Memory) output = dump_symbols(project);
         write_stdout(output.as_str());
     }
     if (diagnostics.is_empty() == false || diagnostics.omitted() > usize(0)) {
         &in SourceMap sources = project.frontend().source_map();
-        String(SystemAllocator) output = render_diagnostics(sources, diagnostics, format);
+        String(Memory) output = render_diagnostics(sources, diagnostics, format);
         write_stderr(output.as_str());
     }
     if (project.has_errors()) { return 1; }

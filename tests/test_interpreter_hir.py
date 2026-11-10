@@ -68,7 +68,7 @@ class HIRInterpreterTests(unittest.TestCase):
         self.assertEqual(7, interpreter.global_scope.get('value'))
         self.assertEqual(1, interpreter.hir_return_executions)
 
-    def test_synthetic_deinit_method_body_executes_directly_from_hir(self):
+    def test_deinit_method_body_executes_directly_from_hir(self):
         class SpyInterpreter(Interpreter):
             def __init__(self):
                 super().__init__()
@@ -84,13 +84,14 @@ class HIRInterpreterTests(unittest.TestCase):
             i32 cleaned = 0;
 
             struct Resource {
-                void deinit(move self) {
+                void deinit(&inout self) {
                     cleaned = cleaned + 1;
                 }
             }
 
             void run() {
                 Resource resource = Resource { };
+                defer resource.deinit();
             }
 
             run();

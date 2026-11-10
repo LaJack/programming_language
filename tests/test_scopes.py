@@ -42,12 +42,13 @@ def outputs(test, source):
 
 class ShadowingTests(unittest.TestCase):
     def test_exit_code_for_an_outer_local_does_not_reach_a_shadowing_one(self):
-        # HIR gives the inner `x` its own name, so cleanup copied to the inner
-        # return still refers to the outer `x`.
-        self.assertEqual(["2", "1", "2"], outputs(self, '''
-            struct R { i32 id; deinit(move self) { print(self.id); } }
+        # HIR gives the inner `x` its own name, so a deferred statement copied
+        # to the inner return still refers to the outer `x`.
+        self.assertEqual(["1", "2"], outputs(self, '''
+            struct R { i32 id; }
             i32 f() {
                 R x = R { id = 1 };
+                defer print(x.id);
                 {
                     R x = R { id = 2 };
                     return x.id;

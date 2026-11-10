@@ -453,6 +453,9 @@ CASES = (
         "defer { try { step(); } catch Fault e { print(e.code); } } }",
         None, Check(())),
     DifferentialCase(
+        "defer_is_reserved", "void f() { i32 defer = 1; }",
+        "cannot be used as a name", Reject("parse.expected-token")),
+    DifferentialCase(
         "defer_return", "void f() { defer return; }",
         "cannot return", Reject("type.return-from-defer")),
     DifferentialCase(
@@ -494,10 +497,34 @@ CASES = (
         "unsafe { if (self.p != null) { self.reset(); *inout u8 q = self.p.offset(1); } } } }",
         "non-null raw pointer", Reject("type.nullable-pointer")),
     DifferentialCase(
+        "refinement_survives_pointer_intrinsic",
+        "void w(*inout u8 c) { } void f(?*inout u8 chunk) { unsafe { "
+        "if (chunk != null) { *inout u8 o = chunk.offset(1); w(chunk); } } }",
+        None, Check(())),
+    DifferentialCase(
         "refinement_survives_unrelated_borrow",
         "struct S { ?*inout u8 p; void bump(&inout self) { } } void g(&inout S s, &inout S t) { "
         "unsafe { if (s.p != null) { t.bump(); *inout u8 q = s.p.offset(1); } } }",
         None, Check(())),
+
+    # D15: deinit is an ordinary method, called explicitly.
+    DifferentialCase(
+        "deinit_called_explicitly",
+        "struct R { i32 id; void deinit(&inout self) { } } "
+        "void f() { R r = R { id = 1 }; defer r.deinit(); }",
+        None, Check(())),
+    DifferentialCase(
+        "deinit_with_parameters_and_errors",
+        "struct E { i32 code; } struct R { void deinit(&inout self, i32 reason) raises E { "
+        "raise E { code = reason }; } }",
+        None, Check(())),
+    DifferentialCase(
+        "error_payload_with_deinit",
+        "struct E { i32 c; void deinit(&inout self) { } } void f() raises E { raise E { c = 1 }; }",
+        None, Check(())),
+    DifferentialCase(
+        "consuming_self_receiver", "struct R { void reset(move self) { } }",
+        "explicit borrow type", Reject("type.invalid-receiver")),
 
     # Type aliases (D21): a type-shaped binding names its target transparently.
     DifferentialCase(
@@ -651,7 +678,7 @@ CASES += (
         Reject("unsupported.comptime-field")),
 )
 
-ARRAY_RESOURCE = ("struct R { i32 id; deinit(move self) { } } "
+ARRAY_RESOURCE = ("struct R { i32 id; void deinit(&inout self) { } } "
                   "R make() { return R { id = 1 }; } ")
 
 # Array list and repeat literals take their type from the slot they initialize.
@@ -713,12 +740,12 @@ CASES += (
                      "must be an explicit", Reject("type.invalid-parameter")),
     DifferentialCase("partial_move_out_of_deinit_element",
                      ARRAY_RESOURCE + "void f() { R[1] a = [make()]; i32 x = move a[0].id; }",
-                     "declares deinit", Check(), later_pass=OWNERSHIP),
+                     None, Check()),
     DifferentialCase("whole_array_assignment_through_borrow",
                      "void f(&inout u8[2] b) { u8[2] o = [1, 2]; b = o; }", None, Check()),
 )
 
-INIT_RESOURCE = ("struct R { i32 id; deinit(move self) { } } "
+INIT_RESOURCE = ("struct R { i32 id; void deinit(&inout self) { } } "
                  "R make() { return R { id = 1 }; } ")
 
 # `&init T` parameters. Definite assignment belongs to the ownership phase; the

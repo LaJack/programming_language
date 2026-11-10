@@ -1,5 +1,6 @@
 module bootstrap.types;
 
+import bootstrap.memory;
 import bootstrap.project;
 import bootstrap.type_model;
 import bootstrap.symbolic_storage;
@@ -265,13 +266,13 @@ PendingKey implements HashKey {
 }
 
 pub struct TypeFileIndex {
-    Vector(usize, SystemAllocator) results;
-    Vector(usize, SystemAllocator) targets;
-    Vector(usize, SystemAllocator) flows;
-    Vector(usize, SystemAllocator) calls;
-    Vector(SubstitutionLink, SystemAllocator) call_environments;
+    Vector(usize, Memory) results;
+    Vector(usize, Memory) targets;
+    Vector(usize, Memory) flows;
+    Vector(usize, Memory) calls;
+    Vector(SubstitutionLink, Memory) call_environments;
     // Nodes inside a syntactic comptime region, including the opening node.
-    Vector(bool, SystemAllocator) comptime_regions;
+    Vector(bool, Memory) comptime_regions;
 }
 
 pub union TypePhase { unprepared; declarations; bodies; checked; validated; }
@@ -279,29 +280,30 @@ pub union TypePhase { unprepared; declarations; bodies; checked; validated; }
 pub struct TypeTables {
     usize identity;
     SymbolicTables symbolic;
-    Vector(TypeRecord, SystemAllocator) types;
-    Vector(TypeArgument, SystemAllocator) arguments;
-    Vector(SignatureRecord, SystemAllocator) signatures;
-    Vector(SignatureParameter, SystemAllocator) parameters;
-    Vector(TypeResult, SystemAllocator) errors;
-    Vector(TypedOccurrence, SystemAllocator) occurrences;
-    Vector(PendingType, SystemAllocator) pending;
-    Vector(TypeCheckFailure, SystemAllocator) failures;
-    Vector(TypeConversion, SystemAllocator) conversions;
-    Vector(TypeTarget, SystemAllocator) targets;
-    Vector(TypeRefinement, SystemAllocator) refinements;
-    Vector(NonNullFact, SystemAllocator) nonnull_facts;
-    Vector(TypeFlow, SystemAllocator) flows;
-    Vector(TypeId, SystemAllocator) flow_errors;
-    Vector(TypeExpressionAccess, SystemAllocator) accesses;
-    Vector(TypeCall, SystemAllocator) calls;
-    Vector(TypeResult, SystemAllocator) call_types;
-    HashMap(PendingKey, usize, SystemAllocator) pending_index;
-    Vector(TypeFileIndex, SystemAllocator) files;
-    Vector(usize, SystemAllocator) signature_index;
+    Vector(TypeRecord, Memory) types;
+    Vector(TypeArgument, Memory) arguments;
+    Vector(SignatureRecord, Memory) signatures;
+    Vector(SignatureParameter, Memory) parameters;
+    Vector(TypeResult, Memory) errors;
+    Vector(TypedOccurrence, Memory) occurrences;
+    Vector(PendingType, Memory) pending;
+    Vector(TypeCheckFailure, Memory) failures;
+    Vector(TypeConversion, Memory) conversions;
+    Vector(TypeTarget, Memory) targets;
+    Vector(TypeRefinement, Memory) refinements;
+    Vector(NonNullFact, Memory) nonnull_facts;
+    Vector(TypeFlow, Memory) flows;
+    Vector(TypeId, Memory) flow_errors;
+    Vector(TypeExpressionAccess, Memory) accesses;
+    Vector(TypeCall, Memory) calls;
+    Vector(TypeResult, Memory) call_types;
+    HashMap(PendingKey, usize, Memory) pending_index;
+    Vector(TypeFileIndex, Memory) files;
+    Vector(usize, Memory) signature_index;
     usize expression_checks;
     usize expression_requests;
     TypePhase phase;
+    Memory memory;
 
     void enter_bodies(&inout self, usize identity) raises ProjectReferenceError {
         if (self.identity != identity || self.phase != TypePhase.declarations) {
@@ -317,6 +319,8 @@ pub struct TypeTables {
         self.symbolic.freeze();
     }
 
+    Memory memory(&in self) { return self.memory; }
+
     void prepare(&inout self, &in FrontendProject project)
         raises CapacityError, LayoutError, AllocationError, BoundsError,
             ProjectReferenceError, FrontendReferenceError {
@@ -327,18 +331,18 @@ pub struct TypeTables {
         while (index < project.frontend().file_count()) {
             ParsedFileId file = project.frontend().file_at(index);
             usize count = project.frontend().file(file).node_count();
-            SystemAllocator allocator();
-            Vector(usize, SystemAllocator) results(allocator, count);
-            SystemAllocator target_allocator();
-            Vector(usize, SystemAllocator) targets(target_allocator, count);
-            SystemAllocator flow_allocator();
-            Vector(usize, SystemAllocator) flows(flow_allocator, count);
-            SystemAllocator call_allocator();
-            Vector(usize, SystemAllocator) calls(call_allocator, count);
-            SystemAllocator environment_allocator();
-            Vector(SubstitutionLink, SystemAllocator) call_environments(environment_allocator, count);
-            SystemAllocator region_allocator();
-            Vector(bool, SystemAllocator) comptime_regions(region_allocator, count);
+            Memory allocator = self.memory;
+            Vector(usize, Memory) results(allocator, count);
+            Memory target_allocator = self.memory;
+            Vector(usize, Memory) targets(target_allocator, count);
+            Memory flow_allocator = self.memory;
+            Vector(usize, Memory) flows(flow_allocator, count);
+            Memory call_allocator = self.memory;
+            Vector(usize, Memory) calls(call_allocator, count);
+            Memory environment_allocator = self.memory;
+            Vector(SubstitutionLink, Memory) call_environments(environment_allocator, count);
+            Memory region_allocator = self.memory;
+            Vector(bool, Memory) comptime_regions(region_allocator, count);
             usize node = usize(0);
             while (node < count) {
                 results.push(usize(0)); targets.push(usize(0)); flows.push(usize(0)); calls.push(usize(0)); node = node + usize(1);
@@ -895,49 +899,49 @@ bool same_shape(&in TypeTables table, TypeShape left, TypeShape right)
     };
 }
 
-pub TypeTables type_tables(usize identity)
+pub TypeTables type_tables(usize identity, Memory memory)
     raises CapacityError, LayoutError, AllocationError {
-    SymbolicTables symbolic = symbolic_tables(identity);
-    SystemAllocator type_allocator();
-    Vector(TypeRecord, SystemAllocator) types(type_allocator, usize(0));
-    SystemAllocator argument_allocator();
-    Vector(TypeArgument, SystemAllocator) arguments(argument_allocator, usize(0));
-    SystemAllocator signature_allocator();
-    Vector(SignatureRecord, SystemAllocator) signatures(signature_allocator, usize(0));
-    SystemAllocator parameter_allocator();
-    Vector(SignatureParameter, SystemAllocator) parameters(parameter_allocator, usize(0));
-    SystemAllocator error_allocator();
-    Vector(TypeResult, SystemAllocator) errors(error_allocator, usize(0));
-    SystemAllocator occurrence_allocator();
-    Vector(TypedOccurrence, SystemAllocator) occurrences(occurrence_allocator, usize(0));
-    SystemAllocator pending_allocator();
-    Vector(PendingType, SystemAllocator) pending(pending_allocator, usize(0));
-    SystemAllocator failure_allocator();
-    Vector(TypeCheckFailure, SystemAllocator) failures(failure_allocator, usize(0));
-    SystemAllocator conversion_allocator();
-    Vector(TypeConversion, SystemAllocator) conversions(conversion_allocator, usize(0));
-    SystemAllocator target_allocator();
-    Vector(TypeTarget, SystemAllocator) targets(target_allocator, usize(0));
-    SystemAllocator refinement_allocator();
-    Vector(TypeRefinement, SystemAllocator) refinements(refinement_allocator, usize(0));
-    SystemAllocator fact_allocator();
-    Vector(NonNullFact, SystemAllocator) nonnull_facts(fact_allocator, usize(0));
-    SystemAllocator flow_allocator();
-    Vector(TypeFlow, SystemAllocator) flows(flow_allocator, usize(0));
-    SystemAllocator flow_error_allocator();
-    Vector(TypeId, SystemAllocator) flow_errors(flow_error_allocator, usize(0));
-    SystemAllocator access_allocator();
-    Vector(TypeExpressionAccess, SystemAllocator) accesses(access_allocator, usize(0));
-    SystemAllocator call_allocator();
-    Vector(TypeCall, SystemAllocator) calls(call_allocator, usize(0));
-    SystemAllocator call_type_allocator();
-    Vector(TypeResult, SystemAllocator) call_types(call_type_allocator, usize(0));
-    SystemAllocator pending_index_allocator();
-    HashMap(PendingKey, usize, SystemAllocator) pending_index(pending_index_allocator, usize(0));
-    SystemAllocator files_allocator();
-    Vector(TypeFileIndex, SystemAllocator) files(files_allocator, usize(0));
-    SystemAllocator signature_index_allocator();
-    Vector(usize, SystemAllocator) signature_index(signature_index_allocator, usize(0));
+    SymbolicTables symbolic = symbolic_tables(identity, memory);
+    Memory type_allocator = memory;
+    Vector(TypeRecord, Memory) types(type_allocator, usize(0));
+    Memory argument_allocator = memory;
+    Vector(TypeArgument, Memory) arguments(argument_allocator, usize(0));
+    Memory signature_allocator = memory;
+    Vector(SignatureRecord, Memory) signatures(signature_allocator, usize(0));
+    Memory parameter_allocator = memory;
+    Vector(SignatureParameter, Memory) parameters(parameter_allocator, usize(0));
+    Memory error_allocator = memory;
+    Vector(TypeResult, Memory) errors(error_allocator, usize(0));
+    Memory occurrence_allocator = memory;
+    Vector(TypedOccurrence, Memory) occurrences(occurrence_allocator, usize(0));
+    Memory pending_allocator = memory;
+    Vector(PendingType, Memory) pending(pending_allocator, usize(0));
+    Memory failure_allocator = memory;
+    Vector(TypeCheckFailure, Memory) failures(failure_allocator, usize(0));
+    Memory conversion_allocator = memory;
+    Vector(TypeConversion, Memory) conversions(conversion_allocator, usize(0));
+    Memory target_allocator = memory;
+    Vector(TypeTarget, Memory) targets(target_allocator, usize(0));
+    Memory refinement_allocator = memory;
+    Vector(TypeRefinement, Memory) refinements(refinement_allocator, usize(0));
+    Memory fact_allocator = memory;
+    Vector(NonNullFact, Memory) nonnull_facts(fact_allocator, usize(0));
+    Memory flow_allocator = memory;
+    Vector(TypeFlow, Memory) flows(flow_allocator, usize(0));
+    Memory flow_error_allocator = memory;
+    Vector(TypeId, Memory) flow_errors(flow_error_allocator, usize(0));
+    Memory access_allocator = memory;
+    Vector(TypeExpressionAccess, Memory) accesses(access_allocator, usize(0));
+    Memory call_allocator = memory;
+    Vector(TypeCall, Memory) calls(call_allocator, usize(0));
+    Memory call_type_allocator = memory;
+    Vector(TypeResult, Memory) call_types(call_type_allocator, usize(0));
+    Memory pending_index_allocator = memory;
+    HashMap(PendingKey, usize, Memory) pending_index(pending_index_allocator, usize(0));
+    Memory files_allocator = memory;
+    Vector(TypeFileIndex, Memory) files(files_allocator, usize(0));
+    Memory signature_index_allocator = memory;
+    Vector(usize, Memory) signature_index(signature_index_allocator, usize(0));
     return TypeTables {
         identity = identity, symbolic = move symbolic, types = move types, arguments = move arguments,
         signatures = move signatures, parameters = move parameters,
@@ -951,6 +955,7 @@ pub TypeTables type_tables(usize identity)
         pending_index = move pending_index,
         files = move files, signature_index = move signature_index,
         expression_checks = usize(0), expression_requests = usize(0), phase = TypePhase.unprepared,
+        memory = memory,
     };
 }
 

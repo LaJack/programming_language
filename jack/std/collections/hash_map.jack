@@ -161,7 +161,7 @@ pub struct HashMap(
 
     void clear(&inout self) raises LayoutError {
         self.check_generation();
-        unsafe { self.destroy_entries(); }
+        unsafe { self.discard_entries(); }
         self.generation = self.generation + usize(1);
     }
 
@@ -310,7 +310,7 @@ pub struct HashMap(
         self.used = self.length;
     }
 
-    unsafe void destroy_entries(&inout self) {
+    unsafe void discard_entries(&inout self) {
         usize index = self.buckets;
         unsafe {
             while (index > usize(0)) {
@@ -327,9 +327,10 @@ pub struct HashMap(
         self.used = usize(0);
     }
 
-    deinit(move self) {
+    // Releases the map's storage. Keys and values are not released.
+    void deinit(&inout self) {
         unsafe {
-            self.destroy_entries();
+            self.discard_entries();
             Allocation allocation = move self.allocation;
             self.allocator.deallocate(allocation);
         }

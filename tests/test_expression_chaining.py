@@ -181,7 +181,7 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
         '''
         self.assert_runtime_output(source, ['1', '4', '1', '2', '6', '5', '3', '2', '9'])
 
-    def test_owned_temporary_receiver_lives_through_full_expression(self):
+    def test_temporary_receivers_are_evaluated_once_in_order(self):
         source = '''
             struct Resource {
                 i32 value;
@@ -191,7 +191,6 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
                     return Resource { value = self.value + 1 };
                 }
                 &in i32 borrow_value(&in self) { return &in self.value; }
-                deinit(move self) { print(3); }
             }
             Resource make() { print(1); return Resource { value = 7 }; }
             i32 main(&in str[] arguments) {
@@ -207,33 +206,31 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
         self.assert_runtime_output(
             source,
             [
-                '1', '2', '3', '7',
-                '1', '2', '7', '3',
-                '1', '7', '3',
-                '1', '7', '3',
-                '1', '4', '2', '8', '3', '3',
+                '1', '2', '7',
+                '1', '2', '7',
+                '1', '7',
+                '1', '7',
+                '1', '4', '2', '8',
             ],
         )
 
-    def test_legacy_global_initializer_has_a_temporary_scope(self):
+    def test_legacy_global_initializer_reads_a_temporary(self):
         source = '''
             struct Resource {
                 i32 value;
                 i32 read(&in self) { return self.value; }
-                deinit(move self) { print(2); }
             }
             Resource make() { print(1); return Resource { value = 7 }; }
             i32 result = make().read();
             print(result);
         '''
-        self.assert_runtime_output(source, ['1', '2', '7'])
+        self.assert_runtime_output(source, ['1', '7'])
 
     def test_borrow_from_owned_temporary_cannot_escape(self):
         source = '''
             struct Resource {
                 i32 value;
                 &in i32 borrow_value(&in self) { return &in self.value; }
-                deinit(move self) { }
             }
             Resource make() { return Resource { value = 7 }; }
         '''
@@ -244,12 +241,11 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
                 &in i32 bad() { return make().borrow_value(); }
             '''))
 
-    def test_string_view_uses_the_temporary_owner_lifetime(self):
+    def test_string_view_of_a_temporary_cannot_be_stored(self):
         source = '''
             struct Resource {
                 str text;
                 str text_view(&in self) { return self.text; }
-                deinit(move self) { print(2); }
             }
             Resource make() { print(1); return Resource { text = "hello" }; }
             str static_text() { return "static"; }
@@ -259,20 +255,17 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
                 return 0;
             }
         '''
-        self.assert_runtime_output(source, ['1', 'hello', '2', 'static'])
+        self.assert_runtime_output(source, ['1', 'hello', 'static'])
         with self.assertRaisesRegex(SemanticError, 'owned temporary'):
             compile_to_hir(parse(source.replace(
                 'print(make().text_view());',
                 'str escaped = make().text_view();'
             )))
 
-    def test_call_arguments_are_evaluated_left_to_right_and_cleaned_on_error(self):
+    def test_call_arguments_are_evaluated_left_to_right(self):
         source = '''
             struct Failure { }
-            struct Resource {
-                i32 id;
-                deinit(move self) { print(self.id); }
-            }
+            struct Resource { i32 id; }
             Resource make_resource(i32 id) { print(id); return Resource { id = id }; }
             i32 fail() raises Failure { print(3); raise Failure { }; }
             void consume(move Resource resource, i32 value) { print(value); }
@@ -282,14 +275,13 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
                 return 0;
             }
         '''
-        self.assert_runtime_output(source, ['1', '3', '1', '4'])
+        self.assert_runtime_output(source, ['1', '3', '4'])
 
-    def test_condition_temporary_dies_before_selected_branch(self):
+    def test_conditions_evaluate_their_temporaries_in_order(self):
         source = '''
             struct Probe {
                 bool answer;
                 bool test(&in self) { print(2); return self.answer; }
-                deinit(move self) { print(3); }
             }
             Probe probe(bool answer) { print(1); return Probe { answer = answer }; }
             i32 main(&in str[] arguments) {
@@ -298,14 +290,13 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
                 return 0;
             }
         '''
-        self.assert_runtime_output(source, ['1', '2', '3', '1', '2', '3', '4'])
+        self.assert_runtime_output(source, ['1', '2', '1', '2', '4'])
 
-    def test_loop_condition_gets_a_fresh_temporary_scope(self):
+    def test_loop_condition_is_evaluated_each_iteration(self):
         source = '''
             struct Probe {
                 bool answer;
                 bool test(&in self) { print(2); return self.answer; }
-                deinit(move self) { print(3); }
             }
             Probe probe(bool answer) { print(1); return Probe { answer = answer }; }
             i32 main(&in str[] arguments) {
@@ -319,15 +310,14 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
         '''
         self.assert_runtime_output(
             source,
-            ['1', '2', '3', '4', '1', '2', '3', '4', '1', '2', '3'],
+            ['1', '2', '4', '1', '2', '4', '1', '2'],
         )
 
-    def test_for_condition_gets_a_fresh_temporary_scope(self):
+    def test_for_condition_is_evaluated_each_iteration(self):
         source = '''
             struct Probe {
                 bool answer;
                 bool test(&in self) { print(2); return self.answer; }
-                deinit(move self) { print(3); }
             }
             Probe probe(bool answer) { print(1); return Probe { answer = answer }; }
             i32 main(&in str[] arguments) {
@@ -339,14 +329,13 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
         '''
         self.assert_runtime_output(
             source,
-            ['1', '2', '3', '4', '1', '2', '3', '4', '1', '2', '3'],
+            ['1', '2', '4', '1', '2', '4', '1', '2'],
         )
 
     def test_short_circuit_does_not_create_unselected_temporaries(self):
         source = '''
             struct Probe {
                 bool test(&in self) { print(2); return true; }
-                deinit(move self) { print(3); }
             }
             bool left(bool value) { print(1); return value; }
             Probe probe() { print(4); return Probe { }; }
@@ -358,15 +347,14 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
             }
         '''
         self.assert_runtime_output(
-            source, ['1', '1', '4', '2', '3', '5', '1', '6']
+            source, ['1', '1', '4', '2', '5', '1', '6']
         )
 
-    def test_match_arm_temporaries_are_lazy_and_branch_local(self):
+    def test_match_arm_temporaries_are_lazy(self):
         source = '''
             union Choice { no; yes; }
             struct Probe {
                 i32 read(&in self) { print(2); return 7; }
-                deinit(move self) { print(3); }
             }
             Probe probe() { print(1); return Probe { }; }
             i32 main(&in str[] arguments) {
@@ -385,7 +373,7 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
                 return 0;
             }
         '''
-        self.assert_runtime_output(source, ['1', '2', '3', '7', '8'])
+        self.assert_runtime_output(source, ['1', '2', '7', '8'])
 
     def test_chained_borrow_provenance(self):
         prefix = '''

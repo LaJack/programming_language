@@ -162,7 +162,9 @@ pub struct Vector(comptime type T, comptime type A: Allocator) {
     bool is_empty(&in self) { return self.length == usize(0); }
     bool is_full(&in self) { return self.length == self.capacity; }
 
-    deinit(move self) {
+    // Releases the vector's storage. Elements are not released: a vector of
+    // values that own resources must release each element first.
+    void deinit(&inout self) {
         self.clear();
         unsafe {
             Allocation allocation = move self.allocation;

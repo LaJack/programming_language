@@ -23,12 +23,15 @@ key and return a value borrow, raising `KeyNotFoundError` when absent. Bind look
 keys to locals where the compiler requires an addressable argument.
 
 `insert(move K key, move V value)` returns `Option(V)` containing the previous
-value on replacement. Replacement keeps the original key and destroys the incoming
-duplicate key. `remove(&in K key)` returns the removed value or `none`, destroying
-the removed key. Discarded owned results are destroyed at the statement boundary.
+value on replacement. Replacement keeps the original key and discards the incoming
+duplicate key. `remove(&in K key)` returns the removed value or `none` and discards
+the removed key. Nothing is released implicitly (D15): a caller whose keys or
+values own resources releases the returned values, and does not store keys that
+need releasing.
 
-`reserve(minimum_capacity)` grows bucket capacity when needed; `clear` destroys all
-entries while retaining storage. Insertion, reserve, and construction may raise
+`reserve(minimum_capacity)` grows bucket capacity when needed; `clear` discards all
+entries without releasing them while retaining storage; `deinit()` returns the
+storage to the allocator. Insertion, reserve, and construction may raise
 `CapacityError`, `LayoutError`, or `AllocationError`. Removal and clear may raise
 `LayoutError` if the checked mutation generation is exhausted. Construction also
 checks process-local identity exhaustion before allocation.
@@ -38,7 +41,7 @@ load. Deleted buckets can be reused; insertion may rehash when a fresh bucket
 would exceed that limit. Growth allocates replacement storage before relocation.
 Relocation uses cached hashes, performs no fallible calls, and commits only after
 moving all entries. Allocation failure preserves existing entries and cursors;
-the moved insertion arguments are destroyed during propagation.
+the moved insertion arguments are consumed.
 
 For bounded storage, use
 `StaticAllocator(HashMapBucket(K, V), N)`. Bucket fields remain private.
@@ -48,7 +51,7 @@ The map recomputes storage addresses, so moving it also moves inline storage
 without retaining stale pointers. A zero-capacity map is valid.
 
 Lookup, insertion, and removal are expected O(1), with O(n) worst cases. Rehash
-and clear are O(n) in bucket count. Iteration and destruction order are unspecified.
+and clear are O(n) in bucket count. Iteration order is unspecified.
 Callers must not depend on bucket order; compiler dumps use ordered side vectors.
 
 ## Iteration

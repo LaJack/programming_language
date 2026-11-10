@@ -1,0 +1,11 @@
+module bootstrap.memory;
+
+import std.memory;
+
+// Every bootstrap container allocates from one arena owned by the entry point,
+// which releases everything at once with `arena.deinit()`. Owners keep a copy
+// of this handle and hand copies to the containers they create.
+pub comptime type Memory = AllocatorRef(ArenaAllocator);
+
+// The chunk size entry points give their arena.
+pub usize bootstrap_chunk_size() { return usize(4096); }

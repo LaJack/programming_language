@@ -186,13 +186,6 @@ class BackendHIRValidator:
                 or not target.name.startswith(f'{owner}.')
             ):
                 self._fail(f'Method call target "{target.name}" is incomplete.', call.span)
-            if target.name.endswith('.deinit'):
-                owner_type = self.types.get(owner)
-                if not isinstance(owner_type, HIRTypeDeclaration) or not any(
-                    method.name == 'deinit' and method.self_parameter is not None
-                    for method in owner_type.methods
-                ):
-                    self._fail(f'Invalid cleanup call "{target.name}".', call.span)
 
     def _enum_construct(self, expression: HIREnumConstructExpression) -> None:
         declaration = self.types.get(expression.enum_name)
@@ -251,10 +244,6 @@ class BackendHIRValidator:
         if declaration.name in seen:
             return
         seen.add(declaration.name)
-        if any(method.name == 'deinit' for method in declaration.methods):
-            self._fail(
-                f'Error payload "{declaration.name}" cannot define deinit.', span
-            )
         fields = (
             declaration.fields
             if isinstance(declaration, HIRTypeDeclaration)

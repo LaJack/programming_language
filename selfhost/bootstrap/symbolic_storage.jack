@@ -1,5 +1,6 @@
 module bootstrap.symbolic_storage;
 
+import bootstrap.memory;
 import bootstrap.type_model;
 import bootstrap.project;
 import bootstrap.frontend;
@@ -48,16 +49,17 @@ pub struct TermApplication {
 pub struct SymbolicTables {
     usize identity;
     bool active;
-    Vector(TermRecord, SystemAllocator) terms;
-    Vector(TermId, SystemAllocator) operands;
-    Vector(SubstitutionRecord, SystemAllocator) substitutions;
-    Vector(SubstitutionBinding, SystemAllocator) bindings;
-    Vector(TermOrigin, SystemAllocator) origins;
-    HashMap(SymbolicHash, usize, SystemAllocator) term_index;
-    HashMap(SymbolicHash, usize, SystemAllocator) substitution_index;
-    Vector(TermApplication, SystemAllocator) applications;
-    HashMap(SymbolicHash, usize, SystemAllocator) application_index;
+    Vector(TermRecord, Memory) terms;
+    Vector(TermId, Memory) operands;
+    Vector(SubstitutionRecord, Memory) substitutions;
+    Vector(SubstitutionBinding, Memory) bindings;
+    Vector(TermOrigin, Memory) origins;
+    HashMap(SymbolicHash, usize, Memory) term_index;
+    HashMap(SymbolicHash, usize, Memory) substitution_index;
+    Vector(TermApplication, Memory) applications;
+    HashMap(SymbolicHash, usize, Memory) application_index;
     usize hits;
+    Memory memory;
 
     void begin(&inout self, usize identity)
         raises ProjectReferenceError, CapacityError, LayoutError, AllocationError {
@@ -222,8 +224,8 @@ pub struct SymbolicTables {
         raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
         self.require_active();
         if (project.identity_value() != self.identity) { raise ProjectReferenceError {}; }
-        SystemAllocator allocator();
-        Vector(SubstitutionBinding, SystemAllocator) ordered(allocator, len(supplied));
+        Memory allocator = self.memory;
+        Vector(SubstitutionBinding, Memory) ordered(allocator, len(supplied));
         usize index = usize(0);
         while (index < len(supplied)) {
             SubstitutionBinding binding = supplied[index];
@@ -606,19 +608,20 @@ u64 invalid_aggregate_kind() raises ProjectReferenceError {
     raise ProjectReferenceError {};
 }
 
-pub SymbolicTables symbolic_tables(usize identity) raises CapacityError, LayoutError, AllocationError {
-    SystemAllocator a(); Vector(TermRecord, SystemAllocator) terms(a, usize(0));
-    SystemAllocator b(); Vector(TermId, SystemAllocator) operands(b, usize(0));
-    SystemAllocator c(); Vector(SubstitutionRecord, SystemAllocator) substitutions(c, usize(0));
-    SystemAllocator d(); Vector(SubstitutionBinding, SystemAllocator) bindings(d, usize(0));
-    SystemAllocator e(); Vector(TermOrigin, SystemAllocator) origins(e, usize(0));
-    SystemAllocator f(); HashMap(SymbolicHash, usize, SystemAllocator) term_index(f, usize(0));
-    SystemAllocator g(); HashMap(SymbolicHash, usize, SystemAllocator) substitution_index(g, usize(0));
-    SystemAllocator h(); Vector(TermApplication, SystemAllocator) applications(h, usize(0));
-    SystemAllocator i(); HashMap(SymbolicHash, usize, SystemAllocator) application_index(i, usize(0));
+pub SymbolicTables symbolic_tables(usize identity, Memory memory) raises CapacityError, LayoutError, AllocationError {
+    Memory a = memory; Vector(TermRecord, Memory) terms(a, usize(0));
+    Memory b = memory; Vector(TermId, Memory) operands(b, usize(0));
+    Memory c = memory; Vector(SubstitutionRecord, Memory) substitutions(c, usize(0));
+    Memory d = memory; Vector(SubstitutionBinding, Memory) bindings(d, usize(0));
+    Memory e = memory; Vector(TermOrigin, Memory) origins(e, usize(0));
+    Memory f = memory; HashMap(SymbolicHash, usize, Memory) term_index(f, usize(0));
+    Memory g = memory; HashMap(SymbolicHash, usize, Memory) substitution_index(g, usize(0));
+    Memory h = memory; Vector(TermApplication, Memory) applications(h, usize(0));
+    Memory i = memory; HashMap(SymbolicHash, usize, Memory) application_index(i, usize(0));
     return SymbolicTables { identity = identity, active = false, terms = move terms,
         operands = move operands, substitutions = move substitutions, bindings = move bindings,
         origins = move origins, term_index = move term_index, substitution_index = move substitution_index,
-        applications = move applications, application_index = move application_index, hits = usize(0) };
+        applications = move applications, application_index = move application_index, hits = usize(0),
+        memory = memory };
 }
 

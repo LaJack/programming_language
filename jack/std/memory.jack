@@ -47,7 +47,9 @@ pub struct Allocation {
         return self.granted_layout;
     }
 
-    deinit(move self) { }
+    // Keeps the token move-only until moves are removed (D15); it releases
+    // nothing. Give an allocation back with `Allocator.deallocate`.
+    void deinit(&inout self) { }
 }
 
 pub interface Allocator {
@@ -242,9 +244,9 @@ AllocatorRef(comptime type A: Allocator) implements Allocator {
     }
 }
 
-// The header at the start of every arena chunk.
+// The header at the start of every arena chunk, linking it into a list.
 struct ArenaChunk {
-    ?*inout b8 previous;
+    ?*inout b8 next;
     usize size;
 }
 
@@ -256,12 +258,39 @@ usize arena_header_size() { return usize(16); }
 // blocks are aligned for every fundamental type.
 usize arena_maximum_alignment() { return usize(16); }
 
-// A bump allocator for values that live as long as the arena. Allocations are
-// carved from malloc'd chunks; an allocation larger than a chunk gets a chunk
-// of its own. Deallocation does nothing: all memory is released together when
-// the arena is destroyed.
+unsafe ArenaChunk take_arena_chunk(*inout b8 chunk) {
+    *inout MaybeUninit(ArenaChunk) header = chunk.cast(MaybeUninit(ArenaChunk));
+    &inout MaybeUninit(ArenaChunk) slot = &inout *header;
+    return slot.take();
+}
+
+unsafe void write_arena_chunk(*inout b8 chunk, ArenaChunk record) {
+    *inout MaybeUninit(ArenaChunk) header = chunk.cast(MaybeUninit(ArenaChunk));
+    &inout MaybeUninit(ArenaChunk) slot = &inout *header;
+    slot.write(record);
+}
+
+unsafe void free_arena_chunks(?*inout b8 first) {
+    ?*inout b8 chunk = first;
+    while (chunk != null) {
+        ?*inout b8 next = null;
+        if (chunk != null) {
+            ArenaChunk record = take_arena_chunk(chunk);
+            next = record.next;
+            free(chunk.cast(c_void));
+        }
+        chunk = next;
+    }
+}
+
+// A bump allocator for values that live as long as the arena. Small
+// allocations are carved from malloc'd chunks and released together by
+// `deinit`; deallocating one does nothing. An allocation too large for a chunk
+// gets a chunk of its own, which deallocating it frees at once, so a growing
+// container's large replaced buffers do not accumulate.
 pub struct ArenaAllocator {
     ?*inout b8 chunks;
+    ?*inout b8 large;
     ?*inout b8 current;
     usize used;
     usize capacity;
@@ -270,6 +299,7 @@ pub struct ArenaAllocator {
 
     init(&init self, usize chunk_size) {
         self.chunks = null;
+        self.large = null;
         self.current = null;
         self.used = usize(0);
         self.capacity = usize(0);
@@ -277,35 +307,71 @@ pub struct ArenaAllocator {
         self.identity = 3;
     }
 
-    // Allocates a chunk of `size` bytes and links it into the chunk list.
-    unsafe *inout b8 add_chunk(&inout self, usize size) raises AllocationError {
+    // Whether an allocation of `size` bytes gets a chunk of its own.
+    bool dedicated(&in self, usize size) {
+        usize header = arena_header_size();
+        return self.chunk_size <= header || size > self.chunk_size - header;
+    }
+
+    // Allocates a chunk of `size` bytes and links it into the chunk list, or
+    // into the list of dedicated chunks when `large`.
+    unsafe *inout b8 add_chunk(&inout self, usize size, bool large) raises AllocationError {
         ?*inout c_void storage = malloc(size);
         if (storage != null) {
             *inout b8 chunk = storage.cast(b8);
-            *inout MaybeUninit(ArenaChunk) header = chunk.cast(MaybeUninit(ArenaChunk));
-            &inout MaybeUninit(ArenaChunk) slot = &inout *header;
-            slot.write(ArenaChunk { previous = self.chunks, size = size });
-            self.chunks = chunk;
+            if (large) {
+                write_arena_chunk(chunk, ArenaChunk { next = self.large, size = size });
+                self.large = chunk;
+            } else {
+                write_arena_chunk(chunk, ArenaChunk { next = self.chunks, size = size });
+                self.chunks = chunk;
+            }
             return chunk;
         }
         raise AllocationError { };
     }
 
-    deinit(move self) {
-        ?*inout b8 chunk = self.chunks;
-        while (chunk != null) {
-            ?*inout b8 previous = null;
+    // Unlinks and frees the dedicated chunk whose data starts at `data`.
+    unsafe void release_large(&inout self, *inout b8 data) {
+        ?*inout b8 before = null;
+        ?*inout b8 chunk = self.large;
+        bool searching = true;
+        while (searching) {
             if (chunk != null) {
-                unsafe {
-                    *inout MaybeUninit(ArenaChunk) header = chunk.cast(MaybeUninit(ArenaChunk));
-                    &inout MaybeUninit(ArenaChunk) slot = &inout *header;
-                    ArenaChunk record = slot.take();
-                    previous = record.previous;
+                ArenaChunk record = take_arena_chunk(chunk);
+                if (chunk.offset(arena_header_size()) == data) {
+                    if (before != null) {
+                        ArenaChunk prior = take_arena_chunk(before);
+                        prior.next = record.next;
+                        write_arena_chunk(before, prior);
+                    } else {
+                        self.large = record.next;
+                    }
                     free(chunk.cast(c_void));
+                    searching = false;
+                } else {
+                    ?*inout b8 next = record.next;
+                    write_arena_chunk(chunk, record);
+                    before = chunk;
+                    chunk = next;
                 }
+            } else {
+                searching = false;
             }
-            chunk = previous;
         }
+    }
+
+    // Frees every chunk. Nothing allocated from the arena may be used after.
+    void deinit(&inout self) {
+        unsafe {
+            free_arena_chunks(self.chunks);
+            free_arena_chunks(self.large);
+        }
+        self.chunks = null;
+        self.large = null;
+        self.current = null;
+        self.used = usize(0);
+        self.capacity = usize(0);
     }
 }
 
@@ -332,6 +398,15 @@ ArenaAllocator implements Allocator {
             raise CapacityError { };
         }
         unsafe {
+            if (self.dedicated(size)) {
+                *inout b8 large = self.add_chunk(header + size, true);
+                return Allocation {
+                    host_address = large.offset(header),
+                    granted_layout = minimum,
+                    allocator_identity = self.identity,
+                    live = true
+                };
+            }
             if (self.current != null) {
                 usize offset = (self.used + alignment - usize(1)) / alignment * alignment;
                 if (offset <= self.capacity && size <= self.capacity - offset) {
@@ -344,16 +419,7 @@ ArenaAllocator implements Allocator {
                     };
                 }
             }
-            if (size > self.chunk_size - header || self.chunk_size <= header) {
-                *inout b8 dedicated = self.add_chunk(header + size);
-                return Allocation {
-                    host_address = dedicated.offset(header),
-                    granted_layout = minimum,
-                    allocator_identity = self.identity,
-                    live = true
-                };
-            }
-            *inout b8 chunk = self.add_chunk(self.chunk_size);
+            *inout b8 chunk = self.add_chunk(self.chunk_size, false);
             self.current = chunk;
             self.capacity = self.chunk_size;
             self.used = header + size;
@@ -388,7 +454,14 @@ ArenaAllocator implements Allocator {
         return pointer.cast(b8);
     }
 
-    unsafe void deallocate(&inout self, move Allocation allocation) { }
+    // Frees a dedicated chunk; a small allocation stays until `deinit`.
+    unsafe void deallocate(&inout self, move Allocation allocation) {
+        if (allocation.host_address != null) {
+            if (self.dedicated(allocation.granted_layout.size())) {
+                self.release_large(allocation.host_address);
+            }
+        }
+    }
 }
 
 // Counts the allocations made through it that are not yet deallocated, so tests

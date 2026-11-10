@@ -31,9 +31,9 @@ Source spans retain their canonical module path through this pipeline. Native
 builds requested with `-g` emit function and statement locations for Jack
 sources through LLVM debug metadata.
 
-`lower_hir_static_cleanups` inserts destructor calls and error-path cleanup in
-HIR for native builds; the interpreter executes HIR before that pass and
-destroys values itself. Neither consumer uses the source AST as a runtime side
+`lower_hir_static_cleanups` copies deferred statements to every scope exit,
+including error paths, in HIR for native builds; the interpreter executes HIR
+before that pass and runs deferred statements from its scopes. Neither consumer uses the source AST as a runtime side
 table. HIR retains entry-module ownership and ordered module dependencies. Fixed-array extents are normalized to integer metadata during HIR
 lowering, so source expressions do not remain attached to runtime types.
 
@@ -90,8 +90,7 @@ u8[16] buffer = [0; 16];
 ```
 
 A declaration without an initializer creates no value. The variable must be
-definitely assigned before it is read, borrowed or passed, and it is destroyed
-only if it holds a value when its scope ends:
+definitely assigned before it is read, borrowed or passed:
 
 ```jack
 i32 width;
@@ -99,8 +98,8 @@ if (wide) { width = 80; } else { width = 40; }
 print(width);
 ```
 
-A struct without its own `deinit` can also be assigned one field at a time; each
-field is tracked separately, and the struct can be used once all are assigned.
+A struct can also be assigned one field at a time; each field is tracked
+separately, and the struct can be used once all are assigned.
 Anything else is assigned as a whole, so `u8[4] b; b[0] = 1;` is rejected.
 `MaybeUninit(T)` storage begins no lifetime and needs no assignment. A global
 must have an initializer or use constructor syntax, because nothing can show it
@@ -221,7 +220,7 @@ buffer[0] = 42;
 ```
 
 A list literal `[a, b, c]` has one element per array element, evaluated left to
-right. If an element raises, elements already evaluated are destroyed. A repeat
+right; if an element raises, no array is produced. A repeat
 literal `[value; N]` evaluates `value` once and copies it into every element, so
 `value` must be copyable and `N` a compile-time integer. Array sizes and repeat
 counts may be literals, comptime values, or `const` globals declared earlier, and
@@ -300,16 +299,16 @@ evaluation cannot invalidate the target. If target evaluation raises, the
 replacement is not evaluated; if replacement evaluation raises, no assignment
 takes place. An immutable receiver never permits mutation through a chain.
 
-Owned intermediate results live until the end of the full expression. This
-allows a temporary owner to supply a borrow to an enclosing operation:
+Intermediate results live until the end of the full expression. This allows a
+temporary to supply a borrow to an enclosing operation:
 
 ```jack
 print(make_vector().get(0));
 ```
 
-Untransferred temporaries are destroyed in reverse creation order after the
-full expression, including when a later operation raises. A borrowed result
-cannot be stored or returned past that boundary; introduce a named owner when
+A temporary ends with its full expression and is not released: a temporary
+that owns resources leaks unless the code names it and releases it. A borrowed
+result cannot be stored or returned past that boundary; introduce a named owner when
 the borrow must survive into a later statement. Receivers and arguments are
 evaluated exactly once from left to right. Short-circuited operands and
 unselected match arms create no temporaries. Calls remain statically resolved:
@@ -334,7 +333,9 @@ update(other_file);
 Plain parameters are rejected when their type does not implement `Copyable`.
 The compiler synthesizes `Copyable` for primitives, `&in` borrows, and
 structs or arrays whose stored values are copyable. It is not synthesized for
-slices, mutable borrows, opaque extern values, or structs with `deinit`.
+slices, mutable borrows, opaque extern values, or structs that declare a
+`deinit` method. Until moves are removed (D15), declaring `deinit` marks a type
+as move-only; it no longer makes anything run implicitly.
 Resource structs can provide an explicit deep-copy implementation. Generic
 copy contracts must state `T: Copyable`; specialization never changes a copy
 contract into a move.
@@ -345,15 +346,15 @@ Use `move` when transferring a whole local or owned parameter outside a call:
 File second = move first;
 ```
 
-The source cannot be read, borrowed, destroyed, or moved again until assignment
+The source cannot be read, borrowed, or moved again until assignment
 reinitializes it. Moving globals, fields, indexes, dereferences, and borrowed
 values is not supported. Returning an owned local transfers it automatically;
 no `move` marker is written on `return`.
 
 Named borrows live until their lexical scope exits. Implicit call borrows live
-only for the complete call. Owned values are destroyed exactly once in reverse
-declaration order, including during error propagation. Aggregate fields are
-destroyed in reverse field order after the aggregate's own `deinit` method.
+only for the complete call. Nothing is destroyed implicitly (D15): code releases
+resources by calling their `deinit` (or another releasing method) explicitly,
+usually through `defer` or `errdefer` (see [Deferred Statements](#deferred-statements)).
 
 ## Views
 
@@ -443,17 +444,18 @@ must be an owned place or an `&init` parameter being forwarded.
   until every field is assigned.
 - Every field must be assigned on every path that returns normally. Fields of
   type `MaybeUninit(T)` begin no lifetime, so they are exempt.
-- A normal return hands the value to the caller. If the function raises, it
-  destroys only what it assigned, and the caller's place holds no value. An
-  object whose initialization did not finish never began its lifetime, so its own
-  `deinit` does not run.
+- A normal return hands the value to the caller. If the function raises, the
+  caller's place holds no value, and nothing it had assigned is released: a
+  constructor that owns resources releases what it built with `errdefer`.
 - The place passed by the caller must be definitely uninitialized: never
   assigned, or moved out. Passing a place that may hold a value is rejected, so
   `x.init(...)` cannot run on a live value.
 
-Destructors are named `deinit`. A destructor may only take the explicit `self`
-receiver and may not raise errors. Destructors cannot be called explicitly;
-ownership cleanup invokes them automatically, including during comptime execution.
+By convention a type that owns a resource releases it with an ordinary method
+named `deinit`, conventionally `void deinit(&inout self)`. Nothing calls it
+implicitly; code calls it explicitly, usually through `defer`. It is not
+special to the compiler, except that until moves are removed a type declaring
+it is move-only.
 
 ## Generic Structs
 
@@ -652,7 +654,7 @@ union Option(comptime type T) {
 
 Fieldless variants are values (`Option(i32).none`), while payload variants are
 constructed with calls (`Option(i32).some(42)`). Plain payload parameters copy;
-`move` payload parameters consume. Payload borrows, custom `init`/`deinit`, and
+`move` payload parameters consume. Payload borrows, a custom `init`, and
 recursive by-value layouts are rejected.
 
 Matching an owned place always declares its ownership operation:
@@ -667,8 +669,8 @@ i32 result = match (move value) {
 ```
 
 Borrowed matches bind payload borrows with the same mode. Consuming matches
-transfer named payloads into branch-local owners and destroy ignored payloads
-at branch exit. Arms must be exhaustive; `_` is permitted only once as the
+transfer named payloads into branch-local owners; ignored payloads are not
+released. Arms must be exhaustive; `_` is permitted only once as the
 final catch-all. Statement arms use blocks, expression arms use `=>` and must
 all produce exactly the same type.
 
@@ -706,9 +708,9 @@ value = 2;
 ```
 
 Blocks may be empty or nested and do not take a trailing semicolon. They are
-statements, not expressions. Locals and named borrows end at the closing brace;
-remaining owned locals are destroyed in reverse declaration order, including
-on return and error propagation. Changes to outer variables and ownership state
+statements, not expressions. Locals and named borrows end at the closing brace,
+and the block's deferred statements run, including on return and error
+propagation. Changes to outer variables and ownership state
 remain effective afterward. Blocks inherit, but do not grant, unsafe access.
 Module-level declarations remain module-level; a block cannot export declarations
 or contain imports, local functions, or local nominal types.
@@ -800,7 +802,7 @@ catch AccessError err {
 Inside a catch block, `rethrow;` raises the caught error again.
 
 Error payloads are currently restricted to concrete struct types without
-borrows, slices, `str`, or `deinit`.
+borrows, slices, or `str`.
 
 ### Deferred Statements
 
@@ -916,27 +918,22 @@ out-of-bounds, or points at storage that does not contain a live compatible
 object. The interpreter diagnoses these cases deterministically where its
 tracked provenance can prove them.
 
-Storage allocation, object initialization, ownership, borrowing, destruction,
-and storage deallocation are separate operations. A consuming destructor is
-declared as `deinit(move self)`. It may move fields from `self`; after its body,
-the compiler destroys each field that remains initialized in reverse
-declaration order. Compiler-generated cleanup invokes the destructor exactly once and does not
-recursively destroy its fields again.
+Storage allocation, object initialization, borrowing, releasing resources, and
+storage deallocation are separate operations, and the compiler performs none of
+them implicitly. A type's `deinit` releases what that type owns; releasing the
+values inside it, such as a container's elements, is the caller's job.
 
 Partial moves are tracked for fields and constant fixed-array indexes. They are
-allowed only through owned locals and parameters. Globals, borrows, dynamic
-indexes, and parts of values whose type declares `deinit` cannot be partially
-moved; an array does not itself declare `deinit`, so its elements can be. The
-exception is a type's own consuming destructor. Reassignment starts
-a new object lifetime for a moved place.
+allowed only through owned locals and parameters. Globals, borrows and dynamic
+indexes cannot be partially moved. Reassignment starts a new object lifetime for
+a moved place.
 
-`MaybeUninit(T)` has exactly `T`'s layout but does not begin an object lifetime
-and never destroys its contents. Its unsafe `write`, `take`, `borrow`, and
+`MaybeUninit(T)` has exactly `T`'s layout but does not begin an object lifetime. Its unsafe `write`, `take`, `borrow`, and
 `borrow_mut` operations are the only way to assert or change slot
 initialization. The interpreter checks those transitions; invalid native use is
 undefined behavior.
 
-`Allocation` is an opaque, non-copyable token. `Allocator.allocate` grants at
+`Allocation` is an opaque, move-only token. `Allocator.allocate` grants at
 least a requested `Layout`, `Allocation.layout()` reports the actual grant, and
 the allocator resolves temporary raw addresses relative to itself. Containers
 must not cache those addresses. Read-only resolution uses `address(&in self)`;
@@ -956,8 +953,12 @@ own handle.
 `ArenaAllocator arena(chunk_size);` carves allocations from `malloc`'d chunks of
 `chunk_size` bytes, each starting with a 16-byte header that links the chunks.
 An allocation that does not fit in a chunk gets a dedicated chunk and leaves the
-current one in use. `deallocate` does nothing, so a growing `Vector` leaves its
-replaced buffers in the arena; destroying the arena frees every chunk at once.
+current one in use. Deallocating a small allocation does nothing, so a growing
+`Vector` leaves its small replaced buffers in the arena; deallocating an
+allocation that has a dedicated chunk frees that chunk at once, so large
+replaced buffers do not accumulate. The chunk size therefore also sets which
+allocations are released early. `arena.deinit()` frees every remaining chunk,
+after which nothing allocated from the arena may be used.
 Alignments above 16 bytes, which no Jack type requires, raise
 `AllocationError`. Comptime code cannot use raw pointers yet, so arenas and
 handles are runtime-only for now.
@@ -972,11 +973,12 @@ constant time while capacity remains. When full it requests twice the current
 capacity (or one from zero), then moves elements in index order only after the
 replacement allocation succeeds. Heap growth is therefore linear; a bounded
 static allocator rejects the growth attempt with `CapacityError`. A failed
-`push` leaves the vector unchanged and consumes and destroys its moved argument
-during error propagation. Capacity doubling is checked before arithmetic and
-raises `LayoutError` on overflow. `get` borrows the vector through `&in self`,
-while `get_mut` requires `&inout self`. `pop`, `clear`, and destruction remove
-elements in reverse index order.
+`push` leaves the vector unchanged; its moved argument is consumed. Capacity
+doubling is checked before arithmetic and raises `LayoutError` on overflow.
+`get` borrows the vector through `&in self`, while `get_mut` requires
+`&inout self`. `pop` returns the last element; `clear` discards every element
+without releasing it. `deinit()` returns the storage to the allocator; release
+elements that own resources first.
 
 `HashMap(K: HashKey, V, A: Allocator)` owns its keys and values and supports
 lookup, insertion/replacement, removal, reservation, clearing, and checked
@@ -989,7 +991,8 @@ returns an opaque, copyable `ArenaHandle(T)` containing a stable insertion
 index. Growth may relocate values, but handles remain valid because they are
 resolved through the arena on every access. `get` and `get_mut` report
 `ArenaHandleError` for out-of-range handles. Values cannot be removed or the
-arena cleared; destruction releases all values in reverse insertion order.
+arena cleared; `deinit()` returns the arena's storage without releasing the
+values.
 
 A handle is valid only with the arena instance that created it and while that
 arena remains alive. This first implementation does not encode an arena

@@ -232,13 +232,14 @@ class LLVMEmitPassTests(unittest.TestCase):
                     self.value = self.value + amount;
                 }
 
-                deinit(move self) {
+                void deinit(&inout self) {
                     print(self.value);
                 }
             }
 
             void run() {
                 Counter counter(3);
+                defer counter.deinit();
                 counter.add(4);
             }
 
@@ -347,23 +348,6 @@ class LLVMEmitPassTests(unittest.TestCase):
 
         self.assertEqual(0, completed.returncode)
         self.assertEqual('biggest = 9\npacket.checksum = 42\n', completed.stdout)
-
-    def test_global_cleanup_runs_before_process_exit(self):
-        completed = self.compile_and_run('''
-            struct Tracer {
-                i32 value;
-
-                deinit(move self) {
-                    print(self.value);
-                }
-            }
-
-            Tracer tracer = Tracer { value = 0 };
-            tracer.value = 17;
-        ''')
-
-        self.assertEqual(0, completed.returncode)
-        self.assertEqual('self.value = 17\n', completed.stdout)
 
     def test_successful_raising_value_and_multiple_error_types(self):
         completed = self.compile_and_run('''

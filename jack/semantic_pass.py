@@ -255,7 +255,6 @@ class SemanticPass:
         self.constructed_global: str | None = None
         self.function_body_states: dict[int, str] = {}
         self.unsafe_depth = 0
-        self.current_deinit_owner: str | None = None
         self.refined_nonnull_pointers: set[str] = set()
 
     def validate(self, ast: list[Statement]) -> None:
@@ -391,7 +390,7 @@ class SemanticPass:
                         raise SemanticError('Union variant payloads must be owned runtime values.')
                     self._validate_parameter(parameter, f'variant "{node.name}.{variant.name}"')
             for method in node.methods:
-                if method.name in names or method.name in {'init', 'deinit'}:
+                if method.name in names or method.name == 'init':
                     raise SemanticError(f'Invalid union method "{method.name}".')
                 self._validate_function_signature(method, owner=node.name)
 
@@ -816,17 +815,8 @@ class SemanticPass:
                     f'but "{self._type_name(parameter.type)}" is not copyable.'
                 )
 
-        if declaration.name in {'init', 'deinit'}:
-            if not self._is_void_type(declaration.return_type):
-                raise SemanticError(f'Method "{declaration.name}" must return void.')
-        if declaration.name == 'deinit' and declaration.parameters:
-            raise SemanticError('Method "deinit" cannot have parameters.')
-        if declaration.name == 'deinit' and declaration.raises:
-            raise SemanticError('Method "deinit" cannot raise errors.')
-        if declaration.name == 'deinit' and declaration.unsafe:
-            raise SemanticError(
-                'Method "deinit" cannot be unsafe; use explicit unsafe blocks inside it.'
-            )
+        if declaration.name == 'init' and not self._is_void_type(declaration.return_type):
+            raise SemanticError('Method "init" must return void.')
 
     def _validate_method_self_parameter(
         self, type_decl: TypeDeclaration, method: FunctionDeclaration
@@ -841,17 +831,6 @@ class SemanticPass:
             raise SemanticError(f'Method "{context}" self parameter must be named "self".')
         if parameter.type.name == 'self':
             parameter.type.name = type_decl.name
-        if method.name == 'deinit':
-            if parameter.passing_mode != 'move' or self._is_borrow_type(parameter.type):
-                raise SemanticError(
-                    'Method "deinit" must declare a consuming `move self` parameter.'
-                )
-            self._validate_parameter(parameter, context)
-            if self._type_name(parameter.type) != type_decl.name:
-                raise SemanticError(
-                    f'Method "{context}" self parameter must consume "{type_decl.name}".'
-                )
-            return
         self._validate_parameter(parameter, context)
         if not self._is_borrow_type(parameter.type):
             raise SemanticError(f'Method "{context}" self parameter must be an explicit borrow type.')
@@ -941,8 +920,6 @@ class SemanticPass:
         if type_name in seen:
             return
         seen.add(type_name)
-        if any(method.name == 'deinit' for method in declaration.methods):
-            raise SemanticError(f'Error type "{type_name}" cannot define deinit.')
         if type(declaration) is EnumDeclaration:
             for variant in declaration.variants:
                 for parameter in variant.parameters:
@@ -1083,12 +1060,9 @@ class SemanticPass:
             'variable',
             self._method_self_type(type_decl, method),
             module_name=type_decl.module_name,
-            can_return_borrow=method.name != 'deinit',
+            can_return_borrow=True,
             passing_mode=method.self_parameter.passing_mode,
-            owned_local=(
-                method.name == 'deinit'
-                or method.self_parameter.type.borrow in {'inout', 'init'}
-            ),
+            owned_local=method.self_parameter.type.borrow in {'inout', 'init'},
         )
         scope.declare('self', self_info)
         init_parameters: list[tuple[object, str]] = []
@@ -1133,8 +1107,6 @@ class SemanticPass:
         self.current_borrow_return_accesses = borrow_return_accesses
         previous_unsafe_depth = self.unsafe_depth
         self.unsafe_depth = 1 if method.unsafe else 0
-        previous_deinit_owner = self.current_deinit_owner
-        self.current_deinit_owner = type_decl.name if method.name == 'deinit' else None
         try:
             self._validate_statements(method.body, scope, allow_return=True)
             if self._statements_fall_through(method.body):
@@ -1156,7 +1128,6 @@ class SemanticPass:
             self.current_rethrow_errors = previous_rethrow_errors
             self.current_borrow_return_accesses = previous_borrow_return_accesses
             self.unsafe_depth = previous_unsafe_depth
-            self.current_deinit_owner = previous_deinit_owner
 
     def _validate_statements(
         self, statements: list[Statement], scope: SemanticScope, allow_return: bool
@@ -1315,11 +1286,7 @@ class SemanticPass:
         self.ownership_states[info.ownership_key] = 'initialized'
         if declaration.expr is None:
             if info.owned_local:
-                # A type's deinit needs a complete value, so build it as a whole.
-                self._mark_uninitialized(
-                    info.ownership_key, declaration.type,
-                    by_field=not self._type_declares_deinit(declaration.type),
-                )
+                self._mark_uninitialized(info.ownership_key, declaration.type, by_field=True)
             elif (
                 scope is self.global_scope
                 and declaration.constructor_args is None
@@ -1420,7 +1387,8 @@ class SemanticPass:
             return
         symbol_id, _, projections = place
         if type(target) is IndexExpression and type(target.index) is not LiteralExpression:
-            # A write through a dynamic index destroys whichever element it hits.
+            # Which element a dynamic index writes is unknown, so the array must
+            # already be assigned as a whole.
             self._require_place_initialized(place)
         for length in range(len(projections) + 1):
             state = self.ownership_states.get(
@@ -1580,35 +1548,6 @@ class SemanticPass:
         _, root, projections = place
         return root + ''.join(
             item if item.startswith('[') else f'.{item}' for item in projections
-        )
-
-    def _deinit_container_on_path(
-        self, root: str, root_type: TypeReference, projections: tuple[str, ...]
-    ) -> TypeReference | None:
-        """The first type a partial move would take a part of while it declares deinit."""
-        current = root_type
-        for depth, projection in enumerate(projections):
-            if projection.startswith('['):
-                current = self._element_type(current)
-                continue
-            consuming_self = (
-                depth == 0 and root == 'self' and self.current_deinit_owner == current.name
-            )
-            if self._type_declares_deinit(current) and not consuming_self:
-                return current
-            current = self._member_type(current, projection)
-        return None
-
-    def _type_declares_deinit(self, type_ref: TypeReference) -> bool:
-        if (
-            type_ref.borrow is not None
-            or type_ref.pointer_mode is not None
-            or type_ref.array_size is not None
-        ):
-            return False
-        declaration = self.types.get(type_ref.name)
-        return declaration is not None and any(
-            method.name == 'deinit' for method in declaration.methods
         )
 
     def _validate_raise(self, statement: Raise, scope: SemanticScope) -> None:
@@ -2041,18 +1980,8 @@ class SemanticPass:
             root_info = scope.get(root)
             if root_info is not None and root_info.constant:
                 raise SemanticError(f'Cannot move constant "{root}".')
-            if root == 'self' and not projections and self.current_deinit_owner is None:
-                raise SemanticError(
-                    'Only a consuming destructor may move its complete self value.'
-                )
-            info = scope.get(root)
-            assert info is not None and info.type_ref is not None
-            container = self._deinit_container_on_path(root, info.type_ref, projections)
-            if container is not None:
-                raise SemanticError(
-                    f'Cannot partially move "{root}" because type '
-                    f'"{self._type_name(container)}" declares deinit.'
-                )
+            if root == 'self' and not projections:
+                raise SemanticError('Cannot move the complete self value.')
             self._require_place_initialized(place)
             move_accesses = self._place_accesses(expression.expr, 'inout', scope)
             try:
@@ -2681,8 +2610,6 @@ class SemanticPass:
         method = self._visible_method_for_call(type_decl, method_name, call.interface_name)
         if method is None:
             raise SemanticError(f'Type "{type_decl.name}" has no method "{method_name}".')
-        if method.name == 'deinit':
-            raise SemanticError('Destructors cannot be called explicitly.', call.span)
         if method.unsafe and self.unsafe_depth == 0:
             raise SemanticError(
                 f'Call to unsafe method "{type_decl.name}.{method_name}" requires an unsafe context.'
@@ -2966,7 +2893,7 @@ class SemanticPass:
         if any(access.path.root.startswith('$temporary$') for access in accesses):
             raise SemanticError(
                 f'Cannot store a borrow from an owned temporary in a {context}; '
-                'the temporary is destroyed at the end of the full expression.'
+                'the temporary ends with the full expression.'
             )
 
     def _view_borrow_accesses_for_initializer(

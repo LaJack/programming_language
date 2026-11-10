@@ -184,6 +184,9 @@ class StageZeroBindings:
         self.declarations = {}
         self.module_symbols = {}
         self.members = {}
+        # Fields by owner: a struct may declare a method with a field's name,
+        # and struct literal fields only ever name fields.
+        self.fields = {}
         self.references = []
         self._builtins = builtins()
         self._index_declarations()
@@ -212,10 +215,11 @@ class StageZeroBindings:
                     owner = self._declare(source, node, node.name, kind)
                     exports[node.name] = owner
                     members = self.members[owner.identity] = {}
+                    fields_by_name = self.fields[owner.identity] = {}
                     for field in getattr(node, "fields", ()):
                         member_kind = ("view_field" if isinstance(field, ast.ViewField)
                                        else "field")
-                        members[field.name] = self._declare(
+                        members[field.name] = fields_by_name[field.name] = self._declare(
                             source, field, field.name, member_kind, owner=owner,
                             after=field.type.span.end_offset if field.type.span else None)
                     for variant in getattr(node, "variants", ()):
@@ -370,7 +374,7 @@ class StageZeroBindings:
             owner = scope.lookup(node.type_ref.name)
             self._type(source, node.type_ref, scope, aliases)
             for field in node.fields:
-                target = (self.members.get(owner.identity, {}).get(field.name)
+                target = (self.fields.get(owner.identity, {}).get(field.name)
                           if owner is not None else None)
                 candidates = [
                     token for token in source.tokens

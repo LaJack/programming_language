@@ -13,13 +13,9 @@ from jack.interpreter import Interpreter
 SOURCE = '''
 struct Failure { }
 union Choice { left; right; }
-struct Resource {
-    i32 tag;
-    deinit(move self) { print(self.tag); }
-}
 void check(i32 branch) {
     try {
-        Resource resource = Resource { tag = 7 };
+        defer print(7);
         if (branch == 0) {
             raise Failure { };
         } else {
@@ -53,7 +49,7 @@ class CleanupErrorTraversalTests(unittest.TestCase):
             with redirect_stdout(output):
                 Interpreter().eval_hir_program(deepcopy(frontend.program))
             expected = output.getvalue()
-            self.assertEqual(3, expected.count('self.tag = 7'))
+            self.assertEqual(3, expected.count('7 = 7'))
             self.assertEqual(3, sum(line.endswith('= caught') for line in expected.splitlines()))
             for backend in ('llvm',):
                 for optimization in (0, 2):

@@ -1,5 +1,6 @@
 module bootstrap.main;
 
+import bootstrap.memory;
 import bootstrap.diagnostics;
 import bootstrap.lexer;
 import bootstrap.parser;
@@ -16,17 +17,17 @@ import std.io;
 import std.memory;
 import std.string;
 
-void append_separator(&inout StringBuilder(SystemAllocator) output)
+void append_separator(&inout StringBuilder(Memory) output)
     raises CapacityError, LayoutError, AllocationError
 {
     output.append("\t");
 }
 
-void write_token(&in Token token)
+void write_token(Memory memory, &in Token token)
     raises CapacityError, LayoutError, AllocationError, Utf8Error, IoError
 {
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) output(allocator);
+    Memory allocator = memory;
+    StringBuilder(Memory) output(allocator);
     output.append_u64(u64(token.kind_value()));
     append_separator(output);
     output.append_usize(token.start_offset());
@@ -37,12 +38,12 @@ void write_token(&in Token token)
     append_separator(output);
     output.append_usize(token.column_number());
     output.append("\n");
-    String(SystemAllocator) line = finish_string(SystemAllocator, output);
+    String(Memory) line = finish_string(Memory, output);
     write_stdout(line.as_str());
 }
 
 bool dump_tokens(
-    &in Vector(Token, SystemAllocator) tokens,
+    &in Vector(Token, Memory) tokens,
     &inout DiagnosticBag diagnostics
 )
     raises CapacityError, LayoutError, AllocationError, Utf8Error, IoError,
@@ -52,11 +53,12 @@ bool dump_tokens(
     bool invalid = false;
     while (index < tokens.len()) {
         &in Token token = tokens.get(index);
-        write_token(token);
+        write_token(diagnostics.memory(), token);
         if (invalid == false) {
             if (token.kind_value() == u8(6)) {
                 invalid = true;
                 Diagnostic diagnostic = source_diagnostic(
+                    diagnostics.memory(),
                     DiagnosticSeverity.error,
                     "lex.invalid-token",
                     token.source_location(),
@@ -71,6 +73,7 @@ bool dump_tokens(
 }
 
 void write_locationless(
+    Memory memory,
     DiagnosticFormat format,
     str code,
     str message
@@ -78,43 +81,44 @@ void write_locationless(
     raises CapacityError, LayoutError, AllocationError, Utf8Error, IoError,
         SourceMapError, BoundsError
 {
-    SourceMap sources = source_map();
-    DiagnosticBag diagnostics(usize(1));
+    SourceMap sources = source_map(memory);
+    DiagnosticBag diagnostics(memory, usize(1));
     Diagnostic diagnostic = locationless_diagnostic(
-        DiagnosticSeverity.error, code, message
+        memory, DiagnosticSeverity.error, code, message
     );
     diagnostics.add(diagnostic);
-    String(SystemAllocator) rendered = render_diagnostics(
+    String(Memory) rendered = render_diagnostics(
         sources, diagnostics, format
     );
     write_stderr(rendered.as_str());
 }
 
 void write_numbered_locationless(
+    Memory memory,
     DiagnosticFormat format,
     str code,
     str prefix,
     usize value
 ) raises CapacityError, LayoutError, AllocationError, Utf8Error, IoError,
          SourceMapError, BoundsError {
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) output(allocator);
+    Memory allocator = memory;
+    StringBuilder(Memory) output(allocator);
     output.append(prefix);
     output.append_usize(value);
-    String(SystemAllocator) message = finish_string(SystemAllocator, output);
-    write_locationless(format, code, message.as_str());
+    String(Memory) message = finish_string(Memory, output);
+    write_locationless(memory, format, code, message.as_str());
 }
 
-void write_io_locationless(DiagnosticFormat format, i32 value)
+void write_io_locationless(Memory memory, DiagnosticFormat format, i32 value)
     raises CapacityError, LayoutError, AllocationError, Utf8Error, IoError,
         SourceMapError, BoundsError
 {
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) output(allocator);
+    Memory allocator = memory;
+    StringBuilder(Memory) output(allocator);
     output.append("I/O operation failed with code ");
     output.append_i64(i64(value));
-    String(SystemAllocator) message = finish_string(SystemAllocator, output);
-    write_locationless(format, "io.operation", message.as_str());
+    String(Memory) message = finish_string(Memory, output);
+    write_locationless(memory, format, "io.operation", message.as_str());
 }
 
 void fallback(str message) {
@@ -122,8 +126,8 @@ void fallback(str message) {
     catch IoError { }
 }
 
-void report_locationless(DiagnosticFormat format, str code, str message) {
-    try { write_locationless(format, code, message); }
+void report_locationless(Memory memory, DiagnosticFormat format, str code, str message) {
+    try { write_locationless(memory, format, code, message); }
     catch CapacityError { fallback("error\tdiagnostic\n"); }
     catch LayoutError { fallback("error\tdiagnostic\n"); }
     catch AllocationError { fallback("error\tdiagnostic\n"); }
@@ -134,9 +138,9 @@ void report_locationless(DiagnosticFormat format, str code, str message) {
 }
 
 void report_numbered(
-    DiagnosticFormat format, str code, str prefix, usize value
+    Memory memory, DiagnosticFormat format, str code, str prefix, usize value
 ) {
-    try { write_numbered_locationless(format, code, prefix, value); }
+    try { write_numbered_locationless(memory, format, code, prefix, value); }
     catch CapacityError { fallback("error\tdiagnostic\n"); }
     catch LayoutError { fallback("error\tdiagnostic\n"); }
     catch AllocationError { fallback("error\tdiagnostic\n"); }
@@ -146,8 +150,8 @@ void report_numbered(
     catch BoundsError { fallback("error\tdiagnostic\n"); }
 }
 
-void report_io(DiagnosticFormat format, i32 value) {
-    try { write_io_locationless(format, value); }
+void report_io(Memory memory, DiagnosticFormat format, i32 value) {
+    try { write_io_locationless(memory, format, value); }
     catch CapacityError { fallback("error\tdiagnostic\n"); }
     catch LayoutError { fallback("error\tdiagnostic\n"); }
     catch AllocationError { fallback("error\tdiagnostic\n"); }
@@ -157,38 +161,38 @@ void report_io(DiagnosticFormat format, i32 value) {
     catch BoundsError { fallback("error\tdiagnostic\n"); }
 }
 
-Vector(Token, SystemAllocator) lex_source(&in FrontendContext context, SourceId source_id)
+Vector(Token, Memory) lex_source(&in FrontendContext context, SourceId source_id)
     raises SourceMapError, CapacityError, LayoutError, AllocationError {
     &in SourceMap sources = context.source_map();
     &in u8[] bytes = sources.bytes(source_id);
-    SystemAllocator allocator();
-    return lex(SystemAllocator, source_id, bytes, allocator);
+    Memory allocator = context.memory();
+    return lex(Memory, source_id, bytes, allocator);
 }
 
-i32 run(str path, DiagnosticFormat format, bool syntax_mode)
+i32 run(Memory memory, str path, DiagnosticFormat format, bool syntax_mode)
     raises IoError, Utf8Error, CapacityError, LayoutError, AllocationError,
         BoundsError, SourceMapError, ArenaHandleError, FrontendReferenceError, SyntaxValidationError
 {
     File file = open_read(path);
-    SystemAllocator source_allocator();
-    String(SystemAllocator) source =
-        read_to_string(SystemAllocator, file, source_allocator);
+    Memory source_allocator = memory;
+    String(Memory) source =
+        read_to_string(Memory, file, source_allocator);
     close(file);
 
-    FrontendContext context = frontend_context();
+    FrontendContext context = frontend_context(memory);
     SourceId source_id = context.add_source(path, source);
-    Vector(Token, SystemAllocator) tokens = lex_source(context, source_id);
-    DiagnosticBag diagnostics(usize(20));
+    Vector(Token, Memory) tokens = lex_source(context, source_id);
+    DiagnosticBag diagnostics(memory, usize(20));
     if (syntax_mode) {
         ParsedFileId parsed_id = parse_recovering(
             context, source_id, tokens, diagnostics
         );
         &in ParsedFile parsed = context.file(parsed_id);
-        String(SystemAllocator) syntax = dump_syntax(parsed);
+        String(Memory) syntax = dump_syntax(parsed);
         write_stdout(syntax.as_str());
         if (diagnostics.is_empty() == false) {
             &in SourceMap sources = context.source_map();
-            String(SystemAllocator) rendered = render_diagnostics(
+            String(Memory) rendered = render_diagnostics(
                 sources, diagnostics, format
             );
             write_stderr(rendered.as_str());
@@ -199,7 +203,7 @@ i32 run(str path, DiagnosticFormat format, bool syntax_mode)
         bool invalid = dump_tokens(tokens, diagnostics);
         if (invalid) {
             &in SourceMap sources = context.source_map();
-            String(SystemAllocator) rendered = render_diagnostics(
+            String(Memory) rendered = render_diagnostics(
                 sources, diagnostics, format
             );
             write_stderr(rendered.as_str());
@@ -276,38 +280,42 @@ i32 main(&in str[] arguments) {
         catch IoError { }
         return 2;
     }
+    // Everything the bootstrap allocates lives in this arena until exit.
+    ArenaAllocator arena(bootstrap_chunk_size());
+    defer arena.deinit();
+    Memory memory(arena);
     try {
         if (project_mode != i32(0)) {
-            return run_project_mode(arguments, path, format, project_mode);
+            return run_project_mode(memory, arguments, path, format, project_mode);
         }
-        return run(path, format, syntax_mode);
+        return run(memory, path, format, syntax_mode);
     } catch IoError error {
-        report_io(format, error.error_code());
+        report_io(memory, format, error.error_code());
     } catch Utf8Error error {
         report_numbered(
-            format, "source.invalid-utf8", "invalid UTF-8 at byte offset ",
+            memory, format, "source.invalid-utf8", "invalid UTF-8 at byte offset ",
             error.position()
         );
     } catch CapacityError {
-        report_locationless(format, "memory.capacity", "capacity exhausted");
+        report_locationless(memory, format, "memory.capacity", "capacity exhausted");
     } catch LayoutError {
-        report_locationless(format, "memory.layout", "invalid memory layout");
+        report_locationless(memory, format, "memory.layout", "invalid memory layout");
     } catch AllocationError {
-        report_locationless(format, "memory.allocation", "allocation failed");
+        report_locationless(memory, format, "memory.allocation", "allocation failed");
     } catch BoundsError {
-        report_locationless(format, "collections.bounds", "index out of bounds");
+        report_locationless(memory, format, "collections.bounds", "index out of bounds");
     } catch SourceMapError {
-        report_locationless(format, "source.invalid-span", "invalid source location");
+        report_locationless(memory, format, "source.invalid-span", "invalid source location");
     } catch SyntaxValidationError {
-        report_locationless(format, "syntax.invalid-tree", "invalid syntax tree");
+        report_locationless(memory, format, "syntax.invalid-tree", "invalid syntax tree");
     } catch FrontendReferenceError {
-        report_locationless(format, "syntax.invalid-reference", "invalid syntax reference");
+        report_locationless(memory, format, "syntax.invalid-reference", "invalid syntax reference");
     } catch ArenaHandleError {
-        report_locationless(format, "syntax.invalid-handle", "invalid syntax node handle");
+        report_locationless(memory, format, "syntax.invalid-handle", "invalid syntax node handle");
     } catch ProjectReferenceError {
-        report_locationless(format, "project.invalid-reference", "invalid project reference");
+        report_locationless(memory, format, "project.invalid-reference", "invalid project reference");
     } catch NameReferenceError {
-        report_locationless(format, "project.invalid-name", "invalid name reference");
+        report_locationless(memory, format, "project.invalid-name", "invalid name reference");
     }
     return 1;
 }

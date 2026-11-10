@@ -440,8 +440,9 @@ class HIRTry(HIRStatement):
 class HIRErrorCleanup(HIRStatement):
     """Runs `body`; if it raises any error, runs `cleanup` and propagates that error.
 
-    Produced only by native cleanup lowering. `cleanup` destroys owned values; it
-    cannot raise, rethrow, or return, so one copy serves every error the body raises.
+    Produced only by native cleanup lowering. `cleanup` runs the deferred
+    statements an error exit owes; it cannot raise, rethrow, or return, so one
+    copy serves every error the body raises.
     """
 
     body: list[HIRStatement]

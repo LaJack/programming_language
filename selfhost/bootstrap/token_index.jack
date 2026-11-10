@@ -1,12 +1,13 @@
 module bootstrap.token_index;
 
+import bootstrap.memory;
 import bootstrap.syntax;
 import std.collections.vector;
 import std.memory;
 
 // Embedded formatted-string tokens are appended after the file's main token stream.
 pub struct TokenIndex {
-    Vector(usize, SystemAllocator) order;
+    Vector(usize, Memory) order;
 
     usize at(&in self, usize index) raises BoundsError { return self.order.get(index); }
     usize len(&in self) { return self.order.len(); }
@@ -29,7 +30,7 @@ bool before(&in ParsedFile file, usize left, usize right) raises BoundsError {
     return a < b || (a == b && left < right);
 }
 
-void sift(&in ParsedFile file, &inout Vector(usize, SystemAllocator) order,
+void sift(&in ParsedFile file, &inout Vector(usize, Memory) order,
     usize start, usize count) raises BoundsError {
     usize root = start;
     bool searching = true;
@@ -54,8 +55,8 @@ void sift(&in ParsedFile file, &inout Vector(usize, SystemAllocator) order,
 
 pub TokenIndex token_index(&in ParsedFile file)
     raises CapacityError, LayoutError, AllocationError, BoundsError {
-    SystemAllocator allocator();
-    Vector(usize, SystemAllocator) order(allocator, file.token_count());
+    Memory allocator = file.memory();
+    Vector(usize, Memory) order(allocator, file.token_count());
     usize index = usize(0);
     while (index < file.token_count()) { order.push(index + usize(0)); index = index + usize(1); }
     index = order.len() / usize(2);

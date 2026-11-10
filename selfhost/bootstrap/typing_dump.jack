@@ -1,5 +1,6 @@
 module bootstrap.typing_dump;
 
+import bootstrap.memory;
 import bootstrap.diagnostics;
 import bootstrap.frontend;
 import bootstrap.names;
@@ -41,13 +42,13 @@ str pending_name(TypeDeferred reason) {
     };
 }
 
-void number(&inout StringBuilder(SystemAllocator) output, usize value)
+void number(&inout StringBuilder(Memory) output, usize value)
     raises CapacityError, LayoutError, AllocationError {
     output.append("\t");
     output.append_usize(value);
 }
 
-void field(&inout StringBuilder(SystemAllocator) output, str value)
+void field(&inout StringBuilder(Memory) output, str value)
     raises CapacityError, LayoutError, AllocationError {
     output.append("\t");
     append_escaped(output, value);
@@ -85,7 +86,7 @@ str category_name(TypeCategory category) {
     };
 }
 
-void result_identity(&in TypedProject typed, &inout StringBuilder(SystemAllocator) output,
+void result_identity(&in TypedProject typed, &inout StringBuilder(Memory) output,
     TypeResult result) raises CapacityError, LayoutError, AllocationError,
         ProjectReferenceError {
     match (&in result) {
@@ -117,11 +118,11 @@ str parameter_contract(&in TypedProject typed, SignatureParameter parameter)
     return "copy";
 }
 
-pub String(SystemAllocator) dump_types(&in TypedProject typed)
+pub String(Memory) dump_types(&in TypedProject typed)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
         FrontendReferenceError, SourceMapError, Utf8Error, NameReferenceError {
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) output(allocator);
+    Memory allocator = typed.project().memory();
+    StringBuilder(Memory) output(allocator);
     usize index = usize(0);
     output.append("checking\texpressions\t"); output.append_usize(typed.expression_check_count());
     output.append("\trequests\t"); output.append_usize(typed.expression_request_count());
@@ -429,17 +430,17 @@ pub String(SystemAllocator) dump_types(&in TypedProject typed)
         index = index + usize(1);
     }
     dump_symbolic_tables(typed, output);
-    return finish_string(SystemAllocator, output);
+    return finish_string(Memory, output);
 }
 
-void dump_source_node(&in TypedProject typed, &inout StringBuilder(SystemAllocator) output, NodeRef node)
+void dump_source_node(&in TypedProject typed, &inout StringBuilder(Memory) output, NodeRef node)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError, FrontendReferenceError, SourceMapError {
     SourceSpan span = typed.project().frontend().node(node).source_span();
     field(output, typed.project().frontend().source_map().path(span.source_id()));
     number(output, span.start_offset()); number(output, span.end_offset());
 }
 
-void dump_symbol_identity(&in TypedProject typed, &inout StringBuilder(SystemAllocator) output, SymbolId symbol)
+void dump_symbol_identity(&in TypedProject typed, &inout StringBuilder(Memory) output, SymbolId symbol)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError, SourceMapError {
     SymbolOrigin origin = typed.project().symbol(symbol).declaration_origin();
     match (&in origin) {
@@ -451,7 +452,7 @@ void dump_symbol_identity(&in TypedProject typed, &inout StringBuilder(SystemAll
     }
 }
 
-void dump_term_link(&inout StringBuilder(SystemAllocator) output, TermLink link)
+void dump_term_link(&inout StringBuilder(Memory) output, TermLink link)
     raises CapacityError, LayoutError, AllocationError {
     match (&in link) { .absent { field(output, "absent"); } .present(value) { number(output, value.term_index()); } }
 }
@@ -460,7 +461,7 @@ str unary_name(TermUnary operation) {
     return match (&in operation) { .plus => "+", .negate => "-", .logical_not => "!", .bit_not => "~", };
 }
 
-void dump_symbolic_tables(&in TypedProject typed, &inout StringBuilder(SystemAllocator) output)
+void dump_symbolic_tables(&in TypedProject typed, &inout StringBuilder(Memory) output)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError, FrontendReferenceError, SourceMapError {
     usize index = usize(0);
     while (index < typed.terms().term_count()) {

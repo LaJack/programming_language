@@ -1,5 +1,6 @@
 module bootstrap.names;
 
+import bootstrap.memory;
 import std.collections.vector;
 import std.memory;
 import std.string;
@@ -18,15 +19,16 @@ pub struct NameId {
 }
 
 pub struct InternedName {
-    String(SystemAllocator) text;
+    String(Memory) text;
     u64 hash;
 }
 
 // Buckets contain insertion indexes plus one; zero denotes an empty bucket.
 pub struct NameInterner {
     usize identity;
-    Vector(InternedName, SystemAllocator) names;
-    Vector(usize, SystemAllocator) buckets;
+    Vector(InternedName, Memory) names;
+    Vector(usize, Memory) buckets;
+    Memory memory;
 
     usize len(&in self) { return self.names.len(); }
 
@@ -77,8 +79,8 @@ pub struct NameInterner {
                     position = (position + usize(1)) % self.buckets.len();
                 }
             }
-            SystemAllocator allocator();
-            String(SystemAllocator) owned(allocator, text);
+            Memory allocator = self.memory;
+            String(Memory) owned(allocator, text);
             usize index = self.names.len();
             self.names.push(InternedName { text = move owned, hash = hash });
             &inout usize bucket = self.buckets.get_mut(position);
@@ -128,15 +130,15 @@ void grow_buckets(&inout NameInterner interner)
     }
 }
 
-pub NameInterner name_interner()
+pub NameInterner name_interner(Memory memory)
     raises CapacityError, LayoutError, AllocationError, NameReferenceError {
     if (next_interner_identity == usize(18446744073709551615)) {
         raise NameReferenceError { };
     }
-    SystemAllocator names_allocator();
-    Vector(InternedName, SystemAllocator) names(names_allocator, usize(0));
-    SystemAllocator buckets_allocator();
-    Vector(usize, SystemAllocator) buckets(buckets_allocator, usize(16));
+    Memory names_allocator = memory;
+    Vector(InternedName, Memory) names(names_allocator, usize(0));
+    Memory buckets_allocator = memory;
+    Vector(usize, Memory) buckets(buckets_allocator, usize(16));
     usize index = usize(0);
     while (index < usize(16)) {
         buckets.push(usize(0));
@@ -145,6 +147,6 @@ pub NameInterner name_interner()
     usize identity = next_interner_identity;
     next_interner_identity = next_interner_identity + usize(1);
     return NameInterner {
-        identity = identity, names = move names, buckets = move buckets,
+        identity = identity, names = move names, buckets = move buckets, memory = memory,
     };
 }

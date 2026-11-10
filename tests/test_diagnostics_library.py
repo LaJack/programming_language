@@ -20,18 +20,22 @@ import bootstrap.source;
 import std.collections.vector;
 import std.io;
 import std.memory;
+import bootstrap.memory;
 import std.string;
 
 i32 run() raises CapacityError, LayoutError, AllocationError, Utf8Error,
     IoError, SourceMapError, BoundsError
 {
-    SystemAllocator first_allocator();
-    String(SystemAllocator) first_text(
+    ArenaAllocator arena(usize(4096));
+    defer arena.deinit();
+    Memory memory(arena);
+    Memory first_allocator = memory;
+    String(Memory) first_text(
         first_allocator, "alpha\tbeta\r\nsecond\nthird"
     );
-    SystemAllocator second_allocator();
-    String(SystemAllocator) second_text(second_allocator, "other\n");
-    SourceMap sources = source_map();
+    Memory second_allocator = memory;
+    String(Memory) second_text(second_allocator, "other\n");
+    SourceMap sources = source_map(memory);
     SourceId first = sources.add("first.jack", first_text);
     SourceId second = sources.add("second.jack", second_text);
 
@@ -41,31 +45,31 @@ i32 run() raises CapacityError, LayoutError, AllocationError, Utf8Error,
     SourceSpan related = source_span(
         second, usize(0), usize(5), usize(1), usize(1)
     );
-    Diagnostic diagnostic = source_diagnostic(
+    Diagnostic diagnostic = source_diagnostic(memory, 
         DiagnosticSeverity.error, "parse.expected-token", primary,
         "expected\tidentifier"
     );
     diagnostic.add_secondary(related, "declared\nhere");
     diagnostic.add_note("names use \\ escapes");
 
-    DiagnosticBag diagnostics(usize(1));
+    DiagnosticBag diagnostics(memory, usize(1));
     diagnostics.add(diagnostic);
-    Diagnostic duplicate = source_diagnostic(
+    Diagnostic duplicate = source_diagnostic(memory, 
         DiagnosticSeverity.error, "parse.expected-token", primary,
         "duplicate wording is ignored"
     );
     diagnostics.add(duplicate);
-    Diagnostic omitted = locationless_diagnostic(
+    Diagnostic omitted = locationless_diagnostic(memory, 
         DiagnosticSeverity.warning, "parse.recovered", "recovered"
     );
     diagnostics.add(omitted);
 
-    String(SystemAllocator) human = render_diagnostics(
+    String(Memory) human = render_diagnostics(
         sources, diagnostics, DiagnosticFormat.human
     );
     write_stdout(human.as_str());
     write_stdout("---\n");
-    String(SystemAllocator) stable = render_diagnostics(
+    String(Memory) stable = render_diagnostics(
         sources, diagnostics, DiagnosticFormat.stable
     );
     write_stdout(stable.as_str());
@@ -159,23 +163,27 @@ import bootstrap.diagnostics;
 import bootstrap.source;
 import std.collections.vector;
 import std.memory;
+import bootstrap.memory;
 import std.string;
 
 void run() raises CapacityError, LayoutError, AllocationError, Utf8Error,
     SourceMapError, BoundsError
 {
-    SystemAllocator allocator();
-    String(SystemAllocator) text(allocator, "short");
-    SourceMap sources = source_map();
+    ArenaAllocator arena(usize(4096));
+    defer arena.deinit();
+    Memory memory(arena);
+    Memory allocator = memory;
+    String(Memory) text(allocator, "short");
+    SourceMap sources = source_map(memory);
     SourceId source = sources.add("short.jack", text);
-    Diagnostic diagnostic = source_diagnostic(
+    Diagnostic diagnostic = source_diagnostic(memory, 
         DiagnosticSeverity.error, "test.invalid", source_span(
             source, usize(0), usize(99), usize(1), usize(1)
         ), "bad span"
     );
-    DiagnosticBag diagnostics(usize(1));
+    DiagnosticBag diagnostics(memory, usize(1));
     diagnostics.add(diagnostic);
-    String(SystemAllocator) rendered = render_diagnostics(
+    String(Memory) rendered = render_diagnostics(
         sources, diagnostics, DiagnosticFormat.human
     );
 }
@@ -203,6 +211,7 @@ catch BoundsError { print("bounds"); }
 import bootstrap.source;
 import std.collections.vector;
 import std.memory;
+import bootstrap.memory;
 import std.string;
 
 void inspect(move SourceMap sources, SourceId empty, SourceId text)
@@ -221,12 +230,15 @@ void inspect(move SourceMap sources, SourceId empty, SourceId text)
 void run() raises CapacityError, LayoutError, AllocationError, Utf8Error,
     SourceMapError, BoundsError
 {
-    SourceMap sources = source_map();
-    SystemAllocator empty_allocator();
-    String(SystemAllocator) empty_text(empty_allocator, "");
+    ArenaAllocator arena(usize(4096));
+    defer arena.deinit();
+    Memory memory(arena);
+    SourceMap sources = source_map(memory);
+    Memory empty_allocator = memory;
+    String(Memory) empty_text(empty_allocator, "");
     SourceId empty = sources.add("empty.jack", empty_text);
-    SystemAllocator text_allocator();
-    String(SystemAllocator) text(text_allocator, "é\r\n");
+    Memory text_allocator = memory;
+    String(Memory) text(text_allocator, "é\r\n");
     SourceId nonempty = sources.add("utf8.jack", text);
     inspect(sources, empty, nonempty);
 }

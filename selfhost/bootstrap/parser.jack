@@ -1,5 +1,6 @@
 module bootstrap.parser;
 
+import bootstrap.memory;
 import bootstrap.diagnostics;
 import bootstrap.lexer;
 import bootstrap.source;
@@ -21,7 +22,7 @@ pub struct ParserOptions {
 
 struct ParserState {
     SyntaxBuilder file;
-    Vector(ArenaHandle(SyntaxNode), SystemAllocator) scratch;
+    Vector(ArenaHandle(SyntaxNode), Memory) scratch;
     usize current;
     bool stopped;
     bool had_errors;
@@ -33,12 +34,13 @@ struct ParserState {
 
     init(
         &init self,
+        Memory memory,
         SourceId source,
-        move Vector(Token, SystemAllocator) tokens
+        move Vector(Token, Memory) tokens
     ) raises CapacityError, LayoutError, AllocationError {
-        SyntaxBuilder file(source, tokens);
-        SystemAllocator scratch_allocator();
-        Vector(ArenaHandle(SyntaxNode), SystemAllocator) scratch(scratch_allocator, usize(0));
+        SyntaxBuilder file(memory, source, tokens);
+        Memory scratch_allocator = memory;
+        Vector(ArenaHandle(SyntaxNode), Memory) scratch(scratch_allocator, usize(0));
         self.scratch = move scratch;
         self.file = move file;
         self.current = usize(0);
@@ -195,7 +197,7 @@ void record_error(
 ) raises CapacityError, LayoutError, AllocationError, BoundsError {
     parser.had_errors = true;
     Diagnostic diagnostic = source_diagnostic(
-        DiagnosticSeverity.error, code, span, message
+        diagnostics.memory(), DiagnosticSeverity.error, code, span, message
     );
     diagnostics.add(diagnostic);
 }
@@ -1561,7 +1563,8 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
             node_extent(parser, context, first), name, flags, abi, children
         );
     }
-    if (token_is(parser, context, "init") || token_is(parser, context, "deinit")) {
+    // Only constructors omit the return type; `deinit` is an ordinary method.
+    if (token_is(parser, context, "init")) {
         SourceSpan name = current_span(parser);
         parser.current = parser.current + usize(1);
         usize children = child_list(parser);
@@ -1724,7 +1727,7 @@ ArenaHandle(SyntaxNode) parse_modified_statement(
 pub ParsedFile build_recovering_with_options(
     &in SourceMap context,
     SourceId source,
-    move Vector(Token, SystemAllocator) tokens,
+    move Vector(Token, Memory) tokens,
     &inout DiagnosticBag diagnostics, ParserOptions options
 ) raises CapacityError, LayoutError, AllocationError, BoundsError,
          SourceMapError, ArenaHandleError {
@@ -1744,7 +1747,7 @@ pub ParsedFile build_recovering_with_options(
         previous_end = span.end_offset();
         token_index = token_index + usize(1);
     }
-    ParserState parser(source, tokens);
+    ParserState parser(context.memory(), source, tokens);
     parser.maximum_nesting = options.maximum_nesting();
     token_index = usize(0);
     while (token_index < parser.file.token_count()) {
@@ -1772,7 +1775,7 @@ pub ParsedFile build_recovering_with_options(
 pub ParsedFile build_strict(
     &in SourceMap context,
     SourceId source,
-    move Vector(Token, SystemAllocator) tokens,
+    move Vector(Token, Memory) tokens,
     &inout DiagnosticBag diagnostics
 ) raises ParseFailed, CapacityError, LayoutError, AllocationError, BoundsError,
          SourceMapError, ArenaHandleError {
@@ -1850,7 +1853,7 @@ ArenaHandle(SyntaxNode) parse_formatted_string(
                 record_error(parser, diagnostics, "parse.expected-token",
                     byte_span(context, source, expression_start, end), "unterminated formatted expression");
             }
-            Vector(Token, SystemAllocator) embedded = lex_range(context, source, expression_start, index);
+            Vector(Token, Memory) embedded = lex_range(context, source, expression_start, index);
             usize resume = parser.current;
             parser.current = parser.file.append_tokens(embedded);
             push_child(parser, parts, parse_expression(parser, context, diagnostics, u32(1)));
@@ -2035,7 +2038,7 @@ ArenaHandle(SyntaxNode) insert_operator_children_node(
 
 pub ParsedFile build_recovering(
     &in SourceMap context, SourceId source,
-    move Vector(Token, SystemAllocator) tokens, &inout DiagnosticBag diagnostics
+    move Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics
 ) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
     ParserOptions options(usize(128));
     return build_recovering_with_options(context, source, tokens, diagnostics, options);

@@ -358,7 +358,7 @@ class BootstrapTypingTests(unittest.TestCase):
         self.assertEqual(1, sum(row[0] == "call-error" for row in records))
 
     def test_plain_parameters_and_copies_reject_resource_types(self):
-        prefix = "module app; struct Resource { i32 value; deinit(move self) {} } "
+        prefix = "module app; struct Resource { i32 value; void deinit(&inout self) {} } "
         for body in ("void consume(Resource value) {}",
                      "void copy() { Resource first = Resource { value = 1 }; Resource second = first; }"):
             with self.subTest(body=body):
@@ -372,7 +372,7 @@ class BootstrapTypingTests(unittest.TestCase):
         for source, code in (
             ("union Choice { item(&in i32 value); }", "type.invalid-variant-payload"),
             ("union Choice { item(comptime i32 value); }", "type.invalid-variant-payload"),
-            ("struct Resource { deinit(move self) {} } union Choice { item(Resource value); }", "type.non-copyable"),
+            ("struct Resource { void deinit(&inout self) {} } union Choice { item(Resource value); }", "type.non-copyable"),
         ):
             with self.subTest(source=source):
                 result = self.run_source("module app; " + source, "--check-types", "--diagnostic-format", "stable")
@@ -463,10 +463,9 @@ class BootstrapTypingTests(unittest.TestCase):
                                  "--check-types", "--diagnostic-format", "stable")
         self.assertEqual(0, result.returncode, result.stderr)
 
-    def test_invalid_destructor_and_move_borrow_contracts(self):
+    def test_invalid_receiver_and_move_borrow_contracts(self):
         for source, code in (
-            ("struct Resource { deinit(&init self) {} }", "type.invalid-receiver"),
-            ("struct Resource { deinit(move self, i32 extra) {} }", "type.invalid-destructor"),
+            ("struct Resource { void reset(move self) {} }", "type.invalid-receiver"),
             ("void consume(move &in i32 value) {}", "type.invalid-parameter-contract"),
         ):
             with self.subTest(source=source):
@@ -476,7 +475,7 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertIn(code, result.stderr)
 
     def test_substituted_plain_parameters_require_copyable_arguments(self):
-        prefix = "module app; struct Resource { deinit(move self) {} } "
+        prefix = "module app; struct Resource { void deinit(&inout self) {} } "
         for declaration, body in (
             ("void accept(comptime type T, T value) {}", "accept(Resource, value);"),
             ("struct Box(comptime type T) { init(&init self, T value) {} }",
@@ -492,7 +491,7 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertIn("type.non-copyable", result.stderr)
 
     def test_substituted_move_and_borrow_contracts_do_not_require_copyability(self):
-        prefix = "module app; struct Resource { deinit(move self) {} } "
+        prefix = "module app; struct Resource { void deinit(&inout self) {} } "
         for contract in ("move T", "&in T", "&out T", "&inout T"):
             with self.subTest(contract=contract):
                 result = self.run_source(prefix +
@@ -514,12 +513,11 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertIn(result.returncode, (0, 3), result.stderr)
                 self.assertNotIn("diagnostic\t", result.stderr)
 
-    def test_destructors_cannot_be_called_explicitly(self):
-        result = self.run_source("module app; struct Resource { deinit(move self) {} } "
-            "void check() { Resource value; value.deinit(); }",
+    def test_deinit_is_called_explicitly_like_any_method(self):
+        result = self.run_source("module app; struct Resource { i32 id; void deinit(&inout self) {} } "
+            "void check() { Resource value = Resource { id = 1 }; defer value.deinit(); }",
             "--check-types", "--diagnostic-format", "stable")
-        self.assertEqual(1, result.returncode, result.stderr)
-        self.assertIn("type.explicit-destructor-call", result.stderr)
+        self.assertEqual(0, result.returncode, result.stderr)
 
     def test_same_named_fields_and_methods_have_distinct_lookup_contexts(self):
         result = self.run_source("module app; struct Counter { usize capacity; "
@@ -566,7 +564,7 @@ class BootstrapTypingTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
 
     def test_invalid_error_payloads_are_rejected_without_execution(self):
-        for fields in ("str message;", "&in i32 value;", "deinit(move self) {}"):
+        for fields in ("str message;", "&in i32 value;"):
             with self.subTest(fields=fields):
                 result = self.run_source(f"module app; struct Fault {{ {fields} }} void check() raises Fault {{}}",
                                          "--check-types", "--diagnostic-format", "stable")

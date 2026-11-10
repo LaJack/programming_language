@@ -3071,15 +3071,11 @@ class CompileTimePass:
         if not call.function_name and isinstance(call.callee, MemberExpression):
             receiver_name = None
             method_name = call.callee.member
-            if method_name == 'deinit':
-                raise CompileTimeError('Destructors cannot be called explicitly.', call.span)
             receiver = self.executor._receiver_cell(call.callee.target, scope)
         elif '.' not in call.function_name:
             return self._eval_comptime_function_call(call, scope)
         else:
             receiver_name, method_name = call.function_name.rsplit('.', 1)
-            if method_name == 'deinit' and receiver_name != '$drop':
-                raise CompileTimeError('Destructors cannot be called explicitly.', call.span)
             declaration = self.types.get(receiver_name)
             if isinstance(declaration, EnumDeclaration) and any(
                 variant.name == method_name for variant in declaration.variants
@@ -3186,8 +3182,6 @@ class CompileTimePass:
             if len(vector.elements) == vector.capacity:
                 next_capacity = max(1, vector.capacity * 2)
                 if vector.maximum_capacity is not None and next_capacity > vector.maximum_capacity:
-                    if self.executor.lexical_depth:
-                        self.executor._destroy_value(item, scope)
                     self._raise_comptime_simple_error('CapacityError')
                 vector.capacity = next_capacity
             vector.elements.append(item)
@@ -3251,9 +3245,7 @@ class CompileTimePass:
                 self._raise_comptime_simple_error('BoundsError')
             return vector.elements.pop()
         if method_name in {'clear', 'deinit'}:
-            if self.executor.lexical_depth:
-                for element in reversed(vector.elements):
-                    self.executor._destroy_value(element, scope)
+            # Elements are not destroyed (D15); only the vector's storage is.
             vector.elements.clear()
             return LiteralExpression(None, 'void')
         raise CompileTimeError(f'Comptime Vector method "{method_name}" is not implemented.')
@@ -4571,12 +4563,8 @@ class CompileTimePass:
             raise CompileTimeFeatureNotImplemented(
                 'Comptime method parameters are not implemented yet.'
             )
-        if declaration.name in {'init', 'deinit'} and not self._is_void_type(declaration.return_type):
-            raise CompileTimeError(f'Method "{declaration.name}" must have type "void".')
-        if declaration.name == 'deinit' and declaration.parameters:
-            raise CompileTimeError('Method "deinit" cannot have parameters.')
-        if declaration.name == 'deinit' and (declaration.raises or declaration.raises_inferred):
-            raise CompileTimeError('Method "deinit" cannot raise errors.')
+        if declaration.name == 'init' and not self._is_void_type(declaration.return_type):
+            raise CompileTimeError('Method "init" must have type "void".')
 
         body_scope = CompileTimeScope(scope)
         body_scope.runtime_names.update(parameter.name for parameter in declaration.parameters)
@@ -4829,32 +4817,26 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
     def _execute_owned_statements(self, statements, child, allow_return):
         raised = False
         try:
-            try:
-                returned = self._execute_statements(statements, child, allow_return)
-            except ComptimeRaisedError:
-                raised = True
-                raise
-            finally:
-                self._run_deferred(child, raised)
-            if self.lexical_depth:
-                owned = set()
-                for name, literal in child.variables.items():
-                    if name != 'self' and name not in child.moved_names:
-                        self._collect_owned(literal, owned)
-                if returned is not None and self._borrows_owned(returned.value, owned):
-                    raise CompileTimeError('A comptime borrow cannot escape its local owner.')
-                ancestor = child.parent
-                while ancestor is not None:
-                    if any(self._borrows_owned(value, owned) for name, value in ancestor.variables.items()
-                           if name not in ancestor.moved_names):
-                        raise CompileTimeError('A comptime borrow cannot escape its local owner.')
-                    ancestor = ancestor.parent
-            return returned
+            returned = self._execute_statements(statements, child, allow_return)
+        except ComptimeRaisedError:
+            raised = True
+            raise
         finally:
-            if self.lexical_depth:
-                for name, value in reversed(list(child.variables.items())):
-                    if name != 'self' and name not in child.moved_names:
-                        self._destroy_value(value, child)
+            self._run_deferred(child, raised)
+        if self.lexical_depth:
+            owned = set()
+            for name, literal in child.variables.items():
+                if name != 'self' and name not in child.moved_names:
+                    self._collect_owned(literal, owned)
+            if returned is not None and self._borrows_owned(returned.value, owned):
+                raise CompileTimeError('A comptime borrow cannot escape its local owner.')
+            ancestor = child.parent
+            while ancestor is not None:
+                if any(self._borrows_owned(value, owned) for name, value in ancestor.variables.items()
+                       if name not in ancestor.moved_names):
+                    raise CompileTimeError('A comptime borrow cannot escape its local owner.')
+                ancestor = ancestor.parent
+        return returned
 
     def _collect_owned(self, literal, owned):
         value = literal.value
@@ -4900,34 +4882,6 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                    if name not in scope.moved_names):
                 raise CompileTimeError('Cannot move or overwrite a borrowed comptime owner.')
             scope = scope.parent
-
-    def _destroy_value(self, literal, scope):
-        value = literal.value
-        if isinstance(value, ComptimeBorrowValue):
-            return
-        if isinstance(value, ComptimeStructValue):
-            declaration = self.compile_time_pass._type_declaration_for(value.type_ref)
-            if any(method.name == 'deinit' for method in declaration.methods):
-                temporary = CompileTimeScope(scope)
-                temporary.declare('$drop', literal)
-                self.compile_time_pass._eval_comptime_method_call(
-                    FunctionCall('$drop.deinit', []), temporary
-                )
-            for field in reversed(list(value.fields.values())):
-                self._destroy_value(field, scope)
-        elif isinstance(value, (ComptimeArrayValue, ComptimeVectorValue)):
-            for element in reversed(value.elements):
-                self._destroy_value(element, scope)
-            value.elements.clear()
-        elif isinstance(value, ComptimeEnumValue):
-            for field in reversed(value.fields):
-                self._destroy_value(field, scope)
-        elif isinstance(value, ComptimeFileValue):
-            value.open = False
-        elif isinstance(value, ComptimeStringValue):
-            value.data = b''
-        elif isinstance(value, ComptimeStringBuilderValue):
-            value.data.clear()
 
     def _take_variable(self, expression, scope):
         value = scope.get(expression.name)
@@ -4988,13 +4942,9 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         for temporary in temporaries:
             self._collect_owned(temporary, owned)
         if result is not None and self._borrows_owned(result, owned):
-            for temporary in reversed(temporaries):
-                self._destroy_value(temporary, scope)
             raise CompileTimeError(
                 'A comptime borrow cannot escape an owned temporary.', span
             )
-        for temporary in reversed(temporaries):
-            self._destroy_value(temporary, scope)
 
     def _register_expression_temporary(self, value: LiteralExpression) -> None:
         if not any(item is value for item in self.expression_temporaries):
@@ -5141,7 +5091,6 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
             )
             if self.lexical_depth:
                 self._ensure_unborrowed(current, scope)
-                self._destroy_value(current, scope)
             scope.assign(
                 assignment.name,
                 LiteralExpression(

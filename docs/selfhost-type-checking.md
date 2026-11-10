@@ -323,8 +323,42 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    `_interpreter_type_size` while `sizeof` uses the compile-time pass's
    `_layout_of_type`; typed views rely on the two agreeing.
    Until moves are removed (3d), each container receives its own handle.
-   (c) Remove implicit destruction; migrate the library, bootstrap, examples and
-   tests to explicit cleanup in the same commit. (d) Remove `move`, `Copyable` and
+   (c) **Done.** Implicit destruction is removed. Cleanup lowering only copies
+   deferred statements to scope exits (`DeferredCleanup` exit actions; drop
+   flags, drop functions, `&init` partial cleanup and destroy-on-assignment are
+   gone); the interpreter scopes hold only deferred statements; comptime no
+   longer calls `_destroy_value`; LLVM no longer destroys globals at exit.
+   `deinit` is an ordinary method in both compilers (no special parse form,
+   signature, receiver or call rules); until 3d, declaring it keeps a type
+   move-only, which is also why `Allocation` keeps an empty `deinit`. The rules
+   that existed only for destruction are gone: partial moves out of types with
+   `deinit`, error payloads with `deinit`, whole-only initialization of such
+   types. std: `void deinit(&inout self)` on `Vector`, `HashMap`, `Arena`,
+   `ByteBuffer`, `StringBuilder`, `String`, `File` and `ArenaAllocator` releases
+   only what the type owns. Tests of implicit destruction were deleted or turned
+   into `defer` tests (`tests/test_defer_lowering.py` replaces
+   `test_drop_functions.py`).
+   (c2) **Done, landed with (c).** The bootstrap allocates everything from one
+   arena: `bootstrap.memory` defines `Memory = AllocatorRef(ArenaAllocator)`;
+   every owning struct (`SourceMap`, `NameInterner`, `Diagnostic`,
+   `DiagnosticBag`, `SyntaxBuilder`, `ProjectOptions`, `FrontendProject`,
+   `AnalysisState`, `SymbolicTables`, `TypeTables`) stores the handle it was
+   constructed with, and code copies the nearest owner's handle; free
+   functions without an owner take `Memory` explicitly. `main` and every test
+   fixture create the arena and `defer arena.deinit()`, so the release tests
+   (every malloc freed, including under injected allocation failures) hold.
+   The maintainer chose one arena for everything over classifying scratch
+   buffers. Measurements of the bootstrap checking itself, peak RSS: 120 MB
+   before 3c (implicit release), 199 MB with a 1 MiB arena chunk, 166 MB once
+   the arena frees dedicated chunks on deallocate, 127 MB with the chosen 4 KiB
+   chunk (`bootstrap_chunk_size`), at unchanged speed. Found and fixed with it:
+   std `canonical_path` leaked its scratch buffer and now takes an allocator;
+   `read_to_end`, `read_to_string` and `finish_string` release their buffers
+   on error paths; interpreter typed views are created lazily (`LazySlots`)
+   and raw pointers compare by address; the bootstrap no longer treats
+   untargeted intrinsic calls as mutating every refined place. The lexer
+   generator stays on `SystemAllocator` because it runs at comptime.
+   (d) Remove `move`, `Copyable` and
    move checks. (e) Borrows become plain pointers, `&init` becomes `&out`.
    (f) Definite assignment becomes its own component, with reachability from the
    analysis instead of `_statements_fall_through` and handlers starting from every

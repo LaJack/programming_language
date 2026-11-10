@@ -1,5 +1,6 @@
 module bootstrap.type_support;
 
+import bootstrap.memory;
 import bootstrap.project;
 import bootstrap.frontend;
 import bootstrap.names;
@@ -39,7 +40,7 @@ pub usize generic_arity(&in FrontendProject project, SymbolId symbol)
 pub IssueId typing_error(&inout ProjectBuilder builder, &inout DiagnosticBag diagnostics,
     SourceSpan span, str code, str message)
     raises CapacityError, LayoutError, AllocationError, BoundsError {
-    Diagnostic diagnostic = source_diagnostic(DiagnosticSeverity.error, code, span, message);
+    Diagnostic diagnostic = source_diagnostic(diagnostics.memory(), DiagnosticSeverity.error, code, span, message);
     return builder.report_issue(diagnostics, diagnostic);
 }
 
@@ -101,28 +102,28 @@ pub NodeRef unparenthesized(&in FrontendProject project, NodeRef node)
 pub usize decimal_extent(&in FrontendProject project, SourceSpan span)
     raises SourceMapError, ParseIntError, CapacityError, LayoutError, AllocationError,
         Utf8Error {
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) builder(allocator);
+    Memory allocator = project.memory();
+    StringBuilder(Memory) builder(allocator);
     usize offset = span.start_offset();
     while (offset < span.end_offset()) {
         builder.append_byte(project.frontend().source_map().byte_at(span.source_id(), offset));
         offset = offset + usize(1);
     }
-    String(SystemAllocator) text = finish_string(SystemAllocator, builder);
+    String(Memory) text = finish_string(Memory, builder);
     return parse_usize(text.as_str());
 }
 
 pub u64 parse_integer_spelling(&in FrontendProject project, SourceSpan span)
     raises SourceMapError, ParseIntError, CapacityError, LayoutError,
         AllocationError, Utf8Error {
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) builder(allocator);
+    Memory allocator = project.memory();
+    StringBuilder(Memory) builder(allocator);
     usize offset = span.start_offset();
     while (offset < span.end_offset()) {
         builder.append_byte(project.frontend().source_map().byte_at(span.source_id(), offset));
         offset = offset + usize(1);
     }
-    String(SystemAllocator) text = finish_string(SystemAllocator, builder);
+    String(Memory) text = finish_string(Memory, builder);
     return parse_u64(text.as_str());
 }
 

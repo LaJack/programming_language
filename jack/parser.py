@@ -481,8 +481,10 @@ class Parser:
         'catch',
         'comptime',
         'const',
+        'defer',
         'elif',
         'else',
+        'errdefer',
         'extern',
         'false',
         'for',
@@ -1951,7 +1953,8 @@ class Parser:
         return self._check('IDENT') and self._peek().value in self.STATEMENT_KEYWORDS
 
     def _check_special_method_name(self) -> bool:
-        return self._check('IDENT') and self._peek().value in {'init', 'deinit'}
+        # Only constructors omit the return type; `deinit` is an ordinary method.
+        return self._check('IDENT') and self._peek().value == 'init'
 
     def _matching_paren_is_followed_by_function_suffix(self) -> bool:
         depth = 0

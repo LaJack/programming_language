@@ -12,9 +12,10 @@ struct ExampleDriver(comptime type Accessor)
         self.device = move device;
     }
 
-    deinit(move self)
+    void deinit(&inout self)
     {
         print(f"Example driver deinit.");
+        self.device.deinit();
     }
 
     void do_stuff(&inout self) raises
@@ -36,7 +37,7 @@ struct CanAccessor
         self.slave_address = slave_address;
     }
     
-    deinit(move self)
+    void deinit(&inout self)
     {
         print(f"CanAccessor deinit.");
     }
@@ -51,6 +52,7 @@ struct CanAccessor
 try{
     CanAccessor example_device(5);
     ExampleDriver(CanAccessor) example_driver(example_device);
+    defer example_driver.deinit();
     example_driver.do_stuff();
 }
 catch AccessError err {

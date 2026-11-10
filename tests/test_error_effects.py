@@ -20,6 +20,7 @@ from jack.cleanup_lowering_pass import (
 from jack.compile_time_pass import apply_compile_time_pass
 from jack.hir_lowering_pass import lower_to_hir
 from jack.hir_nodes import (
+    HIRPrint,
     HIRAssignment,
     HIRBlock,
     HIRCallExpression,
@@ -70,15 +71,10 @@ def fail_literal_source(value: int = 7) -> str:
 
 
 class ErrorEffectsTests(unittest.TestCase):
-    def test_hir_cleanup_lowering_inserts_deinit_before_return(self):
+    def test_hir_cleanup_lowering_runs_deferred_statements_before_return(self):
         program = lower_to_hir(compile_and_validate('''
-            struct Tracer {
-                deinit(move self) {
-                }
-            }
-
             void run() {
-                Tracer tracer;
+                defer print(1);
                 return;
             }
         '''))
@@ -91,52 +87,16 @@ class ErrorEffectsTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            ['HIRVariableDeclaration', 'HIRVariableDeclaration', 'HIRIf', 'HIRReturn'],
+            ['HIRBlock', 'HIRReturn'],
             [type(statement).__name__ for statement in function.body],
         )
-        cleanup = function.body[2]
-        self.assertIsInstance(cleanup, HIRIf)
-        self.assertEqual('Tracer.deinit', cleanup.branches[0].body[0].expr.target.name)
-
-    def test_cleanup_finds_moves_nested_in_a_moved_aggregate_temporary(self):
-        program = lower_to_hir(compile_and_validate('''
-            struct Resource {
-                i32 id;
-                deinit(move self) { }
-            }
-            struct Pair { Resource left; Resource right; }
-            void consume(move Pair pair) { }
-            void run() {
-                Resource left = Resource { id = 1 };
-                Resource right = Resource { id = 2 };
-                consume(Pair { left = move left, right = move right });
-            }
-        '''))
-        function = next(
-            declaration for declaration in program.declarations
-            if isinstance(declaration, HIRFunctionDeclaration)
-            and declaration.name == 'run'
-        )
-        statement = next(
-            statement for statement in function.body
-            if isinstance(statement, HIRExpressionStatement)
-        )
-
-        self.assertEqual(
-            {'left', 'right'},
-            HIRStaticCleanupLoweringPass()._hir_moved_places_in_statement(statement),
-        )
+        self.assertIsInstance(function.body[0].body[0], HIRPrint)
 
     def test_hir_cleanup_lowering_wraps_raising_calls(self):
         program = lower_to_hir(compile_and_validate(
             access_error_source() + fail_source() + '''
-                struct Tracer {
-                    deinit(move self) {
-                    }
-                }
-
                 void caller() raises AccessError {
-                    Tracer tracer;
+                    errdefer print(1);
                     fail();
                 }
             '''
@@ -149,27 +109,19 @@ class ErrorEffectsTests(unittest.TestCase):
             if isinstance(declaration, HIRFunctionDeclaration)
             and declaration.name == 'caller'
         )
-        wrapped = caller.body[2]
+        wrapped = caller.body[0]
 
         # One cleanup path serves every error; propagation is implicit.
         self.assertIsInstance(wrapped, HIRErrorCleanup)
         self.assertEqual('fail', wrapped.body[0].expr.target.name)
-        self.assertEqual(
-            'Tracer.deinit',
-            wrapped.cleanup[0].branches[0].body[0].expr.target.name,
-        )
+        self.assertIsInstance(wrapped.cleanup[0].body[0], HIRPrint)
         self.assertFalse(any(isinstance(statement, HIRRethrow) for statement in wrapped.cleanup))
 
     def test_hir_cleanup_lowering_copies_raise_payload(self):
         program = lower_to_hir(compile_and_validate(
             access_error_source() + '''
-                struct Tracer {
-                    deinit(move self) {
-                    }
-                }
-
                 void caller() raises AccessError {
-                    Tracer tracer;
+                    defer print(1);
                     AccessError err;
                     err.code = 9;
                     raise err;
@@ -185,13 +137,12 @@ class ErrorEffectsTests(unittest.TestCase):
             and declaration.name == 'caller'
         )
 
-        self.assertIsInstance(caller.body[4], HIRVariableDeclaration)
-        self.assertEqual('jack_cleanup_error_value_1', caller.body[4].symbol.name)
-        self.assertIsInstance(caller.body[5], HIRAssignment)
-        self.assertEqual(
-            'Tracer.deinit', caller.body[6].branches[0].body[0].expr.target.name
-        )
-        self.assertIsInstance(caller.body[7], HIRRaise)
+        # The payload is evaluated before deferred statements run.
+        self.assertIsInstance(caller.body[2], HIRVariableDeclaration)
+        self.assertEqual('jack_cleanup_error_value_1', caller.body[2].symbol.name)
+        self.assertIsInstance(caller.body[3], HIRAssignment)
+        self.assertIsInstance(caller.body[4].body[0], HIRPrint)
+        self.assertIsInstance(caller.body[5], HIRRaise)
 
     def test_parser_reads_struct_error_raises_and_raise_statements(self):
         ast = parse(access_error_source() + '''
@@ -303,13 +254,8 @@ class ErrorEffectsTests(unittest.TestCase):
 
     def test_cleanup_lowering_prepares_hir_call_targets(self):
         ast = compile_and_validate(access_error_source() + fail_source() + '''
-            struct Tracer {
-                deinit(move self) {
-                }
-            }
-
             void caller() raises AccessError {
-                Tracer tracer;
+                errdefer print(1);
                 fail();
             }
         ''')
@@ -321,7 +267,7 @@ class ErrorEffectsTests(unittest.TestCase):
             if isinstance(declaration, HIRFunctionDeclaration)
             and declaration.name == 'caller'
         )
-        call = caller.body[2].body[0].expr
+        call = caller.body[0].body[0].expr
 
         self.assertTrue(lowered)
         self.assertIsInstance(call, HIRCallExpression)
@@ -340,18 +286,13 @@ class ErrorEffectsTests(unittest.TestCase):
                 return super()._hir_expression_raised_errors(expression)
 
         program = lower_to_hir(compile_and_validate(access_error_source() + fail_source() + '''
-            struct Tracer {
-                deinit(move self) {
-                }
-            }
-
             i32 value() raises AccessError {
                 fail();
                 return 1;
             }
 
             void caller() raises AccessError {
-                Tracer tracer;
+                errdefer print(1);
                 i32 y = value();
             }
         '''))
@@ -366,12 +307,9 @@ class ErrorEffectsTests(unittest.TestCase):
         )
 
         self.assertIn('HIRCallExpression', lowering.hir_expression_types)
-        self.assertIsInstance(caller.body[3], HIRErrorCleanup)
-        self.assertIsInstance(caller.body[3].body[0], HIRAssignment)
-        self.assertEqual(
-            'Tracer.deinit',
-            caller.body[3].cleanup[0].branches[0].body[0].expr.target.name,
-        )
+        self.assertIsInstance(caller.body[1], HIRErrorCleanup)
+        self.assertIsInstance(caller.body[1].body[0], HIRAssignment)
+        self.assertIsInstance(caller.body[1].cleanup[0].body[0], HIRPrint)
 
     def test_cleanup_lowering_uses_hir_statement_error_walk(self):
         class SpyLowering(HIRStaticCleanupLoweringPass):
@@ -384,13 +322,8 @@ class ErrorEffectsTests(unittest.TestCase):
                 return super()._hir_statement_raised_errors(statement, env)
 
         program = lower_to_hir(compile_and_validate(access_error_source() + fail_source() + '''
-            struct Tracer {
-                deinit(move self) {
-                }
-            }
-
             void caller() raises AccessError {
-                Tracer tracer;
+                errdefer print(1);
                 try {
                     fail();
                 } catch AccessError {
@@ -402,25 +335,17 @@ class ErrorEffectsTests(unittest.TestCase):
         self.assertTrue(lowered.lower(program))
         self.assertIn('HIRExpressionStatement', lowered.hir_statement_types)
 
-    def test_cleanup_lowering_does_not_destroy_failed_constructor_value(self):
+    def test_cleanup_lowering_guards_a_raising_constructor(self):
         program = lower_to_hir(compile_and_validate(
             access_error_source() + fail_source() + '''
-                struct Tracer {
-                    deinit(move self) {
-                    }
-                }
-
                 struct Resource {
                     init(&init self, i32 marker) raises AccessError {
                         fail();
                     }
-
-                    deinit(move self) {
-                    }
                 }
 
                 void caller() raises AccessError {
-                    Tracer tracer;
+                    errdefer print(1);
                     Resource resource(1);
                 }
             '''
@@ -433,38 +358,22 @@ class ErrorEffectsTests(unittest.TestCase):
             if isinstance(declaration, HIRFunctionDeclaration)
             and declaration.name == 'caller'
         )
-        wrapped = caller.body[3]
+        wrapped = caller.body[1]
 
         self.assertIsInstance(wrapped, HIRErrorCleanup)
         self.assertEqual('Resource.init', wrapped.body[0].expr.target.name)
-        self.assertEqual(
-            'Tracer.deinit',
-            wrapped.cleanup[0].branches[0].body[0].expr.target.name,
-        )
-        self.assertNotIn(
-            'Resource.deinit',
-            [
-                statement.branches[0].body[0].expr.target.name
-                for statement in wrapped.cleanup
-                if isinstance(statement, HIRIf)
-            ],
-        )
+        self.assertIsInstance(wrapped.cleanup[0].body[0], HIRPrint)
 
     def test_cleanup_lowering_supports_raising_branch_and_loop_conditions(self):
         program = lower_hir_static_cleanups(lower_to_hir(compile_and_validate(
             access_error_source() + fail_source() + '''
-                struct Tracer {
-                    deinit(move self) {
-                    }
-                }
-
                 bool condition() raises AccessError {
                     fail();
                     return true;
                 }
 
                 void run() raises AccessError {
-                    Tracer tracer;
+                    errdefer print(1);
                     if (condition()) {
                     } elif (condition()) {
                     }
@@ -497,11 +406,6 @@ class ErrorEffectsTests(unittest.TestCase):
     def test_cleanup_lowering_desugars_effectful_for_headers_in_scoped_block(self):
         program = lower_hir_static_cleanups(lower_to_hir(compile_and_validate(
             access_error_source() + fail_source() + '''
-                struct Tracer {
-                    deinit(move self) {
-                    }
-                }
-
                 bool condition() raises AccessError {
                     fail();
                     return true;
@@ -512,7 +416,7 @@ class ErrorEffectsTests(unittest.TestCase):
                 }
 
                 void run() raises AccessError {
-                    for (Tracer tracer; condition(); update()) {
+                    for (i32 i = 0; condition(); update()) {
                     }
                 }
             '''
@@ -529,7 +433,6 @@ class ErrorEffectsTests(unittest.TestCase):
         block = run.body[0]
         self.assertIsInstance(block.body[0], HIRVariableDeclaration)
         self.assertTrue(any(isinstance(statement, HIRWhile) for statement in block.body))
-        self.assertEqual('Tracer.deinit', block.body[-1].expr.target.name)
 
     def test_parser_reads_rethrow_statements(self):
         ast = parse(access_error_source() + '''

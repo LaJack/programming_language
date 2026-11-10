@@ -1,5 +1,6 @@
 module bootstrap.modules;
 
+import bootstrap.memory;
 import bootstrap.project;
 import bootstrap.frontend;
 import bootstrap.names;
@@ -49,11 +50,11 @@ pub bool valid_module_path(str name) {
     return first == false;
 }
 
-Diagnostic graph_diagnostic(DiagnosticOrigin origin, str code, str message)
+Diagnostic graph_diagnostic(Memory memory, DiagnosticOrigin origin, str code, str message)
     raises CapacityError, LayoutError, AllocationError {
     return match (&in origin) {
-        .none => locationless_diagnostic(DiagnosticSeverity.error, code, message),
-        .source(span) => source_diagnostic(DiagnosticSeverity.error, code, span, message),
+        .none => locationless_diagnostic(memory, DiagnosticSeverity.error, code, message),
+        .source(span) => source_diagnostic(memory, DiagnosticSeverity.error, code, span, message),
     };
 }
 
@@ -61,7 +62,7 @@ IssueId graph_error(&inout ProjectBuilder builder, &inout DiagnosticBag diagnost
     DiagnosticOrigin origin, str code, str message)
     raises CapacityError, LayoutError, AllocationError, BoundsError {
     builder.mark_error();
-    Diagnostic diagnostic = graph_diagnostic(origin, code, message);
+    Diagnostic diagnostic = graph_diagnostic(diagnostics.memory(), origin, code, message);
     return builder.report_issue(diagnostics, diagnostic);
 }
 
@@ -123,7 +124,7 @@ usize graph_root_count(&in ProjectBuilder builder, ParsedFileId id)
 }
 
 // Dotted names are reconstructed from tokens, not source gaps or comment text.
-String(SystemAllocator) graph_spelling(&in ProjectBuilder builder,
+String(Memory) graph_spelling(&in ProjectBuilder builder,
     ParsedFileId id, SourceSpan span, bool first_only)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         SourceMapError, FrontendReferenceError, Utf8Error {
@@ -131,8 +132,8 @@ String(SystemAllocator) graph_spelling(&in ProjectBuilder builder,
     &in FrontendContext context = project.frontend();
     &in SourceMap sources = context.source_map();
     &in ParsedFile file = context.file(id);
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) output(allocator);
+    Memory allocator = builder.memory();
+    StringBuilder(Memory) output(allocator);
     usize index = project.token_lower_bound(id, span.start_offset());
     usize end_index = project.token_lower_bound(id, span.end_offset());
     bool finished = false;
@@ -150,7 +151,7 @@ String(SystemAllocator) graph_spelling(&in ProjectBuilder builder,
         }
         index = index + usize(1);
     }
-    return finish_string(SystemAllocator, output);
+    return finish_string(Memory, output);
 }
 
 ModuleLink find_graph_module(&in ProjectBuilder builder, NameId name, bool by_path)
@@ -189,15 +190,15 @@ NameLink graph_module_name(&in ProjectBuilder builder, ModuleId id)
     return record.module_name();
 }
 
-String(SystemAllocator) graph_name_text(&in ProjectBuilder builder, NameId name)
+String(Memory) graph_name_text(&in ProjectBuilder builder, NameId name)
     raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
     &in FrontendProject project = builder.project();
-    SystemAllocator allocator();
-    String(SystemAllocator) result(allocator, project.name(name));
+    Memory allocator = builder.memory();
+    String(Memory) result(allocator, project.name(name));
     return result;
 }
 
-String(SystemAllocator) entry_directory(str path)
+String(Memory) entry_directory(Memory memory, str path)
     raises CapacityError, LayoutError, AllocationError, Utf8Error {
     usize end = usize(0);
     usize index = usize(0);
@@ -205,17 +206,17 @@ String(SystemAllocator) entry_directory(str path)
         if (jack_str_byte(path, index) == u8(47)) { end = index + usize(1); }
         index = index + usize(1);
     }
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) output(allocator);
+    Memory allocator = memory;
+    StringBuilder(Memory) output(allocator);
     index = usize(0);
     while (index < end) {
         output.append_byte(jack_str_byte(path, index));
         index = index + usize(1);
     }
-    return finish_string(SystemAllocator, output);
+    return finish_string(Memory, output);
 }
 
-String(SystemAllocator) entry_stem(str path)
+String(Memory) entry_stem(Memory memory, str path)
     raises CapacityError, LayoutError, AllocationError, Utf8Error {
     usize start = usize(0);
     usize end = len(path);
@@ -226,37 +227,37 @@ String(SystemAllocator) entry_stem(str path)
         if (byte == u8(46) && index > start) { end = index; }
         index = index + usize(1);
     }
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) output(allocator);
+    Memory allocator = memory;
+    StringBuilder(Memory) output(allocator);
     index = start;
     while (index < end) {
         output.append_byte(jack_str_byte(path, index));
         index = index + usize(1);
     }
-    return finish_string(SystemAllocator, output);
+    return finish_string(Memory, output);
 }
 
-String(SystemAllocator) stub_replacement(&in ProjectOptions options, str requested)
+String(Memory) stub_replacement(&in ProjectOptions options, str requested)
     raises CapacityError, LayoutError, AllocationError, BoundsError {
     usize index = options.stub_count();
     while (index > usize(0)) {
         index = index - usize(1);
         &in ModuleOverride override = options.stub(index);
         if (override.requested_name() == requested) {
-            SystemAllocator allocator();
-            String(SystemAllocator) result(allocator, override.replacement_name());
+            Memory allocator = options.memory();
+            String(Memory) result(allocator, override.replacement_name());
             return result;
         }
     }
-    SystemAllocator allocator();
-    String(SystemAllocator) result(allocator, requested);
+    Memory allocator = options.memory();
+    String(Memory) result(allocator, requested);
     return result;
 }
 
-String(SystemAllocator) module_candidate(str root, str name, str suffix)
+String(Memory) module_candidate(Memory memory, str root, str name, str suffix)
     raises CapacityError, LayoutError, AllocationError, Utf8Error {
-    SystemAllocator allocator();
-    StringBuilder(SystemAllocator) output(allocator);
+    Memory allocator = memory;
+    StringBuilder(Memory) output(allocator);
     output.append(root);
     output.append("/");
     usize index = usize(0);
@@ -267,10 +268,10 @@ String(SystemAllocator) module_candidate(str root, str name, str suffix)
         index = index + usize(1);
     }
     output.append(suffix);
-    return finish_string(SystemAllocator, output);
+    return finish_string(Memory, output);
 }
 
-String(SystemAllocator) resolve_module_path(str name, str directory, &in ProjectOptions options)
+String(Memory) resolve_module_path(str name, str directory, &in ProjectOptions options)
     raises ModuleNotFound, IoError, Utf8Error, CapacityError, LayoutError, AllocationError, BoundsError {
     usize root_index = usize(0);
     while (root_index <= options.module_root_count()) {
@@ -280,10 +281,13 @@ String(SystemAllocator) resolve_module_path(str name, str directory, &in Project
             if (root_index > usize(0)) { root = options.module_root(root_index - usize(1)); }
             str suffix = ".jack";
             if (suffix_index == usize(1)) { suffix = ".jk"; }
-            String(SystemAllocator) candidate = module_candidate(root, name, suffix);
+            String(Memory) candidate = module_candidate(options.memory(), root, name, suffix);
             try {
                 Metadata info = metadata(candidate.as_str());
-                if (info.regular_file()) { return canonical_path(candidate.as_str()); }
+                if (info.regular_file()) {
+                    Memory allocator = options.memory();
+                    return canonical_path(Memory, candidate.as_str(), allocator);
+                }
             } catch IoError error {
                 if (error.error_code() != 2 && error.error_code() != 20) { rethrow; }
             }
@@ -317,7 +321,7 @@ ModuleHeader read_module_header(&inout ProjectBuilder builder, ParsedFileId file
                         "module.declaration-order", "module declaration must appear once, before imports and code");
                     result.valid = false;
                 }
-                String(SystemAllocator) name = graph_spelling(builder, file, path, false);
+                String(Memory) name = graph_spelling(builder, file, path, false);
                 if (valid_module_path(name.as_str()) && graph_header_terminated(builder, span)) {
                     result.name = NameLink.present(builder.intern(name.as_str()));
                 } else {
@@ -329,7 +333,7 @@ ModuleHeader read_module_header(&inout ProjectBuilder builder, ParsedFileId file
             }
             .import_declaration(_, _, _) { seen_import = true; }
             .invalid_declaration {
-                String(SystemAllocator) first = graph_spelling(builder, file, span, true);
+                String(Memory) first = graph_spelling(builder, file, span, true);
                 if (first.as_str() == "module") { result.valid = false; }
                 else { if (first.as_str() != "import") { seen_body = true; } }
             }
@@ -344,7 +348,7 @@ IssueId report_cycle(&inout ProjectBuilder builder, &inout DiagnosticBag diagnos
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         FrontendReferenceError, ProjectReferenceError {
     builder.mark_error();
-    Diagnostic diagnostic = graph_diagnostic(origin, "module.cycle", "cyclic module import");
+    Diagnostic diagnostic = graph_diagnostic(diagnostics.memory(), origin, "module.cycle", "cyclic module import");
     {
     &in FrontendProject project = builder.project();
     &in FrontendContext context = project.frontend();
@@ -381,9 +385,9 @@ ModuleResolution load_named_module(&inout ProjectBuilder builder, NameId name, s
             return ModuleResolution.resolved(id);
         }
     }
-    String(SystemAllocator) text = graph_name_text(builder, name);
+    String(Memory) text = graph_name_text(builder, name);
     try {
-        String(SystemAllocator) path = resolve_module_path(text.as_str(), directory, options);
+        String(Memory) path = resolve_module_path(text.as_str(), directory, options);
         return load_canonical_module(builder, path.as_str(), NameLink.present(name),
             directory, options, diagnostics, origin);
     } catch ModuleNotFound {
@@ -429,8 +433,8 @@ ModuleResolution load_canonical_module(&inout ProjectBuilder builder, str path, 
     ParsedFileId file;
     try {
         File input = open_read(path);
-        SystemAllocator allocator();
-        String(SystemAllocator) text = read_to_string(SystemAllocator, input, allocator);
+        Memory allocator = builder.memory();
+        String(Memory) text = read_to_string(Memory, input, allocator);
         close(input);
         file = builder.parse_source(path, text, diagnostics, options.parser_options());
     } catch IoError {
@@ -449,7 +453,7 @@ ModuleResolution load_canonical_module(&inout ProjectBuilder builder, str path, 
                 inferred = expected;
                 match (&in expected) {
                     .none {
-                        String(SystemAllocator) stem = entry_stem(path);
+                        String(Memory) stem = entry_stem(builder.memory(), path);
                         inferred = NameLink.present(builder.intern(stem.as_str()));
                     }
                     .present(_) { }
@@ -461,7 +465,7 @@ ModuleResolution load_canonical_module(&inout ProjectBuilder builder, str path, 
                     .present(requested) {
                         if (requested.equals(name) == false) {
                             builder.mark_error();
-                            Diagnostic diagnostic = graph_diagnostic(header.origin,
+                            Diagnostic diagnostic = graph_diagnostic(diagnostics.memory(), header.origin,
                                 "module.name-mismatch", "declared module name does not match the requested import");
                             match (&in origin) {
                                 .none { }
@@ -511,8 +515,8 @@ ModuleResolution load_canonical_module(&inout ProjectBuilder builder, str path, 
                         "module.import-order", "imports must appear before code");
                     incomplete = true;
                 }
-                String(SystemAllocator) requested_text = graph_spelling(builder, file, import_path, false);
-                String(SystemAllocator) effective_text = stub_replacement(options, requested_text.as_str());
+                String(Memory) requested_text = graph_spelling(builder, file, import_path, false);
+                String(Memory) effective_text = stub_replacement(options, requested_text.as_str());
                 NameLink requested = NameLink.none;
                 NameLink effective = NameLink.none;
                 damaged_header = graph_header_terminated(builder, span) == false;
@@ -524,7 +528,7 @@ ModuleResolution load_canonical_module(&inout ProjectBuilder builder, str path, 
                 }
                 NameLink alias = NameLink.none;
                 if (alias_span.end_offset() > alias_span.start_offset()) {
-                    String(SystemAllocator) alias_text = graph_spelling(builder, file, alias_span, false);
+                    String(Memory) alias_text = graph_spelling(builder, file, alias_span, false);
                     alias = NameLink.present(builder.intern(alias_text.as_str()));
                 }
                 usize edge = builder.add_import(id, node, requested, effective, alias);
@@ -550,7 +554,7 @@ ModuleResolution load_canonical_module(&inout ProjectBuilder builder, str path, 
             }
             .invalid_declaration {
                 SourceSpan span = graph_span(builder, node);
-                String(SystemAllocator) first = graph_spelling(builder, file, span, true);
+                String(Memory) first = graph_spelling(builder, file, span, true);
                 if (first.as_str() == "import") {
                     usize edge = builder.add_import(id, node, NameLink.none, NameLink.none, NameLink.none);
                     IssueLink syntax_cause = builder.project().issue_for_span(span);
@@ -597,8 +601,9 @@ pub void load_module_graph_into(&inout ProjectBuilder builder, str entry,
         ProjectReferenceError, NameReferenceError, Utf8Error {
     builder.set_diagnostic_budget(options.maximum_diagnostics());
     try {
-        String(SystemAllocator) path = canonical_path(entry);
-        String(SystemAllocator) directory = entry_directory(path.as_str());
+        Memory path_allocator = builder.memory();
+        String(Memory) path = canonical_path(Memory, entry, path_allocator);
+        String(Memory) directory = entry_directory(builder.memory(), path.as_str());
         ModuleResolution entry_module = load_canonical_module(builder, path.as_str(), NameLink.none,
             directory.as_str(), options, diagnostics, DiagnosticOrigin.none);
         match (&in entry_module) {
@@ -610,12 +615,12 @@ pub void load_module_graph_into(&inout ProjectBuilder builder, str entry,
     }
 }
 
-pub FrontendProject load_module_graph(str entry, &in ProjectOptions options,
+pub FrontendProject load_module_graph(Memory memory, str entry, &in ProjectOptions options,
     &inout DiagnosticBag diagnostics)
     raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
         ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
         ProjectReferenceError, NameReferenceError, Utf8Error {
-    ProjectBuilder builder = project_builder();
+    ProjectBuilder builder = project_builder(memory);
     load_module_graph_into(builder, entry, options, diagnostics);
     return finish_project(builder);
 }

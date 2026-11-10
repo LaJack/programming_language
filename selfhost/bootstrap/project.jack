@@ -1,5 +1,6 @@
 module bootstrap.project;
 
+import bootstrap.memory;
 import bootstrap.frontend;
 import bootstrap.names;
 import bootstrap.source;
@@ -169,9 +170,9 @@ pub struct NodeScope {
 
 pub struct ProjectIndexFile {
     TokenIndex tokens;
-    Vector(usize, SystemAllocator) declarations;
-    Vector(usize, SystemAllocator) scopes;
-    Vector(usize, SystemAllocator) last_occurrences;
+    Vector(usize, Memory) declarations;
+    Vector(usize, Memory) scopes;
+    Vector(usize, Memory) last_occurrences;
 
     void set_declaration(&inout self, usize ordinal, usize value)
         raises BoundsError, ProjectReferenceError {
@@ -216,30 +217,33 @@ pub struct ImportBindingRecord {
 }
 
 pub struct ModuleOverride {
-    String(SystemAllocator) requested;
-    String(SystemAllocator) replacement;
+    String(Memory) requested;
+    String(Memory) replacement;
     str requested_name(&in self) { return self.requested.as_str(); }
     str replacement_name(&in self) { return self.replacement.as_str(); }
 }
 
 pub struct ProjectOptions {
-    Vector(String(SystemAllocator), SystemAllocator) roots;
-    Vector(ModuleOverride, SystemAllocator) overrides;
+    Vector(String(Memory), Memory) roots;
+    Vector(ModuleOverride, Memory) overrides;
     ParserOptions parser;
     usize maximum;
+    Memory memory;
+
+    Memory memory(&in self) { return self.memory; }
 
     void add_module_root(&inout self, str path)
         raises CapacityError, LayoutError, AllocationError {
-        SystemAllocator allocator();
-        String(SystemAllocator) owned(allocator, path);
+        Memory allocator = self.memory;
+        String(Memory) owned(allocator, path);
         self.roots.push(owned);
     }
     void add_stub(&inout self, str requested, str replacement)
         raises CapacityError, LayoutError, AllocationError {
-        SystemAllocator left_allocator();
-        String(SystemAllocator) left(left_allocator, requested);
-        SystemAllocator right_allocator();
-        String(SystemAllocator) right(right_allocator, replacement);
+        Memory left_allocator = self.memory;
+        String(Memory) left(left_allocator, requested);
+        Memory right_allocator = self.memory;
+        String(Memory) right(right_allocator, replacement);
         self.overrides.push(ModuleOverride { requested = move left, replacement = move right });
     }
     void set_parser_options(&inout self, ParserOptions options) { self.parser = options; }
@@ -251,7 +255,7 @@ pub struct ProjectOptions {
     usize maximum_diagnostics(&in self) { return self.maximum; }
     usize module_root_count(&in self) { return self.roots.len(); }
     str module_root(&in self, usize index) raises BoundsError {
-        &in String(SystemAllocator) root = self.roots.get(index);
+        &in String(Memory) root = self.roots.get(index);
         return root.as_str();
     }
     usize stub_count(&in self) { return self.overrides.len(); }
@@ -260,41 +264,42 @@ pub struct ProjectOptions {
     }
 }
 
-pub ProjectOptions project_options() raises CapacityError, LayoutError, AllocationError {
-    SystemAllocator roots_allocator();
-    Vector(String(SystemAllocator), SystemAllocator) roots(roots_allocator, usize(0));
-    SystemAllocator overrides_allocator();
-    Vector(ModuleOverride, SystemAllocator) overrides(overrides_allocator, usize(0));
+pub ProjectOptions project_options(Memory memory) raises CapacityError, LayoutError, AllocationError {
+    Memory roots_allocator = memory;
+    Vector(String(Memory), Memory) roots(roots_allocator, usize(0));
+    Memory overrides_allocator = memory;
+    Vector(ModuleOverride, Memory) overrides(overrides_allocator, usize(0));
     ParserOptions parser(usize(128));
     return ProjectOptions {
         roots = move roots, overrides = move overrides,
-        parser = parser, maximum = usize(100),
+        parser = parser, maximum = usize(100), memory = memory,
     };
 }
 
 pub struct FrontendProject {
     FrontendContext context;
     NameInterner names;
-    Vector(ModuleRecord, SystemAllocator) modules;
-    Vector(ImportRecord, SystemAllocator) imports;
-    Vector(SymbolRecord, SystemAllocator) symbols;
-    Vector(ScopeRecord, SystemAllocator) scopes;
-    Vector(ReferenceOccurrence, SystemAllocator) occurrences;
-    Vector(usize, SystemAllocator) occurrence_previous;
-    Vector(DeclarationSymbol, SystemAllocator) declarations;
-    Vector(NodeScope, SystemAllocator) node_scopes;
-    Vector(ProjectIndexFile, SystemAllocator) index_files;
-    Vector(MemberRecord, SystemAllocator) inherent_members;
-    Vector(MemberRecord, SystemAllocator) interface_members;
-    Vector(MemberRecord, SystemAllocator) implementation_members;
-    Vector(ImportBindingRecord, SystemAllocator) import_bindings;
-    Vector(IssueRecord, SystemAllocator) issues;
+    Vector(ModuleRecord, Memory) modules;
+    Vector(ImportRecord, Memory) imports;
+    Vector(SymbolRecord, Memory) symbols;
+    Vector(ScopeRecord, Memory) scopes;
+    Vector(ReferenceOccurrence, Memory) occurrences;
+    Vector(usize, Memory) occurrence_previous;
+    Vector(DeclarationSymbol, Memory) declarations;
+    Vector(NodeScope, Memory) node_scopes;
+    Vector(ProjectIndexFile, Memory) index_files;
+    Vector(MemberRecord, Memory) inherent_members;
+    Vector(MemberRecord, Memory) interface_members;
+    Vector(MemberRecord, Memory) implementation_members;
+    Vector(ImportBindingRecord, Memory) import_bindings;
+    Vector(IssueRecord, Memory) issues;
     // The module loaded from the requested entry path; absent for projects built directly.
     ModuleLink entry;
     bool errors;
     usize deferred;
 
     &in FrontendContext frontend(&in self) { return &in self.context; }
+    Memory memory(&in self) { return self.context.memory(); }
     ModuleLink entry_module(&in self) { return self.entry; }
     usize identity_value(&in self) { return self.context.identity_value(); }
     usize issue_count(&in self) { return self.issues.len(); }
@@ -501,38 +506,38 @@ pub struct FrontendProject {
     }
 }
 
-pub FrontendProject frontend_project()
+pub FrontendProject frontend_project(Memory memory)
     raises CapacityError, LayoutError, AllocationError, SourceMapError, NameReferenceError {
-    FrontendContext context = frontend_context();
-    NameInterner names = name_interner();
-    SystemAllocator module_allocator();
-    Vector(ModuleRecord, SystemAllocator) modules(module_allocator, usize(0));
-    SystemAllocator import_allocator();
-    Vector(ImportRecord, SystemAllocator) imports(import_allocator, usize(0));
-    SystemAllocator symbol_allocator();
-    Vector(SymbolRecord, SystemAllocator) symbols(symbol_allocator, usize(0));
-    SystemAllocator scope_allocator();
-    Vector(ScopeRecord, SystemAllocator) scopes(scope_allocator, usize(0));
-    SystemAllocator occurrence_allocator();
-    Vector(ReferenceOccurrence, SystemAllocator) occurrences(occurrence_allocator, usize(0));
-    SystemAllocator predecessor_allocator();
-    Vector(usize, SystemAllocator) occurrence_previous(predecessor_allocator, usize(0));
-    SystemAllocator declaration_allocator();
-    Vector(DeclarationSymbol, SystemAllocator) declarations(declaration_allocator, usize(0));
-    SystemAllocator node_scope_allocator();
-    Vector(NodeScope, SystemAllocator) node_scopes(node_scope_allocator, usize(0));
-    SystemAllocator index_allocator();
-    Vector(ProjectIndexFile, SystemAllocator) index_files(index_allocator, usize(0));
-    SystemAllocator inherent_allocator();
-    Vector(MemberRecord, SystemAllocator) inherent_members(inherent_allocator, usize(0));
-    SystemAllocator interface_allocator();
-    Vector(MemberRecord, SystemAllocator) interface_members(interface_allocator, usize(0));
-    SystemAllocator implementation_allocator();
-    Vector(MemberRecord, SystemAllocator) implementation_members(implementation_allocator, usize(0));
-    SystemAllocator import_binding_allocator();
-    Vector(ImportBindingRecord, SystemAllocator) import_bindings(import_binding_allocator, usize(0));
-    SystemAllocator issue_allocator();
-    Vector(IssueRecord, SystemAllocator) issues(issue_allocator, usize(0));
+    FrontendContext context = frontend_context(memory);
+    NameInterner names = name_interner(memory);
+    Memory module_allocator = memory;
+    Vector(ModuleRecord, Memory) modules(module_allocator, usize(0));
+    Memory import_allocator = memory;
+    Vector(ImportRecord, Memory) imports(import_allocator, usize(0));
+    Memory symbol_allocator = memory;
+    Vector(SymbolRecord, Memory) symbols(symbol_allocator, usize(0));
+    Memory scope_allocator = memory;
+    Vector(ScopeRecord, Memory) scopes(scope_allocator, usize(0));
+    Memory occurrence_allocator = memory;
+    Vector(ReferenceOccurrence, Memory) occurrences(occurrence_allocator, usize(0));
+    Memory predecessor_allocator = memory;
+    Vector(usize, Memory) occurrence_previous(predecessor_allocator, usize(0));
+    Memory declaration_allocator = memory;
+    Vector(DeclarationSymbol, Memory) declarations(declaration_allocator, usize(0));
+    Memory node_scope_allocator = memory;
+    Vector(NodeScope, Memory) node_scopes(node_scope_allocator, usize(0));
+    Memory index_allocator = memory;
+    Vector(ProjectIndexFile, Memory) index_files(index_allocator, usize(0));
+    Memory inherent_allocator = memory;
+    Vector(MemberRecord, Memory) inherent_members(inherent_allocator, usize(0));
+    Memory interface_allocator = memory;
+    Vector(MemberRecord, Memory) interface_members(interface_allocator, usize(0));
+    Memory implementation_allocator = memory;
+    Vector(MemberRecord, Memory) implementation_members(implementation_allocator, usize(0));
+    Memory import_binding_allocator = memory;
+    Vector(ImportBindingRecord, Memory) import_bindings(import_binding_allocator, usize(0));
+    Memory issue_allocator = memory;
+    Vector(IssueRecord, Memory) issues(issue_allocator, usize(0));
     return FrontendProject {
         context = move context, names = move names, modules = move modules, imports = move imports,
         symbols = move symbols, scopes = move scopes, occurrences = move occurrences,
@@ -578,25 +583,26 @@ pub struct ProjectBuilder {
         return IssueId { project = self.value.context.identity_value(), index = index };
     }
     &in FrontendProject project(&in self) { return &in self.value; }
+    Memory memory(&in self) { return self.value.memory(); }
     void mark_error(&inout self) { self.value.errors = true; }
     NameId intern(&inout self, str name)
         raises CapacityError, LayoutError, AllocationError, NameReferenceError {
         return self.value.names.intern(name);
     }
 
-    ParsedFileId parse_source(&inout self, str path, move String(SystemAllocator) text,
+    ParsedFileId parse_source(&inout self, str path, move String(Memory) text,
         &inout DiagnosticBag diagnostics, ParserOptions options)
         raises CapacityError, LayoutError, AllocationError, SourceMapError, BoundsError,
             ArenaHandleError, SyntaxValidationError, FrontendReferenceError {
         SourceId source = self.value.context.add_source(path, text);
-        Vector(Token, SystemAllocator) tokens;
+        Vector(Token, Memory) tokens;
         {
             &in SourceMap sources = self.value.context.source_map();
             &in u8[] bytes = sources.bytes(source);
-            SystemAllocator allocator();
-            tokens = lex(SystemAllocator, source, bytes, allocator);
+            Memory allocator = self.memory();
+            tokens = lex(Memory, source, bytes, allocator);
         }
-        DiagnosticBag parsed_diagnostics(usize(18446744073709551615));
+        DiagnosticBag parsed_diagnostics(self.memory(), usize(18446744073709551615));
         ParsedFileId file = parse_recovering_with_options(
             self.value.context, source, tokens, parsed_diagnostics, options);
         usize diagnostic_index = usize(0);
@@ -612,12 +618,12 @@ pub struct ProjectBuilder {
             node_count = parsed.node_count();
             parsed_errors = parsed.has_errors();
         }
-        SystemAllocator declaration_allocator();
-        Vector(usize, SystemAllocator) declaration_index(declaration_allocator, node_count);
-        SystemAllocator scope_allocator();
-        Vector(usize, SystemAllocator) scope_index(scope_allocator, node_count);
-        SystemAllocator occurrence_allocator();
-        Vector(usize, SystemAllocator) occurrence_index(occurrence_allocator, node_count);
+        Memory declaration_allocator = self.memory();
+        Vector(usize, Memory) declaration_index(declaration_allocator, node_count);
+        Memory scope_allocator = self.memory();
+        Vector(usize, Memory) scope_index(scope_allocator, node_count);
+        Memory occurrence_allocator = self.memory();
+        Vector(usize, Memory) occurrence_index(occurrence_allocator, node_count);
         usize node_index = usize(0);
         while (node_index < node_count) {
             declaration_index.push(usize(0));
@@ -942,9 +948,9 @@ pub struct ProjectBuilder {
     }
 }
 
-pub ProjectBuilder project_builder()
+pub ProjectBuilder project_builder(Memory memory)
     raises CapacityError, LayoutError, AllocationError, SourceMapError, NameReferenceError {
-    FrontendProject value = frontend_project();
+    FrontendProject value = frontend_project(memory);
     return ProjectBuilder { value = move value, diagnostic_maximum = usize(100),
         diagnostic_count = usize(0) };
 }

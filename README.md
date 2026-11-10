@@ -98,10 +98,15 @@ when transferring between local owners:
 Message pending = move message;
 ```
 
-Destructors consume their object with `deinit(move self)`. They are intended
-for actual owned resources; ordinary data structs need no destructor. The
-compiler tracks moved and partially moved places and inserts cleanup on normal
-and error exits.
+Nothing is destroyed implicitly. A type that owns a resource provides an
+ordinary method, conventionally `void deinit(&inout self)`, and code releases
+the resource explicitly, usually with `defer` or `errdefer`:
+
+```jack
+SystemAllocator allocator();
+Vector(i32, SystemAllocator) values(allocator, usize(0));
+defer values.deinit();
+```
 
 ### Tagged Unions
 
@@ -161,6 +166,7 @@ import std.memory;
 void collect() raises CapacityError, LayoutError, AllocationError {
     StaticAllocator(i32, 8) storage;
     Vector(i32, StaticAllocator(i32, 8)) values(storage, 4);
+    defer values.deinit();
 
     values.push(10);
     values.push(20);
@@ -192,8 +198,8 @@ void read_header() raises IoError {
 }
 ```
 
-EOF is represented by a successful zero-byte read. Explicit `close` reports
-errors; automatic destruction performs best-effort closure.
+EOF is represented by a successful zero-byte read. `close` reports errors;
+`file.deinit()` closes a file that is still open and discards any error.
 
 ## Modules
 

@@ -147,9 +147,12 @@ pub struct File {
         return result;
     }
 
-    deinit(move self) {
+    // Closes the file if it is still open, discarding any close error; use
+    // `close` to observe it.
+    void deinit(&inout self) {
         if (self.open) {
             unsafe { jack_io_close_discard(self.handle); }
+            self.open = false;
         }
     }
 }
@@ -193,6 +196,7 @@ pub ByteBuffer(A) read_to_end(
     comptime type A: Allocator, &inout File file, move A allocator
 ) raises IoError, CapacityError, LayoutError, AllocationError {
     ByteBuffer(A) output(allocator);
+    errdefer output.deinit();
     u8[4096] chunk = [0; 4096];
     bool reading = true;
     while (reading) {
@@ -210,16 +214,20 @@ pub String(A) read_to_string(
     comptime type A: Allocator, &inout File file, move A allocator
 ) raises IoError, Utf8Error, CapacityError, LayoutError, AllocationError {
     StringBuilder(A) builder(allocator);
-    u8[4096] chunk = [0; 4096];
-    bool reading = true;
-    while (reading) {
-        usize count = file.read(chunk[..]);
-        if (count == usize(0)) {
-            reading = false;
-        } else {
-            builder.append_bytes(chunk[0..i32(count)]);
+    {
+        errdefer builder.deinit();
+        u8[4096] chunk = [0; 4096];
+        bool reading = true;
+        while (reading) {
+            usize count = file.read(chunk[..]);
+            if (count == usize(0)) {
+                reading = false;
+            } else {
+                builder.append_bytes(chunk[0..i32(count)]);
+            }
         }
     }
+    // finish_string releases the builder if the bytes are not UTF-8.
     return finish_string(A, builder);
 }
 

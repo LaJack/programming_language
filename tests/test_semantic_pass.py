@@ -30,32 +30,17 @@ class SemanticPassTests(unittest.TestCase):
         self.assertEqual(3, caught.exception.span.start_line)
         self.assertEqual(1, caught.exception.span.start_column)
 
-    def test_rejects_runtime_ast_with_raising_deinit(self):
-        with self.assertRaisesRegex(SemanticError, 'deinit.*cannot raise'):
-            validate_runtime_ast(parse('''
-                struct CleanupError {
-                    i32 code;
-                }
-
-                struct Nope {
-                    deinit(move self) raises CleanupError {
-                        CleanupError err;
-                        err.code = 1;
-                        raise err;
-                    }
-                }
-            '''))
-
     def test_rejects_unknown_names(self):
         with self.assertRaisesRegex(SemanticError, 'Unknown name "missing"'):
             validate_source('i32 y = missing;')
 
-    def test_rejects_explicit_destructor_calls(self):
+    def test_accepts_explicit_deinit_calls(self):
+        # D15: deinit is an ordinary method that code calls explicitly.
         for receiver in ('value', '(value)'):
             with self.subTest(receiver=receiver):
-                with self.assertRaisesRegex(SemanticError, 'Destructors cannot be called explicitly'):
-                    validate_source('struct Resource { deinit(move self) {} } '
-                                    'void check() { Resource value; ' + receiver + '.deinit(); }')
+                validate_source('struct Resource { i32 id; void deinit(&inout self) {} } '
+                                'void check() { Resource value = Resource { id = 1 }; '
+                                + receiver + '.deinit(); }')
 
     def test_rejects_function_arity_mismatch(self):
         with self.assertRaisesRegex(SemanticError, 'expects 2 argument'):

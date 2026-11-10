@@ -420,6 +420,8 @@ class _GraphIndexBuilder:
         self.tokens: dict[Path, list[Token]] = {}
         self.diagnostics: list[AnalysisDiagnostic] = []
         self.type_parameters: set[str] = set()
+        # Initializers of comptime type bindings, expanded lazily into aliases.
+        self.type_binding_initializers: dict[str, Expression] = {}
 
     def build(self) -> SemanticModel:
         for module_name, module in sorted(self.graph.modules.items()):
@@ -429,6 +431,10 @@ class _GraphIndexBuilder:
             self.model.sources[module.path] = source
             self.model.modules[module_name] = module.path
             self.tokens[module.path] = Lexer(source, source_path=module.path).tokenize()
+            for statement in module.ast:
+                if _is_type_binding(statement) and statement.expr is not None:
+                    self.type_binding_initializers[statement.name] = statement.expr
+        for module_name, module in sorted(self.graph.modules.items()):
             for statement in module.ast:
                 if type(statement) in {
                     TypeDeclaration, EnumDeclaration, ViewDeclaration, InterfaceDeclaration,
@@ -459,8 +465,8 @@ class _GraphIndexBuilder:
             not bool(getattr(node, 'extern', False)),
             declaration_offset=selection.start_offset,
             resolved_type=(
-                node.return_type.name if isinstance(node, FunctionDeclaration)
-                else node.type.name if isinstance(node, VariableDeclaration)
+                self._resolved_name(node.return_type) if isinstance(node, FunctionDeclaration)
+                else self._resolved_name(node.type) if isinstance(node, VariableDeclaration)
                 else getattr(node, 'name', None)
             ),
             parameter_labels=_parameter_labels(node),
@@ -494,7 +500,7 @@ class _GraphIndexBuilder:
                 symbol_id, name, kind, _type_label(type_ref),
                 f'field {_type_label(type_ref)} {name}', field.span, selection,
                 owner.module_name, owner.public, False, True, owner.id,
-                selection.start_offset, resolved_type=type_ref.name,
+                selection.start_offset, resolved_type=self._resolved_name(type_ref),
             )
             self._add_symbol(symbol)
             self.model.members.setdefault(owner.id, []).append(symbol_id)
@@ -525,7 +531,7 @@ class _GraphIndexBuilder:
                     _function_signature(method, name), method.span, selection,
                     owner.module_name, owner.public, method.extern,
                     not method.extern, owner.id, selection.start_offset,
-                    resolved_type=method.return_type.name,
+                    resolved_type=self._resolved_name(method.return_type),
                     parameter_labels=_parameter_labels(method, omit_self=True),
                 )
                 self._add_symbol(symbol)
@@ -541,7 +547,7 @@ class _GraphIndexBuilder:
                 symbol_id, method.name, 'method', _type_label(method.return_type),
                 _function_signature(method, method.name), method.span, selection,
                 owner.module_name, owner.public, False, True, owner.id,
-                selection.start_offset, resolved_type=method.return_type.name,
+                selection.start_offset, resolved_type=self._resolved_name(method.return_type),
                 parameter_labels=_parameter_labels(method, omit_self=True),
             )
             self._add_symbol(symbol)
@@ -633,7 +639,10 @@ class _GraphIndexBuilder:
             return
         if isinstance(node, VariableDeclaration):
             self._type_reference(node.type, env)
-            if node.expr is not None:
+            alias_target = _alias_target_reference(node.expr) if _is_type_binding(node) else None
+            if alias_target is not None:
+                self._type_reference(alias_target, env)
+            elif node.expr is not None:
                 actual = self._expression(node.expr, env)
                 self._check_type(
                     node.type, actual, node.expr.span, 'initializer', node.expr
@@ -677,7 +686,7 @@ class _GraphIndexBuilder:
         if isinstance(node, Match):
             scrutinee_type = self._expression(node.scrutinee, env)
             owner = (
-                self.type_declarations.get(scrutinee_type.name)
+                self._type_declaration(scrutinee_type.name)
                 if scrutinee_type is not None else None
             )
             variants = (
@@ -822,7 +831,7 @@ class _GraphIndexBuilder:
             symbol_id, node.name, kind, _type_label(node.type),
             f'{kind} {_type_label(node.type)} {node.name}', node.span, selection,
             module_name, declaration_offset=selection.start_offset,
-            resolved_type=node.type.name,
+            resolved_type=self._resolved_name(node.type),
         )
         self._add_symbol(symbol)
         if node.type.name == 'type':
@@ -841,7 +850,7 @@ class _GraphIndexBuilder:
             symbol_id, node.name, 'catch', _type_label(node.error_type),
             f'catch {_type_label(node.error_type)} {node.name}', source_span,
             selection, module_name, declaration_offset=selection.start_offset,
-            resolved_type=node.error_type.name,
+            resolved_type=self._resolved_name(node.error_type),
         )
         self._add_symbol(symbol)
         scope.symbols.append(symbol_id)
@@ -859,6 +868,8 @@ class _GraphIndexBuilder:
         self, node: Expression, env: dict[str, str]
     ) -> TypeReference | None:
         result = self._expression_inner(node, env)
+        if result is not None:
+            result = self._expand_alias(result)
         if result is not None and node.span is not None and node.span.source_path is not None:
             span = node.span
             path = Path(span.source_path)
@@ -983,7 +994,7 @@ class _GraphIndexBuilder:
                 return None
             self._occurrence_for_symbol(node.callee.member_span or node.callee.span, member, prefer_last=True)
             self._check_arity(node, member)
-            owner = self.type_declarations.get(receiver_type.name)
+            owner = self._type_declaration(receiver_type.name)
             if isinstance(owner, (TypeDeclaration, EnumDeclaration)):
                 declaration = next((method for method in owner.methods if method.name == node.callee.member), None)
                 if declaration is not None:
@@ -997,6 +1008,12 @@ class _GraphIndexBuilder:
         name = node.function_name
         if name in BUILTIN_TYPES:
             return TypeReference(name)
+        conversion = self._expand_alias(TypeReference(name))
+        if conversion.name != name and conversion.name in BUILTIN_TYPES:
+            symbol = self.model.symbols.get(self.top_by_internal.get(name) or '')
+            if symbol is not None:
+                self._occurrence_for_symbol(node.callee.span or node.span, symbol, prefer_last=True)
+            return conversion
         parts = name.split('.')
         if len(parts) > 1:
             enum_name = '.'.join(parts[:-1])
@@ -1028,7 +1045,7 @@ class _GraphIndexBuilder:
             if member is not None:
                 self._occurrence_for_symbol(node.span, member, prefer_last=True)
                 self._check_arity(node, member)
-                owner = self.type_declarations.get(receiver_type.name)
+                owner = self._type_declaration(receiver_type.name)
                 if isinstance(owner, TypeDeclaration):
                     declaration = next((method for method in owner.methods if method.name == parts[-1]), None)
                     if declaration is not None:
@@ -1111,6 +1128,8 @@ class _GraphIndexBuilder:
     ) -> None:
         if expected is None or actual is None or span is None:
             return
+        expected = self._expand_alias(expected)
+        actual = self._expand_alias(actual)
         if expected.name in self.type_parameters or actual.name in self.type_parameters:
             return
         if (
@@ -1175,7 +1194,32 @@ class _GraphIndexBuilder:
             if isinstance(argument, TypeReference):
                 self._type_reference(argument, env)
 
+    def _expand_alias(self, type_ref: TypeReference, depth: int = 0) -> TypeReference:
+        """The type an alias stands for; other types are returned unchanged."""
+        initializer = self.type_binding_initializers.get(type_ref.name)
+        target = _alias_target_reference(initializer) if initializer is not None else None
+        if target is None or depth > 32:
+            return type_ref
+        expanded = copy.deepcopy(self._expand_alias(target, depth + 1))
+        if type_ref.array_size is not None or type_ref.is_slice:
+            expanded.array_size = type_ref.array_size
+            expanded.is_slice = type_ref.is_slice
+        expanded.borrow = type_ref.borrow
+        expanded.pointer_mode = type_ref.pointer_mode
+        expanded.nullable = type_ref.nullable
+        expanded.span = type_ref.span
+        return expanded
+
+    def _resolved_name(self, type_ref: TypeReference) -> str:
+        return self._expand_alias(type_ref).name
+
+    def _type_declaration(
+        self, name: str
+    ) -> TypeDeclaration | EnumDeclaration | ViewDeclaration | None:
+        return self.type_declarations.get(self._expand_alias(TypeReference(name)).name)
+
     def _type_symbol_id(self, name: str) -> str | None:
+        name = self._expand_alias(TypeReference(name)).name
         symbol_id = self.top_by_internal.get(name)
         symbol = self.model.symbols.get(symbol_id or '')
         return symbol_id if symbol is not None and symbol.kind in {'type', 'view', 'interface'} else None
@@ -1251,12 +1295,43 @@ def _source_span(path: Path, source: str) -> SourceSpan:
     )
 
 
-def _declaration_kind(node: Statement) -> str:
-    if (
+def _is_type_binding(node: Statement) -> bool:
+    return (
         isinstance(node, VariableDeclaration)
         and node.comptime
         and node.type.name == 'type'
-    ):
+    )
+
+
+def _alias_target_reference(expression: Expression | None) -> TypeReference | None:
+    """Read a type binding initializer spelled as a type, mirroring the compiler.
+
+    Returns None for computed bindings such as `Union(...)`.
+    """
+    if isinstance(expression, VariableExpression):
+        return TypeReference(expression.name, span=expression.span)
+    if isinstance(expression, TypeExpression):
+        return copy.deepcopy(expression.type_ref)
+    if isinstance(expression, FunctionCall):
+        if not expression.function_name or expression.function_name in BUILTIN_FUNCTIONS:
+            return None
+        if expression.function_name.split('$')[-1] in {'Union', 'variant', 'field', 'move_field'}:
+            return None
+        arguments: list[object] = []
+        for argument in expression.parameters:
+            converted = _alias_target_reference(argument)
+            arguments.append(converted if converted is not None else argument)
+        return TypeReference(expression.function_name, arguments, span=expression.span)
+    if isinstance(expression, IndexExpression):
+        element = _alias_target_reference(expression.target)
+        if element is not None:
+            element.array_size = expression.index
+        return element
+    return None
+
+
+def _declaration_kind(node: Statement) -> str:
+    if _is_type_binding(node):
         return 'type'
     if isinstance(node, (TypeDeclaration, EnumDeclaration)):
         return 'type'
@@ -1291,7 +1366,13 @@ def _declaration_signature(node: Statement, name: str) -> str:
     if isinstance(node, FunctionDeclaration):
         return _function_signature(node, name)
     if isinstance(node, VariableDeclaration):
-        if node.comptime and node.type.name == 'type':
+        if _is_type_binding(node):
+            target = _alias_target_reference(node.expr)
+            if target is not None:
+                return (
+                    f'{'pub ' if node.public else ''}comptime type {name} = '
+                    f'{_type_label(target)}'
+                )
             return (
                 f'{'pub ' if node.public else ''}comptime generated union {name}'
             )

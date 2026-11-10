@@ -221,6 +221,25 @@ Rationale: since D18 an implicit narrowing conversion silently truncates, while
 an explicit one costs nothing to write. Literal adaptation removes the `usize(1)`
 noise without hiding a conversion.
 
+### D21. Type aliases are transparent and non-generic
+
+Accepted, implemented, 2026-11-10. `comptime type Name = <type>;` at module level
+names an existing type; it is the same type as its target. Initializers keep the
+comptime-binding syntax: a type name, a generic instantiation with all arguments,
+a fixed array or `T[]` is an alias, while `Union(...)` still computes a new
+nominal type. An alias cannot name `void`, `type`, an interface, a bare generic
+type, a borrow (modes belong to each use) or a raw pointer type. Visibility
+applies to the spelled alias, and a `pub` alias may only name public types.
+Conversion calls through any comptime type value (`Index(x)`, `T(x)`) convert
+like the primitive they name. There are no generic aliases.
+
+Rationale: the arena migration needs short, single-point spellings such as
+`Vector(T, Memory)` (530 allocator spellings in the bootstrap). The reference
+already promised aliases, but stage 0 accepted only aliases of other bindings,
+while the bootstrap accepted plain names, so the two disagreed. Generic aliases
+would be a separate language feature without a demonstrated need once plain
+aliases exist. Raw pointer aliases are left out until a use needs them.
+
 ## Open Questions
 
 ### OPEN-1. Keep, reduce or drop ownership

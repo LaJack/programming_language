@@ -2828,7 +2828,7 @@ void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode
         }
         .comptime_type_declaration(name, modifiers, initializer) {
             validate_text(sources, node, name);
-            validate_link(file, node, initializer, "expression", false);
+            validate_link(file, node, initializer, "type_or_expression", false);
         }
         .union_variant(name, parameters) {
             validate_text(sources, node, name);

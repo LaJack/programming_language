@@ -146,23 +146,8 @@ pub TypeResult symbol_type(&inout ProjectBuilder builder, &inout TypeTables tabl
                             .present(handle) {
                                 NodeRef alias = builder.project().frontend().reference(
                                     declaration.file_id(), handle);
-                                if (is_type_syntax(builder.project().frontend().node(alias).kind())) {
-                                    return resolve_type(builder, table, diagnostics, alias);
-                                }
-                                SyntaxKind alias_kind = builder.project().frontend().node(alias).kind();
-                                if (alias_kind == SyntaxKind.name_expression || alias_kind == SyntaxKind.member_expression) {
-                                ReferenceStatus alias_status = builder.project().latest_status_for(alias);
-                                match (&in alias_status) {
-                                    .resolved(target) {
-                                        SymbolKind target_kind = builder.project().symbol(target).symbol_kind();
-                                        if (target_kind == SymbolKind.builtin_type || target_kind == SymbolKind.structure
-                                            || target_kind == SymbolKind.sum_type || target_kind == SymbolKind.view_type
-                                            || target_kind == SymbolKind.type_parameter || target_kind == SymbolKind.computed_type) {
-                                            return symbol_type(builder, table, diagnostics, alias, target);
-                                        }
-                                    }
-                                    _ { }
-                                }
+                                if (spells_type(builder.project(), alias)) {
+                                    return resolve_alias_target(builder, table, diagnostics, alias);
                                 }
                             }
                             .absent { }
@@ -237,11 +222,9 @@ pub TypeResult wrap_type(&inout ProjectBuilder builder, &inout TypeTables table,
     }
     TypeResult inner = resolve_type(builder, table, diagnostics,
         linked_child(builder.project(), node, element));
+    if (wrapper == usize(1)) { return slice_of(builder, table, diagnostics, node, inner); }
     match (&in inner) {
         .known(value) {
-            if (wrapper == usize(1)) {
-                return TypeResult.known(table.intern(TypeShape.slice(value)));
-            }
             if (wrapper == usize(2)) {
                 return TypeResult.known(table.intern(TypeShape.borrow(value, access)));
             }
@@ -326,9 +309,51 @@ pub TypeResult resolve_array(&inout ProjectBuilder builder, &inout TypeTables ta
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
     TypeResult inner = resolve_type(builder, table, diagnostics, linked_child(builder.project(), node, element));
+    return array_of(builder, table, diagnostics, node, inner,
+        linked_child(builder.project(), node, extent));
+}
+
+// Jack has no nested array or slice types; an alias or type argument that already
+// names one cannot take another array or slice suffix.
+TypeResult sequence_element(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, TypeResult inner)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
     match (&in inner) {
         .known(value) {
-            NodeRef source = linked_child(builder.project(), node, extent);
+            TypeShape shape = table.shape(value);
+            bool nested = match (&in shape) {
+                .array(_, _) => true, .symbolic_array(_, _) => true, .slice(_) => true, _ => false,
+            };
+            if (nested) {
+                return type_failure(builder, diagnostics,
+                    builder.project().frontend().node(node).source_span(),
+                    "type.nested-sequence", "array and slice element types cannot be arrays or slices");
+            }
+        }
+        _ { }
+    }
+    return inner;
+}
+
+TypeResult slice_of(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, TypeResult inner)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    TypeResult element = sequence_element(builder, table, diagnostics, node, inner);
+    return match (&in element) {
+        .known(value) => TypeResult.known(table.intern(TypeShape.slice(value))),
+        _ => element,
+    };
+}
+
+TypeResult array_of(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, TypeResult element, NodeRef source)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    TypeResult inner = sequence_element(builder, table, diagnostics, node, element);
+    match (&in inner) {
+        .known(value) {
             TermId size = lower_term(builder, table, diagnostics, source);
             TermShape shape = table.terms().term(size).term_shape();
             match (&in shape) { .invalid(cause) { return TypeResult.invalid(cause); } _ { } }
@@ -512,10 +537,124 @@ pub TypeResult resolve_type_argument(&inout ProjectBuilder builder, &inout TypeT
                 .deferred(_) { return TypeResult.deferred(TypeDeferred.comptime_value); }
             }
         }
+        .index_expression(target, extent) {
+            if (spells_type(builder.project(), node)) {
+                TypeResult element = resolve_type_argument(builder, table, diagnostics,
+                    linked_child(builder.project(), node, target));
+                return finish_type(table, node, array_of(builder, table, diagnostics, node,
+                    element, linked_child(builder.project(), node, extent)));
+            }
+        }
+        .slice_expression(target, start, end) {
+            bool whole = match (&in start) {
+                .absent => match (&in end) { .absent => true, .present(_) => false, },
+                .present(_) => false,
+            };
+            if (whole && spells_type(builder.project(), linked_child(builder.project(), node, target))) {
+                return type_failure(builder, diagnostics, builder.project().frontend().node(node).source_span(),
+                    "type.slice-spelling", "slice types are spelled T[], not T[..]");
+            }
+        }
         _ { }
     }
     return type_failure(builder, diagnostics, builder.project().frontend().node(node).source_span(),
         "type.generic-category", "generic type parameter requires a type argument");
+}
+
+pub bool denotes_type_kind(SymbolKind kind) {
+    return kind == SymbolKind.builtin_type || kind == SymbolKind.structure
+        || kind == SymbolKind.sum_type || kind == SymbolKind.view_type
+        || kind == SymbolKind.interface_type || kind == SymbolKind.type_parameter
+        || kind == SymbolKind.computed_type;
+}
+
+// Whether an expression spells a type, as a type binding initializer or type
+// argument may: type syntax, a type name, a generic instantiation, or an array
+// extent on one. Other initializers, such as `Union(...)`, compute a type.
+pub bool spells_type(&in FrontendProject project, NodeRef node)
+    raises FrontendReferenceError, ProjectReferenceError {
+    node = unparenthesized(project, node);
+    SyntaxKind kind = project.frontend().node(node).kind();
+    if (is_type_syntax(kind)) { return true; }
+    SyntaxData data = project.frontend().node(node).payload();
+    return match (&in data) {
+        .name_expression(_) => names_type(project, node, false),
+        .member_expression(_, _) => names_type(project, node, false),
+        .call_expression(callee, _) => names_type(project, linked_child(project, node, callee), true),
+        .index_expression(target, _) => spells_type(project, linked_child(project, node, target)),
+        // `T[..]` is a misspelled slice type; it resolves to a spelling diagnostic.
+        .slice_expression(target, start, end) => match (&in start) {
+            .absent => match (&in end) {
+                .absent => spells_type(project, linked_child(project, node, target)),
+                .present(_) => false,
+            },
+            .present(_) => false,
+        },
+        _ => false,
+    };
+}
+
+bool names_type(&in FrontendProject project, NodeRef node, bool generic)
+    raises FrontendReferenceError, ProjectReferenceError {
+    ReferenceStatus status = project.latest_status_for(node);
+    return match (&in status) {
+        .resolved(symbol) => (generic == false && denotes_type_kind(project.symbol(symbol).symbol_kind()))
+            || (generic && generic_arity(project, symbol) > usize(0)
+                && project.symbol(symbol).symbol_kind() != SymbolKind.function),
+        .invalid(_) => generic == false,
+        .deferred(_) => false,
+    };
+}
+
+// The type a type alias stands for. The result is recorded on the initializer, so
+// every use shares it and an invalid target is reported once.
+pub TypeResult resolve_alias_target(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef initializer)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    initializer = unparenthesized(builder.project(), initializer);
+    if (table.has_result(initializer)) { return table.result_for(initializer); }
+    TypeResult result = resolve_type_argument(builder, table, diagnostics, initializer);
+    SyntaxKind kind = builder.project().frontend().node(initializer).kind();
+    match (&in result) {
+        .known(id) {
+            TypeShape shape = table.shape(id);
+            match (&in shape) {
+                .primitive(name) {
+                    if (builder.project().name(name) == "void" || builder.project().name(name) == "type") {
+                        result = type_failure(builder, diagnostics,
+                            builder.project().frontend().node(initializer).source_span(),
+                            "type.invalid-alias", "a type alias cannot name void or type");
+                    }
+                }
+                .borrow(_, _) {
+                    result = type_failure(builder, diagnostics,
+                        builder.project().frontend().node(initializer).source_span(),
+                        "type.invalid-alias", "a type alias cannot name a borrow; modes belong to each use");
+                }
+                .pointer(_, _, _) {
+                    result = type_failure(builder, diagnostics,
+                        builder.project().frontend().node(initializer).source_span(),
+                        "type.invalid-alias", "a type alias cannot name a raw pointer type");
+                }
+                .nominal(symbol, _, length) {
+                    if (builder.project().symbol(symbol).symbol_kind() == SymbolKind.interface_type) {
+                        result = type_failure(builder, diagnostics,
+                            builder.project().frontend().node(initializer).source_span(),
+                            "type.invalid-alias", "a type alias cannot name an interface");
+                    } elif ((kind == SyntaxKind.name_expression || kind == SyntaxKind.member_expression)
+                        && length != generic_arity(builder.project(), symbol)) {
+                        result = type_failure(builder, diagnostics,
+                            builder.project().frontend().node(initializer).source_span(),
+                            "type.generic-arity", "a type alias must give every generic argument");
+                    }
+                }
+                _ { }
+            }
+        }
+        _ { }
+    }
+    return finish_type(table, initializer, result);
 }
 
 pub bool generic_expects_type(&in FrontendProject project, SymbolId owner, usize index)

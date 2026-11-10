@@ -805,6 +805,20 @@ void collect_declaration(&inout ProjectBuilder builder, &inout TypeTables table,
             table.add_obligation(node, TypeCheckKind.expression,
                 TypeDeferred.comptime_value, node);
         }
+        .comptime_type_declaration(_, modifiers, initializer) {
+            match (&in initializer) {
+                .present(_) {
+                    NodeRef alias = linked_child(builder.project(), node, initializer);
+                    if (spells_type(builder.project(), alias)) {
+                        resolve_alias_target(builder, table, diagnostics, alias);
+                        if (modifiers.public_flag()) {
+                            check_public_alias_names(builder, table, diagnostics, alias);
+                        }
+                    }
+                }
+                .absent { }
+            }
+        }
         .parameter(_, _, declared_type, constraints) {
             TypeResult result = resolve_parameter_type(builder, table, diagnostics,
                 node, declared_type);
@@ -884,6 +898,42 @@ void collect_declaration(&inout ProjectBuilder builder, &inout TypeTables table,
     }
 }
 
+
+// A public alias exports what it names, so it may only name public types.
+void check_public_alias_names(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
+        NameReferenceError {
+    SyntaxKind kind = builder.project().frontend().node(node).kind();
+    if (kind == SyntaxKind.name_expression || kind == SyntaxKind.member_expression
+        || kind == SyntaxKind.named_type || kind == SyntaxKind.generic_type) {
+        ReferenceStatus status = builder.project().latest_status_for(node);
+        match (&in status) {
+            .resolved(symbol) {
+                SymbolKind symbol_kind = builder.project().symbol(symbol).symbol_kind();
+                if (symbol_kind != SymbolKind.builtin_type && symbol_kind != SymbolKind.type_parameter
+                    && denotes_type_kind(symbol_kind)
+                    && builder.project().symbol(symbol).contracts().public_flag() == false) {
+                    record_check_error(builder, table, diagnostics, node, TypeCheckKind.declaration,
+                        "type.private-alias-target", "a public type alias cannot name a private type");
+                    return;
+                }
+            }
+            _ { }
+        }
+    }
+    usize children;
+    {
+        &in SyntaxNode syntax = builder.project().frontend().node(node);
+        children = child_count(syntax);
+    }
+    usize index = usize(0);
+    while (index < children) {
+        check_public_alias_names(builder, table, diagnostics, builder.project().frontend().child(node, index));
+        index = index + usize(1);
+    }
+}
 
 bool numeric_literal_target(&inout ProjectBuilder builder,
     &inout TypeTables table, NodeRef value, TypeId expected)
@@ -2244,7 +2294,10 @@ void validate_call_types(&inout ProjectBuilder builder, &inout TypeTables table,
                                 match (&in shape) {
                                     .primitive(_) { conversion = true; }
                                     .computed(_) { table.add_obligation(node, TypeCheckKind.call, TypeDeferred.computed_type, callee_node); }
-                                    _ { }
+                                    _ {
+                                        record_check_error(builder, table, diagnostics, node, TypeCheckKind.call,
+                                            "type.invalid-conversion", "only primitive types have conversion calls");
+                                    }
                                 }
                             }
                             _ { }

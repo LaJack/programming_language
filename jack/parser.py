@@ -716,7 +716,10 @@ class Parser:
                                     self._peek(), 'Expected comptime before a const initializer.'
                                 )
                             comptime_initializer = True
-                        initializer = self._expression()
+                        if is_comptime and declared_type == TypeReference('type'):
+                            initializer = self._type_binding_initializer()
+                        else:
+                            initializer = self._expression()
                     elif is_const:
                         raise self._error(
                             self._peek(), 'Const declarations require a comptime initializer.'
@@ -1699,6 +1702,28 @@ class Parser:
             raise self._error(self._previous(), f'{function_name} expects exactly one type argument.')
         self._consume(')', f'Expected ) after {function_name} type argument.')
         return [TypeExpression(type_ref, span=type_ref.span)]
+
+    def _type_binding_initializer(self) -> Expression:
+        """Read a type binding initializer.
+
+        Spellings only type syntax has (slice, borrow and raw pointer types, and
+        the `bool` keyword) are read as a type; any other is a comptime expression, which covers type
+        names, generic instantiations, arrays and `Union(...)`.
+        """
+        start = self.current
+        if self._can_start_type_reference():
+            try:
+                candidate = self._speculative_type_reference()
+            except ParseError:
+                pass
+            else:
+                if self._check(';') and (
+                    candidate.is_slice or candidate.borrow is not None
+                    or candidate.pointer_mode is not None or candidate.name == 'bool'
+                ):
+                    return TypeExpression(candidate, span=candidate.span)
+            self.current = start
+        return self._expression()
 
     def _finish_argument_list(self, owner: str) -> list[Expression]:
         parameters: list[Expression] = []

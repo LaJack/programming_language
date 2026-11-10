@@ -34,6 +34,18 @@ class FrozenUnionValue:
     fields: tuple[object, ...] = ()
 
 
+@dataclass(frozen=True)
+class TypeAliasUse:
+    """The type alias a type reference was spelled through.
+
+    Aliases are transparent: this records provenance for visibility checks and
+    is never part of the type's identity.
+    """
+    source_name: str
+    module_name: str | None
+    public: bool
+
+
 @dataclass
 class TypeReference:
     name: str
@@ -44,6 +56,7 @@ class TypeReference:
     pointer_mode: str | None = None
     nullable: bool = False
     span: SourceSpan | None = field(default=None, compare=False, kw_only=True)
+    alias: TypeAliasUse | None = field(default=None, compare=False, kw_only=True)
 
     def __deepcopy__(self, memo):
         existing = memo.get(id(self))
@@ -58,6 +71,7 @@ class TypeReference:
             pointer_mode=self.pointer_mode,
             nullable=self.nullable,
             span=self.span,
+            alias=self.alias,
         )
         memo[id(self)] = cloned
         cloned.arguments = [copy.deepcopy(argument, memo) for argument in self.arguments]

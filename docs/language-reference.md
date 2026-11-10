@@ -480,6 +480,43 @@ i32 add_offset(comptime i32 offset, i32 value) {
 i32 y = add_offset(3, 10);
 ```
 
+## Type Aliases
+
+A module-level comptime type binding whose initializer spells a type names that
+type:
+
+```jack
+pub comptime type Index = u32;
+pub comptime type Tokens = Vector(Token, SystemAllocator);
+comptime type Digest = u8[32];
+comptime type Bytes = u8[];
+
+Tokens tokens(allocator, usize(0));
+usize count(&in Bytes bytes) { return len(bytes); }
+Index first = Index(i64(7));
+```
+
+An alias is transparent: it is the same type as its target, so values convert
+freely between the two spellings and diagnostics name the target. Aliases work
+wherever a type is written: declarations, generic and comptime type arguments,
+struct literals, union variants, `sizeof`, and conversion calls. A conversion
+call through a type value (`Index(x)`, or `T(x)` for a type parameter bound to a
+primitive) converts like the primitive it names; other types have no conversion
+call.
+
+An alias may name a primitive, `str`, a struct, a union, a generic instantiation
+with every argument given, a fixed array, a slice, or another alias. A slice
+alias, like the slice type it names, is used behind a borrow (`&in Bytes`). An
+alias cannot name `void`, `type`, an interface, a generic type without
+arguments, a borrow (borrow modes belong to each use), or a raw pointer type.
+Jack has no nested array or slice types, so an alias that names an array or
+slice cannot take another array or slice suffix, and slice types are spelled
+`T[]`, never `T[..]`. There are no generic aliases.
+
+Visibility applies to the name a use spells. A `pub` alias can be imported and
+used without importing what it names; it may only name public types, so it
+cannot export a private one. A private alias stays private to its module.
+
 ## Interfaces And Constraints
 
 Interfaces are compile-time contracts with an implicit implementing type named
@@ -573,7 +610,8 @@ pub comptime type State = Union(names[..]);
 `Union` also accepts `UnionVariant` descriptors. `variant`, `field`, and
 `move_field` describe payloads using the same copy and move contracts as a
 source-declared union. The generated type is nominally owned by its binding;
-assigning an existing type to a comptime type binding creates an alias instead.
+an initializer that spells an existing type creates a [type alias](#type-aliases)
+instead.
 Bindings are immutable, become visible in source order, and generated variants
 cannot be renamed independently.
 

@@ -280,6 +280,30 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    `type.return-from-defer` and `type.raise-from-defer` through `deferred_context`;
    the rule against assigning outer unassigned variables belongs to its ownership
    phase (`defer_*` corpus cases).
+   (b2) **Done.** Type aliases (D21), a prerequisite for the arena migration.
+   Stage 0: `CompileTimePass._type_alias_target` owns type-shaped initializers;
+   alias bindings are recorded per scope frame (`declare_type_alias`), and a
+   use spelled through one carries a `TypeAliasUse` on its `TypeReference`
+   (provenance only, never identity) so `SemanticPass._require_type_visible`
+   checks the alias's visibility instead of the target's.
+   `_require_alias_names_visible` checks the initializer's names. Both parsers
+   read slice, borrow, pointer and `bool` initializers as type syntax
+   (`_type_binding_initializer`, `parse_type_binding_initializer`). Conversion
+   calls through any type value resolve in `_resolve_type_value_conversion`;
+   this fixed `T(x)` for primitive type parameters. A use-site array or slice
+   suffix on a type that is already an array or slice is rejected instead of
+   silently replacing the extent. Bootstrap: `spells_type` and
+   `resolve_alias_target` (cached on the initializer node, so a bad target is
+   reported once) in `type_resolution.jack`; `resolve_type_argument` handles
+   array extents; `analysis.alias_base` resolves struct-literal fields and
+   variants through aliases; `check_public_alias_names` reports
+   `type.private-alias-target`. The LSP expands aliases in
+   `_GraphIndexBuilder._expand_alias`. Tests: `tests/test_type_aliases.py`,
+   `alias_*` corpus cases.
+   Found while testing, not fixed: instantiating another module's generic with
+   a type private to the caller's module (`Box(Secret)`) fails in the semantic
+   pass with "Type Secret is private" and no span, because the specialized
+   fields are checked in the generic's module. That predates aliases.
    (c) Remove implicit destruction; migrate the library, bootstrap, examples and
    tests to explicit cleanup in the same commit. (d) Remove `move`, `Copyable` and
    move checks. (e) Borrows become plain pointers, `&init` becomes `&out`.

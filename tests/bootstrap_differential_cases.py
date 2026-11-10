@@ -473,6 +473,78 @@ CASES = (
         "void f() { i32 x; defer x = 1; print(x); }",
         "cannot move a value or assign", Check(), later_pass=OWNERSHIP),
 
+    # Type aliases (D21): a type-shaped binding names its target transparently.
+    DifferentialCase(
+        "alias_primitive", "comptime type Int = i32; i32 f() { Int x = 3; i32 y = x; return y; }",
+        None, Check(())),
+    DifferentialCase(
+        "alias_chain", "comptime type A = i64; comptime type B = A; i32 f() { B a = 1; return a; }",
+        "to return value", Reject("type.incompatible-return")),
+    DifferentialCase(
+        "alias_generic_instantiation",
+        "struct Box(comptime type T) { T value; } comptime type IntBox = Box(i32); "
+        "comptime type Same = Box(i32); i32 f() { IntBox b = IntBox { value = 3 }; Same c = b; "
+        "return c.value; }",
+        None, Check(("generic_body",))),
+    DifferentialCase(
+        "alias_generic_field_type",
+        "struct Box(comptime type T) { T value; } comptime type IntBox = Box(i32); "
+        "void f() { IntBox b = IntBox { value = true }; }",
+        "Cannot", Reject("type.incompatible-field")),
+    DifferentialCase(
+        "alias_struct_members",
+        "struct P { i32 x; i32 get(&in self) { return self.x; } } comptime type Q = P; "
+        "i32 f() { Q q = Q { x = 1 }; return q.get(); }",
+        None, Check(())),
+    DifferentialCase(
+        "alias_union_variants",
+        "union O(comptime type T) { none; some(T v); } comptime type OI = O(i32); "
+        "void f() { OI x = OI.some(true); }",
+        "Cannot", Reject("type.incompatible-argument")),
+    DifferentialCase(
+        "alias_array", "comptime type Digest = u8[4]; u8 f() { Digest d = [u8(1), u8(2), u8(3), u8(4)]; return d[2]; }",
+        None, Check(())),
+    DifferentialCase(
+        "alias_slice_needs_borrow", "comptime type Bytes = u8[]; void f(Bytes b) { }",
+        "Bare slice type", Reject("type.invalid-storage")),
+    DifferentialCase(
+        "alias_nested_array", "comptime type Digest = u8[4]; void f() { Digest[2] d; }",
+        "nested array and slice types are not supported", Reject("type.nested-sequence")),
+    DifferentialCase(
+        "alias_conversion", "comptime type I = i32; i32 f() { return I(i64(5)) + I(true); }",
+        "Cannot convert", Reject("type.invalid-conversion")),
+    DifferentialCase(
+        "alias_struct_conversion", "struct P { i32 x; } comptime type Q = P; void f() { Q q = Q(1); }",
+        "has no conversion call", Reject("type.invalid-conversion")),
+    DifferentialCase(
+        "alias_slice", "comptime type Bytes = u8[]; usize f(&in Bytes b) { return len(b); }",
+        None, Check(())),
+    DifferentialCase(
+        "alias_slice_spelling", "comptime type Bytes = u8[..];",
+        "Slice types are spelled", Reject("type.slice-spelling")),
+    DifferentialCase(
+        "alias_borrow", "comptime type B = &in u8;", "cannot name a borrow", Reject("type.invalid-alias")),
+    DifferentialCase(
+        "alias_raw_pointer", "comptime type P = *inout u8;",
+        "cannot name a raw pointer", Reject("type.invalid-alias")),
+    DifferentialCase(
+        "alias_bool_array", "comptime type Flags = bool[2]; Flags f() { return [true, false]; }",
+        None, Check(())),
+    DifferentialCase(
+        "alias_bare_generic", "struct Box(comptime type T) { T value; } comptime type X = Box;",
+        "without arguments", Reject("type.generic-arity")),
+    DifferentialCase(
+        "alias_void", "comptime type X = void;", "cannot name", Reject("type.invalid-alias")),
+    DifferentialCase(
+        "alias_interface", "interface I { } comptime type X = I;",
+        "cannot name interface", Reject("type.invalid-alias")),
+    DifferentialCase(
+        "public_alias_private_target", "struct P { i32 x; } comptime type Q = P; pub comptime type R = Q;",
+        "cannot name private type", Reject("type.private-alias-target")),
+    DifferentialCase(
+        "public_alias_public_target", "pub struct P { i32 x; } pub comptime type Q = P;",
+        None, Check(())),
+
     # Only c_void erases the referent of a borrow.
     DifferentialCase(
         "c_char_borrow_erasure",

@@ -628,9 +628,7 @@ class SemanticPass:
             raise SemanticError(f'View "{view_name}" field "{field.name}" cannot use view type "{type_ref.name}".')
         if not self._is_known_base_type(type_ref.name):
             raise SemanticError(f'Unknown type "{type_ref.name}".')
-        declaration = self.types.get(type_ref.name)
-        if declaration is not None:
-            self._require_declaration_visible('Type', type_ref.name, declaration)
+        self._require_type_visible(type_ref)
         if type_ref.array_size is not None:
             if type(type_ref.array_size) is not LiteralExpression:
                 raise SemanticError(f'View "{view_name}" field "{field.name}" array size must be literal for now.')
@@ -3686,9 +3684,7 @@ class SemanticPass:
             )
         if not self._is_known_base_type(type_ref.name):
             raise SemanticError(f'Unknown type "{type_ref.name}".')
-        declaration = self.types.get(type_ref.name)
-        if declaration is not None:
-            self._require_declaration_visible('Type', type_ref.name, declaration)
+        self._require_type_visible(type_ref)
         if type_ref.array_size is not None:
             # Array sizes may be runtime expressions for local arrays/VLAs, so only check
             # simple literal shape here. Expression contexts validate names separately.
@@ -3710,6 +3706,22 @@ class SemanticPass:
 
     def _is_known_base_type(self, name: str) -> bool:
         return name in RUNTIME_SCALAR_TYPES or name == 'void' or name in self.types
+
+    def _require_type_visible(self, type_ref: TypeReference) -> None:
+        # Visibility applies to the name the source spelled: an alias stands
+        # for its target, whose own visibility was checked at the alias.
+        alias = type_ref.alias
+        if alias is not None:
+            if not self._is_public_or_same_module(
+                alias.module_name, alias.public, alias.source_name
+            ):
+                self._raise_visibility_error(
+                    'Type', alias.source_name, alias.module_name, alias.public
+                )
+            return
+        declaration = self.types.get(type_ref.name)
+        if declaration is not None:
+            self._require_declaration_visible('Type', type_ref.name, declaration)
 
     def _require_symbol_visible(self, kind: str, name: str, info: SymbolInfo) -> None:
         source_name = info.source_name or name

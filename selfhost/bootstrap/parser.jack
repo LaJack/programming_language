@@ -1000,6 +1000,51 @@ bool parenthesized_type_is_followed_by_name(
     return result;
 }
 
+// A type binding initializer that only type syntax can spell (a slice, borrow or
+// raw pointer type, or one spelled from the `bool` keyword) is read as a type; any other is read as a comptime expression,
+// which covers type names, generic instantiations, arrays and `Union(...)`.
+ArenaHandle(SyntaxNode) parse_type_binding_initializer(
+    &inout ParserState parser,
+    &in SourceMap context,
+    &inout DiagnosticBag diagnostics
+) raises CapacityError, LayoutError, AllocationError, BoundsError,
+         SourceMapError, ArenaHandleError {
+    if (token_is(parser, context, "&") || token_is(parser, context, "*")
+        || token_is(parser, context, "?") || token_is(parser, context, "bool")
+        || slice_type_ahead(parser, context)) {
+        return parse_type_syntax(parser, context, diagnostics);
+    }
+    return parse_expression(parser, context, diagnostics, u32(1));
+}
+
+// Whether a dotted type name with optional generic arguments is followed by `[]`.
+bool slice_type_ahead(
+    &in ParserState parser, &in SourceMap context
+) raises BoundsError, SourceMapError {
+    usize count = parser.file.token_count();
+    usize index = parser.current;
+    if (index >= count || token_at_is_identifier(parser, index) == false) { return false; }
+    index = index + usize(1);
+    while (index + usize(1) < count && token_at_is(parser, context, index, ".")
+        && token_at_is_identifier(parser, index + usize(1))) {
+        index = index + usize(2);
+    }
+    if (index < count && token_at_is(parser, context, index, "(")) {
+        usize depth = usize(0);
+        bool scanning = true;
+        while (index < count && scanning) {
+            if (token_at_is(parser, context, index, "(")) { depth = depth + usize(1); }
+            elif (token_at_is(parser, context, index, ")")) {
+                depth = depth - usize(1);
+                if (depth == usize(0)) { scanning = false; }
+            }
+            index = index + usize(1);
+        }
+    }
+    return index + usize(1) < count && token_at_is(parser, context, index, "[")
+        && token_at_is(parser, context, index + usize(1), "]");
+}
+
 bool dotted_header_is_call(
     &in ParserState parser, &in SourceMap context
 ) raises BoundsError, SourceMapError {
@@ -1500,7 +1545,7 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
         SourceSpan name = expect_identifier(parser, context, diagnostics, "expected type binding name");
         expect(parser, context, diagnostics, "=", "expected = in computed type declaration");
         usize children = child_list(parser);
-        push_child(parser, children, parse_expression(parser, context, diagnostics, u32(1)));
+        push_child(parser, children, parse_type_binding_initializer(parser, context, diagnostics));
         expect(parser, context, diagnostics, ";", "expected ; after computed type declaration");
         return insert_metadata_children_node(
             parser, SyntaxKind.comptime_type_declaration,

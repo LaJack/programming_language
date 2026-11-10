@@ -1252,7 +1252,14 @@ ReferenceStatus resolve_member(&inout ProjectBuilder builder, &inout AnalysisSta
                 return ReferenceStatus.deferred(DeferredReason.generic_type);
             }
             if (kind == SymbolKind.computed_type) {
-                return ReferenceStatus.deferred(DeferredReason.computed_type);
+                SymbolLink base = alias_base(builder.project(), owner);
+                match (&in base) {
+                    .present(named) {
+                        return resolve_member(builder, state, diagnostics, node, span, scope,
+                            ReferenceStatus.resolved(named), role);
+                    }
+                    .none { return ReferenceStatus.deferred(DeferredReason.computed_type); }
+                }
             }
             String(SystemAllocator) spelling = analysis_spelling(builder, node.file_id(), span);
             NameId name = builder.intern(spelling.as_str());
@@ -1359,6 +1366,54 @@ ReferenceStatus resolve_name(&inout ProjectBuilder builder, &inout AnalysisState
     };
     builder.add_occurrence(node, span, scope, role, status);
     return status;
+}
+
+// The declaration a type alias names, through chained aliases and generic
+// instantiations, so members resolve as on the named type. Array, slice and
+// computed bindings name no declaration with members.
+pub SymbolLink alias_base(&in FrontendProject project, SymbolId symbol)
+    raises ProjectReferenceError, FrontendReferenceError {
+    usize depth = usize(0);
+    while (project.symbol(symbol).symbol_kind() == SymbolKind.computed_type) {
+        if (depth == usize(64)) { return SymbolLink.none; }
+        NodeRef named;
+        SymbolOrigin origin = project.symbol(symbol).declaration_origin();
+        match (&in origin) {
+            .source(declaration, _) {
+                SyntaxData payload = project.frontend().node(declaration).payload();
+                match (&in payload) {
+                    .comptime_type_declaration(_, _, initializer) {
+                        match (&in initializer) {
+                            .present(handle) { named = project.frontend().reference(declaration.file_id(), handle); }
+                            .absent { return SymbolLink.none; }
+                        }
+                    }
+                    _ { return SymbolLink.none; }
+                }
+            }
+            .builtin { return SymbolLink.none; }
+        }
+        while (project.frontend().node(named).kind() == SyntaxKind.parenthesized_expression) {
+            named = project.frontend().child(named, usize(0));
+        }
+        SyntaxKind kind = project.frontend().node(named).kind();
+        if (kind == SyntaxKind.call_expression) {
+            named = project.frontend().child(named, usize(0));
+        } elif (kind != SyntaxKind.name_expression && kind != SyntaxKind.member_expression) {
+            return SymbolLink.none;
+        }
+        ReferenceStatus status = expression_status(project, named);
+        match (&in status) {
+            .resolved(target) { symbol = target; }
+            _ { return SymbolLink.none; }
+        }
+        depth = depth + usize(1);
+    }
+    SymbolKind kind = project.symbol(symbol).symbol_kind();
+    if (kind == SymbolKind.structure || kind == SymbolKind.sum_type || kind == SymbolKind.view_type) {
+        return SymbolLink.present(symbol);
+    }
+    return SymbolLink.none;
 }
 
 ReferenceStatus expression_status(&in FrontendProject project, NodeRef node)
@@ -1498,6 +1553,16 @@ void resolve_node(&inout ProjectBuilder builder, &inout AnalysisState state,
                 resolve_node(builder, state, diagnostics, child, OccurrenceRole.type_use,
                     comptime_selection, false);
                 owner = expression_status(builder.project(), child);
+                match (&in owner) {
+                    .resolved(symbol) {
+                        SymbolLink base = alias_base(builder.project(), symbol);
+                        match (&in base) {
+                            .present(named) { owner = ReferenceStatus.resolved(named); }
+                            .none { }
+                        }
+                    }
+                    _ { }
+                }
                 if (builder.project().frontend().node(child).kind()
                     == SyntaxKind.call_expression) {
                     NodeRef callee = builder.project().frontend().child(child, usize(0));

@@ -74,7 +74,7 @@ try:
         While,
     )
     from .execution import ExecutionEngine
-    from .source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue
+    from .source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue, TypeAliasUse
 except ImportError:
     from ast_nodes import MemberExpression
     from borrow_modes import borrow_mode_can_write, borrow_mode_compatible
@@ -144,7 +144,7 @@ except ImportError:
         While,
     )
     from execution import ExecutionEngine
-    from source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue
+    from source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue, TypeAliasUse
 
 
 class CompileTimeError(Exception):
@@ -366,6 +366,8 @@ class CompileTimeScope:
         self.moved_names: set[str] = set()
         # Deferred statements of this block, run in reverse when it exits.
         self.deferred: list[Defer] = []
+        # Type bindings of this frame that are transparent aliases.
+        self.type_aliases: dict[str, TypeAliasUse] = {}
 
     def declare(self, name: str, value: LiteralExpression) -> None:
         if "." in name:
@@ -373,6 +375,17 @@ class CompileTimeScope:
         if name in self.variables:
             raise CompileTimeError(f'Comptime variable "{name}" is already declared in this scope.')
         self.variables[name] = value
+
+    def declare_type_alias(
+        self, name: str, target: TypeReference, use: TypeAliasUse
+    ) -> None:
+        self.declare(name, LiteralExpression(target, 'type'))
+        self.type_aliases[name] = use
+
+    def type_alias_use(self, name: str) -> TypeAliasUse | None:
+        """The alias bound to `name`, if the innermost binding is an alias."""
+        scope = self._scope_containing(name)
+        return None if scope is None else scope.type_aliases.get(name)
 
     def declare_runtime_constant(self, name: str, value: LiteralExpression) -> None:
         self.declare(name, value)
@@ -1113,11 +1126,16 @@ class CompileTimePass:
         if scope.contains(declaration.name):
             raise CompileTimeError(f'Computed type "{declaration.name}" is already bound.')
 
-        if type(declaration.expr) is VariableExpression:
-            existing = scope.get(declaration.expr.name)
-            if existing is not None and existing.type == 'type':
-                scope.declare(declaration.name, copy.deepcopy(existing))
-                return []
+        target = self._type_alias_target(declaration.expr, scope)
+        if target is not None:
+            target.alias = None
+            self._require_alias_names_visible(declaration, declaration.expr, scope)
+            scope.declare_type_alias(declaration.name, target, TypeAliasUse(
+                declaration.source_name or declaration.name,
+                declaration.module_name,
+                declaration.public,
+            ))
+            return []
 
         value = self._eval_comptime_expression(declaration.expr, scope)
         if type(value.value) is not ComptimeUnionType:
@@ -1134,6 +1152,166 @@ class CompileTimePass:
             LiteralExpression(TypeReference(declaration.name, span=declaration.span), 'type'),
         )
         return [generated]
+
+    ALIAS_PRIMITIVE_NAMES = frozenset({'str', 'c_char', 'c_void'})
+
+    def _resolve_type_value_conversion(
+        self, call: FunctionCall, scope: CompileTimeScope
+    ) -> FunctionCall:
+        """Spell a conversion through a comptime type value as its builtin type.
+
+        `Int(x)` with `comptime type Int = i32` and `T(x)` with a type parameter
+        bound to `i32` both convert exactly like `i32(x)`.
+        """
+        if not call.function_name or '.' in call.function_name:
+            return call
+        value = scope.get(call.function_name)
+        if value is None or value.type != 'type' or type(value.value) is not TypeReference:
+            return call
+        target = value.value
+        if (
+            target.arguments or target.array_size is not None or target.is_slice
+            or target.borrow is not None or target.pointer_mode is not None
+            or not is_builtin_type(target.name)
+        ):
+            raise CompileTimeError(
+                f'Type "{call.function_name}" names "{self._type_name(target)}", '
+                'which has no conversion call.',
+                call.span,
+            )
+        return FunctionCall(
+            target.name, list(call.parameters), call.interface_name, span=call.span
+        )
+
+    def _type_alias_target(
+        self, expression: Expression, scope: CompileTimeScope
+    ) -> TypeReference | None:
+        """Resolve a type-shaped binding initializer to the type it aliases.
+
+        Returns None when the initializer is not spelled as a type, so the
+        caller evaluates it as a comptime expression (for example `Union`).
+        """
+        if type(expression) is VariableExpression:
+            name = expression.name
+            existing = scope.get(name)
+            if existing is not None:
+                if existing.type != 'type' or type(existing.value) is not TypeReference:
+                    return None
+                return copy.deepcopy(existing.value)
+            interface = self.interfaces.get(name)
+            if interface is not None:
+                raise CompileTimeError(
+                    'Type alias cannot name interface '
+                    f'"{getattr(interface, "source_name", None) or name}".',
+                    expression.span,
+                )
+            declaration = self.types.get(name)
+            if declaration is not None and declaration.parameters:
+                raise CompileTimeError(
+                    'Type alias cannot name generic type '
+                    f'"{declaration.source_name or name}" without arguments.',
+                    expression.span,
+                )
+            if name in {'void', 'type'}:
+                raise CompileTimeError(f'Type alias cannot name "{name}".', expression.span)
+            if declaration is None and not (
+                is_builtin_type(name) or name in self.ALIAS_PRIMITIVE_NAMES
+            ):
+                return None
+            return TypeReference(name, span=expression.span)
+        if type(expression) is FunctionCall:
+            declaration = self.types.get(expression.function_name)
+            if expression.function_name != 'MaybeUninit' and (
+                declaration is None or not declaration.parameters
+            ):
+                return None
+            return self._apply_type_reference(
+                TypeReference(
+                    expression.function_name, list(expression.parameters),
+                    span=expression.span,
+                ),
+                scope,
+            )
+        if type(expression) is TypeExpression:
+            type_ref = expression.type_ref
+            if type_ref.borrow is not None:
+                raise CompileTimeError(
+                    'Type alias cannot name a borrow; borrow modes belong to each use.',
+                    expression.span,
+                )
+            if type_ref.pointer_mode is not None:
+                raise CompileTimeError(
+                    'Type alias cannot name a raw pointer type.', expression.span
+                )
+            return self._apply_type_reference(type_ref, scope)
+        if type(expression) is IndexExpression:
+            element = self._type_alias_target(expression.target, scope)
+            if element is None:
+                return None
+            if element.array_size is not None or element.is_slice:
+                raise CompileTimeError(
+                    'Type alias cannot nest array or slice types.', expression.span
+                )
+            element.array_size = self._apply_array_size(expression.index, scope)
+            return element
+        if (
+            type(expression) is SliceExpression
+            and expression.start is None and expression.end is None
+            and self._type_alias_target(expression.target, scope) is not None
+        ):
+            raise CompileTimeError(
+                f'Slice types are spelled "{self._expression_label(expression.target)}[]".',
+                expression.span,
+            )
+        return None
+
+    def _require_alias_names_visible(
+        self, declaration: VariableDeclaration, expression: object, scope: CompileTimeScope
+    ) -> None:
+        """Apply visibility to the names an alias spells, since uses only see the alias.
+
+        Every named type must be visible from the alias's module, and a public
+        alias may only name public types so it cannot export a private one.
+        """
+        alias_name = declaration.source_name or declaration.name
+        for name in self._alias_initializer_type_names(expression):
+            use = scope.type_alias_use(name)
+            if use is not None:
+                module_name, public, source_name = use.module_name, use.public, use.source_name
+            else:
+                named = self.types.get(name)
+                if named is None:
+                    continue
+                module_name = named.module_name
+                public = named.public
+                source_name = named.source_name or name
+            same_module = module_name is None or module_name == declaration.module_name
+            if not same_module and not public:
+                raise CompileTimeError(
+                    f'Type "{source_name}" is private to module "{module_name}".',
+                    declaration.span,
+                )
+            if declaration.public and not public:
+                raise CompileTimeError(
+                    f'Public type alias "{alias_name}" cannot name private type "{source_name}".',
+                    declaration.span,
+                )
+
+    def _alias_initializer_type_names(self, expression: object) -> Iterable[str]:
+        if type(expression) is VariableExpression:
+            yield expression.name
+        elif type(expression) is FunctionCall:
+            yield expression.function_name
+            for argument in expression.parameters:
+                yield from self._alias_initializer_type_names(argument)
+        elif type(expression) in {IndexExpression, SliceExpression}:
+            yield from self._alias_initializer_type_names(expression.target)
+        elif type(expression) is TypeExpression:
+            yield from self._alias_initializer_type_names(expression.type_ref)
+        elif type(expression) is TypeReference:
+            yield expression.name
+            for argument in expression.arguments:
+                yield from self._alias_initializer_type_names(argument)
 
     def _attach_concrete_implementations(self, declaration: EnumDeclaration) -> None:
         for implementation in self.implementations:
@@ -1746,6 +1924,7 @@ class CompileTimePass:
             )
         if call.function_name in self.TYPE_LAYOUT_QUERY_FUNCTIONS:
             raise CompileTimeError(f'{call.function_name} must be used as an expression.')
+        call = self._resolve_type_value_conversion(call, scope)
         if call.function_name.endswith('.cast'):
             if len(call.parameters) != 1 or type(call.parameters[0]) is not TypeExpression:
                 raise CompileTimeError('Raw pointer cast expects one type argument.')
@@ -2032,6 +2211,7 @@ class CompileTimePass:
             value = scope.get(base_ref.name)
             if value is not None and value.type == 'type':
                 lowered = copy.deepcopy(value.value)
+                lowered.alias = scope.type_alias_use(base_ref.name)
             else:
                 declaration = self.types.get(base_ref.name)
                 if declaration is not None and declaration.parameters:
@@ -2040,8 +2220,15 @@ class CompileTimePass:
                     )
                 lowered = copy.deepcopy(base_ref)
 
-        lowered.array_size = self._apply_array_size(type_ref.array_size, scope)
-        lowered.is_slice = type_ref.is_slice
+        if type_ref.array_size is not None or type_ref.is_slice:
+            if lowered.array_size is not None or lowered.is_slice:
+                raise CompileTimeError(
+                    f'Type "{type_ref.name}" already names an array or slice type; '
+                    'nested array and slice types are not supported.',
+                    type_ref.span,
+                )
+            lowered.array_size = self._apply_array_size(type_ref.array_size, scope)
+            lowered.is_slice = type_ref.is_slice
         lowered.borrow = type_ref.borrow
         lowered.pointer_mode = type_ref.pointer_mode
         lowered.nullable = type_ref.nullable
@@ -2397,6 +2584,7 @@ class CompileTimePass:
     def _eval_comptime_function_call(
         self, call: FunctionCall, scope: CompileTimeScope
     ) -> LiteralExpression:
+        call = self._resolve_type_value_conversion(call, scope)
         if call.function_name == 'Union':
             return self._eval_comptime_union_constructor(call, scope)
         if call.function_name in {'variant', 'field', 'move_field'}:

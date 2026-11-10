@@ -22,7 +22,6 @@ try:
         IndexExpression,
         LiteralExpression,
         ModuleDeclaration,
-        MoveExpression,
         Match,
         ImportDeclaration,
         Print,
@@ -68,7 +67,6 @@ except ImportError:
         IndexExpression,
         LiteralExpression,
         ModuleDeclaration,
-        MoveExpression,
         Match,
         ImportDeclaration,
         Print,
@@ -318,14 +316,10 @@ class JackEmitPass:
 
     def _parameter(self, declaration: VariableDeclaration) -> str:
         prefix = 'comptime ' if declaration.comptime else ''
-        if declaration.passing_mode == 'move':
-            prefix += 'move '
         if (
             declaration.name == 'self'
             and declaration.type.name == 'self'
         ):
-            if declaration.passing_mode == 'move':
-                return 'move self'
             return f'{prefix}&{declaration.type.borrow} self'
         result = f'{prefix}{self._type_reference(declaration.type)} {declaration.name}'
         if declaration.constraints:
@@ -506,8 +500,6 @@ class JackEmitPass:
             source = f'match ({self._expression(expression.scrutinee)}) {{ {arms} }}'
         elif type(expression) is BorrowExpression:
             source = f'&{expression.mode} {self._expression(expression.expr, precedence)}'
-        elif type(expression) is MoveExpression:
-            source = f'move {self._expression(expression.expr, precedence)}'
         elif type(expression) is DereferenceExpression:
             source = f'*{self._expression(expression.expr, precedence)}'
         elif type(expression) is IndexExpression:
@@ -596,7 +588,7 @@ class JackEmitPass:
                 '*': 9, '/': 9, '%': 9,
             }.get(expression.operator, 1)
         if type(expression) in {
-            BorrowExpression, MoveExpression, DereferenceExpression, UnaryExpression
+            BorrowExpression, DereferenceExpression, UnaryExpression
         }:
             return 10
         if type(expression) in {FunctionCall, MemberExpression, IndexExpression, SliceExpression}:

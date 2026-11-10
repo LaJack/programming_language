@@ -244,7 +244,7 @@ pub struct ProjectOptions {
         String(Memory) left(left_allocator, requested);
         Memory right_allocator = self.memory;
         String(Memory) right(right_allocator, replacement);
-        self.overrides.push(ModuleOverride { requested = move left, replacement = move right });
+        self.overrides.push(ModuleOverride { requested = left, replacement = right });
     }
     void set_parser_options(&inout self, ParserOptions options) { self.parser = options; }
     void set_maximum_diagnostics(&inout self, usize maximum) {
@@ -271,7 +271,7 @@ pub ProjectOptions project_options(Memory memory) raises CapacityError, LayoutEr
     Vector(ModuleOverride, Memory) overrides(overrides_allocator, usize(0));
     ParserOptions parser(usize(128));
     return ProjectOptions {
-        roots = move roots, overrides = move overrides,
+        roots = roots, overrides = overrides,
         parser = parser, maximum = usize(100), memory = memory,
     };
 }
@@ -539,15 +539,15 @@ pub FrontendProject frontend_project(Memory memory)
     Memory issue_allocator = memory;
     Vector(IssueRecord, Memory) issues(issue_allocator, usize(0));
     return FrontendProject {
-        context = move context, names = move names, modules = move modules, imports = move imports,
-        symbols = move symbols, scopes = move scopes, occurrences = move occurrences,
-        occurrence_previous = move occurrence_previous,
-        declarations = move declarations, node_scopes = move node_scopes,
-        index_files = move index_files,
-        inherent_members = move inherent_members, interface_members = move interface_members,
-        implementation_members = move implementation_members,
-        import_bindings = move import_bindings,
-        issues = move issues, entry = ModuleLink.none,
+        context = context, names = names, modules = modules, imports = imports,
+        symbols = symbols, scopes = scopes, occurrences = occurrences,
+        occurrence_previous = occurrence_previous,
+        declarations = declarations, node_scopes = node_scopes,
+        index_files = index_files,
+        inherent_members = inherent_members, interface_members = interface_members,
+        implementation_members = implementation_members,
+        import_bindings = import_bindings,
+        issues = issues, entry = ModuleLink.none,
         errors = false, deferred = usize(0),
     };
 }
@@ -561,7 +561,7 @@ pub struct ProjectBuilder {
         if (maximum == usize(0)) { self.diagnostic_maximum = usize(1); }
     }
     IssueId report_issue(&inout self, &inout DiagnosticBag diagnostics,
-        move Diagnostic diagnostic)
+        Diagnostic diagnostic)
         raises CapacityError, LayoutError, AllocationError, BoundsError {
         self.value.errors = true;
         usize index = usize(0);
@@ -572,7 +572,7 @@ pub struct ProjectBuilder {
             index = index + usize(1);
         }
         Diagnostic displayed = diagnostic.duplicate();
-        self.value.issues.push(IssueRecord { diagnostic = move diagnostic });
+        self.value.issues.push(IssueRecord { diagnostic = diagnostic });
         usize remaining = usize(0);
         if (self.diagnostic_count < self.diagnostic_maximum) {
             remaining = self.diagnostic_maximum - self.diagnostic_count;
@@ -590,7 +590,7 @@ pub struct ProjectBuilder {
         return self.value.names.intern(name);
     }
 
-    ParsedFileId parse_source(&inout self, str path, move String(Memory) text,
+    ParsedFileId parse_source(&inout self, str path, String(Memory) text,
         &inout DiagnosticBag diagnostics, ParserOptions options)
         raises CapacityError, LayoutError, AllocationError, SourceMapError, BoundsError,
             ArenaHandleError, SyntaxValidationError, FrontendReferenceError {
@@ -633,9 +633,9 @@ pub struct ProjectBuilder {
         }
         TokenIndex indexed_tokens = token_index(self.value.context.file(file));
         self.value.index_files.push(ProjectIndexFile {
-            tokens = move indexed_tokens,
-            declarations = move declaration_index, scopes = move scope_index,
-            last_occurrences = move occurrence_index,
+            tokens = indexed_tokens,
+            declarations = declaration_index, scopes = scope_index,
+            last_occurrences = occurrence_index,
         });
         if (parsed_errors) { self.value.errors = true; }
         return file;
@@ -951,12 +951,12 @@ pub struct ProjectBuilder {
 pub ProjectBuilder project_builder(Memory memory)
     raises CapacityError, LayoutError, AllocationError, SourceMapError, NameReferenceError {
     FrontendProject value = frontend_project(memory);
-    return ProjectBuilder { value = move value, diagnostic_maximum = usize(100),
+    return ProjectBuilder { value = value, diagnostic_maximum = usize(100),
         diagnostic_count = usize(0) };
 }
 
-pub FrontendProject finish_project(move ProjectBuilder builder) {
-    FrontendProject result = move builder.value;
+pub FrontendProject finish_project(ProjectBuilder builder) {
+    FrontendProject result = builder.value;
     return result;
 }
 

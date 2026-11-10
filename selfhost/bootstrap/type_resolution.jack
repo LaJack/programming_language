@@ -719,23 +719,11 @@ pub void collect_signature(&inout ProjectBuilder builder, &inout TypeTables tabl
         SyntaxData payload = builder.project().frontend().node(parameter).payload();
         match (&in payload) {
             .parameter(_, contracts, declared_type, _) {
-                if (contracts.comptime_flag() && contracts.consuming_flag()) {
-                    record_check_error(builder, table, diagnostics, parameter,
-                        TypeCheckKind.declaration, "type.invalid-parameter-contract",
-                        "comptime parameters cannot consume values");
-                }
-                if (modifiers.extern_flag() && contracts.consuming_flag()
-                    && builder.project().frontend().source_map().text_equals(abi_span, "\"c\"")) {
-                    record_check_error(builder, table, diagnostics, parameter,
-                        TypeCheckKind.declaration, "type.extern-c-move",
-                        "extern C parameters cannot transfer Jack ownership");
-                }
                 TypeResult param_type = resolve_parameter_type(builder, table,
                     diagnostics, parameter, declared_type);
                 table.add_parameter(SignatureParameter {
                     symbol = builder.project().declaration_symbol(parameter),
                     type_result = param_type,
-                    move_flag = contracts.consuming_flag(),
                     comptime_flag = contracts.comptime_flag(),
                 });
             }

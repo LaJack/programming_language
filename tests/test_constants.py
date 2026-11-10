@@ -42,8 +42,7 @@ class ConstantTests(unittest.TestCase):
         self.assertEqual('answer = 42\npair.right = 4\n', output.getvalue())
 
     def test_constants_reject_mutation_move_and_mutable_borrow(self):
-        for operation in ('answer = 2;', 'i32 value = move answer;',
-                          '&inout i32 value = &inout answer;'):
+        for operation in ('answer = 2;', '&inout i32 value = &inout answer;'):
             with self.subTest(operation=operation):
                 with self.assertRaises((CompileTimeError, SemanticError)):
                     self.program(f'const i32 answer = comptime i32(1); {operation}')

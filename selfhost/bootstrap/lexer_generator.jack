@@ -512,7 +512,7 @@ void state_set_union(
 pub CompiledLexer compile_lexer(
     comptime bool generating,
     &in u8[] source,
-    move SystemAllocator result_allocator,
+    SystemAllocator result_allocator,
     &inout Vector(UnionVariant, SystemAllocator) variants
 ) raises LexerSpecError, Utf8Error, CapacityError, LayoutError, AllocationError,
          BoundsError {
@@ -777,9 +777,9 @@ pub CompiledLexer compile_lexer(
     }
     usize rule_count = rules.len();
     return CompiledLexer {
-        transitions = move transitions,
-        accepts = move accepts,
-        rules = move rules,
+        transitions = transitions,
+        accepts = accepts,
+        rules = rules,
         states = dfa_state,
         rule_count = rule_count,
         nfa_states = nfa_count,

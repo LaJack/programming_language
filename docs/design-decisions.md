@@ -152,9 +152,10 @@ executes.
 ### D15. No ownership: resources are released explicitly with `defer` and `errdefer`
 
 Accepted, 2026-11-08. `defer` and `errdefer` are implemented in stage 0 and the
-bootstrap; implicit destruction was removed on 2026-11-10 (step 3c). Moves are
-not removed yet (step 3d); until then a type that declares `deinit` stays
-move-only. Resolves OPEN-1 with option B. Values
+bootstrap; implicit destruction was removed on 2026-11-10 (step 3c), and `move`,
+`Copyable` and move tracking were removed after it (step 3d). A by-value match
+copies its payloads; there are no custom copy constructors. Resolves OPEN-1
+with option B. Values
 copy as bytes. Nothing is destroyed implicitly, so there are no moves, move
 tracking, drop flags or destructor calls inserted by the compiler. `deinit` is an
 ordinary method that code calls explicitly. `defer` schedules a statement to run

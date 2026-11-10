@@ -6,10 +6,10 @@ struct ExampleDriver(comptime type Accessor)
 {
     Accessor device;
 
-    init(&init self, move Accessor device)
+    init(&init self, Accessor device)
     {
         print(f"Example driver init.");
-        self.device = move device;
+        self.device = device;
     }
 
     void deinit(&inout self)

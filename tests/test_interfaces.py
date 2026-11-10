@@ -23,14 +23,14 @@ Message implements Serializable {
     void write(&in self, &out u8[] destination) { }
 }
 
-void save(comptime type T: Copyable + Serializable, &in T value) { }
+void save(comptime type T: Sized + Serializable, &in T value) { }
 '''
 
     def test_interface_implementation_and_constraints_round_trip(self):
         ast = parse(self.SOURCE)
         self.assertIsInstance(ast[0], InterfaceDeclaration)
         self.assertIsInstance(ast[1], ImplementationDeclaration)
-        self.assertEqual(['Copyable', 'Serializable'], [
+        self.assertEqual(['Sized', 'Serializable'], [
             item.name for item in ast[2].parameters[0].constraints
         ])
         emitted = emit_jack(ast)

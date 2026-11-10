@@ -25,7 +25,6 @@ try:
         IndexExpression,
         ModuleDeclaration,
         Match,
-        MoveExpression,
         Print,
         Raise,
         Rethrow,
@@ -72,7 +71,6 @@ except ImportError:
         IndexExpression,
         ModuleDeclaration,
         Match,
-        MoveExpression,
         Print,
         Raise,
         Rethrow,
@@ -710,7 +708,7 @@ class ModuleResolver:
             self._rewrite_expression_names(expression.left, context, scope, used_aliases)
             self._rewrite_expression_names(expression.right, context, scope, used_aliases)
         elif type(expression) in {
-            BorrowExpression, MoveExpression, DereferenceExpression, UnaryExpression
+            BorrowExpression, DereferenceExpression, UnaryExpression
         }:
             self._rewrite_expression_names(expression.expr, context, scope, used_aliases)
         elif type(expression) is IndexExpression:

@@ -391,7 +391,7 @@ def stage0_signatures(path):
             signatures[key] = (
                 identity(function.return_type, owner, type_parameters),
                 tuple((identity(parameter.type, owner, type_parameters),
-                       "move" if parameter.passing_mode == "move" else parameter.type.borrow or "copy",
+                       parameter.type.borrow or "copy",
                        "comptime" if parameter.comptime else "runtime") for parameter in parameters),
                 tuple(identity(error, owner, type_parameters) for error in function.raises),
                 "inferred" if function.raises_inferred else "explicit",
@@ -445,7 +445,7 @@ def stage0_project_signature_contracts(entry, roots=()):
                 key = (source.path, *source.name_range(function.span, function.name, after=after))
                 parameters = ([function.self_parameter] if function.self_parameter else []) + function.parameters
                 result[key] = (
-                    tuple(("move" if parameter.passing_mode == "move" else parameter.type.borrow or "copy",
+                    tuple((parameter.type.borrow or "copy",
                            "comptime" if parameter.comptime else "runtime") for parameter in parameters),
                     len(function.raises), "inferred" if function.raises_inferred else "explicit",
                     "unsafe" if function.unsafe else "safe", "extern" if function.extern else "jack",

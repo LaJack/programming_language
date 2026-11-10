@@ -31,7 +31,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, ArenaHandleError {
         arena.insert(Item { value = i32(index) });
         index = index + usize(1);
     }
-    Arena(Item, SystemAllocator) moved = move arena;
+    Arena(Item, SystemAllocator) moved = arena;
     if (true) {
         &inout Item second_item = moved.get_mut(second);
         second_item.value = 21;

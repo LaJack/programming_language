@@ -38,7 +38,6 @@ try:
         HIRMaybeUninitBorrowExpression,
         HIRMaybeUninitTakeExpression,
         HIRMaybeUninitWriteExpression,
-        HIRMoveExpression,
         HIRPointerCastExpression,
         HIRPointerOffsetExpression,
         HIRPrint,
@@ -96,7 +95,6 @@ except ImportError:
         HIRMaybeUninitBorrowExpression,
         HIRMaybeUninitTakeExpression,
         HIRMaybeUninitWriteExpression,
-        HIRMoveExpression,
         HIRPointerCastExpression,
         HIRPointerOffsetExpression,
         HIRPrint,
@@ -351,7 +349,7 @@ class HIRStaticCleanupLoweringPass:
             self._merge_errors(
                 errors, self._hir_expression_raised_errors(expression.expr)
             )
-        elif isinstance(expression, (HIRMoveExpression, HIRDereferenceExpression)):
+        elif isinstance(expression, HIRDereferenceExpression):
             self._merge_errors(
                 errors, self._hir_expression_raised_errors(expression.expr)
             )

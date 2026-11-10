@@ -135,7 +135,6 @@ bool is_expression_syntax(SyntaxKind kind) {
         || kind == SyntaxKind.unary_expression
         || kind == SyntaxKind.binary_expression
         || kind == SyntaxKind.borrow_expression
-        || kind == SyntaxKind.move_expression
         || kind == SyntaxKind.dereference_expression
         || kind == SyntaxKind.call_expression
         || kind == SyntaxKind.member_expression
@@ -203,10 +202,6 @@ TypeResult infer_expression_inner(&inout ProjectBuilder builder, &inout TypeTabl
             }
         }
         .parenthesized_expression(expression) {
-            return infer_expression(builder, table, diagnostics,
-                linked_child(builder.project(), node, expression));
-        }
-        .move_expression(expression) {
             return infer_expression(builder, table, diagnostics,
                 linked_child(builder.project(), node, expression));
         }
@@ -1262,9 +1257,6 @@ void check_array_literal(&inout ProjectBuilder builder, &inout TypeTables table,
                         PendingDependency.term(size));
                 }
             }
-            if (is_place_expression(builder.project(), repeated_node) == false) {
-                require_copyable(builder, table, diagnostics, repeated_node, TypeResult.known(element));
-            }
             check_value_compatibility(builder, table, diagnostics, repeated_node, TypeResult.known(element),
                 TypeCheckKind.initializer, "type.incompatible-array-element",
                 "array element has an incompatible type");
@@ -1348,15 +1340,6 @@ void check_value_relation(&inout ProjectBuilder builder,
             _ { }
         }
     }
-    if (kind == TypeCheckKind.initializer || kind == TypeCheckKind.assignment) {
-        if (is_place_expression(builder.project(), value)) {
-            TypeResult copied = expected;
-            if (kind == TypeCheckKind.assignment) {
-                match (&in copied) { .known(id) { copied = TypeResult.known(unborrowed_type(table, id)); } _ { } }
-            }
-            require_copyable(builder, table, diagnostics, value, copied);
-        }
-    }
     TypeCompatibility compatibility = value_compatibility(builder, table, value, expected, actual,
         explicit_conversion);
     match (&in compatibility) {
@@ -1393,30 +1376,6 @@ void check_value_relation(&inout ProjectBuilder builder,
 
 
 
-
-
-
-void require_copyable(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, TypeResult result)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
-    match (&in result) {
-        .known(id) {
-            TypeCompatibility copy = structural_copyability(builder.project(), table, id, usize(0));
-            match (&in copy) {
-                .compatible { }
-                .incompatible {
-                    record_check_error(builder, table, diagnostics, node, TypeCheckKind.copyability,
-                        "type.non-copyable", "this contract requires a copyable type; use an explicit move or borrow");
-                }
-                .dependent(reason, link) { table.add_linked_obligation(node, TypeCheckKind.copyability, reason, link); }
-                .invalid(cause) { table.add_failure(node, TypeCheckKind.copyability, cause); }
-            }
-        }
-        .deferred(reason) { table.add_obligation(node, TypeCheckKind.copyability, reason, node); }
-        .invalid(cause) { table.add_failure(node, TypeCheckKind.copyability, cause); }
-    }
-}
 
 
 
@@ -1569,10 +1528,6 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
                             }
                             _ { }
                         }
-                        if (parameter.is_move() && borrowed) {
-                            record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
-                                "type.invalid-parameter-contract", "move cannot be combined with a borrow type");
-                        }
                         if (self_parameter && borrowed == false) {
                             record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
                                 "type.invalid-receiver", "self must be borrowed");
@@ -1593,21 +1548,18 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
                                                 if (actual.equals(owner) == false
                                                     && builder.project().symbol(actual).symbol_kind() != SymbolKind.view_type) {
                                                     record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
-                                                        "type.invalid-receiver", "self must borrow or consume its owning type");
+                                                        "type.invalid-receiver", "self must borrow its owning type");
                                                 }
                                             }
                                             .parameter(_) { table.add_obligation(declaration, TypeCheckKind.declaration, TypeDeferred.generic_body, declaration); }
                                             .computed(_) { table.add_obligation(declaration, TypeCheckKind.declaration, TypeDeferred.computed_type, declaration); }
                                             _ { record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
-                                                "type.invalid-receiver", "self must borrow or consume its owning type"); }
+                                                "type.invalid-receiver", "self must borrow its owning type"); }
                                         }
                                     }
                                 }
                                 .none { }
                             }
-                        }
-                        if (parameter.is_move() == false && borrowed == false && parameter.is_comptime() == false) {
-                            require_copyable(builder, table, diagnostics, declaration, result);
                         }
                     }
                     _ { }
@@ -1959,7 +1911,7 @@ TypeResult intrinsic_result(&inout ProjectBuilder builder, &inout TypeTables tab
         NameReferenceError {
     NameId intrinsic_name = builder.project().symbol(symbol).symbol_name();
     if (intrinsic_name.equals(builder.intern("Union")) || intrinsic_name.equals(builder.intern("variant"))
-        || intrinsic_name.equals(builder.intern("field")) || intrinsic_name.equals(builder.intern("move_field"))) {
+        || intrinsic_name.equals(builder.intern("field"))) {
         return TypeResult.deferred(TypeDeferred.comptime_value);
     }
     usize count = usize(1);
@@ -2129,15 +2081,6 @@ void validate_variant_call(&inout ProjectBuilder builder, &inout TypeTables tabl
                         NodeRef parameter = range_child(builder.project(), declaration, parameters, index);
                         TypeResult expected = substitute_call_type(builder, table, diagnostics,
                             callee, table.result_for(parameter));
-                        SyntaxData parameter_data = builder.project().frontend().node(parameter).payload();
-                        match (&in parameter_data) {
-                            .parameter(_, contracts, _, _) {
-                                check_argument_copy_contract(builder, table, diagnostics,
-                                    range_child(builder.project(), node, arguments, index), expected,
-                                    contracts.consuming_flag(), contracts.comptime_flag());
-                            }
-                            _ { raise ProjectReferenceError { }; }
-                        }
                         check_call_argument(builder, table, diagnostics,
                             range_child(builder.project(), node, arguments, index), expected);
                         index = index + usize(1);
@@ -2375,9 +2318,6 @@ void validate_call_types(&inout ProjectBuilder builder, &inout TypeTables table,
                         }
                         SignatureParameter parameter = table.parameter(signature_id,
                             index + parameter_offset);
-                        check_argument_copy_contract(builder, table, diagnostics, argument,
-                            table.effective_parameter(node, index + parameter_offset),
-                            parameter.is_move(), parameter.is_comptime());
                         check_call_argument(builder, table, diagnostics, argument,
                             table.effective_parameter(node, index + parameter_offset));
                         index = index + usize(1);
@@ -2489,24 +2429,6 @@ void validate_struct_literal(&inout ProjectBuilder builder, &inout TypeTables ta
     }
 }
 
-void check_argument_copy_contract(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef argument, TypeResult expected,
-    bool consuming, bool comptime_parameter)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
-    if (consuming || comptime_parameter) { return; }
-    match (&in expected) {
-        .known(id) {
-            TypeShape shape = table.shape(id);
-            match (&in shape) { .borrow(_, _) { return; } _ { } }
-        }
-        .invalid(_) { return; }
-        _ { }
-    }
-    require_copyable(builder, table, diagnostics, argument, expected);
-}
-
 // A place rooted in an owned variable, or in an `&init` parameter being forwarded.
 bool initializable_place(&in FrontendProject project, &in TypeTables table, NodeRef argument)
     raises ProjectReferenceError, FrontendReferenceError {
@@ -2532,8 +2454,6 @@ void check_call_argument(&inout ProjectBuilder builder, &inout TypeTables table,
     TypeResult actual = table.result_for(argument);
     SyntaxData syntax = builder.project().frontend().node(argument).payload();
     match (&in syntax) {
-        .move_expression(_) { record_check_error(builder, table, diagnostics, argument, TypeCheckKind.call,
-            "type.explicit-move-argument", "call ownership is determined by the parameter contract"); return; }
         .borrow_expression(_, _) { record_check_error(builder, table, diagnostics, argument, TypeCheckKind.call,
             "type.explicit-borrow-argument", "call borrows are determined by the parameter contract"); return; }
         _ { }
@@ -2707,8 +2627,6 @@ void validate_constructor(&inout ProjectBuilder builder, &inout TypeTables table
                 if (index > usize(0) && index - usize(1) < arguments.len()) {
                     NodeRef argument = range_child(builder.project(), node, arguments, index - usize(1));
                     SignatureParameter contract = table.parameter(signature, index);
-                    check_argument_copy_contract(builder, table, diagnostics, argument, parameter,
-                        contract.is_move(), contract.is_comptime());
                     check_call_argument(builder, table, diagnostics, argument, parameter);
                 }
                 if (table.parameter(signature, index).is_comptime()) {
@@ -3968,10 +3886,6 @@ void prepare_match(&inout ProjectBuilder builder, &inout TypeTables table,
             return;
         }
     }
-    if (borrowed == false && is_place_expression(builder.project(), value)) {
-        record_check_error(builder, table, diagnostics, value, TypeCheckKind.match_check,
-            "type.match-ownership", "matching an owned place requires an explicit borrow or move");
-    }
     Memory allocator = table.memory();
     Vector(SymbolId, Memory) seen(allocator, usize(0));
     bool wildcard = false;
@@ -4999,9 +4913,6 @@ pub TypeTables collect_project_types(&inout ProjectBuilder builder,
                                     "type.invalid-variant-payload", "union payloads must be owned runtime values");
                             }
                             require_storage(builder, table, diagnostics, parameter, result, false, false);
-                            if (owned && modifiers.consuming_flag() == false) {
-                                require_copyable(builder, table, diagnostics, parameter, result);
-                            }
                         }
                         _ { raise ProjectReferenceError { }; }
                     }
@@ -5074,7 +4985,7 @@ void validate_main_function(&inout ProjectBuilder builder, &inout TypeTables tab
         && table.signature(signature).parameter_count() == usize(1);
     if (valid) {
         SignatureParameter parameter = table.parameter(signature, usize(0));
-        valid = parameter.is_move() == false && parameter.is_comptime() == false
+        valid = parameter.is_comptime() == false
             && known_type_equals(parameter.declared_type(), arguments_type);
     }
     if (valid == false) {

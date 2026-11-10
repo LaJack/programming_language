@@ -232,11 +232,10 @@ comptime values also substitute array extents without arithmetic evaluation.
 Struct literals check field completeness, duplicates and substituted types.
 Unsafe calls and unchecked memory operations require an unsafe context; known
 explicit error sets are checked against callers and active handlers.
-Constructors validate arity, substituted arguments and explicit errors. Structural
-copyability rejects plain resource copies; custom `Copyable` behavior remains an
-interface obligation. Effective generic function, constructor and variant
-parameters are checked again after substitution: a resource argument cannot
-silently satisfy a plain-copy contract. `deinit` is an ordinary method (D15):
+Constructors validate arity, substituted arguments and explicit errors. Values
+copy as bytes (D15), so there is no copyability check and no `move`. Effective
+generic function, constructor and variant parameters are checked again after
+substitution. `deinit` is an ordinary method (D15):
 explicit calls are accepted, and only constructors keep a special signature.
 Interface receivers retain symbolic `Self`; implementation receivers
 and explicit `Self` types resolve to their target, including parameter-declaring

@@ -51,7 +51,7 @@ class BorrowCheckerTests(unittest.TestCase):
             ''')
 
     def test_rejects_return_while_out_borrow_is_live(self):
-        with self.assertRaisesRegex(SemanticError, 'while it is borrowed'):
+        with self.assertRaisesRegex(SemanticError, 'overlaps live &out borrow'):
             validate_source('''
                 i32 read() {
                     i32 value = 1;

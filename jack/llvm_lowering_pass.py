@@ -35,7 +35,6 @@ from .hir_nodes import (
     HIRMaybeUninitBorrowExpression,
     HIRMaybeUninitTakeExpression,
     HIRMaybeUninitWriteExpression,
-    HIRMoveExpression,
     HIRNode,
     HIRPointerCastExpression,
     HIRPointerOffsetExpression,
@@ -1021,8 +1020,6 @@ class LLVMLoweringPass:
             return LLVMValue(type_name, value, type_ref)
         if isinstance(expression, HIRBorrowExpression):
             return self._borrow(expression, env)
-        if isinstance(expression, HIRMoveExpression):
-            return self._expression(expression.expr, env)
         if isinstance(expression, HIRMaybeUninitWriteExpression):
             pointer = self._maybe_uninit_slot_pointer(expression.slot, env)
             value = self._coerce(
@@ -1721,7 +1718,7 @@ class LLVMLoweringPass:
 
     def _len(self, call, env) -> LLVMValue:
         argument = call.arguments[0]
-        inner = argument.expr if isinstance(argument, (HIRBorrowExpression, HIRMoveExpression)) else argument
+        inner = argument.expr if isinstance(argument, HIRBorrowExpression) else argument
         if isinstance(inner, HIRSliceExpression):
             value = self._slice(inner, env, True)
             length = self._b.temp('len')

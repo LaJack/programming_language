@@ -75,7 +75,6 @@ pub union SyntaxKind {
     unary_expression;
     binary_expression;
     borrow_expression;
-    move_expression;
     dereference_expression;
     call_expression;
     member_expression;
@@ -103,7 +102,6 @@ pub struct DeclarationModifiers {
     bool is_constant;
     bool is_unsafe;
     bool is_extern;
-    bool is_consuming;
     bool is_constructor;
     bool is_comptime_initializer;
     bool is_raises_inferred;
@@ -112,7 +110,6 @@ pub struct DeclarationModifiers {
     bool constant_flag(&in self) { return self.is_constant; }
     bool unsafe_flag(&in self) { return self.is_unsafe; }
     bool extern_flag(&in self) { return self.is_extern; }
-    bool consuming_flag(&in self) { return self.is_consuming; }
     bool constructor_flag(&in self) { return self.is_constructor; }
     bool comptime_initializer_flag(&in self) { return self.is_comptime_initializer; }
     bool raises_inferred_flag(&in self) { return self.is_raises_inferred; }
@@ -127,7 +124,6 @@ pub DeclarationModifiers declaration_modifiers(u32 flags, bool parameter) {
         is_constant = parameter == false && (flags & u32(4)) != u32(0),
         is_unsafe = (flags & u32(8)) != u32(0),
         is_extern = (flags & u32(16)) != u32(0),
-        is_consuming = parameter && (flags & u32(2)) != u32(0),
         is_constructor = (flags & u32(32)) != u32(0),
         is_comptime_initializer = (flags & u32(64)) != u32(0),
         is_raises_inferred = (flags & u32(128)) != u32(0),
@@ -280,7 +276,6 @@ pub union SyntaxData {
     unary_expression(SourceSpan operator, SyntaxOperator operation, NodeLink operand);
     binary_expression(SourceSpan operator, SyntaxOperator operation, NodeLink left, NodeLink right);
     borrow_expression(SyntaxQualifier mode, NodeLink operand);
-    move_expression(NodeLink operand);
     dereference_expression(NodeLink operand);
     call_expression(NodeLink callee, ChildRange arguments);
     member_expression(SourceSpan name, NodeLink receiver);
@@ -399,7 +394,6 @@ pub struct SyntaxNode {
             .unary_expression(_, _, _) => SyntaxKind.unary_expression,
             .binary_expression(_, _, _, _) => SyntaxKind.binary_expression,
             .borrow_expression(_, _) => SyntaxKind.borrow_expression,
-            .move_expression(_) => SyntaxKind.move_expression,
             .dereference_expression(_) => SyntaxKind.dereference_expression,
             .call_expression(_, _) => SyntaxKind.call_expression,
             .member_expression(_, _) => SyntaxKind.member_expression,
@@ -483,7 +477,6 @@ pub struct SyntaxNode {
             .unary_expression(_, _, _) => "unary_expression",
             .binary_expression(_, _, _, _) => "binary_expression",
             .borrow_expression(_, _) => "borrow_expression",
-            .move_expression(_) => "move_expression",
             .dereference_expression(_) => "dereference_expression",
             .call_expression(_, _) => "call_expression",
             .member_expression(_, _) => "member_expression",
@@ -515,29 +508,29 @@ pub struct SyntaxBuilder {
         &init self,
         Memory memory,
         SourceId source,
-        move Vector(Token, Memory) tokens
+        Vector(Token, Memory) tokens
     ) raises CapacityError, LayoutError, AllocationError {
         self.memory = memory;
         self.source = source;
         self.errors = false;
         self.scratch_high_water = usize(0);
         self.scratch_capacity = usize(0);
-        self.tokens = move tokens;
+        self.tokens = tokens;
         Memory node_allocator = memory;
         Arena(SyntaxNode, Memory) nodes(
             node_allocator, self.tokens.len()
         );
-        self.nodes = move nodes;
+        self.nodes = nodes;
         Memory link_allocator = memory;
         Vector(ArenaHandle(SyntaxNode), Memory) links(
             link_allocator, self.tokens.len()
         );
-        self.links = move links;
+        self.links = links;
         Memory root_allocator = memory;
         Vector(ArenaHandle(SyntaxNode), Memory) roots(
             root_allocator, usize(0)
         );
-        self.roots = move roots;
+        self.roots = roots;
     }
 
     Memory memory(&in self) { return self.memory; }
@@ -589,7 +582,7 @@ pub struct SyntaxBuilder {
     ChildRange finish_children(&in self, usize start) {
         return ChildRange { start = start, length = self.links.len() - start };
     }
-    ArenaHandle(SyntaxNode) insert(&inout self, move SyntaxNode node)
+    ArenaHandle(SyntaxNode) insert(&inout self, SyntaxNode node)
         raises CapacityError, LayoutError, AllocationError
     {
         node.ordinal = self.nodes.len();
@@ -605,7 +598,7 @@ pub struct SyntaxBuilder {
 pub struct ParsedFile {
     SyntaxBuilder storage;
 
-    init(&init self, move SyntaxBuilder storage) { self.storage = move storage; }
+    init(&init self, SyntaxBuilder storage) { self.storage = storage; }
     Memory memory(&in self) { return self.storage.memory(); }
     bool has_errors(&in self) { return self.storage.has_errors(); }
     usize node_size(&in self) { return sizeof(SyntaxNode); }
@@ -861,9 +854,6 @@ pub usize child_count(&in SyntaxNode node) {
             match (right) { .absent { } .present(_) { count = count + usize(1); } }
         }
         .borrow_expression(mode, operand) {
-            match (operand) { .absent { } .present(_) { count = count + usize(1); } }
-        }
-        .move_expression(operand) {
             match (operand) { .absent { } .present(_) { count = count + usize(1); } }
         }
         .dereference_expression(operand) {
@@ -1499,15 +1489,6 @@ pub ArenaHandle(SyntaxNode) syntax_child(
             }
         }
         .borrow_expression(mode, operand) {
-            match (operand) {
-                .absent { }
-                .present(handle) {
-                    if (requested == offset) { return handle; }
-                    offset = offset + usize(1);
-                }
-            }
-        }
-        .move_expression(operand) {
             match (operand) {
                 .absent { }
                 .present(handle) {
@@ -2213,15 +2194,6 @@ pub str child_role(&in SyntaxNode node, usize requested) raises BoundsError {
                 }
             }
         }
-        .move_expression(operand) {
-            match (operand) {
-                .absent { }
-                .present(_) {
-                    if (requested == offset) { return "operand"; }
-                    offset = offset + usize(1);
-                }
-            }
-        }
         .dereference_expression(operand) {
             match (operand) {
                 .absent { }
@@ -2494,7 +2466,6 @@ pub SyntaxNode materialize_node(
         .unary_expression => SyntaxData.unary_expression(text, operation, draft_child(builder, children, usize(0))),
         .binary_expression => SyntaxData.binary_expression(text, operation, draft_child(builder, children, usize(0)), draft_child(builder, children, usize(1))),
         .borrow_expression => SyntaxData.borrow_expression(SyntaxQualifier { location = text, access = access }, draft_child(builder, children, usize(0))),
-        .move_expression => SyntaxData.move_expression(draft_child(builder, children, usize(0))),
         .dereference_expression => SyntaxData.dereference_expression(draft_child(builder, children, usize(0))),
         .call_expression => SyntaxData.call_expression(draft_child(builder, children, usize(0)), subrange(children, tail, children.len())),
         .member_expression => SyntaxData.member_expression(text, draft_child(builder, children, usize(0))),
@@ -2589,7 +2560,6 @@ bool kind_is_expression(SyntaxKind kind) {
         .unary_expression => true,
         .binary_expression => true,
         .borrow_expression => true,
-        .move_expression => true,
         .dereference_expression => true,
         .call_expression => true,
         .member_expression => true,
@@ -2987,9 +2957,6 @@ void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode
         }
         .borrow_expression(mode, operand) {
             validate_qualifier(sources, node, mode, true);
-            validate_link(file, node, operand, "expression", false);
-        }
-        .move_expression(operand) {
             validate_link(file, node, operand, "expression", false);
         }
         .dereference_expression(operand) {

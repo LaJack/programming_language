@@ -10,10 +10,10 @@ pub struct Vector(comptime type T, comptime type A: Allocator) {
     usize length;
     usize capacity;
 
-    init(&init self, move A allocator, usize initial_capacity)
+    init(&init self, A allocator, usize initial_capacity)
         raises CapacityError, LayoutError, AllocationError
     {
-        self.allocator = move allocator;
+        self.allocator = allocator;
         Layout requested = layout_array(T, initial_capacity);
         self.allocation = self.allocator.allocate(requested);
         self.length = usize(0);
@@ -21,7 +21,7 @@ pub struct Vector(comptime type T, comptime type A: Allocator) {
         self.capacity = granted.size() / sizeof(T);
     }
 
-    void push(&inout self, move T value)
+    void push(&inout self, T value)
         raises CapacityError, LayoutError, AllocationError
     {
         if (self.length == self.capacity) {
@@ -63,10 +63,10 @@ pub struct Vector(comptime type T, comptime type A: Allocator) {
                     new_slot.write(item);
                     index = index + usize(1);
                 }
-                Allocation old_allocation = move self.allocation;
+                Allocation old_allocation = self.allocation;
                 self.allocator.deallocate(old_allocation);
             }
-            self.allocation = move replacement;
+            self.allocation = replacement;
             Layout granted = self.allocation.layout();
             self.capacity = granted.size() / sizeof(T);
         }
@@ -114,7 +114,7 @@ pub struct Vector(comptime type T, comptime type A: Allocator) {
         }
     }
 
-    T replace(&inout self, usize index, move T value) raises BoundsError {
+    T replace(&inout self, usize index, T value) raises BoundsError {
         if (index >= self.length) {
             raise BoundsError { };
         }
@@ -167,7 +167,7 @@ pub struct Vector(comptime type T, comptime type A: Allocator) {
     void deinit(&inout self) {
         self.clear();
         unsafe {
-            Allocation allocation = move self.allocation;
+            Allocation allocation = self.allocation;
             self.allocator.deallocate(allocation);
         }
     }

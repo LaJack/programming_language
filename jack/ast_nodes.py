@@ -126,11 +126,6 @@ class BorrowExpression(Expression):
 
 
 @dataclass
-class MoveExpression(Expression):
-    expr: Expression
-
-
-@dataclass
 class DereferenceExpression(Expression):
     expr: Expression
 
@@ -198,7 +193,6 @@ class VariableDeclaration(Statement):
     constructor_args: List[Expression] | None = None
     extern: bool = False
     abi: str | None = None
-    passing_mode: str = 'copy'
     constraints: List[TypeReference] = field(default_factory=list)
     constant: bool = False
     comptime_initializer: bool = False

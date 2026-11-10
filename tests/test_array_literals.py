@@ -21,7 +21,7 @@ struct R { i32 id; void deinit(&inout self) { print(self.id); } }
 struct Fault { }
 R make(i32 id) { print(id); return R { id = id }; }
 R fail_make() raises Fault { raise Fault { }; }
-void consume(move R r) { }
+void consume(R r) { }
 '''
 
 
@@ -110,30 +110,12 @@ class ArrayLiteralTests(unittest.TestCase):
             i32 main(&in str[] arguments) {
                 R first = make(1);
                 R second = make(2);
-                R[2] a = [move first, move second];
+                R[2] a = [first, second];
                 i32 x = a[1].id;
                 print(x);
                 return 0;
             }
         '''))
-
-    def test_custom_copy_runs_for_each_repeated_element(self):
-        declarations = '''
-            struct Tracked { i32 value; }
-            Tracked implements Copyable {
-                init(&init self, &in Self other) {
-                    self.value = other.value + 100;
-                    print(f"copy {other.value}");
-                }
-            }
-        '''
-        self.assertEqual(
-            # The value is copied out of `source` once, then once per element.
-            ["copy 10", "copy 110", "copy 110"],
-            outputs(self, program('''
-                Tracked source = Tracked { value = 10 };
-                Tracked[2] a = [source; 2];
-            ''', declarations)))
 
     def test_comptime_arrays_and_constants(self):
         declarations = '''
@@ -164,8 +146,8 @@ class ArrayLiteralTests(unittest.TestCase):
 
     def test_parts_of_a_type_declaring_deinit_can_be_moved(self):
         # Nothing destroys the rest implicitly (D15), so partial moves are allowed.
-        for body in ('R[2] a = [make(1), make(2)]; i32 x = move a[0].id;',
-                     'Holder h = Holder { r = make(1) }; i32 x = move h.r.id;'):
+        for body in ('R[2] a = [make(1), make(2)]; i32 x = a[0].id;',
+                     'Holder h = Holder { r = make(1) }; i32 x = h.r.id;'):
             with self.subTest(body=body):
                 compile_to_hir(parse(RESOURCES + 'struct Holder { R r; }\n' + program(body)),
                                print_handler=None)
@@ -180,8 +162,6 @@ class ArrayLiteralTests(unittest.TestCase):
             ('i32 a = [1, 2][0];', SemanticError, 'known array type'),
             ('u8[2] b = [0; 2]; &in u8[2] a = [1, 2];', SemanticError, 'cannot initialize'),
             ('i32 n = 2; u8[2] a = [1; n];', (SemanticError, CompileTimeError), 'compile-time'),
-            (RESOURCES + 'R[2] a = [make(1); 2];', SemanticError, 'must be copyable'),
-            (RESOURCES + 'R r = make(1); R[1] a = [r];', SemanticError, 'non-copyable'),
             ('comptime u8[2] a = [1, 256];', CompileTimeError, 'Cannot convert'),
             ('comptime u8[2] a = [1, 2, 3];', CompileTimeError, 'length 3'),
         ):

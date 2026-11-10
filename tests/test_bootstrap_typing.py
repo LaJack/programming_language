@@ -49,7 +49,7 @@ class BootstrapTypingTests(unittest.TestCase):
                   "struct Record { i32 value; i32 read(&in self) { return self.value; } } "
                   "unsafe i32 read(?*in i32 pointer, &out i32 result) raises Fault { "
                   "result = 1; return 0; } "
-                  "void consume(move Record value, &in u8[] bytes) {}")
+                  "void consume(Record value, &in u8[] bytes) {}")
         entry = self.directory / "signature.jack"
         entry.write_text(source)
         result = subprocess.run(
@@ -154,7 +154,7 @@ class BootstrapTypingTests(unittest.TestCase):
             with self.subTest(target=target):
                 result = self.run_source("module app; interface Marker {} "
                     "struct Box(comptime type T) { T item; } "
-                    "union Choice(comptime type T) { item(move T value); } "
+                    "union Choice(comptime type T) { item(T value); } "
                     + target + " implements Marker {}",
                     "--check-types", "--diagnostic-format", "stable")
                 self.assertEqual(1, result.returncode, result.stderr)
@@ -289,7 +289,7 @@ class BootstrapTypingTests(unittest.TestCase):
         source = ("module app; struct Box(comptime type T) { T value; "
                   "&in T get(&in self) { return &in self.value; } } "
                   "T identity(comptime type T, T value) { return value; } "
-                  "Box(T) wrap(comptime type T, move Box(T) value) { return value; }")
+                  "Box(T) wrap(comptime type T, Box(T) value) { return value; }")
         entry = self.directory / "symbolic-signatures.jack"
         entry.write_text(source)
         result = subprocess.run(
@@ -357,28 +357,26 @@ class BootstrapTypingTests(unittest.TestCase):
         self.assertEqual(2, sum(row[0] == "call-parameter" for row in records))
         self.assertEqual(1, sum(row[0] == "call-error" for row in records))
 
-    def test_plain_parameters_and_copies_reject_resource_types(self):
+    def test_plain_parameters_and_copies_accept_types_declaring_deinit(self):
+        # Values copy as bytes (D15); declaring deinit does not restrict copies.
         prefix = "module app; struct Resource { i32 value; void deinit(&inout self) {} } "
         for body in ("void consume(Resource value) {}",
-                     "void copy() { Resource first = Resource { value = 1 }; Resource second = first; }"):
+                     "void copy() { Resource first = Resource { value = 1 }; Resource second = first; }",
+                     "union Choice { item(Resource value); }"):
             with self.subTest(body=body):
                 result = self.run_source(prefix + body, "--check-types", "--diagnostic-format", "stable")
-                self.assertEqual(1, result.returncode, result.stderr)
-                self.assertIn("type.non-copyable", result.stderr)
-        result = self.run_source(prefix + "void consume(move Resource value) {}", "--check-types")
-        self.assertEqual(0, result.returncode, result.stderr)
+                self.assertEqual(0, result.returncode, result.stderr)
 
     def test_union_payload_contracts_are_validated_at_declaration(self):
         for source, code in (
             ("union Choice { item(&in i32 value); }", "type.invalid-variant-payload"),
             ("union Choice { item(comptime i32 value); }", "type.invalid-variant-payload"),
-            ("struct Resource { void deinit(&inout self) {} } union Choice { item(Resource value); }", "type.non-copyable"),
         ):
             with self.subTest(source=source):
                 result = self.run_source("module app; " + source, "--check-types", "--diagnostic-format", "stable")
                 self.assertEqual(1, result.returncode, result.stderr)
                 self.assertIn(code, result.stderr)
-        result = self.run_source("module app; union Choice(comptime type T) { item(move T value); } "
+        result = self.run_source("module app; union Choice(comptime type T) { item(T value); } "
                                  "Choice(void) invalid;", "--check-types", "--diagnostic-format", "stable")
         self.assertEqual(1, result.returncode, result.stderr)
         self.assertIn("type.invalid-storage", result.stderr)
@@ -463,10 +461,10 @@ class BootstrapTypingTests(unittest.TestCase):
                                  "--check-types", "--diagnostic-format", "stable")
         self.assertEqual(0, result.returncode, result.stderr)
 
-    def test_invalid_receiver_and_move_borrow_contracts(self):
+    def test_receivers_must_be_typed_borrows(self):
         for source, code in (
-            ("struct Resource { void reset(move self) {} }", "type.invalid-receiver"),
-            ("void consume(move &in i32 value) {}", "type.invalid-parameter-contract"),
+            ("struct Resource { void reset(Resource self) {} }", "type.invalid-receiver"),
+            ("struct Resource { void reset(self) {} }", "parse.expected-token"),
         ):
             with self.subTest(source=source):
                 result = self.run_source("module app; " + source,
@@ -474,25 +472,9 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertEqual(1, result.returncode, result.stderr)
                 self.assertIn(code, result.stderr)
 
-    def test_substituted_plain_parameters_require_copyable_arguments(self):
+    def test_substituted_parameters_accept_types_declaring_deinit(self):
         prefix = "module app; struct Resource { void deinit(&inout self) {} } "
-        for declaration, body in (
-            ("void accept(comptime type T, T value) {}", "accept(Resource, value);"),
-            ("struct Box(comptime type T) { init(&init self, T value) {} }",
-             "Box(Resource) box(value);"),
-            ("union Choice(comptime type T) { item(T value); }",
-             "Choice(Resource) choice = Choice(Resource).item(value);"),
-        ):
-            with self.subTest(declaration=declaration):
-                result = self.run_source(prefix + declaration +
-                    " void check() { Resource value; " + body + " }",
-                    "--check-types", "--diagnostic-format", "stable")
-                self.assertEqual(1, result.returncode, result.stderr)
-                self.assertIn("type.non-copyable", result.stderr)
-
-    def test_substituted_move_and_borrow_contracts_do_not_require_copyability(self):
-        prefix = "module app; struct Resource { void deinit(&inout self) {} } "
-        for contract in ("move T", "&in T", "&out T", "&inout T"):
+        for contract in ("T", "&in T", "&out T", "&inout T"):
             with self.subTest(contract=contract):
                 result = self.run_source(prefix +
                     f"void accept(comptime type T, {contract} value) {{}} "
@@ -501,9 +483,9 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertIn(result.returncode, (0, 3), result.stderr)
                 self.assertNotIn("diagnostic\t", result.stderr)
         for declaration, body in (
-            ("struct Box(comptime type T) { init(&init self, move T value) {} }",
+            ("struct Box(comptime type T) { init(&init self, T value) {} }",
              "Box(Resource) box(value);"),
-            ("union Choice(comptime type T) { item(move T value); }",
+            ("union Choice(comptime type T) { item(T value); }",
              "Choice(Resource) choice = Choice(Resource).item(value);"),
         ):
             with self.subTest(declaration=declaration):
@@ -574,8 +556,7 @@ class BootstrapTypingTests(unittest.TestCase):
     def test_readonly_scalar_assignment_and_non_callable_values_are_errors(self):
         for source, code in (("void check(&in i32 value) { value = 2; }", "type.invalid-assignment-target"),
                              ("void check() { i32 value = 1; value(); }", "type.invalid-call"),
-                             ("void check() { bool value = -true; }", "type.invalid-unary-operator"),
-                             ("void consume(move i32 value) {} void check() { i32 value = 1; consume(move value); }", "type.explicit-move-argument")):
+                             ("void check() { bool value = -true; }", "type.invalid-unary-operator")):
             with self.subTest(source=source):
                 result = self.run_source("module app; " + source,
                                          "--check-types", "--diagnostic-format", "stable")
@@ -898,16 +879,15 @@ class BootstrapTypingTests(unittest.TestCase):
                 if status:
                     self.assertIn("type.unsafe-operation", result.stderr)
 
-    def test_extern_c_and_comptime_parameters_reject_move_contracts(self):
-        for source, code in (("extern \"c\" void consume(move i32 value);", "type.extern-c-move"),
-                             ("void consume(comptime move i32 value) {}", "type.invalid-parameter-contract")):
+    def test_extern_c_and_comptime_parameters_take_plain_values(self):
+        for source in ("extern \"c\" void consume(i32 value);",
+                       "void consume(comptime i32 value) {}"):
             with self.subTest(source=source):
                 result = self.run_source(
                     "module app; " + source,
                     "--check-types", "--diagnostic-format", "stable",
                 )
-                self.assertEqual(1, result.returncode, result.stderr)
-                self.assertIn(code, result.stderr)
+                self.assertEqual(0, result.returncode, result.stderr)
 
     def test_explicit_errors_are_caught_or_propagated(self):
         prefix = "module app; struct Fault {} void fail() raises Fault { raise Fault {}; } "
@@ -991,7 +971,7 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertIn(code, result.stderr)
 
     def test_generic_function_calls_substitute_type_arguments_without_specializing_bodies(self):
-        prefix = "module app; T identity(comptime type T: Copyable, T value) { return value; } "
+        prefix = "module app; T identity(comptime type T, T value) { return value; } "
         result = self.run_source(prefix + "i32 caller() { return identity(i32, 42); }",
                                  "--dump", "types", "--diagnostic-format", "stable")
         self.assertIn(result.returncode, (0, 3), result.stderr)
@@ -1172,7 +1152,7 @@ class BootstrapTypingTests(unittest.TestCase):
 
     def test_recursive_union_payload_layout_is_rejected(self):
         result = self.run_source(
-            "module app; union Recursive { next(move Recursive value); }",
+            "module app; union Recursive { next(Recursive value); }",
             "--check-types", "--diagnostic-format", "stable",
         )
         self.assertEqual(1, result.returncode)
@@ -1506,7 +1486,7 @@ class BootstrapTypingTests(unittest.TestCase):
     def test_generic_struct_literal_reuses_its_type_expression_result(self):
         result = self.run_source('''
             module app;
-            struct Box(comptime type T: Copyable) { T item; }
+            struct Box(comptime type T) { T item; }
             void build() { Box(i32) value = Box(i32) { item = 1 }; }
         ''', "--dump", "types", "--diagnostic-format", "stable")
         self.assertIn(result.returncode, (0, 3), result.stderr)
@@ -1544,7 +1524,7 @@ class BootstrapTypingTests(unittest.TestCase):
     def test_generic_field_and_method_types_use_supplied_arguments(self):
         result = self.run_source('''
             module app;
-            struct Box(comptime type T: Copyable) {
+            struct Box(comptime type T) {
                 T item;
                 T read(&in self) { return self.item; }
                 void write(&inout self, T value) { self.item = value; }
@@ -1562,7 +1542,7 @@ class BootstrapTypingTests(unittest.TestCase):
     def test_substituted_generic_members_reject_concrete_mismatches(self):
         result = self.run_source('''
             module app;
-            struct Box(comptime type T: Copyable) {
+            struct Box(comptime type T) {
                 T item;
                 T read(&in self) { return self.item; }
                 void write(&inout self, T value) { self.item = value; }
@@ -1652,14 +1632,13 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertEqual(1, result.returncode, result.stderr)
                 self.assertIn(code, result.stderr)
 
-    def test_owned_place_match_requires_explicit_contract(self):
+    def test_plain_match_on_an_owned_place_copies_it(self):
         result = self.run_source(
             "module app; union Choice { first; second; } "
             "i32 choose(Choice value) { return match (value) { .first => 1, .second => 2, }; }",
             "--check-types", "--diagnostic-format", "stable",
         )
-        self.assertEqual(1, result.returncode, result.stderr)
-        self.assertIn("type.match-ownership", result.stderr)
+        self.assertEqual(0, result.returncode, result.stderr)
 
     def test_statement_match_return_paths_are_checked(self):
         for second, expected in (("return 2;", 0), ("", 1)):
@@ -1675,10 +1654,10 @@ class BootstrapTypingTests(unittest.TestCase):
                     self.assertIn("type.missing-return-path", result.stderr)
 
     def test_match_payload_bindings_are_typed_before_arm_bodies(self):
-        for mode in ("&in", "&inout", "move"):
+        for mode in ("&in ", "&inout ", ""):
             with self.subTest(mode=mode):
-                parameter = "Choice value" if mode == "move" else f"{mode} Choice value"
-                scrutinee = "move value" if mode == "move" else "value"
+                parameter = f"{mode}Choice value"
+                scrutinee = "value"
                 result = self.run_source(
                     "module app; union Choice { first(i32 item); second; } "
                     f"i32 choose({parameter}) {{ return match ({scrutinee}) {{ "

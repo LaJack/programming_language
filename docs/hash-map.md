@@ -2,7 +2,7 @@
 
 `std.collections.hash_map` provides `HashMap(K, V, A)`, owning its keys, values,
 allocator, and bucket allocation. `K` implements `HashKey`; `A` implements
-`Allocator`. Keys and values need not be copyable.
+`Allocator`.
 
 ```jack
 pub interface HashKey {
@@ -22,7 +22,7 @@ Construction consumes an allocator and accepts an initial **element** capacity.
 key and return a value borrow, raising `KeyNotFoundError` when absent. Bind lookup
 keys to locals where the compiler requires an addressable argument.
 
-`insert(move K key, move V value)` returns `Option(V)` containing the previous
+`insert(K key, V value)` returns `Option(V)` containing the previous
 value on replacement. Replacement keeps the original key and discards the incoming
 duplicate key. `remove(&in K key)` returns the removed value or `none` and discards
 the removed key. Nothing is released implicitly (D15): a caller whose keys or
@@ -41,7 +41,7 @@ load. Deleted buckets can be reused; insertion may rehash when a fresh bucket
 would exceed that limit. Growth allocates replacement storage before relocation.
 Relocation uses cached hashes, performs no fallible calls, and commits only after
 moving all entries. Allocation failure preserves existing entries and cursors;
-the moved insertion arguments are consumed.
+the insertion arguments are discarded.
 
 For bounded storage, use
 `StaticAllocator(HashMapBucket(K, V), N)`. Bucket fields remain private.

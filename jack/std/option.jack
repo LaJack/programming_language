@@ -2,7 +2,7 @@ module std.option;
 
 pub union Option(comptime type T) {
     none;
-    some(move T value);
+    some(T value);
 
     bool is_some(&in self) {
         return match (self) {

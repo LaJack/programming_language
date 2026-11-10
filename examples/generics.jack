@@ -1,4 +1,4 @@
-struct ExampleDriver(comptime type Accessor: Copyable)
+struct ExampleDriver(comptime type Accessor)
 {
     Accessor device;
 

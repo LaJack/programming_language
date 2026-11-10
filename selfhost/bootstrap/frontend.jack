@@ -44,13 +44,13 @@ pub struct FrontendContext {
     init(&init self, Memory memory) raises CapacityError, LayoutError, AllocationError,
         SourceMapError {
         SourceMap sources = source_map(memory);
-        self.sources = move sources;
+        self.sources = sources;
         Memory allocator = memory;
         Vector(ParsedFile, Memory) files(allocator, usize(0));
-        self.files = move files;
+        self.files = files;
     }
 
-    SourceId add_source(&inout self, str path, move String(Memory) text)
+    SourceId add_source(&inout self, str path, String(Memory) text)
         raises CapacityError, LayoutError, AllocationError, SourceMapError {
         return self.sources.add(path, text);
     }
@@ -121,7 +121,7 @@ pub FrontendContext frontend_context(Memory memory)
     return result;
 }
 
-ParsedFileId register_file(&inout FrontendContext context, move ParsedFile file)
+ParsedFileId register_file(&inout FrontendContext context, ParsedFile file)
     raises CapacityError, LayoutError, AllocationError {
     ParsedFileId id = ParsedFileId {
         context = context.sources.identity_value(), index = context.files.len()
@@ -132,7 +132,7 @@ ParsedFileId register_file(&inout FrontendContext context, move ParsedFile file)
 
 pub ParsedFileId parse_recovering(
     &inout FrontendContext context, SourceId source,
-    move Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics
+    Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics
 ) raises CapacityError, LayoutError, AllocationError, BoundsError,
     SourceMapError, ArenaHandleError, SyntaxValidationError {
     ParsedFile file = build_recovering(context.sources, source, tokens, diagnostics);
@@ -142,7 +142,7 @@ pub ParsedFileId parse_recovering(
 
 pub ParsedFileId parse_strict(
     &inout FrontendContext context, SourceId source,
-    move Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics
+    Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics
 ) raises ParseFailed, CapacityError, LayoutError, AllocationError, BoundsError,
     SourceMapError, ArenaHandleError, SyntaxValidationError {
     ParsedFile file = build_strict(context.sources, source, tokens, diagnostics);
@@ -152,7 +152,7 @@ pub ParsedFileId parse_strict(
 
 pub ParsedFileId parse_recovering_with_options(
     &inout FrontendContext context, SourceId source,
-    move Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics,
+    Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics,
     ParserOptions options
 ) raises CapacityError, LayoutError, AllocationError, BoundsError,
     SourceMapError, ArenaHandleError, SyntaxValidationError {
@@ -163,7 +163,7 @@ pub ParsedFileId parse_recovering_with_options(
 
 pub ParsedFileId parse_strict_with_options(
     &inout FrontendContext context, SourceId source,
-    move Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics,
+    Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics,
     ParserOptions options
 ) raises ParseFailed, CapacityError, LayoutError, AllocationError, BoundsError,
     SourceMapError, ArenaHandleError, SyntaxValidationError {

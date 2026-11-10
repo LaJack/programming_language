@@ -144,7 +144,7 @@ BUILTIN_TYPES = {
     "c_void", "MaybeUninit", "Allocation", "UnionVariant", "UnionField",
 }
 BUILTIN_FUNCTIONS = {
-    "Union", "variant", "field", "move_field", "len", "sizeof", "alignof",
+    "Union", "variant", "field", "len", "sizeof", "alignof",
     "raw", "initialized_slice",
 }
 
@@ -155,7 +155,6 @@ def builtins():
         symbols[name] = Target(None, 0, 0, "builtin_type", name)
     for name in BUILTIN_FUNCTIONS:
         symbols[name] = Target(None, 0, 0, "builtin_function", name)
-    symbols["Copyable"] = Target(None, 0, 0, "interface_type", "Copyable")
     return symbols
 
 

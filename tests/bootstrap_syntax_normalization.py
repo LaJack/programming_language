@@ -72,7 +72,7 @@ def _python_node(value):
     if isinstance(value, ast.VariableDeclaration):
         return n('variable', name=value.name, type=python_type(value.type),
                  initializer=python_node(value.expr), arguments=python_node(value.constructor_args or []),
-                 constraints=python_node(value.constraints), passing=value.passing_mode,
+                 constraints=python_node(value.constraints),
                  modifiers=modifiers(value), abi=value.abi)
     if isinstance(value, ast.FunctionDeclaration):
         parameters = ([value.self_parameter] if value.self_parameter else []) + value.parameters
@@ -114,8 +114,6 @@ def _python_node(value):
         return n('unary', operator=value.operator, operand=python_node(value.expr))
     if isinstance(value, ast.BorrowExpression):
         return n('borrow', mode=value.mode, operand=python_node(value.expr))
-    if isinstance(value, ast.MoveExpression):
-        return n('move', operand=python_node(value.expr))
     if isinstance(value, ast.DereferenceExpression):
         return n('dereference', operand=python_node(value.expr))
     if isinstance(value, ast.FunctionCall):
@@ -269,7 +267,7 @@ def bootstrap_nodes(source, output):
         if kind in {'variable_declaration', 'constant_declaration', 'parameter', 'field_declaration', 'comptime_type_declaration'}:
             return n('variable', name=text('name'), type=one('type', name('self') if text('name') == 'self' else name('type')),
                      initializer=one('initializer'), arguments=many('arguments'), constraints=many('constraints'),
-                     passing='move' if node.values.get('consuming') == 'true' else 'copy', modifiers=mods, abi=abi)
+                     modifiers=mods, abi=abi)
         if kind == 'function_declaration':
             return n('function', name=text('name'), parameters=many('parameters'),
                      return_type=one('return_type', name('void')), raises=many('raises'),
@@ -327,7 +325,7 @@ def bootstrap_nodes(source, output):
             return n('unary', operator=text('operator'), operand=one('operand'))
         if kind == 'borrow_expression':
             return n('borrow', mode=node.values['access'], operand=one('operand'))
-        if kind in {'move_expression', 'dereference_expression'}:
+        if kind == 'dereference_expression':
             return n(kind.removesuffix('_expression'), operand=one('operand'))
         if kind == 'call_expression':
             return apply(one('callee'), many('arguments'))

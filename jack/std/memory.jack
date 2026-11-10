@@ -47,9 +47,6 @@ pub struct Allocation {
         return self.granted_layout;
     }
 
-    // Keeps the token move-only until moves are removed (D15); it releases
-    // nothing. Give an allocation back with `Allocator.deallocate`.
-    void deinit(&inout self) { }
 }
 
 pub interface Allocator {
@@ -66,7 +63,7 @@ pub interface Allocator {
         &in Allocation allocation
     );
 
-    unsafe void deallocate(&inout self, move Allocation allocation);
+    unsafe void deallocate(&inout self, Allocation allocation);
 }
 
 unsafe extern "c" ?*inout c_void malloc(usize size);
@@ -128,7 +125,7 @@ SystemAllocator implements Allocator {
         return pointer.cast(b8);
     }
 
-    unsafe void deallocate(&inout self, move Allocation allocation) {
+    unsafe void deallocate(&inout self, Allocation allocation) {
         if (allocation.host_address != null) {
             free(allocation.host_address.cast(c_void));
         }
@@ -193,7 +190,7 @@ StaticAllocator(comptime type T, comptime usize N) implements Allocator {
         return pointer.cast(b8);
     }
 
-    unsafe void deallocate(&inout self, move Allocation allocation) {
+    unsafe void deallocate(&inout self, Allocation allocation) {
         self.allocated = false;
     }
 }
@@ -238,7 +235,7 @@ AllocatorRef(comptime type A: Allocator) implements Allocator {
         return target.address_mut(allocation);
     }
 
-    unsafe void deallocate(&inout self, move Allocation allocation) {
+    unsafe void deallocate(&inout self, Allocation allocation) {
         &inout A target = &inout *self.target;
         target.deallocate(allocation);
     }
@@ -455,7 +452,7 @@ ArenaAllocator implements Allocator {
     }
 
     // Frees a dedicated chunk; a small allocation stays until `deinit`.
-    unsafe void deallocate(&inout self, move Allocation allocation) {
+    unsafe void deallocate(&inout self, Allocation allocation) {
         if (allocation.host_address != null) {
             if (self.dedicated(allocation.granted_layout.size())) {
                 self.release_large(allocation.host_address);
@@ -471,8 +468,8 @@ pub struct CountingAllocator(comptime type A: Allocator) {
     usize live;
     usize total;
 
-    init(&init self, move A inner) {
-        self.inner = move inner;
+    init(&init self, A inner) {
+        self.inner = inner;
         self.live = usize(0);
         self.total = usize(0);
     }
@@ -505,7 +502,7 @@ CountingAllocator(comptime type A: Allocator) implements Allocator {
         return self.inner.address_mut(allocation);
     }
 
-    unsafe void deallocate(&inout self, move Allocation allocation) {
+    unsafe void deallocate(&inout self, Allocation allocation) {
         self.inner.deallocate(allocation);
         self.live = self.live - usize(1);
     }

@@ -96,9 +96,9 @@ AnalysisState analysis_state(Memory memory)
         member_index = member_index + usize(1);
     }
     return AnalysisState {
-        bindings = move bindings, buckets = move buckets, module_scopes = move module_scopes,
-        aliases = move aliases, members = move members,
-        member_buckets = move member_buckets, project_identity = usize(0),
+        bindings = bindings, buckets = buckets, module_scopes = module_scopes,
+        aliases = aliases, members = members,
+        member_buckets = member_buckets, project_identity = usize(0),
         module_count = usize(0), import_count = usize(0),
         symbol_count = usize(0), scope_count = usize(0), indexed = false,
         memory = memory,
@@ -286,7 +286,7 @@ void ensure_binding_buckets(&inout AnalysisState state,
         grown.replace(bucket, index + usize(1));
         index = index + usize(1);
     }
-    state.buckets = move grown;
+    state.buckets = grown;
 }
 
 void insert_indexed_binding(&inout AnalysisState state,
@@ -762,7 +762,6 @@ void add_builtins(&inout ProjectBuilder builder, &inout AnalysisState state,
     add_builtin(builder, state, scope, "type", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "c_char", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "c_void", SymbolKind.builtin_type);
-    add_builtin(builder, state, scope, "Copyable", SymbolKind.interface_type);
     add_builtin(builder, state, scope, "MaybeUninit", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "Allocation", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "Union", SymbolKind.builtin_function);
@@ -770,7 +769,6 @@ void add_builtins(&inout ProjectBuilder builder, &inout AnalysisState state,
     add_builtin(builder, state, scope, "UnionField", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "variant", SymbolKind.builtin_function);
     add_builtin(builder, state, scope, "field", SymbolKind.builtin_function);
-    add_builtin(builder, state, scope, "move_field", SymbolKind.builtin_function);
     add_builtin(builder, state, scope, "len", SymbolKind.builtin_function);
     add_builtin(builder, state, scope, "sizeof", SymbolKind.builtin_function);
     add_builtin(builder, state, scope, "alignof", SymbolKind.builtin_function);
@@ -1181,7 +1179,7 @@ void ensure_member_buckets(&inout AnalysisState state, &in FrontendProject proje
         grown.replace(bucket, index + usize(1));
         index = index + usize(1);
     }
-    state.member_buckets = move grown;
+    state.member_buckets = grown;
 }
 
 void index_member_table(&inout AnalysisState state, &in FrontendProject project)
@@ -2059,7 +2057,7 @@ void validate_analysis_indexes(&in FrontendProject project, &in AnalysisState st
     }
 }
 
-pub void resolve_project(&inout ProjectBuilder builder, move AnalysisState state,
+pub void resolve_project(&inout ProjectBuilder builder, AnalysisState state,
     &inout DiagnosticBag diagnostics)
     raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
         FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {

@@ -36,13 +36,13 @@ struct ParserState {
         &init self,
         Memory memory,
         SourceId source,
-        move Vector(Token, Memory) tokens
+        Vector(Token, Memory) tokens
     ) raises CapacityError, LayoutError, AllocationError {
         SyntaxBuilder file(memory, source, tokens);
         Memory scratch_allocator = memory;
         Vector(ArenaHandle(SyntaxNode), Memory) scratch(scratch_allocator, usize(0));
-        self.scratch = move scratch;
-        self.file = move file;
+        self.scratch = scratch;
+        self.file = file;
         self.current = usize(0);
         self.stopped = false;
         self.had_errors = false;
@@ -495,9 +495,7 @@ ArenaHandle(SyntaxNode) parse_prefix(
     SourceSpan first = current_span(parser);
     SyntaxKind kind = SyntaxKind.unary_expression;
     bool prefix = false;
-    if (token_is(parser, context, "move")) {
-        kind = SyntaxKind.move_expression; prefix = true;
-    } elif (token_is(parser, context, "&")) {
+    if (token_is(parser, context, "&")) {
         kind = SyntaxKind.borrow_expression; prefix = true;
     } elif (token_is(parser, context, "*")) {
         kind = SyntaxKind.dereference_expression; prefix = true;
@@ -1074,7 +1072,6 @@ bool parenthesized_header_looks_like_signature(
     if (parser.current + usize(1) >= parser.file.token_count()) { return false; }
     usize first = parser.current + usize(1);
     if (token_at_is(parser, context, first, "&")
-        || token_at_is(parser, context, first, "move")
         || token_at_is(parser, context, first, "comptime")) { return true; }
     if (token_at_is_identifier(parser, first)
         && first + usize(1) < parser.file.token_count()
@@ -1181,8 +1178,7 @@ ArenaHandle(SyntaxNode) parse_type_syntax_inner(
             while (more) {
                 ArenaHandle(SyntaxNode) argument;
                 u8 argument_kind = current_token_kind(parser);
-                if (token_is(parser, context, "comptime")
-                    || token_is(parser, context, "move")) {
+                if (token_is(parser, context, "comptime")) {
                     argument = parse_parameter_syntax(parser, context, diagnostics);
                 } elif (token_is(parser, context, "&") || token_is(parser, context, "*")
                     || token_is(parser, context, "?")
@@ -1237,7 +1233,6 @@ ArenaHandle(SyntaxNode) parse_parameter_syntax(
     SourceSpan first = current_span(parser);
     u32 flags = u32(0);
     if (advance_if(parser, context, "comptime")) { flags = flags | u32(1); }
-    if (advance_if(parser, context, "move")) { flags = flags | u32(2); }
     usize type_start = parser.current;
     if (token_is(parser, context, "&")) {
         SourceSpan borrow = current_span(parser);
@@ -1263,15 +1258,6 @@ ArenaHandle(SyntaxNode) parse_parameter_syntax(
             );
         }
         parser.current = type_start;
-    }
-    if ((flags & u32(2)) != u32(0) && token_is(parser, context, "self")) {
-        SourceSpan self_name = current_span(parser);
-        parser.current = parser.current + usize(1);
-        usize self_children = child_list(parser);
-        return insert_text_children_node(
-            parser, SyntaxKind.parameter,
-            cover_spans(first, self_name), self_name, flags, self_children
-        );
     }
     parser.allow_init = true;
     ArenaHandle(SyntaxNode) type_node = parse_type_syntax(parser, context, diagnostics);
@@ -1727,7 +1713,7 @@ ArenaHandle(SyntaxNode) parse_modified_statement(
 pub ParsedFile build_recovering_with_options(
     &in SourceMap context,
     SourceId source,
-    move Vector(Token, Memory) tokens,
+    Vector(Token, Memory) tokens,
     &inout DiagnosticBag diagnostics, ParserOptions options
 ) raises CapacityError, LayoutError, AllocationError, BoundsError,
          SourceMapError, ArenaHandleError {
@@ -1775,7 +1761,7 @@ pub ParsedFile build_recovering_with_options(
 pub ParsedFile build_strict(
     &in SourceMap context,
     SourceId source,
-    move Vector(Token, Memory) tokens,
+    Vector(Token, Memory) tokens,
     &inout DiagnosticBag diagnostics
 ) raises ParseFailed, CapacityError, LayoutError, AllocationError, BoundsError,
          SourceMapError, ArenaHandleError {
@@ -1972,7 +1958,6 @@ bool is_keyword(&in ParserState parser, &in SourceMap context) raises BoundsErro
         || token_is(parser, context, "interface")
         || token_is(parser, context, "match")
         || token_is(parser, context, "module")
-        || token_is(parser, context, "move")
         || token_is(parser, context, "null")
         || token_is(parser, context, "in")
         || token_is(parser, context, "inout")
@@ -2038,7 +2023,7 @@ ArenaHandle(SyntaxNode) insert_operator_children_node(
 
 pub ParsedFile build_recovering(
     &in SourceMap context, SourceId source,
-    move Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics
+    Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics
 ) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
     ParserOptions options(usize(128));
     return build_recovering_with_options(context, source, tokens, diagnostics, options);

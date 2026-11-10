@@ -45,7 +45,7 @@ pub struct SourceMap {
         next_source_map_identity = next_source_map_identity + usize(1);
         Memory allocator = memory;
         Vector(SourceFile, Memory) files(allocator, usize(0));
-        self.files = move files;
+        self.files = files;
     }
 
     Memory memory(&in self) { return self.memory; }
@@ -53,7 +53,7 @@ pub struct SourceMap {
     SourceId add(
         &inout self,
         str path,
-        move String(Memory) text
+        String(Memory) text
     ) raises CapacityError, LayoutError, AllocationError, SourceMapError {
         if (self.identity == usize(0)) { raise SourceMapError { }; }
         Memory path_allocator = self.memory;
@@ -70,9 +70,9 @@ pub struct SourceMap {
         }
         SourceId id = SourceId { owner = self.identity, value = self.files.len() };
         self.files.push(SourceFile {
-            path = move owned_path,
-            text = move text,
-            line_starts = move line_starts,
+            path = owned_path,
+            text = text,
+            line_starts = line_starts,
         });
         return id;
     }

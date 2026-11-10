@@ -26,11 +26,11 @@ pub extern "c" u8 jack_str_byte(str value, usize index);
 pub struct ByteBuffer(comptime type A: Allocator) {
     Vector(u8, A) values;
 
-    init(&init self, move A allocator)
+    init(&init self, A allocator)
         raises CapacityError, LayoutError, AllocationError
     {
         Vector(u8, A) values(allocator, usize(0));
-        self.values = move values;
+        self.values = values;
     }
 
     void deinit(&inout self) { self.values.deinit(); }
@@ -99,11 +99,11 @@ pub struct ByteBuffer(comptime type A: Allocator) {
 pub struct StringBuilder(comptime type A: Allocator) {
     ByteBuffer(A) buffer;
 
-    init(&init self, move A allocator)
+    init(&init self, A allocator)
         raises CapacityError, LayoutError, AllocationError
     {
         ByteBuffer(A) buffer(allocator);
-        self.buffer = move buffer;
+        self.buffer = buffer;
     }
 
     void deinit(&inout self) { self.buffer.deinit(); }
@@ -150,12 +150,12 @@ pub struct StringBuilder(comptime type A: Allocator) {
 pub struct String(comptime type A: Allocator) {
     ByteBuffer(A) buffer;
 
-    init(&init self, move A allocator, str initial)
+    init(&init self, A allocator, str initial)
         raises CapacityError, LayoutError, AllocationError
     {
         ByteBuffer(A) buffer(allocator);
         buffer.append_str(initial);
-        self.buffer = move buffer;
+        self.buffer = buffer;
     }
 
     void deinit(&inout self) { self.buffer.deinit(); }
@@ -413,7 +413,7 @@ usize utf8_error_offset(
 
 pub String(A) finish_string(
     comptime type A: Allocator,
-    move StringBuilder(A) builder
+    StringBuilder(A) builder
 )
     raises Utf8Error
 {
@@ -422,8 +422,8 @@ pub String(A) finish_string(
         builder.deinit();
         raise Utf8Error { offset = invalid };
     }
-    ByteBuffer(A) buffer = move builder.buffer;
-    return String(A) { buffer = move buffer };
+    ByteBuffer(A) buffer = builder.buffer;
+    return String(A) { buffer = buffer };
 }
 
 pub bool is_ascii_alpha(u8 value) {

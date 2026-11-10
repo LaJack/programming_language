@@ -192,7 +192,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     catch ProjectReferenceError { rejected = true; }
     if (rejected == false) { return 21; }
     tables.enter_bodies(project.identity_value());
-    TypeTables moved = move tables;
+    TypeTables moved = tables;
     TermShape retained = moved.terms().term(one).term_shape();
     match (&in retained) { .integer(value, _) { if (value != usize(1)) { return 17; } } _ { return 18; } }
     moved.finish_bodies(project.identity_value());

@@ -1,3 +1,4 @@
+import copy
 from dataclasses import dataclass
 import sys
 
@@ -50,6 +51,15 @@ class MaybeUninit:
     def __init__(self) -> None:
         self._value: object = _UNINITIALIZED
 
+    def __deepcopy__(self, memo: dict) -> 'MaybeUninit':
+        # Copying a slot copies its bytes: an empty slot stays empty, which
+        # needs the shared sentinel rather than a copy of it.
+        copied = MaybeUninit()
+        memo[id(self)] = copied
+        if self.initialized:
+            copied._value = copy.deepcopy(self._value, memo)
+        return copied
+
     @property
     def initialized(self) -> bool:
         return self._value is not _UNINITIALIZED
@@ -57,7 +67,7 @@ class MaybeUninit:
     def write(self, value: object) -> None:
         if self.initialized:
             raise UninitializedStorageError(
-                'MaybeUninit slot is already initialized; move it out first.'
+                'MaybeUninit slot is already initialized; take its value first.'
             )
         self._value = value
 

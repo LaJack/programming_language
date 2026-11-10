@@ -86,11 +86,9 @@ class LexicalBlockTests(unittest.TestCase):
         CompileTimePass(print_handler=lines.append).apply(parse(source))
         self.assertEqual(['2', '3', '4', '5', '1'], [line.rsplit(' = ', 1)[1] for line in lines])
 
-    def test_comptime_rejects_use_after_move_and_local_borrow_return(self):
+    def test_comptime_rejects_local_borrow_return(self):
         for source in (
-            'comptime { i32 a = 1; i32 b = move a; print(a); }',
             '&in i32 bad() { { i32 local = 1; return &in local; } } comptime { &in i32 value = bad(); }',
-            'struct R { void deinit(&inout self) {} } comptime { R first; R second = first; }',
         ):
             with self.subTest(source=source), self.assertRaises(CompileTimeError):
                 CompileTimePass().apply(parse(source))
@@ -114,7 +112,6 @@ class LexicalBlockTests(unittest.TestCase):
             self.assertEqual(['text = hello'], lines)
             self.assertIn(data.resolve(), effects.dependencies)
             for suffix in (
-                'str text = source.as_str(); String(SystemAllocator) other = move source;',
                 'str text = source.as_str(); source.clear();',
                 'leaked = source.as_str();',
             ):
@@ -122,19 +119,17 @@ class LexicalBlockTests(unittest.TestCase):
                 with self.subTest(suffix=suffix), self.assertRaisesRegex(CompileTimeError, 'borrow'):
                     CompileTimePass(print_handler=None).apply(load_source_file(entry))
 
-    def test_borrow_release_and_definite_ownership(self):
+    def test_borrow_release_and_definite_assignment(self):
         compile_to_hir(parse('''
             void run() {
                 i32 owner = 1;
                 { &in i32 borrow = &in owner; print(borrow); }
                 owner = 2;
-                { i32 moved = move owner; }
+                { i32 moved = owner; }
                 owner = 3;
                 print(owner);
             }
         '''))
-        with self.assertRaises(SemanticError):
-            compile_to_hir(parse('void run() { i32 x = 1; { i32 y = move x; } print(x); }'))
         with self.assertRaises(SemanticError):
             compile_to_hir(parse('&in i32 bad() { { i32 local = 1; return &in local; } }'))
         compile_to_hir(parse('unsafe void update(*inout i32 pointer) { { *pointer = 2; } }'))

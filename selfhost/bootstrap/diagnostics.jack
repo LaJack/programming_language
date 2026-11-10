@@ -105,7 +105,7 @@ pub struct Diagnostic {
         self.labels.push(DiagnosticLabel {
             span = span;
             primary = primary;
-            message = move owned_message;
+            message = owned_message;
         });
     }
 
@@ -173,10 +173,10 @@ Diagnostic make_diagnostic(
     return Diagnostic {
         severity = severity;
         origin = origin;
-        code = move owned_code;
-        message = move owned_message;
-        labels = move labels;
-        notes = move notes;
+        code = owned_code;
+        message = owned_message;
+        labels = labels;
+        notes = notes;
         memory = memory;
     };
 }
@@ -193,7 +193,7 @@ pub struct DiagnosticBag {
         self.memory = memory;
         Memory allocator = memory;
         Vector(Diagnostic, Memory) diagnostics(allocator, usize(0));
-        self.diagnostics = move diagnostics;
+        self.diagnostics = diagnostics;
         if (maximum == usize(0)) { self.maximum = usize(1); }
         else { self.maximum = maximum; }
         self.omitted_count = usize(0);
@@ -201,13 +201,13 @@ pub struct DiagnosticBag {
 
     Memory memory(&in self) { return self.memory; }
 
-    void add(&inout self, move Diagnostic diagnostic)
+    void add(&inout self, Diagnostic diagnostic)
         raises CapacityError, LayoutError, AllocationError, BoundsError
     {
         self.add_limited(diagnostic, usize(18446744073709551615));
     }
 
-    bool add_limited(&inout self, move Diagnostic diagnostic, usize remaining)
+    bool add_limited(&inout self, Diagnostic diagnostic, usize remaining)
         raises CapacityError, LayoutError, AllocationError, BoundsError {
         usize index = usize(0);
         while (index < self.diagnostics.len()) {

@@ -32,7 +32,6 @@ try:
         LiteralExpression,
         Match,
         ModuleDeclaration,
-        MoveExpression,
         Print,
         Raise,
         Rethrow,
@@ -89,7 +88,6 @@ try:
         HIRMaybeUninitTakeExpression,
         HIRMaybeUninitWriteExpression,
         HIRModuleDeclaration,
-        HIRMoveExpression,
         HIRPointerCastExpression,
         HIRPointerOffsetExpression,
         HIRPrint,
@@ -145,7 +143,6 @@ except ImportError:
         LiteralExpression,
         Match,
         ModuleDeclaration,
-        MoveExpression,
         Print,
         Raise,
         Rethrow,
@@ -202,7 +199,6 @@ except ImportError:
         HIRMaybeUninitTakeExpression,
         HIRMaybeUninitWriteExpression,
         HIRModuleDeclaration,
-        HIRMoveExpression,
         HIRPointerCastExpression,
         HIRPointerOffsetExpression,
         HIRPrint,
@@ -262,8 +258,6 @@ def compile_to_hir(
 class HIRLoweringPass(SemanticPass):
     def __init__(self) -> None:
         super().__init__()
-        self.copy_helper_names: dict[str, str] = {}
-        self.copy_helper_results: dict[str, str] = {}
         self.entry_function: FunctionDeclaration | None = None
         self.match_temporary_counter = 0
         self.shadow_counter = 0
@@ -273,14 +267,13 @@ class HIRLoweringPass(SemanticPass):
 
     def lower(self, ast: list[Statement]) -> HIRProgram:
         self.validate(ast)
-        helpers = self._install_copy_helpers(ast)
         declarations: list[HIRDeclaration] = []
         body: list[HIRStatement] = []
         top_level: list[HIRStatement] = []
         entry_module = self._entry_module(ast)
         self.entry_function = self._validate_entry_function(ast, entry_module)
         module_dependencies = self._module_dependencies(ast, entry_module)
-        for statement in [*ast, *helpers]:
+        for statement in ast:
             if type(statement).__name__ in {'InterfaceDeclaration', 'ImplementationDeclaration'}:
                 continue
             if self._is_top_level_declaration(statement):
@@ -388,7 +381,6 @@ class HIRLoweringPass(SemanticPass):
                 parameter.type.name == 'str'
                 and parameter.type.is_slice
                 and parameter.type.borrow == 'in'
-                and parameter.passing_mode == 'copy'
                 and not parameter.comptime
             )
         if invalid:
@@ -410,138 +402,6 @@ class HIRLoweringPass(SemanticPass):
                 runtime_statement.span,
             )
         return declaration
-
-    def _install_copy_helpers(
-        self, ast: list[Statement]
-    ) -> list[Statement]:
-        helpers: list[Statement] = []
-        for type_decl in self.types.values():
-            method = next(
-                (
-                    candidate for candidate in type_decl.methods
-                    if candidate.interface_name == 'Copyable'
-                    and candidate.name == 'Copyable$init'
-                ),
-                None,
-            )
-            if method is None:
-                continue
-            helper_name = f'$jack$copy${type_decl.name}'
-            self.copy_helper_names[type_decl.name] = helper_name
-            source_type = TypeReference(type_decl.name, borrow='in')
-            helper = FunctionDeclaration(
-                helper_name,
-                [VariableDeclaration('source', source_type)],
-                [
-                    VariableDeclaration('destination', TypeReference(type_decl.name)),
-                    FunctionCall(
-                        'destination.Copyable$init',
-                        [VariableExpression('source')],
-                    ),
-                    Return(VariableExpression('destination')),
-                ],
-                TypeReference(type_decl.name),
-                raises=self._copy_types(method.raises),
-                module_name=type_decl.module_name,
-                source_name=f'Copyable.init<{type_decl.source_name or type_decl.name}>',
-                synthetic=True,
-            )
-            self._register_copy_helper(helper)
-            helpers.append(helper)
-        for type_ref in self._array_copy_types(ast):
-            key = self._type_name(type_ref)
-            helper_name = '$jack$copy$array$' + ''.join(
-                character if character.isalnum() else '$' for character in key
-            )
-            self.copy_helper_names[key] = helper_name
-            wrapper_name = '$jack$copy$array$result$' + ''.join(
-                character if character.isalnum() else '$' for character in key
-            )
-            self.copy_helper_results[key] = wrapper_name
-            wrapper = TypeDeclaration(
-                wrapper_name,
-                [VariableDeclaration('value', self._copy_type(type_ref))],
-            )
-            self.types[wrapper_name] = wrapper
-            self.global_scope.declare(
-                wrapper_name,
-                SymbolInfo('type', TypeReference(wrapper_name)),
-            )
-            helpers.append(wrapper)
-            source_type = self._copy_type(type_ref)
-            source_type.borrow = 'in'
-            helper = FunctionDeclaration(
-                helper_name,
-                [VariableDeclaration('source', source_type)],
-                [Return(StructLiteralExpression(
-                    TypeReference(wrapper_name),
-                    [StructLiteralField('value', ArrayLiteralExpression([
-                        IndexExpression(
-                            VariableExpression('source'),
-                            LiteralExpression(index, 'usize'),
-                        )
-                        for index in range(self._copy_array_size(type_ref))
-                    ]))],
-                ))],
-                TypeReference(wrapper_name),
-                synthetic=True,
-            )
-            self._register_copy_helper(helper)
-            helpers.append(helper)
-        return helpers
-
-    def _copy_array_size(self, type_ref: TypeReference) -> int:
-        size = type_ref.array_size
-        if type(size) is LiteralExpression:
-            return int(size.value)
-        if type(size) is int:
-            return size
-        raise HIRLoweringError(
-            f'Custom-copy array "{self._type_name(type_ref)}" needs a literal size.',
-            type_ref.span,
-        )
-
-    def _register_copy_helper(self, helper: FunctionDeclaration) -> None:
-        self.functions[helper.name] = helper
-        self.global_scope.declare(
-            helper.name,
-            SymbolInfo(
-                'function', helper.return_type,
-                module_name=helper.module_name,
-                source_name=helper.source_name or helper.name,
-            ),
-        )
-
-    def _array_copy_types(self, ast: list[Statement]) -> list[TypeReference]:
-        found: dict[str, TypeReference] = {}
-        seen: set[int] = set()
-
-        def visit(value: object) -> None:
-            if value is None or isinstance(value, (str, int, float, bool, SourceSpan)):
-                return
-            identity = id(value)
-            if identity in seen:
-                return
-            seen.add(identity)
-            if type(value) is TypeReference:
-                if value.array_size is not None:
-                    element = self._element_type(value)
-                    if self._type_name(element) in self.copy_helper_names:
-                        found.setdefault(self._type_name(value), self._copy_type(value))
-                for argument in value.arguments:
-                    visit(argument)
-                visit(value.array_size)
-                return
-            if isinstance(value, (list, tuple)):
-                for item in value:
-                    visit(item)
-                return
-            if hasattr(value, '__dict__'):
-                for item in vars(value).values():
-                    visit(item)
-
-        visit(ast)
-        return [found[key] for key in sorted(found)]
 
     def _is_top_level_declaration(self, statement: Statement) -> bool:
         return type(statement) in {
@@ -840,18 +700,6 @@ class HIRLoweringPass(SemanticPass):
             expr = None if statement.expr is None else self._expression_for_target(
                 statement.expr, self.lowering_return_type, scope
             )
-            if (
-                expr is not None
-                and type(statement.expr) is VariableExpression
-                and '.' not in statement.expr.name
-                and expr.type_ref.borrow is None
-            ):
-                expr = HIRMoveExpression(
-                    expr=expr,
-                    type_ref=self._copy_type(expr.type_ref),
-                    read_type=self._copy_type(expr.read_type or expr.type_ref),
-                    span=statement.expr.span,
-                )
             return HIRReturn(
                 expr=expr,
                 span=statement.span,
@@ -930,11 +778,7 @@ class HIRLoweringPass(SemanticPass):
                 span=declaration.expr.span,
             )
         else:
-            initializer = self._maybe_custom_copy(
-                self._expression_for_target(declaration.expr, declaration.type, scope),
-                declaration.type,
-                declaration.expr,
-            )
+            initializer = self._expression_for_target(declaration.expr, declaration.type, scope)
         symbol = self._symbol(declaration)
         if not top_level:
             symbol = replace(
@@ -980,11 +824,7 @@ class HIRLoweringPass(SemanticPass):
         target = self._assignment_target(assignment.name, scope, assignment.span)
         return HIRAssignment(
             target=target,
-            expr=self._maybe_custom_copy(
-                self._expression_for_target(assignment.expr, target.type_ref, scope),
-                target.type_ref,
-                assignment.expr,
-            ),
+            expr=self._expression_for_target(assignment.expr, target.type_ref, scope),
             target_type=self._copy_type(target.type_ref),
             span=assignment.span,
         )
@@ -1132,7 +972,7 @@ class HIRLoweringPass(SemanticPass):
         scrutinee = self._expression(statement.scrutinee, scope)
         enum_name = self._type_name(self._element_type(scrutinee.type_ref))
         declaration = self.types[enum_name]
-        ownership = scrutinee.type_ref.borrow or 'move'
+        ownership = scrutinee.type_ref.borrow or 'copy'
         if scrutinee.type_ref.borrow is not None:
             # Matching an existing borrow needs its address, not a payload copy.
             scrutinee = replace(scrutinee, read_type=None)
@@ -1149,10 +989,6 @@ class HIRLoweringPass(SemanticPass):
                     symbol = None
                     binding_name = binding.name
                     synthetic = False
-                    if binding_name is None and ownership == 'move':
-                        self.match_temporary_counter += 1
-                        binding_name = f'$jack$match$ignored${self.match_temporary_counter}'
-                        synthetic = True
                     if binding_name is not None:
                         binding_type = self._copy_type(parameter.type)
                         if ownership in {'in', 'out', 'inout'}:
@@ -1164,15 +1000,13 @@ class HIRLoweringPass(SemanticPass):
                             source_name=source_binding_name,
                             type_ref=binding_type,
                             synthetic=synthetic,
-                            passing_mode=parameter.passing_mode,
                             span=binding.span,
                         )
                         arm_scope.declare(
                             source_binding_name,
                             SymbolInfo(
                                 'variable', binding_type,
-                                owned_local=ownership == 'move',
-                                passing_mode=parameter.passing_mode,
+                                owned_local=ownership == 'copy',
                                 hir_name=binding_name,
                             ),
                         )
@@ -1644,17 +1478,6 @@ class HIRLoweringPass(SemanticPass):
                     span=expression.span,
                 ),
             )
-        if type(expression) is MoveExpression:
-            inner = self._expression(expression.expr, scope)
-            return self._record_expression(
-                expression,
-                HIRMoveExpression(
-                    expr=inner,
-                    type_ref=self._copy_type(inner.type_ref),
-                    read_type=self._copy_type(inner.read_type or inner.type_ref),
-                    span=expression.span,
-                ),
-            )
         if type(expression) is DereferenceExpression:
             inner = self._expression(expression.expr, scope)
             type_ref = self._element_type(inner.type_ref)
@@ -1703,15 +1526,6 @@ class HIRLoweringPass(SemanticPass):
         lowered: list[HIRExpression] = []
         for argument, parameter in zip(arguments, variant.parameters):
             value = self._expression_for_target(argument, parameter.type, scope)
-            if parameter.passing_mode == 'move':
-                value = HIRMoveExpression(
-                    expr=value,
-                    type_ref=self._copy_type(value.type_ref),
-                    read_type=self._copy_type(value.read_type or value.type_ref),
-                    span=argument.span,
-                )
-            else:
-                value = self._maybe_custom_copy(value, parameter.type, argument)
             lowered.append(self._stage_effectful_operand(value, parameter.type, argument))
         result_type = self._copy_type(type_ref)
         return HIREnumConstructExpression(
@@ -1742,11 +1556,7 @@ class HIRLoweringPass(SemanticPass):
         return HIRArrayLiteralExpression(
             elements=[
                 self._stage_effectful_operand(
-                    self._maybe_custom_copy(
-                        self._expression_for_target(element, element_type, scope),
-                        element_type,
-                        element,
-                    ),
+                    self._expression_for_target(element, element_type, scope),
                     element_type,
                     element,
                 )
@@ -1763,39 +1573,10 @@ class HIRLoweringPass(SemanticPass):
         element_type = self._element_type(target_type)
         array_type = self._copy_type(target_type)
         count = int(expression.count.value)
-        value = self._maybe_custom_copy(
-            self._expression_for_target(expression.value, element_type, scope),
-            element_type,
-            expression.value,
-        )
-        if self._type_name(element_type) not in self.copy_helper_names:
-            return HIRArrayRepeatExpression(
-                value=self._stage_effectful_operand(value, element_type, expression.value),
-                count=count,
-                type_ref=array_type,
-                read_type=self._read_type(array_type),
-                span=expression.span,
-            )
-        # A custom copy runs per element, from a local that scope cleanup owns.
-        self.expression_temporary_counter += 1
-        name = f'$jack$expression$repeat${self.expression_temporary_counter}'
-        self.expression_preludes[-1].append(HIRVariableDeclaration(
-            symbol=HIRVariableSymbol(
-                name=name, type_ref=self._copy_type(element_type), synthetic=True,
-                span=expression.span,
-            ),
-            initializer=value,
-            span=expression.span,
-        ))
-        source = HIRVariableExpression(
-            name=name, type_ref=self._copy_type(element_type),
-            read_type=self._read_type(element_type), span=expression.span,
-        )
-        return HIRArrayLiteralExpression(
-            elements=[
-                self._maybe_custom_copy(source, element_type, expression)
-                for _ in range(count)
-            ],
+        value = self._expression_for_target(expression.value, element_type, scope)
+        return HIRArrayRepeatExpression(
+            value=self._stage_effectful_operand(value, element_type, expression.value),
+            count=count,
             type_ref=array_type,
             read_type=self._read_type(array_type),
             span=expression.span,
@@ -1810,11 +1591,7 @@ class HIRLoweringPass(SemanticPass):
             HIRStructLiteralField(
                 name=field.name,
                 expr=self._stage_effectful_operand(
-                    self._maybe_custom_copy(
-                        self._expression_for_target(field.expr, field_types[field.name], scope),
-                        field_types[field.name],
-                        field.expr,
-                    ),
+                    self._expression_for_target(field.expr, field_types[field.name], scope),
                     field_types[field.name],
                     field.expr,
                 ),
@@ -1889,12 +1666,6 @@ class HIRLoweringPass(SemanticPass):
         element = self._copy_type(declaration.language_item_type)
         if method_name == 'write':
             value = self._expression(expression.parameters[0], scope)
-            if isinstance(value, HIRVariableExpression):
-                value = HIRMoveExpression(
-                    expr=value, type_ref=self._copy_type(value.type_ref),
-                    read_type=self._copy_type(value.read_type),
-                    span=expression.parameters[0].span,
-                )
             return HIRMaybeUninitWriteExpression(
                 slot=receiver, value=value, type_ref=TypeReference('void'),
                 read_type=TypeReference('void'), span=expression.span,
@@ -1943,17 +1714,6 @@ class HIRLoweringPass(SemanticPass):
                         read_type=self._read_type(parameter.type_ref),
                         span=argument.span,
                     )
-                elif parameter.passing_mode == 'move':
-                    lowered = HIRMoveExpression(
-                        expr=lowered,
-                        type_ref=self._copy_type(lowered.type_ref),
-                        read_type=self._copy_type(lowered.read_type or lowered.type_ref),
-                        span=argument.span,
-                    )
-                elif parameter.type_ref.borrow is None:
-                    lowered = self._maybe_custom_copy(
-                        lowered, parameter.type_ref, argument
-                    )
             arguments.append(
                 self._stage_effectful_operand(
                     lowered, parameter.type_ref if parameter is not None else None, argument
@@ -1971,64 +1731,6 @@ class HIRLoweringPass(SemanticPass):
         if record_source:
             return self._record_expression(call, expression)
         return expression
-
-    def _maybe_custom_copy(
-        self,
-        expression: HIRExpression,
-        target_type: TypeReference,
-        source: Expression,
-    ) -> HIRExpression:
-        if type(source) is MoveExpression or target_type.borrow is not None:
-            return expression
-        # Only a place keeps its value; any other expression is already a fresh one.
-        if not isinstance(expression, (
-            HIRVariableExpression, HIRFieldAccessExpression,
-            HIRIndexExpression, HIRDereferenceExpression,
-        )):
-            return expression
-        normalized_target = self._copy_type(target_type)
-        type_name = self._type_name(normalized_target)
-        helper_name = self.copy_helper_names.get(type_name)
-        if helper_name is None:
-            return expression
-        helper = self.functions.get(helper_name)
-        if helper is None:
-            return expression
-        borrow_type = normalized_target
-        borrow_type.borrow = 'in'
-        borrowed = HIRBorrowExpression(
-            mode='in',
-            expr=expression,
-            type_ref=self._copy_type(borrow_type),
-            read_type=self._read_type(borrow_type),
-            span=source.span,
-        )
-        call = HIRCallExpression(
-            target=HIRCallTarget(
-                kind='function',
-                name=helper_name,
-                return_type=self._copy_type(helper.return_type),
-                parameters=[self._symbol(parameter) for parameter in helper.parameters],
-                raises=self._copy_types(helper.raises),
-                owner_type_name=None,
-            ),
-            arguments=[borrowed],
-            type_ref=self._copy_type(helper.return_type),
-            read_type=self._read_type(helper.return_type),
-            span=source.span,
-        )
-        wrapper_name = self.copy_helper_results.get(type_name)
-        if wrapper_name is None:
-            return call
-        return HIRFieldAccessExpression(
-            target=call,
-            field_name='value',
-            owner_type_name=wrapper_name,
-            from_view=False,
-            type_ref=self._copy_type(target_type),
-            read_type=self._read_type(target_type),
-            span=source.span,
-        )
 
     def _call_target(
         self, call: FunctionCall, scope: SemanticScope
@@ -2190,20 +1892,12 @@ class HIRLoweringPass(SemanticPass):
             name=name, type_ref=self._copy_type(type_ref),
             read_type=self._read_type(type_ref), span=source.span,
         )
-        if slot_type is not None and slot_type.borrow is None:
-            # The staged local owns the already copied/constructed value.
-            # Using it transfers that value into the slot, even when the
-            # source-level contract was `copy`.
-            result = HIRMoveExpression(
-                expr=result, type_ref=self._copy_type(type_ref),
-                read_type=self._read_type(type_ref), span=source.span,
-            )
         return result
 
     def _hir_expression_has_call(self, expression: HIRExpression) -> bool:
         if isinstance(expression, HIRCallExpression):
             return True
-        if isinstance(expression, (HIRBorrowExpression, HIRMoveExpression,
+        if isinstance(expression, (HIRBorrowExpression,
                                    HIRDereferenceExpression, HIRUnaryExpression)):
             return self._hir_expression_has_call(expression.expr)
         if isinstance(expression, HIRFieldAccessExpression):
@@ -2301,7 +1995,6 @@ class HIRLoweringPass(SemanticPass):
             source_name=declaration.source_name,
             extern=declaration.extern,
             abi=declaration.abi,
-            passing_mode=declaration.passing_mode,
             constant=declaration.constant,
             span=declaration.span,
         )

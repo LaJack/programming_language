@@ -618,10 +618,10 @@ pub SymbolicTables symbolic_tables(usize identity, Memory memory) raises Capacit
     Memory g = memory; HashMap(SymbolicHash, usize, Memory) substitution_index(g, usize(0));
     Memory h = memory; Vector(TermApplication, Memory) applications(h, usize(0));
     Memory i = memory; HashMap(SymbolicHash, usize, Memory) application_index(i, usize(0));
-    return SymbolicTables { identity = identity, active = false, terms = move terms,
-        operands = move operands, substitutions = move substitutions, bindings = move bindings,
-        origins = move origins, term_index = move term_index, substitution_index = move substitution_index,
-        applications = move applications, application_index = move application_index, hits = usize(0),
+    return SymbolicTables { identity = identity, active = false, terms = terms,
+        operands = operands, substitutions = substitutions, bindings = bindings,
+        origins = origins, term_index = term_index, substitution_index = substitution_index,
+        applications = applications, application_index = application_index, hits = usize(0),
         memory = memory };
 }
 

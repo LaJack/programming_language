@@ -42,7 +42,7 @@ pub struct HashMap(
     usize identity;
     usize generation;
 
-    init(&init self, move A allocator, usize initial_capacity)
+    init(&init self, A allocator, usize initial_capacity)
         raises CapacityError, LayoutError, AllocationError
     {
         if (next_hash_map_identity == usize(18446744073709551615)) {
@@ -50,9 +50,9 @@ pub struct HashMap(
         }
         usize count = bucket_count(initial_capacity);
         Layout layout = layout_array(HashMapBucket(K, V), count);
-        self.allocator = move allocator;
+        self.allocator = allocator;
         Allocation allocation = self.allocator.allocate(layout);
-        self.allocation = move allocation;
+        self.allocation = allocation;
         self.buckets = self.allocation.layout().size() / sizeof(HashMapBucket(K, V));
         self.length = usize(0);
         self.used = usize(0);
@@ -93,7 +93,7 @@ pub struct HashMap(
         unsafe { return (*self.bucket_mut(index)).value.borrow_mut(); }
     }
 
-    Option(V) insert(&inout self, move K key, move V value)
+    Option(V) insert(&inout self, K key, V value)
         raises CapacityError, LayoutError, AllocationError
     {
         self.check_generation();
@@ -302,10 +302,10 @@ pub struct HashMap(
                 }
                 index = index + usize(1);
             }
-            Allocation previous = move self.allocation;
+            Allocation previous = self.allocation;
             self.allocator.deallocate(previous);
         }
-        self.allocation = move replacement;
+        self.allocation = replacement;
         self.buckets = granted;
         self.used = self.length;
     }
@@ -331,7 +331,7 @@ pub struct HashMap(
     void deinit(&inout self) {
         unsafe {
             self.discard_entries();
-            Allocation allocation = move self.allocation;
+            Allocation allocation = self.allocation;
             self.allocator.deallocate(allocation);
         }
     }

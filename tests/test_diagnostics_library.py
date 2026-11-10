@@ -214,7 +214,7 @@ import std.memory;
 import bootstrap.memory;
 import std.string;
 
-void inspect(move SourceMap sources, SourceId empty, SourceId text)
+void inspect(SourceMap sources, SourceId empty, SourceId text)
     raises SourceMapError, BoundsError
 {
     print(sources.len());

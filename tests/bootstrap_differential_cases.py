@@ -89,10 +89,10 @@ CASES = (
         "&inout i32 second = &inout value; first = 2;",
         "overlaps live &inout borrow", Check(), later_pass=OWNERSHIP),
     DifferentialCase(
-        "possibly_moved_value",
-        "void consume(move i32 value) {} void check(bool first) { "
+        "copied_argument_stays_usable",
+        "void consume(i32 value) {} void check(bool first) { "
         "i32 value = 1; if (first) { consume(value); } print(value); }",
-        "possibly moved", Check(), later_pass=OWNERSHIP),
+        None, Check()),
     DifferentialCase(
         "returned_borrow_of_local",
         "&in i32 bad() { i32 value = 1; return &in value; }",
@@ -474,7 +474,7 @@ CASES = (
     DifferentialCase(
         "defer_assigns_outer_unassigned",
         "void f() { i32 x; defer x = 1; print(x); }",
-        "cannot move a value or assign", Check(), later_pass=OWNERSHIP),
+        "cannot assign a variable declared outside it", Check(), later_pass=OWNERSHIP),
 
     # A null refinement lasts until its place, or a place containing it, may change.
     DifferentialCase(
@@ -523,8 +523,8 @@ CASES = (
         "struct E { i32 c; void deinit(&inout self) { } } void f() raises E { raise E { c = 1 }; }",
         None, Check(())),
     DifferentialCase(
-        "consuming_self_receiver", "struct R { void reset(move self) { } }",
-        "explicit borrow type", Reject("type.invalid-receiver")),
+        "untyped_self_receiver", "struct R { void reset(self) { } }",
+        "Expected parameter name", Reject("parse.expected-token")),
 
     # Type aliases (D21): a type-shaped binding names its target transparently.
     DifferentialCase(
@@ -696,9 +696,9 @@ CASES += (
     DifferentialCase("array_literal_resources",
                      ARRAY_RESOURCE + "R[2] a = [make(), make()];", None, Check()),
     DifferentialCase("array_literal_moved_element",
-                     ARRAY_RESOURCE + "void f() { R r = make(); R[1] a = [move r]; }", None, Check()),
+                     ARRAY_RESOURCE + "void f() { R r = make(); R[1] a = [r]; }", None, Check()),
     DifferentialCase("array_element_partial_move",
-                     ARRAY_RESOURCE + "void f() { R[2] a = [make(), make()]; R b = move a[0]; }",
+                     ARRAY_RESOURCE + "void f() { R[2] a = [make(), make()]; R b = a[0]; }",
                      None, Check()),
     DifferentialCase("array_repeat_comptime_extent",
                      "comptime usize N = 2; u8[N] a = [1; N];", None, Check(("comptime_value",))),
@@ -728,18 +728,16 @@ CASES += (
                      "known array type", Reject("type.array-literal-context")),
     DifferentialCase("array_repeat_runtime_count", "i32 n = 2; u8[2] a = [1; n];",
                      "compile-time integer", Reject("type.runtime-dependency")),
-    DifferentialCase("array_repeat_non_copyable",
-                     ARRAY_RESOURCE + "R[2] a = [make(); 2];",
-                     "must be copyable", Reject("type.non-copyable")),
-    DifferentialCase("array_element_non_copyable_place",
-                     ARRAY_RESOURCE + "R r = make(); R[1] a = [r];",
-                     "non-copyable", Reject("type.non-copyable")),
+    DifferentialCase("array_repeat_copies_resource",
+                     ARRAY_RESOURCE + "R[2] a = [make(); 2];", None, Check()),
+    DifferentialCase("array_element_copies_resource_place",
+                     ARRAY_RESOURCE + "R r = make(); R[1] a = [r];", None, Check()),
     DifferentialCase("array_literal_unterminated", "u8[2] a = [1, 2;",
                      "Expected ]", Reject("parse.expected-token")),
     DifferentialCase("union_payload_by_value_array", "union U { a(u8[2] v); }",
                      "must be an explicit", Reject("type.invalid-parameter")),
     DifferentialCase("partial_move_out_of_deinit_element",
-                     ARRAY_RESOURCE + "void f() { R[1] a = [make()]; i32 x = move a[0].id; }",
+                     ARRAY_RESOURCE + "void f() { R[1] a = [make()]; i32 x = a[0].id; }",
                      None, Check()),
     DifferentialCase("whole_array_assignment_through_borrow",
                      "void f(&inout u8[2] b) { u8[2] o = [1, 2]; b = o; }", None, Check()),

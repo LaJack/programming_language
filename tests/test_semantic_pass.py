@@ -113,5 +113,21 @@ class SemanticPassTests(unittest.TestCase):
         ''')
 
 
+    def test_nullable_raw_pointer_refinement_is_branch_local(self):
+        validate_source('''
+            unsafe void read(?*in i32 pointer) {
+                if (pointer != null) {
+                    unsafe { i32 value = *pointer; }
+                }
+            }
+        ''')
+        with self.assertRaisesRegex(SemanticError, 'must be refined'):
+            validate_source('''
+                unsafe void read(?*in i32 pointer) {
+                    if (pointer != null) { }
+                    unsafe { i32 value = *pointer; }
+                }
+            ''')
+
 if __name__ == '__main__':
     unittest.main()

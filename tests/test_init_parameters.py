@@ -53,7 +53,6 @@ class InitParameterRuleTests(unittest.TestCase):
              '"self" because it is partially initialized'),
             ('struct Q { i32 v; } struct P { Q q; init(&init self) { self.q.v = 1; } }', 'initialize it as a whole'),
             ('struct P { i32[2] c; init(&init self) { self.c[0] = 3; } }', 'initialize it as a whole'),
-            ('struct P { R r; init(&init self) { self.r = make(1); R taken = move self.r; } }', '"self.r" must be initialized'),
             ('void set(&init i32 value) { }', '"value" must be initialized'),
             ('void set(&init i32 value) { i32 x = value; value = 1; }', '"value" because it is uninitialized'),
             ('void set(&init i32 value) { value = 1; } void f(&inout i32 x) { set(x); }', 'requires an owned place'),

@@ -263,7 +263,7 @@ pub Vector(Token, A) lex(
     comptime type A: Allocator,
     SourceId source_id,
     &in u8[] source,
-    move A allocator
+    A allocator
 ) raises CapacityError, LayoutError, AllocationError {
     Vector(Token, A) tokens(allocator, usize(0));
     usize index = usize(0);

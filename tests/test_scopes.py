@@ -174,7 +174,7 @@ class DeferTests(unittest.TestCase):
             ('defer return;', 'cannot return'),
             ('defer raise Fault { code = 1 };', 'deferred statement cannot raise'),
             ('defer step(1, 1);', 'deferred statement cannot raise'),
-            ('i32 x; defer x = 1; print(x);', 'cannot move a value or assign'),
+            ('i32 x; defer x = 1; print(x);', 'cannot assign a variable declared outside it'),
         ):
             with self.subTest(body=body):
                 with self.assertRaisesRegex(SemanticError, message):

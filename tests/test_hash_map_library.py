@@ -67,7 +67,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     try { map.value(cursor); } catch HashMapCursorError { rejected = true; }
     if (rejected == false) { return 10; }
     HashMapCursor old = map.cursor();
-    HashMap(Key, i32, SystemAllocator) moved = move map;
+    HashMap(Key, i32, SystemAllocator) moved = map;
     if (moved.advance(old) == false) { return 11; }
     moved.insert(Key { id = 99 }, 99);
     rejected = false;
@@ -144,7 +144,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
     map.insert(Key { id = 99 }, 99);
     Key replacement = Key { id = 99 };
     if (map.get(replacement) != 99 || map.len() != usize(6)) { return 4; }
-    HashMap(Key, i32, StaticAllocator(HashMapBucket(Key, i32), 8)) moved = move map;
+    HashMap(Key, i32, StaticAllocator(HashMapBucket(Key, i32), 8)) moved = map;
     if (moved.get(replacement) != 99) { return 5; }
     moved.clear();
     moved.insert(Key { id = 1 }, 10);

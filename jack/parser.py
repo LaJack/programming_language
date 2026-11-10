@@ -31,7 +31,6 @@ try:
         IndexExpression,
         LiteralExpression,
         ModuleDeclaration,
-        MoveExpression,
         Match,
         MatchArm,
         MatchBinding,
@@ -88,7 +87,6 @@ except ImportError:
         IndexExpression,
         LiteralExpression,
         ModuleDeclaration,
-        MoveExpression,
         Match,
         MatchArm,
         MatchBinding,
@@ -494,7 +492,6 @@ class Parser:
         'interface',
         'match',
         'module',
-        'move',
         'null',
         'in',
         'inout',
@@ -1089,21 +1086,6 @@ class Parser:
     def _parameter(self) -> VariableDeclaration:
         start_token = self._peek()
         is_comptime = self._match_keyword('comptime')
-        passing_mode = 'move' if self._match_keyword('move') else 'copy'
-        if (
-            passing_mode == 'move'
-            and self._check('IDENT')
-            and self._peek().value == 'self'
-        ):
-            self_token = self._advance()
-            return self._with_span(
-                VariableDeclaration(
-                    'self', TypeReference('self'), comptime=is_comptime,
-                    passing_mode='move',
-                ),
-                start_token,
-                self_token,
-            )
         shorthand_start = self.current
         if self._match('&'):
             borrow_token = self._previous()
@@ -1118,7 +1100,6 @@ class Parser:
                 return self._with_span(
                     VariableDeclaration(
                         'self', parameter_type, comptime=is_comptime,
-                        passing_mode=passing_mode,
                     ),
                     start_token,
                     self_token,
@@ -1137,7 +1118,7 @@ class Parser:
         return self._with_span(
             VariableDeclaration(
                 parameter_name, parameter_type, comptime=is_comptime,
-                passing_mode=passing_mode, constraints=constraints,
+                constraints=constraints,
             ),
             start_token,
         )
@@ -1519,8 +1500,6 @@ class Parser:
         if self._match('-'):
             start = self._previous()
             return self._with_span(self._negated(self._borrow()), start)
-        if self._match_keyword('move'):
-            return MoveExpression(self._postfix())
         if self._match('&'):
             mode = self._borrow_mode('')
             return BorrowExpression(mode, self._borrow())

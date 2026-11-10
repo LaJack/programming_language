@@ -16,7 +16,7 @@ struct Fault { }
 union Choice { first; second(i32 value); }
 void fail(bool really) raises Fault { if (really) { raise Fault { }; } }
 R make(i32 id) { return R { id = id }; }
-void consume(move R r) { }
+void consume(R r) { }
 void set(&init i32 value) { value = 1; }
 void fill(&init R value) { value = make(1); }
 void update(&out i32 value) { value = 1; }
@@ -42,7 +42,6 @@ class DefiniteInitializationRuleTests(unittest.TestCase):
             'Point p; p.x = 1; i32 y = p.x;',
             # Nothing is destroyed (D15), so any struct can be built field by field.
             'R r; r.id = 1; i32 y = r.id;',
-            'R r = make(1); consume(r); fill(r);',
             'i32 x; set(x); i32 y = x;',
             'i32 x = 0; update(x); change(x);',
             'u8[2] b = [0; 2]; usize i = usize(0); b[i] = 1;',
@@ -70,7 +69,6 @@ class DefiniteInitializationRuleTests(unittest.TestCase):
             ('i32 x = 0; set(x);', 'requires "x" to be uninitialized'),
             ('i32 x; if (c) { x = 1; } set(x);', 'requires "x" to be uninitialized'),
             ('R r = make(1); fill(r);', 'requires "r" to be uninitialized'),
-            ('R[2] a = [make(1), make(2)]; R t = move a[0]; usize i = usize(1); a[i] = make(3);', 'partially moved'),
         ):
             with self.subTest(body=body):
                 with self.assertRaisesRegex(SemanticError, message):

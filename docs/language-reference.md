@@ -221,20 +221,18 @@ buffer[0] = 42;
 
 A list literal `[a, b, c]` has one element per array element, evaluated left to
 right; if an element raises, no array is produced. A repeat
-literal `[value; N]` evaluates `value` once and copies it into every element, so
-`value` must be copyable and `N` a compile-time integer. Array sizes and repeat
+literal `[value; N]` evaluates `value` once and copies it into every element;
+`N` must be a compile-time integer. Array sizes and repeat
 counts may be literals, comptime values, or `const` globals declared earlier, and
 must be non-negative integers. A trailing comma is
 allowed and `[]` initializes a zero-length array.
 
 An array literal has no type of its own. It takes the type of the array value it
 initializes: a declaration, an assignment, a return value, a struct field, or a
-comptime or constant initializer. Its length must match, and each element
-follows the ordinary rules for the element type: a non-copyable place needs
-`move`. Other uses, such as `print([1, 2])`, `[1, 2][0]`, or an argument to a
-borrow parameter, are rejected. Array types do not nest, so neither do literals.
-A literal is a fresh value, so an array of non-copyable elements can be
-initialized with one.
+comptime or constant initializer. Its length must match, and each element is
+copied into its slot. Other uses, such as `print([1, 2])`, `[1, 2][0]`, or an
+argument to a borrow parameter, are rejected. Array types do not nest, so
+neither do literals.
 
 Slices use an empty size:
 
@@ -242,7 +240,7 @@ Slices use an empty size:
 &inout u8[] window = &inout buffer[4..8];
 ```
 
-Fixed arrays are copied when their element type is copyable. Slices are borrows,
+Fixed arrays are values and copy element by element. Slices are borrows,
 so parameters that accept shared array storage use a borrow slice type:
 
 ```jack
@@ -314,42 +312,25 @@ evaluated exactly once from left to right. Short-circuited operands and
 unselected match arms create no temporaries. Calls remain statically resolved:
 chaining does not introduce function values or dynamic dispatch.
 
-## Ownership And Moves
+## Copies
 
-Every parameter has a fixed ownership contract. A plain value parameter copies,
-a `move` parameter consumes, and a borrow parameter aliases for the duration of
-the call:
+Values copy as bytes (D15). A plain parameter, an assignment, a return, a struct
+field and a union payload all receive a copy, whatever the type; a borrow
+parameter aliases its argument for the duration of the call:
 
 ```jack
 void inspect(File file) { }
-void consume(move File file) { }
 void update(&inout File file) { }
 
-inspect(copyable_file);
-consume(owned_file);
-update(other_file);
+inspect(file);
+update(file);
 ```
 
-Plain parameters are rejected when their type does not implement `Copyable`.
-The compiler synthesizes `Copyable` for primitives, `&in` borrows, and
-structs or arrays whose stored values are copyable. It is not synthesized for
-slices, mutable borrows, opaque extern values, or structs that declare a
-`deinit` method. Until moves are removed (D15), declaring `deinit` marks a type
-as move-only; it no longer makes anything run implicitly.
-Resource structs can provide an explicit deep-copy implementation. Generic
-copy contracts must state `T: Copyable`; specialization never changes a copy
-contract into a move.
-
-Use `move` when transferring a whole local or owned parameter outside a call:
-
-```jack
-File second = move first;
-```
-
-The source cannot be read, borrowed, or moved again until assignment
-reinitializes it. Moving globals, fields, indexes, dereferences, and borrowed
-values is not supported. Returning an owned local transfers it automatically;
-no `move` marker is written on `return`.
+Copying a value copies the pointers it contains, not what they point to: two
+copies of a `Vector` or a `File` refer to the same storage or handle, as in C.
+Copies are never customized, and nothing tracks which copy still owns a
+resource; release it exactly once, through one of them. A deep copy is an
+ordinary method that code calls explicitly. There is no `move`.
 
 Named borrows live until their lexical scope exits. Implicit call borrows live
 only for the complete call. Nothing is destroyed implicitly (D15): code releases
@@ -448,14 +429,13 @@ must be an owned place or an `&init` parameter being forwarded.
   caller's place holds no value, and nothing it had assigned is released: a
   constructor that owns resources releases what it built with `errdefer`.
 - The place passed by the caller must be definitely uninitialized: never
-  assigned, or moved out. Passing a place that may hold a value is rejected, so
+  assigned. Passing a place that may hold a value is rejected, so
   `x.init(...)` cannot run on a live value.
 
 By convention a type that owns a resource releases it with an ordinary method
 named `deinit`, conventionally `void deinit(&inout self)`. Nothing calls it
 implicitly; code calls it explicitly, usually through `defer`. It is not
-special to the compiler, except that until moves are removed a type declaring
-it is move-only.
+special to the compiler.
 
 ## Generic Structs
 
@@ -552,16 +532,10 @@ match after substituting `Self`, including ownership modes and `raises`.
 Type parameters list all required interfaces inline:
 
 ```jack
-void save(comptime type T: Copyable + Serializable, &in T value) {
+void save(comptime type T: Sized + Serializable, &in T value) {
     value.write(destination);
 }
 ```
-
-`Copyable` is compiler-known and has the contract
-`init(&init self, &in Self other)`. An explicit implementation overrides the
-synthesized structural copy and is used by initialization, assignment, struct
-field copying, and plain parameter passing. Moves and returns remain ownership
-transfers and do not call `Copyable.init`.
 
 Current generic support has no constraints or interfaces. Generic code is
 validated after specialization.
@@ -609,9 +583,8 @@ comptime names[2] = "failed";
 pub comptime type State = Union(names[..]);
 ```
 
-`Union` also accepts `UnionVariant` descriptors. `variant`, `field`, and
-`move_field` describe payloads using the same copy and move contracts as a
-source-declared union. The generated type is nominally owned by its binding;
+`Union` also accepts `UnionVariant` descriptors. `variant` and `field` describe
+variants and their payloads as a source-declared union would. The generated type is nominally owned by its binding;
 an initializer that spells an existing type creates a [type alias](#type-aliases)
 instead.
 Bindings are immutable, become visible in source order, and generated variants
@@ -637,7 +610,7 @@ initializer. Numeric and boolean primitives, raw bytes, fixed arrays, structs,
 and unions composed from those values may be materialized. Strings, slices,
 borrows, pointers, allocator tokens, metadata handles, and resource-owning
 values may not escape comptime storage. Constants may be read or borrowed with
-`&in`, but cannot be assigned, moved, or mutably borrowed. Native backends emit
+`&in`, but cannot be assigned or mutably borrowed. Native backends emit
 them in read-only storage.
 
 ## Tagged Unions And Matching
@@ -648,29 +621,27 @@ be fieldless or carry owned payload parameters:
 ```jack
 union Option(comptime type T) {
     none;
-    some(move T value);
+    some(T value);
 }
 ```
 
 Fieldless variants are values (`Option(i32).none`), while payload variants are
-constructed with calls (`Option(i32).some(42)`). Plain payload parameters copy;
-`move` payload parameters consume. Payload borrows, a custom `init`, and
-recursive by-value layouts are rejected.
+constructed with calls (`Option(i32).some(42)`); payloads are copies. Payload
+borrows, a custom `init`, and recursive by-value layouts are rejected.
 
-Matching an owned place always declares its ownership operation:
+A match either borrows its value or copies it:
 
 ```jack
 match (&in value) { .some(item) { inspect(item); } .none { } }
 match (&inout value) { .some(item) { update(item); } .none { } }
-i32 result = match (move value) {
+i32 result = match (value) {
     .some(item) => item,
     .none => 0,
 };
 ```
 
-Borrowed matches bind payload borrows with the same mode. Consuming matches
-transfer named payloads into branch-local owners; ignored payloads are not
-released. Arms must be exhaustive; `_` is permitted only once as the
+Borrowed matches bind payload borrows with the same mode; a match on a value
+binds copies of its payloads. Arms must be exhaustive; `_` is permitted only once as the
 final catch-all. Statement arms use blocks, expression arms use `=>` and must
 all produce exactly the same type.
 
@@ -828,7 +799,7 @@ runs, not when it is scheduled.
 
 A deferred statement cannot `return`, and no error can escape it; a `try`
 inside it may catch errors. It cannot assign a variable declared outside it
-that is not yet assigned, nor move a value. Comptime blocks run deferred
+that is not yet assigned. Comptime blocks run deferred
 statements the same way, but a `defer` cannot itself be marked `comptime`.
 
 ## Strings And Formatting
@@ -854,7 +825,7 @@ makes the string a runtime one.
 
 `str` is a non-owning immutable UTF-8 view and its length is measured in bytes
 as `usize`. `std.string` provides allocator-aware `ByteBuffer`, `StringBuilder`,
-and non-copyable owned `String` types. C ABI functions must not assume that
+and owned `String` types. C ABI functions must not assume that
 `str` is a NUL-terminated `char *`.
 
 Executable entry modules may declare `i32 main(&in str[] arguments)`. Such a
@@ -923,17 +894,12 @@ storage deallocation are separate operations, and the compiler performs none of
 them implicitly. A type's `deinit` releases what that type owns; releasing the
 values inside it, such as a container's elements, is the caller's job.
 
-Partial moves are tracked for fields and constant fixed-array indexes. They are
-allowed only through owned locals and parameters. Globals, borrows and dynamic
-indexes cannot be partially moved. Reassignment starts a new object lifetime for
-a moved place.
-
 `MaybeUninit(T)` has exactly `T`'s layout but does not begin an object lifetime. Its unsafe `write`, `take`, `borrow`, and
 `borrow_mut` operations are the only way to assert or change slot
 initialization. The interpreter checks those transitions; invalid native use is
 undefined behavior.
 
-`Allocation` is an opaque, move-only token. `Allocator.allocate` grants at
+`Allocation` is an opaque token. `Allocator.allocate` grants at
 least a requested `Layout`, `Allocation.layout()` reports the actual grant, and
 the allocator resolves temporary raw addresses relative to itself. Containers
 must not cache those addresses. Read-only resolution uses `address(&in self)`;
@@ -945,9 +911,8 @@ Containers take their allocator by value. To share one allocator between
 containers, give each an `AllocatorRef(A)`: a copy of a raw pointer to an
 allocator owned elsewhere, which forwards every `Allocator` operation to it.
 `AllocatorRef(A) memory(allocator);` creates one. As with any borrow, the
-allocator must outlive every handle to it. Until moves are removed, a `move`
-parameter consumes a handle like any struct, so each container receives its
-own handle.
+allocator must outlive every handle to it. Handles are ordinary values, so one
+handle can be passed to any number of containers.
 
 `ArenaAllocator` is a bump allocator for values that live as long as the arena.
 `ArenaAllocator arena(chunk_size);` carves allocations from `malloc`'d chunks of
@@ -970,10 +935,10 @@ allocates.
 
 `Vector(T, A: Allocator)` owns its allocator and allocation token. `push` is
 constant time while capacity remains. When full it requests twice the current
-capacity (or one from zero), then moves elements in index order only after the
+capacity (or one from zero), then relocates elements in index order only after the
 replacement allocation succeeds. Heap growth is therefore linear; a bounded
 static allocator rejects the growth attempt with `CapacityError`. A failed
-`push` leaves the vector unchanged; its moved argument is consumed. Capacity
+`push` leaves the vector unchanged. Capacity
 doubling is checked before arithmetic and raises `LayoutError` on overflow.
 `get` borrows the vector through `&in self`, while `get_mut` requires
 `&inout self`. `pop` returns the last element; `clear` discards every element
@@ -1025,7 +990,6 @@ limitations include:
   requirements) and comptime fields are not supported yet; they are reported as
   unsupported features rather than invalid programs;
 - no user-facing lifetime syntax;
-- partial moves are limited to fields and constant fixed-array indexes, and
-  non-lexical borrow lifetimes are not supported;
+- non-lexical borrow lifetimes are not supported;
 - C emission is useful but not yet a stable ABI contract;
 - the language reference follows the implementation and may change quickly.

@@ -73,7 +73,6 @@ str check_kind_name(TypeCheckKind kind) {
         .match_check => "match",
         .layout => "layout",
         .flow => "flow",
-        .copyability => "copyability",
     };
 }
 
@@ -98,7 +97,6 @@ void result_identity(&in TypedProject typed, &inout StringBuilder(Memory) output
 
 str parameter_contract(&in TypedProject typed, SignatureParameter parameter)
     raises ProjectReferenceError {
-    if (parameter.is_move()) { return "move"; }
     TypeResult result = parameter.declared_type();
     match (&in result) {
         .known(id) {

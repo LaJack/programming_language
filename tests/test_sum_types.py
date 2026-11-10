@@ -16,8 +16,8 @@ class SumTypeTests(unittest.TestCase):
     def test_fieldless_variant_is_a_temporary_for_move_parameters(self):
         program = self.hir('''
             union State { absent; present(i32 value); }
-            i32 consume(move State state) {
-                return match (move state) { .absent => 7, .present(value) => value, };
+            i32 consume(State state) {
+                return match (state) { .absent => 7, .present(value) => value, };
             }
             print(consume(State.absent));
             print(consume(State.absent));
@@ -103,7 +103,7 @@ class SumTypeTests(unittest.TestCase):
 
     def test_parses_generic_union_and_both_match_forms(self):
         ast = parse('''
-            union Option(comptime type T) { none; some(move T value); }
+            union Option(comptime type T) { none; some(T value); }
             void inspect(&in Option(i32) value) {
                 match (value) { .none { } .some(item) { print(item); } }
                 i32 result = match (value) { .none => 0, .some(_) => 1, };
@@ -139,16 +139,14 @@ class SumTypeTests(unittest.TestCase):
             comptime UnionVariant[2] variants;
             comptime variants[0] = variant("none");
             comptime variants[1] = variant(
-                "some", move_field("value", i32)
+                "some", field("value", i32)
             );
             comptime type Choice = Union(variants[..]);
             Choice value = Choice.some(42);
         ''')
 
         payload = ast[0].variants[1].parameters[0]
-        self.assertEqual(('value', 'i32', 'move'), (
-            payload.name, payload.type.name, payload.passing_mode
-        ))
+        self.assertEqual(('value', 'i32'), (payload.name, payload.type.name))
         validate_runtime_ast(ast)
 
     def test_computed_type_alias_preserves_identity(self):
@@ -171,10 +169,9 @@ class SumTypeTests(unittest.TestCase):
                 comptime State = i32;
             ''')
 
-    def test_requires_explicit_ownership_for_owned_place(self):
+    def test_plain_match_on_an_owned_place_copies_it(self):
         ast = self.runtime_ast('union E { a; } void f() { E value = E.a; match (value) { .a { } } }')
-        with self.assertRaisesRegex(SemanticError, 'requires &in, &inout, or move'):
-            validate_runtime_ast(ast)
+        validate_runtime_ast(ast)
 
     def test_requires_exhaustive_nonduplicate_arms(self):
         ast = self.runtime_ast('union E { a; b; } void f(&in E value) { match (value) { .a { } } }')
@@ -182,16 +179,16 @@ class SumTypeTests(unittest.TestCase):
             validate_runtime_ast(ast)
 
     def test_rejects_infinitely_sized_enum(self):
-        ast = self.runtime_ast('union Recursive { next(move Recursive value); }')
+        ast = self.runtime_ast('union Recursive { next(Recursive value); }')
         with self.assertRaisesRegex(SemanticError, 'Infinitely sized aggregate layout'):
             validate_runtime_ast(ast)
 
     def test_generic_consuming_match_executes(self):
         program = lower_to_hir(self.runtime_ast('''
-            union Option(comptime type T) { none; some(move T value); }
+            union Option(comptime type T) { none; some(T value); }
             void run() {
                 Option(i32) value = Option(i32).some(7);
-                i32 result = match (move value) { .none => 0, .some(item) => item, };
+                i32 result = match (value) { .none => 0, .some(item) => item, };
                 print(result);
             }
             run();

@@ -51,7 +51,7 @@ class ExpressionChainingParserTests(unittest.TestCase):
         self.assertIsInstance(index.target.target, FunctionCall)
 
     def test_generic_union_construction_is_resolved_after_parsing(self):
-        prefix = 'union Maybe(comptime type T) { none; some(move T value); } '
+        prefix = 'union Maybe(comptime type T) { none; some(T value); } '
         for source in (
             'Maybe(bool) value = Maybe(bool).some(true);',
             'Maybe(i32[2]) value = Maybe(i32[2]).none;',
@@ -268,7 +268,7 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
             struct Resource { i32 id; }
             Resource make_resource(i32 id) { print(id); return Resource { id = id }; }
             i32 fail() raises Failure { print(3); raise Failure { }; }
-            void consume(move Resource resource, i32 value) { print(value); }
+            void consume(Resource resource, i32 value) { print(value); }
             i32 main(&in str[] arguments) {
                 try { consume(make_resource(1), fail()); }
                 catch Failure { print(4); }

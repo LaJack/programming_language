@@ -122,7 +122,7 @@ class LLVMEmitPassTests(unittest.TestCase):
     def test_effect_aware_inlining_preserves_returns_errors_and_order(self):
         completed = self.compile_and_run('''
             struct Failure { i32 code; }
-            struct Choice(comptime type T: Copyable) {
+            struct Choice(comptime type T) {
                 T choose(&in self, T left, T right, bool fail) raises Failure {
                     print(left);
                     print(right);

@@ -83,7 +83,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     catch BoundsError { rejected = true; }
     if (rejected == false) { return 7; }
     tables.enter_bodies(project.identity_value());
-    TypeTables moved = move tables;
+    TypeTables moved = tables;
     if (moved.has_result(node) == false || moved.pending_count() != usize(1)) {
         return 8;
     }
@@ -210,7 +210,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
         fixtures = (
             ("module app; struct Resource { void deinit(&inout self) {} } "
              "void accept(comptime type T, T value) {} "
-             "void check() { Resource value; accept(Resource, value); }", 1),
+             "void check() { Resource value; accept(Resource, value); }", 3),
             ("module app; struct Resource { i32 id; void deinit(&inout self) {} } "
              "void check() { Resource value = Resource { id = 1 }; value.deinit(); }", 0),
             ("module app; union Choice { first(i32 value); second; } "
@@ -263,10 +263,10 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
         fixtures = (
             ("module app; struct Resource { void deinit(&inout self) {} } "
              "void accept(comptime type T, T value) {} "
-             "void check() { Resource value; accept(Resource, value); }", 1),
+             "void check() { Resource value; accept(Resource, value); }", 3),
             ("module app; struct Resource { void deinit(&inout self) {} } "
              "union Choice(comptime type T) { item(T value); } "
-             "void check() { Resource value; Choice(Resource) choice = Choice(Resource).item(value); }", 1),
+             "void check() { Resource value; Choice(Resource) choice = Choice(Resource).item(value); }", 3),
             ("module app; struct Resource { i32 id; void deinit(&inout self) {} } "
              "void check() { Resource value = Resource { id = 1 }; value.deinit(); }", 0),
             ("module app; u8 narrow() { u8 value = 42; return 7; }", 0),
@@ -274,7 +274,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
             ("module app; union Choice { first; second; } "
              "i32 choose(&in Choice value) { "
              "return match (value) { .first => 1, .second => 2, }; }", 0),
-            ("module app; struct Box(comptime type T: Copyable) { T item; } "
+            ("module app; struct Box(comptime type T) { T item; } "
              "void build() { Box(i32) value = Box(i32) { item = 1 }; }", 3),
             ("module app; void inspect(&in i32[] values) {} "
              "void slice(&in i32[] values) { inspect(values[..]); }", 0),
@@ -288,7 +288,7 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
             ("module app; unsafe i32 read(?*in i32 pointer) { "
              "if (pointer == null) { return 0; } return *pointer; }", 0),
             ("module app; struct Resource { void deinit(&inout self) {} } "
-             "void consume(Resource value) {}", 1),
+             "void consume(Resource value) {}", 0),
             ("module app; struct Fault {} i32 fail() raises Fault { raise Fault {}; } "
              "i32 check() { try { return fail(); } catch Fault { return 0; } }", 0),
             ("module app; void maybe() raises {} i32 incomplete() raises { maybe(); }", 1),

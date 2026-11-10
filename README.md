@@ -62,7 +62,9 @@ Generic types use the same mechanism. Interface constraints make required
 operations explicit rather than discovering them during specialization:
 
 ```jack
-struct Pair(comptime type T: Copyable) {
+interface Printable { void show(&in self); }
+
+struct Pair(comptime type T: Printable) {
     T first;
     T second;
 }
@@ -75,28 +77,23 @@ The same Jack code compiles byte-regex rules into immutable DFA tables used by
 the runtime scanner. Comptime file access is read-only and tracked as a build
 dependency.
 
-### Ownership And Borrows
+### Copies And Borrows
 
-Function signatures completely describe argument behavior. Plain parameters
-copy, `move` parameters consume, and borrow parameters alias temporarily. Call
-sites use ordinary call syntax in every case:
+Values copy as bytes: plain parameters, assignments and returns copy, and
+borrow parameters alias temporarily. Call sites use ordinary call syntax in
+every case:
 
 ```jack
 void inspect(&in Message message) { }
 void update(&inout Message message) { }
-void enqueue(move Message message) { }
+void enqueue(Message message) { }
 
 inspect(message);
 update(message);
-enqueue(message); // message is moved
+enqueue(message); // enqueue receives a copy
 ```
 
-Returning an owned value transfers it automatically. Explicit `move` is used
-when transferring between local owners:
-
-```jack
-Message pending = move message;
-```
+Copying a value that holds pointers copies the pointers, as in C.
 
 Nothing is destroyed implicitly. A type that owns a resource provides an
 ordinary method, conventionally `void deinit(&inout self)`, and code releases
@@ -110,22 +107,22 @@ defer values.deinit();
 
 ### Tagged Unions
 
-Nominal tagged unions can carry owned payloads. Matching an owned place states
-whether it is borrowed or consumed:
+Nominal tagged unions carry payloads. A match either borrows its value or
+copies it:
 
 ```jack
 import std.option;
 
 Option(i32) answer = Option(i32).some(42);
 
-i32 value = match (move answer) {
+i32 value = match (answer) {
     .some(item) => item,
     .none => 0,
 };
 ```
 
 Matches are exhaustive. `&in` and `&inout` matches expose borrowed payloads;
-`move` matches transfer payload ownership into the selected arm.
+a match on a value binds copies of its payloads.
 
 ### Errors
 
@@ -182,7 +179,7 @@ storage.
 ### IO And Strings
 
 `str` is a non-owning immutable UTF-8 view. `std.string` provides allocator-
-aware owned strings and byte buffers. `std.io.File` is a non-copyable owned
+aware owned strings and byte buffers. `std.io.File` is an owned
 resource with typed failures:
 
 ```jack

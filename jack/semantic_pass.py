@@ -44,7 +44,6 @@ try:
         IndexExpression,
         LiteralExpression,
         ModuleDeclaration,
-        MoveExpression,
         Match,
         ImportDeclaration,
         Print,
@@ -113,7 +112,6 @@ except ImportError:
         IndexExpression,
         LiteralExpression,
         ModuleDeclaration,
-        MoveExpression,
         Match,
         ImportDeclaration,
         Print,
@@ -158,7 +156,6 @@ class SymbolInfo:
     borrow_accesses: tuple['BorrowAccess', ...] = ()
     view_borrow_accesses: tuple['ViewBorrowAccess', ...] = ()
     can_return_borrow: bool = False
-    passing_mode: str = 'copy'
     owned_local: bool = False
     constant: bool = False
     ownership_key: object = field(default_factory=object, compare=False, repr=False)
@@ -513,7 +510,7 @@ class SemanticPass:
                 raise SemanticError(
                     f'Unknown implementation type "{implementation.type_name}".', implementation.span
                 )
-            if interface is None and implementation.interface.name != 'Copyable':
+            if interface is None:
                 raise SemanticError(
                     f'Unknown interface "{implementation.interface.name}".', implementation.span
                 )
@@ -568,12 +565,6 @@ class SemanticPass:
     ) -> dict[str, FunctionDeclaration]:
         if interface is not None:
             return {method.name: method for method in interface.methods}
-        if name == 'Copyable':
-            return {'init': FunctionDeclaration(
-                'init', [VariableDeclaration('other', TypeReference('Self', borrow='in'))],
-                [], TypeReference('void'),
-                self_parameter=VariableDeclaration('self', TypeReference('Self', borrow='init')),
-            )}
         return {}
 
     def _interface_signature_matches(
@@ -596,7 +587,7 @@ class SemanticPass:
             return False
         for left, right in zip(required_parameters, actual_parameters):
             assert left is not None and right is not None
-            if (left.comptime, left.passing_mode) != (right.comptime, right.passing_mode):
+            if left.comptime != right.comptime:
                 return False
             if not self._interface_type_matches(left.type, right.type, self_name):
                 return False
@@ -801,19 +792,6 @@ class SemanticPass:
                 raise SemanticError(f'Function "{context}" has duplicate parameter "{parameter.name}".')
             seen_parameters.add(parameter.name)
             self._validate_parameter(parameter, context)
-            if declaration.abi == 'c' and parameter.passing_mode == 'move':
-                raise SemanticError(
-                    f'Extern C function "{context}" cannot declare move parameter "{parameter.name}".'
-                )
-            if (
-                parameter.passing_mode == 'copy'
-                and not self._is_borrow_type(parameter.type)
-                and not self._is_copyable_type(parameter.type)
-            ):
-                raise SemanticError(
-                    f'Parameter "{parameter.name}" of function "{context}" requires a copyable type, '
-                    f'but "{self._type_name(parameter.type)}" is not copyable.'
-                )
 
         if declaration.name == 'init' and not self._is_void_type(declaration.return_type):
             raise SemanticError('Method "init" must return void.')
@@ -859,18 +837,6 @@ class SemanticPass:
         return copy.deepcopy(self._method_self_parameter(type_decl, method).type)
 
     def _validate_parameter(self, parameter: VariableDeclaration, function_name: str) -> None:
-        if parameter.passing_mode not in {'copy', 'move'}:
-            raise SemanticError(
-                f'Parameter "{parameter.name}" has invalid passing mode "{parameter.passing_mode}".'
-            )
-        if parameter.comptime and parameter.passing_mode == 'move':
-            raise SemanticError(f'Comptime parameter "{parameter.name}" cannot use move.')
-        if parameter.passing_mode == 'move' and self._is_borrow_type(parameter.type):
-            raise SemanticError(
-                f'Parameter "{parameter.name}" cannot combine move with a borrow type.'
-            )
-        if parameter.abi == 'c' and parameter.passing_mode == 'move':
-            raise SemanticError(f'Extern C parameter "{parameter.name}" cannot use move.')
         self._validate_variable_type(parameter.name, parameter.type, allow_void=False)
         if parameter.type.array_size is not None and type(parameter.type.array_size) is not LiteralExpression:
             raise SemanticError(f'Parameter "{parameter.name}" array size must be literal for now.')
@@ -969,14 +935,14 @@ class SemanticPass:
             state = self.ownership_states.get(
                 (symbol_id, projections[:length]) if length else symbol_id, 'initialized'
             )
-            if state in {'uninitialized', 'moved'}:
+            if state == 'uninitialized':
                 return True
         fields = self._tracked_fields(type_ref)
         if fields is None:
             return False
         return all(
             self.ownership_states.get((symbol_id, (*projections, field.name)))
-            in {'uninitialized', 'moved'}
+            == 'uninitialized'
             for field in fields
         )
 
@@ -999,7 +965,6 @@ class SemanticPass:
                 'variable', parameter.type,
                 module_name=declaration.module_name,
                 can_return_borrow=self._is_reference_type(parameter.type),
-                passing_mode=parameter.passing_mode,
                 owned_local=(
                     not self._is_reference_type(parameter.type)
                     or parameter.type.borrow == 'init'
@@ -1061,7 +1026,6 @@ class SemanticPass:
             self._method_self_type(type_decl, method),
             module_name=type_decl.module_name,
             can_return_borrow=True,
-            passing_mode=method.self_parameter.passing_mode,
             owned_local=method.self_parameter.type.borrow in {'inout', 'init'},
         )
         scope.declare('self', self_info)
@@ -1073,7 +1037,6 @@ class SemanticPass:
                 'variable', parameter.type,
                 module_name=type_decl.module_name,
                 can_return_borrow=self._is_reference_type(parameter.type),
-                passing_mode=parameter.passing_mode,
                 owned_local=(
                     not self._is_reference_type(parameter.type)
                     or parameter.type.borrow == 'init'
@@ -1475,7 +1438,7 @@ class SemanticPass:
     ) -> None:
         symbol_id, root, projections = place
         root_state = self.ownership_states.get(symbol_id, 'initialized')
-        if root_state in {'moved', 'conditional', 'uninitialized', 'possibly-uninitialized'} or (
+        if root_state in {'uninitialized', 'possibly-uninitialized'} or (
             root_state == 'partial' and not projections
         ):
             raise SemanticError(
@@ -1510,15 +1473,8 @@ class SemanticPass:
             )
 
     def _state_description(self, symbol_id: object, state: str) -> str:
-        if state == 'conditional':
-            return 'possibly moved'
         if state == 'partial':
-            uninitialized = any(
-                value in {'uninitialized', 'possibly-uninitialized'}
-                for key, value in self.ownership_states.items()
-                if isinstance(key, tuple) and key[0] == symbol_id
-            )
-            return 'partially initialized' if uninitialized else 'partially moved'
+            return 'partially initialized'
         return state.replace('-', ' ')
 
     def _set_place_state(
@@ -1626,11 +1582,6 @@ class SemanticPass:
             return
 
         expression = statement.expr
-        if type(statement.expr) is VariableExpression and '.' not in statement.expr.name:
-            info = scope.get(statement.expr.name)
-            if info is not None and info.owned_local:
-                expression = MoveExpression(statement.expr)
-                expression.span = statement.expr.span
         expr_type = self._expression_type_for_target(
             expression, self.current_return_type, scope
         )
@@ -1712,10 +1663,9 @@ class SemanticPass:
             elif states <= {'partial', 'initialized'}:
                 # Each part joins separately, so uses of the parts stay precise.
                 joined[key] = 'partial'
-            elif states & {'uninitialized', 'possibly-uninitialized'}:
-                joined[key] = 'possibly-uninitialized'
             else:
-                joined[key] = 'conditional'
+                # Without moves, differing states always involve a missing value.
+                joined[key] = 'possibly-uninitialized'
         return joined
 
     def _statements_fall_through(self, statements: list[Statement]) -> bool:
@@ -1773,7 +1723,7 @@ class SemanticPass:
 
         It is checked where it appears, against the state there. It cannot return
         or let an error escape, and it cannot change what code after it sees as
-        moved or assigned.
+        assigned.
         """
         before = dict(self.ownership_states)
         saved = (self.current_raises, self.current_caught_errors, self.current_rethrow_errors)
@@ -1788,7 +1738,8 @@ class SemanticPass:
             self.current_raises, self.current_caught_errors, self.current_rethrow_errors = saved
         if any(self.ownership_states.get(key) != state for key, state in before.items()):
             raise SemanticError(
-                'A deferred statement cannot move a value or assign a variable declared outside it.'
+                'A deferred statement cannot assign a variable declared outside it '
+                'that is not yet assigned.'
             )
         self.ownership_states = before
 
@@ -1858,8 +1809,7 @@ class SemanticPass:
     ) -> TypeReference:
         """Type an array literal against the array value it initializes.
 
-        A literal is a fresh value, so the array type need not be copyable; each
-        element follows the ordinary copy-or-move rule for the element type.
+        Each element is copied into its slot.
         """
         if not self._is_array_type(target_type) or self._is_borrow_type(target_type):
             raise SemanticError(
@@ -1881,10 +1831,6 @@ class SemanticPass:
             if count.value != length:
                 raise SemanticError(
                     f'Array repeat count {count.value} does not match type "{self._type_name(target_type)}".'
-                )
-            if not self._is_copyable_type(element_type):
-                raise SemanticError(
-                    f'Array repeat value must be copyable, got "{self._type_name(element_type)}".'
                 )
             values = [expression.value]
         else:
@@ -1967,39 +1913,6 @@ class SemanticPass:
             if check_reads and self._expression_reads_place(value_type):
                 self._validate_read_access(expression, scope, f'read of "{expression.name}"')
             return value_type
-        if type(expression) is MoveExpression:
-            place = self._ownership_place(
-                expression.expr, scope, require_static_index=True
-            )
-            if place is None:
-                raise SemanticError(
-                    'move requires an owned local, owned parameter, field, or '
-                    'compile-time fixed-array index.'
-                )
-            _, root, projections = place
-            root_info = scope.get(root)
-            if root_info is not None and root_info.constant:
-                raise SemanticError(f'Cannot move constant "{root}".')
-            if root == 'self' and not projections:
-                raise SemanticError('Cannot move the complete self value.')
-            self._require_place_initialized(place)
-            move_accesses = self._place_accesses(expression.expr, 'inout', scope)
-            try:
-                self._check_borrow_conflicts(
-                    move_accesses,
-                    scope,
-                    f'move of "{self._ownership_place_label(place)}"',
-                    ignore_owners=self._place_source_owners(expression.expr, scope),
-                )
-            except SemanticError as error:
-                raise SemanticError(
-                    f'Cannot move "{self._ownership_place_label(place)}" while it is borrowed.'
-                ) from error
-            result_type = self._expression_type(expression.expr, scope, check_reads=False)
-            if self._is_borrow_type(result_type):
-                raise SemanticError('Borrowed values cannot be moved.')
-            self._set_place_state(place, 'moved')
-            return result_type
         if type(expression) is DereferenceExpression:
             if self.unsafe_depth == 0:
                 raise SemanticError('Raw pointer dereference requires an unsafe context.')
@@ -2203,11 +2116,6 @@ class SemanticPass:
         declaration = self.types.get(self._type_name(enum_type))
         if type(declaration) is not EnumDeclaration:
             raise SemanticError('match requires a union value.')
-        if (
-            scrutinee_type.borrow is None
-            and type(statement.scrutinee) not in {MoveExpression, EnumVariantExpression, FunctionCall}
-        ):
-            raise SemanticError('Matching an owned place requires &in, &inout, or move.')
         variants = {variant.name: variant for variant in declaration.variants}
         initial = dict(self.ownership_states)
         outcomes: list[dict[object, str]] = []
@@ -2530,10 +2438,7 @@ class SemanticPass:
         if method_name == 'write':
             if len(call.parameters) != 1:
                 raise SemanticError('MaybeUninit.write expects one value.')
-            argument = call.parameters[0]
-            expression: Expression = argument
-            if type(argument) is VariableExpression:
-                expression = MoveExpression(argument, span=argument.span)
+            expression: Expression = call.parameters[0]
             actual = self._expression_type_for_target(expression, element, scope)
             self._expect_assignable(element, actual, expression, 'MaybeUninit.write value')
             if receiver_type.borrow == 'in':
@@ -2687,9 +2592,9 @@ class SemanticPass:
         argument: Expression,
         scope: SemanticScope,
     ) -> tuple[BorrowAccess, ...]:
-        if type(argument) in {BorrowExpression, MoveExpression}:
+        if type(argument) is BorrowExpression:
             raise SemanticError(
-                f'Call arguments do not accept explicit borrow or move markers; '
+                f'Call arguments do not accept explicit borrow markers; '
                 f'parameter "{parameter.name}" determines its passing behavior.'
             )
         if parameter.type.borrow in {'out', 'inout', 'init'}:
@@ -2745,25 +2650,8 @@ class SemanticPass:
                 self._set_place_state(init_place, 'initialized')
             return borrow_accesses
 
-        expression = argument
-        fieldless_variant = (type(argument) is VariableExpression
-                             and self._fieldless_enum_value_type(argument) is not None)
-        if (parameter.passing_mode == 'move' and type(argument) is VariableExpression
-                and not fieldless_variant):
-            expression = MoveExpression(argument)
-            expression.span = argument.span
-        elif (parameter.passing_mode == 'move' and self._raw_place_paths(argument)
-              and not fieldless_variant):
-            raise SemanticError(
-                f'Parameter "{parameter.name}" requires ownership of a whole local, '
-                'owned parameter, or temporary value.'
-            )
-        actual_type = self._expression_type_for_target(expression, parameter.type, scope)
-        self._expect_assignable(parameter.type, actual_type, expression, f'parameter "{parameter.name}"')
-        if parameter.passing_mode == 'copy' and not self._is_copyable_type(parameter.type):
-            raise SemanticError(
-                f'Parameter "{parameter.name}" of function "{function_name}" requires a copyable type.'
-            )
+        actual_type = self._expression_type_for_target(argument, parameter.type, scope)
+        self._expect_assignable(parameter.type, actual_type, argument, f'parameter "{parameter.name}"')
         return ()
 
     def _validate_borrow_return(
@@ -3419,21 +3307,6 @@ class SemanticPass:
     ) -> None:
         if type(source_expression) in {ArrayLiteralExpression, ArrayRepeatExpression}:
             return  # Checked against the target by _array_literal_type.
-        if (
-            source_expression is not None
-            and type(source_expression) is not MoveExpression
-            and (self._raw_place_paths(source_expression) or isinstance(source_expression, MemberExpression))
-            and not self._is_borrow_type(target_type)
-            and not self._is_copyable_type(target_type)
-        ):
-            label = (
-                source_expression.name
-                if type(source_expression) is VariableExpression
-                else 'place expression'
-            )
-            raise SemanticError(
-                f'Cannot copy non-copyable value "{label}"; use move on a whole local.'
-            )
         if self._is_assignable(target_type, source_type, source_expression):
             return
         raise SemanticError(
@@ -3469,7 +3342,6 @@ class SemanticPass:
                 self._is_array_type(source_type)
                 and target_type.array_size == source_type.array_size
                 and self._same_element_type(target_type, source_type)
-                and self._is_copyable_type(target_type)
             )
         if self._is_slice_type(target_type):
             return self._is_slice_type(source_type) and self._same_element_type(target_type, source_type)
@@ -3488,42 +3360,6 @@ class SemanticPass:
                 return True
             return implicit_conversion_allowed(source_name, target_name)
         return target_name == source_name
-
-    def _is_copyable_type(
-        self, type_ref: TypeReference, seen: set[str] | None = None
-    ) -> bool:
-        if type_ref.borrow == 'in':
-            return True
-        if type_ref.pointer_mode is not None:
-            return True
-        if type_ref.borrow in {'out', 'inout'} or type_ref.is_slice:
-            return False
-        element = self._element_type(type_ref)
-        name = self._type_name(element)
-        if is_builtin_type(name) or name in {'str', 'c_char', 'c_void', 'type'}:
-            return True
-        declaration = self.types.get(name)
-        if declaration is None:
-            return True
-        if getattr(declaration, 'language_item', None) == 'MaybeUninit':
-            return False
-        if (name, 'Copyable') in self.implementations:
-            return True
-        if getattr(declaration, 'extern', False) or any(
-            method.name == 'deinit' for method in declaration.methods
-        ):
-            return False
-        seen = set(seen or ())
-        if name in seen:
-            return True
-        seen.add(name)
-        if type(declaration) is EnumDeclaration:
-            return all(
-                self._is_copyable_type(parameter.type, seen)
-                for variant in declaration.variants
-                for parameter in variant.parameters
-            )
-        return all(self._is_copyable_type(field.type, seen) for field in declaration.fields)
 
     def _borrow_compatible(self, expected: TypeReference, actual: TypeReference) -> bool:
         if not self._is_borrow_type(actual):

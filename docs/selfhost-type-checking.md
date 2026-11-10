@@ -41,7 +41,7 @@ The symbolic-model migration separates these responsibilities:
 - `type_support.jack`: shared source/declaration helpers, without body inference.
 - `type_resolution.jack`: declared types, generic applications, and signatures.
 - `type_relations.jack`: substitution of members, compatibility, storage legality,
-  error-payload rules, and structural copyability.
+  and error-payload rules.
 - `typing.jack`: body traversal, contextual checks, flow, and refinement.
 
 `TypeTables` owns symbolic storage. Value arguments and dependent extents now
@@ -358,8 +358,26 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    and raw pointers compare by address; the bootstrap no longer treats
    untargeted intrinsic calls as mutating every refined place. The lexer
    generator stays on `SystemAllocator` because it runs at comptime.
-   (d) Remove `move`, `Copyable` and
-   move checks. (e) Borrows become plain pointers, `&init` becomes `&out`.
+   (d) **Done.** `move`, `Copyable` and move tracking are gone from both
+   compilers. Stage 0: no `MoveExpression`/`HIRMoveExpression`, no
+   `passing_mode`, no copy helpers or `_maybe_custom_copy`; definite assignment
+   keeps only its own states (`moved`, `conditional` and "partially moved" are
+   gone); comptime has no `moved_names` and copies of intrinsic resources alias
+   them; a plain `match (value)` lowers to ownership `copy`. The interpreter
+   copies every stored value, including `MaybeUninit.write` and union payloads,
+   and `MaybeUninit` copies keep empty slots empty. Bootstrap: no
+   `move_expression`, consuming flag, `move_flag`, copyability check kind,
+   `structural_copyability` or `Copyable`/`move_field` builtins, and the
+   diagnostics `type.non-copyable`, `type.match-ownership`,
+   `type.explicit-move-argument`, `type.extern-c-move` and
+   `type.invalid-parameter-contract` no longer exist. A receiver without a
+   borrow type (`reset(self)`) is now a parse error in both compilers; the
+   corpus records the former copy rejections as accepted programs. No copy
+   restriction remains; borrow aliasing is still governed by the borrow
+   checker until (e).
+   `tests/test_copies.py` covers copy semantics on every backend;
+   `test_ownership.py` was removed (its refinement test moved to
+   `test_semantic_pass.py`). (e) Borrows become plain pointers, `&init` becomes `&out`.
    (f) Definite assignment becomes its own component, with reachability from the
    analysis instead of `_statements_fall_through` and handlers starting from every
    state inside the `try` body. (g) The bootstrap checker follows.
@@ -571,9 +589,8 @@ Separate stage-0 defects, deliberately kept out of these commits:
 | Nullability | Nullable pointers require evidence before use | Contextual null; binding/projection-aware branch and short-circuit facts; mutation invalidates facts | `test_nullable_pointer_refinement_is_binding_and_branch_local`, `test_field_refinement_distinguishes_owners_and_mutating_calls` |
 | Explicit errors | Calls, raises and rethrows must be handled or propagated | Explicit sets and nested catch contexts; inferred sets remain pending | `test_explicit_errors_are_caught_or_propagated`, `test_generic_bodies_still_check_independent_explicit_error_contracts` |
 | Struct literals | Every field is initialized exactly once with a compatible value | Completeness, duplicates, contextual literal ranges and substituted field types | `test_struct_literal_fields_are_complete_and_contextually_checked`, `test_generic_struct_literals_check_substituted_field_types` |
-| Copyability | Plain contracts copy; resource values require moves | Structural primitive/aggregate copyability, consuming destructors, explicit override obligations | `test_plain_parameters_and_copies_reject_resource_types`, `test_union_payload_contracts_are_validated_at_declaration` |
-| Instantiated copy contracts | Substitution cannot change a plain parameter into a move | Recheck effective function, constructor and variant parameter types; move/comptime/borrow contracts are not plain runtime copies | `test_substituted_plain_parameters_require_copyable_arguments`, `test_substituted_move_and_borrow_contracts_do_not_require_copyability` |
-| Destructor calls | Only ownership cleanup invokes destructors | Explicit runtime and comptime calls are rejected in stage 0 and bootstrap | `test_destructors_cannot_be_called_explicitly`; stage-0 `test_rejects_explicit_destructor_calls`, `test_comptime_destructors_cannot_be_called_explicitly` |
+| Copies (D15) | Every value copies as bytes; there is no copyability check and no `move` | Plain parameters, assignments, union payloads and plain matches accept types declaring `deinit`; receivers must be typed borrows | `test_plain_parameters_and_copies_accept_types_declaring_deinit`, `test_substituted_parameters_accept_types_declaring_deinit`, `test_plain_match_on_an_owned_place_copies_it`, `test_receivers_must_be_typed_borrows`; stage-0 `tests/test_copies.py` |
+| Release calls | Nothing is destroyed implicitly; `deinit` is an ordinary method | Explicit calls, including under `defer`, check like any method call | `test_deinit_is_called_explicitly_like_any_method`; stage-0 `test_types_with_deinit_copy_and_release_only_explicitly` |
 | Constructors | Initialization obeys the inherent constructor signature | Arity, contextual arguments and explicit error propagation | `test_constructor_contracts_and_explicit_errors` |
 | Views | Field modes restrict access without changing intrinsic field types | Concrete structural view compatibility, readable/writable field projections | `test_concrete_views_preserve_field_modes` |
 | Symbolic extents | Identity follows resolved names and expression structure | Parentheses ignored; repeated bound names/operators reuse identities; no arithmetic folding or commutativity | `test_symbolic_array_identity_uses_bindings_and_ignores_parentheses`, `test_array_extents_have_intrinsic_integer_types` |
@@ -616,7 +633,7 @@ The bootstrap graph now returns status 3 without type diagnostics. Its computed
 and generic dependencies still require later phases. This is a regression gate,
 not full acceptance: exhaustive check coverage, remaining declaration contracts,
 and independent full-graph type/conversion/target comparisons remain outstanding.
-Structural copyability, effective call records and recorded control-flow outcomes
+Effective call records and recorded control-flow outcomes
 are implemented. Non-null facts remain separate from intrinsic types; branch
 joins intersect facts on falling-through paths, including guard-return patterns.
 Known nested errors already handled by an inner catch do not make unrelated

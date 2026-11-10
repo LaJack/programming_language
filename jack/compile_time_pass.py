@@ -46,7 +46,6 @@ try:
         IndexExpression,
         LiteralExpression,
         ModuleDeclaration,
-        MoveExpression,
         Match,
         MatchArm,
         ImportDeclaration,
@@ -116,7 +115,6 @@ except ImportError:
         IndexExpression,
         LiteralExpression,
         ModuleDeclaration,
-        MoveExpression,
         Match,
         MatchArm,
         ImportDeclaration,
@@ -205,7 +203,6 @@ class ComptimeEnumValue:
 class ComptimeUnionField:
     name: str
     type_ref: TypeReference
-    passing_mode: str
     span: SourceSpan | None = None
 
 
@@ -363,7 +360,6 @@ class CompileTimeScope:
         self.variables: dict[str, LiteralExpression] = {}
         self.runtime_constants: set[str] = set()
         self.runtime_names: set[str] = set()
-        self.moved_names: set[str] = set()
         # Deferred statements of this block, run in reverse when it exits.
         self.deferred: list[Defer] = []
         # Type bindings of this frame that are transparent aliases.
@@ -409,8 +405,6 @@ class CompileTimeScope:
             return True
 
         current = scope.variables[parts[0]]
-        if parts[0] in scope.moved_names:
-            raise CompileTimeError(f'Comptime value "{parts[0]}" has been moved.')
         current_path = parts[0]
         for field_name in parts[1:-1]:
             current = self._field_value(current, field_name, current_path)
@@ -432,9 +426,6 @@ class CompileTimeScope:
         scope = self._scope_containing(parts[0])
         if scope is None:
             return None
-
-        if parts[0] in scope.moved_names:
-            raise CompileTimeError(f'Comptime value "{parts[0]}" has been moved.')
 
         current = scope.variables[parts[0]]
         current_path = parts[0]
@@ -594,7 +585,7 @@ class CompileTimePass:
         interface = self.interfaces.get(interface_name)
         method_names = (
             {method.name for method in interface.methods}
-            if interface is not None else {'init'} if interface_name == 'Copyable' else set()
+            if interface is not None else set()
         )
         seen: set[int] = set()
 
@@ -647,20 +638,6 @@ class CompileTimePass:
                     if parameter.comptime and parameter.type.name == 'type'
                     },
                 }
-                for parameter in declaration.parameters:
-                    generic = type_parameters.get(parameter.type.name)
-                    if (
-                        generic is not None
-                        and not parameter.comptime
-                        and parameter.type.borrow is None
-                        and parameter.passing_mode == 'copy'
-                        and not self._parameter_has_constraint(generic, 'Copyable')
-                    ):
-                        raise CompileTimeError(
-                            f'Generic parameter "{parameter.name}" copies type '
-                            f'"{generic.name}"; declare "{generic.name}: Copyable".',
-                            parameter.span,
-                        )
 
     def _parameter_has_constraint(
         self, parameter: VariableDeclaration, interface_name: str
@@ -683,7 +660,7 @@ class CompileTimePass:
                     f'Unknown implementation type "{implementation.type_name}".',
                     implementation.span,
                 )
-            if interface is None and implementation.interface.name != 'Copyable':
+            if interface is None:
                 raise CompileTimeError(
                     f'Unknown interface "{implementation.interface.name}".',
                     implementation.span,
@@ -696,16 +673,12 @@ class CompileTimePass:
                     implementation.span,
                 )
             seen.add(key)
-            interface_module = interface.module_name if interface is not None else None
-            if implementation.module_name not in {type_decl.module_name, interface_module}:
+            if implementation.module_name not in {type_decl.module_name, interface.module_name}:
                 raise CompileTimeError(
                     'An implementation must be declared in the module owning its type or interface.',
                     implementation.span,
                 )
-            requirements = (
-                {method.name: method for method in interface.methods}
-                if interface is not None else {'init': self._copyable_requirement()}
-            )
+            requirements = {method.name: method for method in interface.methods}
             entries: dict[str, FunctionDeclaration | None] = {}
             for use in implementation.uses:
                 if use.name in entries:
@@ -740,13 +713,6 @@ class CompileTimePass:
                         f'"{implementation.interface.name}".', candidate.span,
                     )
 
-    def _copyable_requirement(self) -> FunctionDeclaration:
-        return FunctionDeclaration(
-            'init', [VariableDeclaration('other', TypeReference('Self', borrow='in'))],
-            [], TypeReference('void'),
-            self_parameter=VariableDeclaration('self', TypeReference('Self', borrow='init')),
-        )
-
     def _interface_signature_key(self, method: FunctionDeclaration) -> tuple[object, ...]:
         parameters = [method.self_parameter, *method.parameters]
         return (
@@ -754,7 +720,6 @@ class CompileTimePass:
             tuple(
                 (
                     parameter.comptime,
-                    parameter.passing_mode,
                     self._constraint_type_key(parameter.type),
                 )
                 for parameter in parameters if parameter is not None
@@ -1372,7 +1337,6 @@ class CompileTimePass:
                 fields.append(VariableDeclaration(
                     field.name,
                     copy.deepcopy(concrete_type),
-                    passing_mode=field.passing_mode,
                     span=field.span,
                 ))
             variants.append(EnumVariant(variant.name, fields, span=variant.span))
@@ -1394,7 +1358,7 @@ class CompileTimePass:
             raise CompileTimeError(f'Generated {role} name "{name}" is not a valid Jack identifier.')
         if name in {'as', 'catch', 'comptime', 'const', 'else', 'extern', 'false', 'for', 'if',
                     'implements', 'import', 'in', 'inout', 'interface', 'match', 'module',
-                    'move', 'out', 'print', 'pub', 'raise', 'raises', 'rethrow', 'return',
+                    'out', 'print', 'pub', 'raise', 'raises', 'rethrow', 'return',
                     'struct', 'true', 'try', 'union', 'unsafe', 'use', 'view', 'while'}:
             raise CompileTimeError(f'Generated {role} name "{name}" is a Jack keyword.')
 
@@ -1572,11 +1536,6 @@ class CompileTimePass:
     def _apply_function_declaration(
         self, declaration: FunctionDeclaration, scope: CompileTimeScope
     ) -> list[Statement]:
-        if any(
-            parameter.comptime and parameter.passing_mode == 'move'
-            for parameter in declaration.parameters
-        ):
-            raise CompileTimeError('Comptime parameters cannot use move.')
         if declaration.extern:
             if any(parameter.comptime for parameter in declaration.parameters):
                 raise CompileTimeError('Extern function parameters cannot be marked comptime.')
@@ -1850,9 +1809,6 @@ class CompileTimePass:
         if type(expression) is BorrowExpression:
             prelude, expr = self._apply_expression(expression.expr, scope)
             return prelude, BorrowExpression(expression.mode, expr)
-        if type(expression) is MoveExpression:
-            prelude, expr = self._apply_expression(expression.expr, scope)
-            return prelude, MoveExpression(expr)
         if type(expression) is DereferenceExpression:
             prelude, expr = self._apply_expression(expression.expr, scope)
             return prelude, DereferenceExpression(expr)
@@ -2096,8 +2052,6 @@ class CompileTimePass:
             if declaration is not None and any(
                 method.name == method_name for method in declaration.methods
             ):
-                matches.append(interface_name)
-            elif interface_name == 'Copyable' and method_name == 'init':
                 matches.append(interface_name)
         if len(matches) > 1:
             raise CompileTimeError(
@@ -2515,26 +2469,7 @@ class CompileTimePass:
             for implementation in self.implementations
         ):
             return True
-        if interface != 'Copyable':
-            return False
-        if type_ref.borrow == 'in':
-            return True
-        if type_ref.borrow in {'out', 'inout'} or type_ref.is_slice:
-            return False
-        if is_builtin_type(name) or name in {'str', 'c_char', 'c_void', 'type'}:
-            return True
-        if declaration is None or getattr(declaration, 'extern', False):
-            return False
-        if any(method.name == 'deinit' for method in declaration.methods):
-            return False
-        if type(declaration) is EnumDeclaration:
-            return all(
-                self._type_satisfies_constraint(parameter.type, 'Copyable')
-                for variant in declaration.variants
-                for parameter in variant.parameters
-            )
-        return all(self._type_satisfies_constraint(field.type, 'Copyable')
-                   for field in declaration.fields)
+        return False
 
     def _generic_source_name(self, concrete_name: str) -> str:
         return concrete_name.split('$comptime$', 1)[0]
@@ -2556,13 +2491,10 @@ class CompileTimePass:
 
     def _eval_comptime_argument(
         self, argument: object, expected_type: TypeReference, scope: CompileTimeScope,
-        passing_mode: str = 'copy',
     ) -> LiteralExpression:
         if self._is_type_type(expected_type):
             return LiteralExpression(self._eval_comptime_type_argument(argument, scope), 'type')
         expression = self._argument_as_expression(argument)
-        if self.executor.lexical_depth and passing_mode == 'move' and isinstance(expression, VariableExpression):
-            expression = MoveExpression(expression, span=expression.span)
         if expected_type.borrow is not None:
             if type(expression) is BorrowExpression:
                 raise CompileTimeError(
@@ -2647,7 +2579,7 @@ class CompileTimePass:
         call = self._resolve_type_value_conversion(call, scope)
         if call.function_name == 'Union':
             return self._eval_comptime_union_constructor(call, scope)
-        if call.function_name in {'variant', 'field', 'move_field'}:
+        if call.function_name in {'variant', 'field'}:
             return self._eval_comptime_union_metadata(call, scope)
         if call.function_name in self.TYPE_LAYOUT_QUERY_FUNCTIONS:
             return self._eval_comptime_layout_function_call(call, scope)
@@ -2694,7 +2626,7 @@ class CompileTimePass:
 
         function_scope = CompileTimeScope(scope)
         for parameter, argument in zip(declaration.parameters, call.parameters):
-            value = self._eval_comptime_argument(argument, parameter.type, function_scope, parameter.passing_mode)
+            value = self._eval_comptime_argument(argument, parameter.type, function_scope)
             function_scope.declare(parameter.name, value)
 
         return_type = self._apply_type_reference(declaration.return_type, function_scope)
@@ -2729,7 +2661,7 @@ class CompileTimePass:
             else:
                 call_scope.declare(
                     parameter.name,
-                    self._eval_comptime_argument(argument, parameter.type, call_scope, parameter.passing_mode),
+                    self._eval_comptime_argument(argument, parameter.type, call_scope),
                 )
         if source_name in {
             'create', 'open_append', 'open_read_write', 'write_stdout',
@@ -2873,7 +2805,7 @@ class CompileTimePass:
     def _eval_comptime_union_metadata(
         self, call: FunctionCall, scope: CompileTimeScope
     ) -> LiteralExpression:
-        if call.function_name in {'field', 'move_field'}:
+        if call.function_name == 'field':
             if len(call.parameters) != 2:
                 raise CompileTimeError(
                     f'{call.function_name} expects a name and a type.'
@@ -2886,7 +2818,6 @@ class CompileTimePass:
                 ComptimeUnionField(
                     name.value,
                     copy.deepcopy(type_ref),
-                    'move' if call.function_name == 'move_field' else 'copy',
                     call.span,
                 ),
                 'UnionField',
@@ -2986,7 +2917,7 @@ class CompileTimePass:
         values: list[LiteralExpression] = []
         call_scope = CompileTimeScope(scope)
         for parameter, argument in zip(declaration.parameters, call.parameters):
-            value = self._eval_comptime_argument(argument, parameter.type, call_scope, parameter.passing_mode)
+            value = self._eval_comptime_argument(argument, parameter.type, call_scope)
             call_scope.declare(parameter.name, value)
             values.append(value)
 
@@ -3125,7 +3056,7 @@ class CompileTimePass:
         method_scope.declare('self', receiver)
         for parameter, argument in zip(method.parameters, call.parameters):
             value = self._eval_comptime_argument(
-                argument, parameter.type, scope, parameter.passing_mode
+                argument, parameter.type, scope
             )
             method_scope.declare(parameter.name, value)
 
@@ -3152,10 +3083,7 @@ class CompileTimePass:
         if method_name == 'init':
             if len(arguments) != 2:
                 raise CompileTimeError('Vector.init expects allocator and initial capacity.')
-            argument = arguments[0]
-            if self.executor.lexical_depth and isinstance(argument, VariableExpression):
-                argument = MoveExpression(argument, span=argument.span)
-            allocator = self._eval_comptime_expression(argument, scope)
+            allocator = self._eval_comptime_expression(arguments[0], scope)
             requested = self._eval_comptime_expression(arguments[1], scope)
             capacity = int(requested.value)
             maximum = self._comptime_static_allocator_capacity(allocator)
@@ -3169,10 +3097,7 @@ class CompileTimePass:
         if method_name == 'push':
             if len(arguments) != 1:
                 raise CompileTimeError('Vector.push expects one value.')
-            argument = arguments[0]
-            if self.executor.lexical_depth and isinstance(argument, VariableExpression):
-                argument = MoveExpression(argument, span=argument.span)
-            value = self._eval_comptime_expression(argument, scope)
+            value = self._eval_comptime_expression(arguments[0], scope)
             item = LiteralExpression(
                 self._cast_comptime(
                     value.value, vector.element_type, source_type=value.type
@@ -4052,8 +3977,6 @@ class CompileTimePass:
             return self._expression_has_comptime_root(expression.target, scope, constants)
         if type(expression) is BorrowExpression:
             return self._expression_has_comptime_root(expression.expr, scope, constants)
-        if type(expression) is MoveExpression:
-            return self._expression_has_comptime_root(expression.expr, scope, constants)
         if type(expression) is UnaryExpression:
             return self._expression_has_comptime_root(expression.expr, scope, constants)
         if type(expression) is CompositeExpression:
@@ -4356,8 +4279,6 @@ class CompileTimePass:
             borrowed = copy.deepcopy(inner_type)
             borrowed.borrow = expression.mode
             return borrowed
-        if type(expression) is MoveExpression:
-            return self._infer_expression_type(expression.expr, env, functions, types)
         if type(expression) is UnaryExpression:
             return self._infer_expression_type(expression.expr, env, functions, types)
         if type(expression) is CompositeExpression:
@@ -4400,8 +4321,6 @@ class CompileTimePass:
         elif type(expression) is ArrayRepeatExpression:
             self._infer_raises_from_expression(expression.value, env, functions, types, errors)
         elif type(expression) is BorrowExpression:
-            self._infer_raises_from_expression(expression.expr, env, functions, types, errors)
-        elif type(expression) is MoveExpression:
             self._infer_raises_from_expression(expression.expr, env, functions, types, errors)
         elif type(expression) is UnaryExpression:
             self._infer_raises_from_expression(expression.expr, env, functions, types, errors)
@@ -4530,7 +4449,6 @@ class CompileTimePass:
             declaration.expr,
             constructor_args=copy.deepcopy(declaration.constructor_args),
             public=declaration.public,
-            passing_mode=declaration.passing_mode,
         )
 
     def _runtime_type_declaration(self, declaration: TypeDeclaration, scope: CompileTimeScope) -> TypeDeclaration:
@@ -4724,8 +4642,6 @@ class CompileTimePass:
             return f'{self._expression_label(expression.target)}[{start}..{end}]'
         if type(expression) is BorrowExpression:
             return f'&{expression.mode} {self._expression_label(expression.expr)}'
-        if type(expression) is MoveExpression:
-            return f'move {self._expression_label(expression.expr)}'
         if type(expression) is StructLiteralExpression:
             fields = ', '.join(
                 f'{field.name} = {self._expression_label(field.expr)}'
@@ -4826,14 +4742,13 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         if self.lexical_depth:
             owned = set()
             for name, literal in child.variables.items():
-                if name != 'self' and name not in child.moved_names:
+                if name != 'self':
                     self._collect_owned(literal, owned)
             if returned is not None and self._borrows_owned(returned.value, owned):
                 raise CompileTimeError('A comptime borrow cannot escape its local owner.')
             ancestor = child.parent
             while ancestor is not None:
-                if any(self._borrows_owned(value, owned) for name, value in ancestor.variables.items()
-                       if name not in ancestor.moved_names):
+                if any(self._borrows_owned(value, owned) for value in ancestor.variables.values()):
                     raise CompileTimeError('A comptime borrow cannot escape its local owner.')
                 ancestor = ancestor.parent
         return returned
@@ -4878,31 +4793,9 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         owned = set()
         self._collect_owned(value, owned)
         while scope is not None:
-            if any(self._borrows_owned(item, owned) for name, item in scope.variables.items()
-                   if name not in scope.moved_names):
-                raise CompileTimeError('Cannot move or overwrite a borrowed comptime owner.')
+            if any(self._borrows_owned(item, owned) for item in scope.variables.values()):
+                raise CompileTimeError('Cannot overwrite a borrowed comptime owner.')
             scope = scope.parent
-
-    def _take_variable(self, expression, scope):
-        value = scope.get(expression.name)
-        if value is None:
-            raise CompileTimeError(f'Unknown comptime value "{expression.name}".')
-        if isinstance(value.value, ComptimeBorrowValue):
-            raise CompileTimeError('Cannot move a comptime borrow.')
-        self._ensure_unborrowed(value, scope)
-        parts = expression.name.split('.')
-        owner = scope._scope_containing(parts[0])
-        if owner.parent is None:
-            raise CompileTimeError('Cannot move a global comptime value.', expression.span)
-        if len(parts) == 1:
-            owner.moved_names.add(parts[0])
-            # Detach the transferred cell so later assignment cannot mutate it.
-            return LiteralExpression(value.value, value.type, span=value.span)
-        parent = scope.get('.'.join(parts[:-1]))
-        if not isinstance(parent.value, ComptimeStructValue):
-            raise CompileTimeError('Invalid comptime move target.')
-        parent.value.fields.pop(parts[-1])
-        return value
 
     def _eval_expression(self, expression, scope):
         outermost = self.expression_depth == 0
@@ -4916,10 +4809,6 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                 result = self._eval_enum_variant(variant, scope)
             elif isinstance(expression, MemberExpression):
                 result = _clone_comptime_literal(self._member_cell(expression, scope))
-            elif self.lexical_depth and isinstance(expression, MoveExpression):
-                if not isinstance(expression.expr, VariableExpression):
-                    raise CompileTimeError('Unsupported comptime move target.', expression.span)
-                result = self._take_variable(expression.expr, scope)
             else:
                 result = super()._eval_expression(expression, scope)
             return result
@@ -5052,15 +4941,6 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
             else self._assignment_cell(assignment.name, scope)
         )
         if type(assignment.name) is str:
-            owner = scope._scope_containing(assignment.name)
-            if owner is not None and assignment.name in owner.moved_names:
-                value = self._eval_expression(assignment.expr, scope)
-                current = owner.variables[assignment.name]
-                current.value = self.compile_time_pass._cast_comptime(
-                    value.value, self.compile_time_pass._literal_type_reference(current), source_type=value.type
-                )
-                owner.moved_names.remove(assignment.name)
-                return
             current = scope.get(assignment.name)
             if current is None:
                 raise CompileTimeError(
@@ -5169,13 +5049,6 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
     ) -> LiteralExpression:
         value = scope.get(variable.name)
         if value is not None:
-            if self.lexical_depth and isinstance(value.value, (
-                ComptimeVectorValue, ComptimeFileValue, ComptimeStringValue, ComptimeStringBuilderValue
-            )):
-                raise CompileTimeError(f'Comptime value "{variable.name}" requires an ownership transfer.', variable.span)
-            if self.lexical_depth and isinstance(value.value, ComptimeStructValue):
-                if not self.compile_time_pass._type_satisfies_constraint(value.value.type_ref, 'Copyable'):
-                    raise CompileTimeError(f'Comptime value "{variable.name}" is not Copyable.', variable.span)
             if value.type == 'type':
                 raise CompileTimeError(f'Cannot use type "{variable.name}" as a value.')
             if (

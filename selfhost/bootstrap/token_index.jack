@@ -71,5 +71,5 @@ pub TokenIndex token_index(&in ParsedFile file)
         order.replace(index, value);
         sift(file, order, usize(0), index);
     }
-    return TokenIndex { order = move order };
+    return TokenIndex { order = order };
 }

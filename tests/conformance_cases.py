@@ -34,8 +34,8 @@ CONFORMANCE_CASES = (
         name='nested_borrowed_matches_return_and_ignore_resources',
         source='''
             struct Resource { i32 value; }
-            union Inner { empty; some(move Resource value); }
-            union Outer { item(move Inner inner); }
+            union Inner { empty; some(Resource value); }
+            union Outer { item(Inner inner); }
             i32 inspect(&in Outer outer) {
                 match (outer) {
                     .item(inner) {
@@ -60,7 +60,7 @@ CONFORMANCE_CASES = (
         expected_stdout='inspect(outer) = 7\n',
     ),
     ConformanceCase(
-        name='interfaces_and_custom_copyable',
+        name='interfaces_and_copies',
         source='''
             interface Tagged {
                 i32 tag(&in self);
@@ -76,13 +76,6 @@ CONFORMANCE_CASES = (
                 i32 tag(&in self) { return self.value; }
             }
 
-            Resource implements Copyable {
-                init(&init self, &in Self other) {
-                    self.value = other.value + 100;
-                    print(f"copy {other.value}");
-                }
-            }
-
             void inspect(comptime type T: Tagged, &in T value) { print(value.tag()); }
             void duplicate(Resource value) { print(value.value); }
 
@@ -91,28 +84,21 @@ CONFORMANCE_CASES = (
             inspect(Resource, second);
             duplicate(second);
         ''',
-        expected_stdout=(
-            'copy 7\nvalue.tag() = 107\ncopy 107\nvalue.value = 207\n'
-        ),
+        # Copies are bitwise (D15): every copy has the original value.
+        expected_stdout='value.tag() = 7\nvalue.value = 7\n',
     ),
     ConformanceCase(
-        name='custom_copyable_arrays',
+        name='array_copies_are_independent',
         source='''
             struct Resource { i32 value; }
 
-            Resource implements Copyable {
-                init(&init self, &in Self other) {
-                    self.value = other.value + 10;
-                    print(f"copy {other.value}");
-                }
-            }
-
-            Resource[2] first = [Resource { value = 0 }, Resource { value = 0 }];
+            Resource[2] first = [Resource { value = 1 }, Resource { value = 2 }];
             Resource[2] second = first;
+            first[0].value = 5;
+            print(second[0].value);
+            print(first[0].value);
         ''',
-        expected_stdout=(
-            'copy 0\ncopy 0\n'
-        ),
+        expected_stdout='<expr> = 1\n<expr> = 5\n',
     ),
     ConformanceCase(
         name='primitives_control_comptime_and_raw_bytes',
@@ -146,7 +132,7 @@ CONFORMANCE_CASES = (
     ConformanceCase(
         name='generic_type_specialization',
         source='''
-            struct Box(comptime type T: Copyable) {
+            struct Box(comptime type T) {
                 T value;
 
                 init(&init self, T value) {
@@ -256,7 +242,7 @@ CONFORMANCE_CASES = (
                 return resource;
             }
 
-            void consume(move Resource resource) {
+            void consume(Resource resource) {
                 print(resource.id);
             }
 
@@ -294,7 +280,7 @@ CONFORMANCE_CASES = (
                 Resource second;
 
                 void deinit(&inout self) {
-                    Resource extracted = move self.first;
+                    Resource extracted = self.first;
                     extracted.deinit();
                     self.second.deinit();
                 }

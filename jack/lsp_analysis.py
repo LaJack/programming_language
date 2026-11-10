@@ -30,7 +30,6 @@ from .ast_nodes import (
     LiteralExpression,
     Match,
     ModuleDeclaration,
-    MoveExpression,
     Print,
     Raise,
     Return,
@@ -70,12 +69,12 @@ SKIPPED_DIRECTORIES = {
 }
 JACK_KEYWORDS = {
     'as', 'catch', 'comptime', 'const', 'else', 'extern', 'false', 'for', 'if',
-    'implements', 'import', 'in', 'inout', 'interface', 'match', 'module', 'move', 'out',
+    'implements', 'import', 'in', 'inout', 'interface', 'match', 'module', 'out',
     'print', 'pub', 'raise', 'raises', 'rethrow', 'return', 'struct', 'true',
     'try', 'union', 'unsafe', 'use', 'view', 'while', 'defer', 'errdefer',
 }
 BUILTIN_TYPES = {
-    'void', 'str', 'c_char', 'c_void', 'type', 'Copyable', 'MaybeUninit',
+    'void', 'str', 'c_char', 'c_void', 'type', 'MaybeUninit',
     'UnionField', 'UnionVariant',
     *BUILTIN_TYPE_SPECS
 }
@@ -515,7 +514,6 @@ class _GraphIndexBuilder:
                         owner.module_name, owner.public, False, True, owner.id,
                         selection.start_offset, resolved_type=owner.resolved_type,
                         parameter_labels=tuple(
-                            f'{"move " if parameter.passing_mode == "move" else ""}'
                             f'{_type_label(parameter.type)} {parameter.name}'
                             for parameter in variant.parameters
                         ),
@@ -930,8 +928,6 @@ class _GraphIndexBuilder:
             if value is not None:
                 value.borrow = node.mode
             return value
-        if isinstance(node, MoveExpression):
-            return self._expression(node.expr, env)
         if isinstance(node, IndexExpression):
             value = self._expression(node.target, env)
             self._expression(node.index, env)
@@ -1376,7 +1372,6 @@ def _function_signature(node: FunctionDeclaration, name: str) -> str:
     parameters = [*([node.self_parameter] if node.self_parameter is not None else []), *node.parameters]
     values = ', '.join(
         f'{'comptime ' if parameter.comptime else ''}'
-        f'{'move ' if parameter.passing_mode == "move" else ""}'
         f'{_type_label(parameter.type)} {parameter.name}'
         f'{_constraint_label(parameter)}'
         for parameter in parameters
@@ -1402,7 +1397,6 @@ def _parameter_labels(
         return ()
     return tuple(
         f'{'comptime ' if item.comptime else ''}'
-        f'{'move ' if item.passing_mode == "move" else ""}'
         f'{_type_label(item.type)} {item.name}'
         f'{_constraint_label(item)}'
         for item in parameters

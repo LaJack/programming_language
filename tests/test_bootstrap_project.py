@@ -37,7 +37,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
         if (names.text(id) != text.as_str()) { return 2; }
         index = index + usize(1);
     }
-    NameInterner moved = move names;
+    NameInterner moved = names;
     if (moved.text(first) != "alpha" || moved.text(empty) != "") { return 3; }
     NameId indexed = moved.at(usize(1));
     if (indexed.equals(first) == false) { return 4; }
@@ -280,7 +280,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
         if (failed.has_errors() == false || poisoned.is_poisoned() == false) { return 27; }
     }
     FrontendProject failed_project = finish_project(other);
-    FrontendProject moved_failed_project = move failed_project;
+    FrontendProject moved_failed_project = failed_project;
     if (moved_failed_project.issue_count() != usize(2)) { return 37; }
     if (moved_failed_project.issue(omitted_issue).detail().code_text() != "test.omitted") { return 38; }
 
@@ -295,7 +295,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     if (rejected == false) { return 29; }
 
     FrontendProject project = finish_project(builder);
-    FrontendProject moved = move project;
+    FrontendProject moved = project;
     if (moved.module_count() != usize(1) || moved.symbol_count() != usize(1)
         || moved.scope_count() != usize(2) || moved.occurrence_count() != usize(2)
         || moved.deferred_count() != usize(1) || moved.has_errors()) { return 7; }
@@ -413,7 +413,7 @@ i32 verify(str bad_path, str good_path)
     try { second.issue(foreign); }
     catch ProjectReferenceError { rejected = true; }
     if (rejected == false) { return 6; }
-    FrontendProject moved = move first;
+    FrontendProject moved = first;
     moved.issue(foreign);
 
     DiagnosticBag unrelated(memory, usize(2));

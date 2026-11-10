@@ -80,7 +80,6 @@ FIELDS = {
     "unary_expression": {"operator": "syntax"},
     "binary_expression": {"operator": "syntax"},
     "borrow_expression": {"mode": "syntax"},
-    "move_expression": {},
     "dereference_expression": {},
     "call_expression": {},
     "member_expression": {"name": "reference"},

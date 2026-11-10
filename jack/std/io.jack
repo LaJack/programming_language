@@ -171,7 +171,7 @@ pub File create(str path) raises IoError { return open_mode(path, u8(1)); }
 pub File open_append(str path) raises IoError { return open_mode(path, u8(2)); }
 pub File open_read_write(str path) raises IoError { return open_mode(path, u8(3)); }
 
-pub void close(move File file) raises IoError {
+pub void close(File file) raises IoError {
     unsafe {
         i32 status = jack_io_close(file.handle);
         file.open = false;
@@ -193,7 +193,7 @@ pub Metadata metadata(str path) raises IoError {
 }
 
 pub ByteBuffer(A) read_to_end(
-    comptime type A: Allocator, &inout File file, move A allocator
+    comptime type A: Allocator, &inout File file, A allocator
 ) raises IoError, CapacityError, LayoutError, AllocationError {
     ByteBuffer(A) output(allocator);
     errdefer output.deinit();
@@ -211,7 +211,7 @@ pub ByteBuffer(A) read_to_end(
 }
 
 pub String(A) read_to_string(
-    comptime type A: Allocator, &inout File file, move A allocator
+    comptime type A: Allocator, &inout File file, A allocator
 ) raises IoError, Utf8Error, CapacityError, LayoutError, AllocationError {
     StringBuilder(A) builder(allocator);
     {

@@ -54,7 +54,6 @@ try:
         HIRMaybeUninitBorrowExpression,
         HIRMaybeUninitTakeExpression,
         HIRMaybeUninitWriteExpression,
-        HIRMoveExpression,
         HIRPointerCastExpression,
         HIRPointerOffsetExpression,
         HIRPrint,
@@ -130,7 +129,6 @@ except ImportError:
         HIRMaybeUninitBorrowExpression,
         HIRMaybeUninitTakeExpression,
         HIRMaybeUninitWriteExpression,
-        HIRMoveExpression,
         HIRPointerCastExpression,
         HIRPointerOffsetExpression,
         HIRPrint,
@@ -571,7 +569,8 @@ class JackAllocationRecord:
     typed_views: dict[tuple[str, int, int], JackArray] = field(default_factory=dict)
 
 
-_MOVED_VALUE = object()
+# Storage that holds no value yet: an unassigned field or `&init` place.
+_UNSET_VALUE = object()
 _UNINITIALIZED_VALUE = object()
 
 
@@ -591,8 +590,8 @@ class SymbolTable:
     def get(self, name: str) -> object:
         parts = self._split_name(name)
         obj = self._resolve_root(parts[0])
-        if obj is _MOVED_VALUE:
-            raise EvaluationError(f'Cannot use moved value "{parts[0]}".')
+        if obj is _UNSET_VALUE:
+            raise EvaluationError(f'Cannot use unassigned value "{parts[0]}".')
 
         for field in parts[1:]:
             try:
@@ -630,19 +629,6 @@ class SymbolTable:
         self.symbols[name] = value
         if constant:
             self.constant_names.add(name)
-
-    def take(self, name: str) -> object:
-        parts = self._split_name(name)
-        if len(parts) != 1:
-            raise NameResolutionError('Only whole variables can be moved.')
-        target_scope = self._scope_containing(name)
-        if target_scope is None:
-            raise NameResolutionError(f'Cannot move undeclared name "{name}".')
-        if name in target_scope.constant_names:
-            raise EvaluationError(f'Cannot move constant "{name}".')
-        value = target_scope.symbols[name]
-        target_scope.symbols[name] = _MOVED_VALUE
-        return value
 
     def assign(self, name: str, value: object) -> None:
         parts = self._split_name(name)
@@ -964,7 +950,7 @@ class Interpreter:
             setattr(value, field.name, (
                 self._default_value_for_type(field.type_ref, scope)
                 if getattr(field_declaration, 'language_item', None) == 'MaybeUninit'
-                else _MOVED_VALUE
+                else _UNSET_VALUE
             ))
         return value
 
@@ -1028,10 +1014,8 @@ class Interpreter:
                 if binding.symbol is None:
                     continue
                 index = binding.field_index
-                if statement.ownership == 'move':
-                    payload = value.payload[index]
-                    value.payload[index] = _MOVED_VALUE
-                    arm_scope.declare(binding.symbol.name, payload)
+                if statement.ownership == 'copy':
+                    arm_scope.declare(binding.symbol.name, copy.deepcopy(value.payload[index]))
                 else:
                     arm_scope.declare(
                         binding.symbol.name,
@@ -1042,9 +1026,6 @@ class Interpreter:
             return self._execute_hir_statements(arm.body or [], arm_scope, allow_return)
         finally:
             self._run_deferred(arm_scope, raised=self._raising())
-            if statement.ownership == 'move':
-                for index in range(len(value.payload)):
-                    value.payload[index] = _MOVED_VALUE
 
     def _execute_hir_while(
         self, statement: HIRWhile, scope: SymbolTable, allow_return: bool
@@ -1174,7 +1155,9 @@ class Interpreter:
                 expression.enum_name,
                 expression.variant_name,
                 expression.discriminant,
-                [self._eval_hir_expression(argument, scope) for argument in expression.arguments],
+                # Payloads are copies (D15), like any value stored in a place.
+                [self._eval_hir_expression_as_type(argument, argument.type_ref, scope)
+                 for argument in expression.arguments],
             )
         if isinstance(expression, HIRMatch):
             returned = self._execute_hir_match(expression, scope, allow_return=False)
@@ -1204,15 +1187,15 @@ class Interpreter:
             )
         if isinstance(expression, HIRBorrowExpression):
             return self._eval_hir_borrow(expression, scope)
-        if isinstance(expression, HIRMoveExpression):
-            return self._take_hir_place(expression.expr, scope)
         if isinstance(expression, HIRMaybeUninitWriteExpression):
             slot = self._method_receiver_value(
                 self._eval_hir_expression(expression.slot, scope)
             )
             if not isinstance(slot, MemoryMaybeUninit):
                 raise EvaluationError('MaybeUninit.write requires an uninitialized slot.')
-            slot.write(self._eval_hir_expression(expression.value, scope))
+            slot.write(self._eval_hir_expression_as_type(
+                expression.value, expression.value.type_ref, scope
+            ))
             return None
         if isinstance(expression, HIRMaybeUninitTakeExpression):
             slot = self._method_receiver_value(
@@ -1289,11 +1272,6 @@ class Interpreter:
     ) -> object:
         if isinstance(type_ref, TypeReference) and self._is_borrow_type(type_ref):
             return self._eval_hir_borrow_argument(expression, type_ref, scope)
-        if isinstance(expression, HIRMoveExpression):
-            value = self._eval_hir_expression(expression, scope)
-            if self._type_name(expression.type_ref) == self._type_name(type_ref):
-                return value
-            return self._coerce_value(value, type_ref, scope)
         type_name = self._type_name(type_ref)
         if isinstance(expression, HIRLiteralExpression) and is_builtin_type(type_name):
             return self._coerce_value(
@@ -1310,9 +1288,9 @@ class Interpreter:
                 value = target.get_field(expression.field_name)
             else:
                 value = getattr(target, expression.field_name)
-            if value is _MOVED_VALUE:
+            if value is _UNSET_VALUE:
                 raise EvaluationError(
-                    f'Cannot use moved field "{expression.field_name}".'
+                    f'Cannot use unassigned field "{expression.field_name}".'
                 )
             return value
         except AttributeError as err:
@@ -1416,7 +1394,7 @@ class Interpreter:
         except JackRaisedError:
             for place, _, _, assign in reversed(started):
                 if not isinstance(place, HIRVariableExpression):
-                    assign(_MOVED_VALUE)
+                    assign(_UNSET_VALUE)
             raise
         for _, _, stored, _ in started:
             value = stored()
@@ -1439,7 +1417,7 @@ class Interpreter:
     ) -> tuple[HIRExpression, object, Callable[[], object], Callable[[object], None]]:
         assign, stored = self._resolve_hir_assignment_target(place, scope)
         value = stored()
-        if value is _MOVED_VALUE or value is None:
+        if value is _UNSET_VALUE or value is None:
             value = self._init_storage(replace(place.type_ref, borrow=None), scope)
             assign(value)
         return place, value, stored, assign
@@ -1586,8 +1564,6 @@ class Interpreter:
         parameter_type = self._parameter_type(parameter)
         if self._is_borrow_type(parameter_type):
             return self._eval_hir_borrow_argument(argument, parameter_type, scope)
-        if isinstance(argument, HIRMoveExpression):
-            return self._eval_hir_expression_as_type(argument, parameter_type, scope)
         return copy.deepcopy(self._eval_hir_expression_as_type(argument, parameter_type, scope))
 
     def _parameter_type(self, parameter: object) -> TypeReference:
@@ -2210,7 +2186,7 @@ class Interpreter:
         """Capture the place before evaluating an assignment's value.
 
         Returns its setter and, for variables, fields and array elements, a reader
-        of the stored value, which is the moved marker after a move.
+        of the stored value, which is the unset marker before assignment.
         """
         if isinstance(target, HIRVariableExpression):
             return (
@@ -2301,46 +2277,6 @@ class Interpreter:
             return JackEnumValue(type_ref.name, variant.name, value.discriminant, payload)
         return self._eval_literal_value(value, type_ref.name, scope)
 
-    def _take_hir_place(
-        self, target: HIRExpression, scope: SymbolTable
-    ) -> object:
-        if isinstance(target, HIRVariableExpression):
-            return scope.take(target.name)
-        if isinstance(target, HIRFieldAccessExpression):
-            receiver = self._eval_hir_expression(target.target, scope)
-            owner = receiver.value if isinstance(receiver, JackBorrow) else receiver
-            if isinstance(owner, JackArrayElementBorrow):
-                owner = owner.value
-            try:
-                value = getattr(owner, target.field_name)
-            except AttributeError as err:
-                raise NameResolutionError(
-                    f'Unknown field "{target.field_name}" in move expression.'
-                ) from err
-            if value is _MOVED_VALUE:
-                raise EvaluationError(f'Cannot move field "{target.field_name}" twice.')
-            setattr(owner, target.field_name, _MOVED_VALUE)
-            return value
-        if isinstance(target, HIRIndexExpression):
-            indexed = self._eval_hir_expression(target.target, scope)
-            index = self._hir_index_value(target.index, scope)
-            if isinstance(indexed, JackBorrow):
-                indexed = indexed.value
-            if not isinstance(indexed, JackArray):
-                raise EvaluationError('Only fixed arrays support partial indexed moves.')
-            self._check_array_index(indexed, index)
-            value = indexed.values[index]
-            if value is _MOVED_VALUE:
-                raise EvaluationError(f'Cannot move array element {index} twice.')
-            indexed.values[index] = _MOVED_VALUE
-            return value
-        # Temporaries already own their result and need no source state update.
-        return self._eval_hir_expression(target, scope)
-
-
-
-
-
     def _get_indexed_value(self, target: object, index: int) -> object:
         if isinstance(target, JackBorrow):
             if not borrow_mode_can_read(target.mode):
@@ -2351,8 +2287,8 @@ class Interpreter:
         if isinstance(target, JackArray):
             self._check_array_index(target, index)
             value = target.values[index]
-            if value is _MOVED_VALUE:
-                raise EvaluationError(f'Cannot use moved array element {index}.')
+            if value is _UNSET_VALUE:
+                raise EvaluationError(f'Cannot use unassigned array element {index}.')
             return value
         raise EvaluationError(f'Cannot index value of type "{type(target).__name__}".')
 

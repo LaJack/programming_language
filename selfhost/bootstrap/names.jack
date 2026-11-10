@@ -82,7 +82,7 @@ pub struct NameInterner {
             Memory allocator = self.memory;
             String(Memory) owned(allocator, text);
             usize index = self.names.len();
-            self.names.push(InternedName { text = move owned, hash = hash });
+            self.names.push(InternedName { text = owned, hash = hash });
             &inout usize bucket = self.buckets.get_mut(position);
             bucket = index + usize(1);
             return NameId { owner = self.identity, index = index };
@@ -147,6 +147,6 @@ pub NameInterner name_interner(Memory memory)
     usize identity = next_interner_identity;
     next_interner_identity = next_interner_identity + usize(1);
     return NameInterner {
-        identity = identity, names = move names, buckets = move buckets, memory = memory,
+        identity = identity, names = names, buckets = buckets, memory = memory,
     };
 }

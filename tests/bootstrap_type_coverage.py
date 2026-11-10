@@ -13,7 +13,7 @@ GROUPS = {
     "expression": {
         "match_expression", "name_expression", "integer_literal", "floating_literal",
         "string_literal", "formatted_string", "boolean_literal", "null_literal",
-        "unary_expression", "binary_expression", "borrow_expression", "move_expression",
+        "unary_expression", "binary_expression", "borrow_expression",
         "dereference_expression", "call_expression", "member_expression",
         "index_expression", "slice_expression", "array_literal", "array_repeat", "struct_literal",
         "union_variant_expression", "parenthesized_expression",

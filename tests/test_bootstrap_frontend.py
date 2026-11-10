@@ -71,7 +71,7 @@ i32 main(&in str[] arguments) {
 
 IDENTITIES = '''
 bool rejects_invalid_tree(&in FrontendContext context, SourceId source,
-    move Vector(Token, Memory) tokens, usize mode)
+    Vector(Token, Memory) tokens, usize mode)
     raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
     SyntaxBuilder builder(context.memory(), source, tokens);
     SourceSpan span = source_span(source, usize(0), usize(1), usize(1), usize(1));
@@ -134,7 +134,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, SourceMapError,
     catch FrontendReferenceError { }
     try { tokenize(first, other); return 4; }
     catch SourceMapError { }
-    FrontendContext moved = move first;
+    FrontendContext moved = first;
     if (is_variable(moved, reference) == false) { return 5; }
     try { moved.root(original, usize(1)); return 6; }
     catch FrontendReferenceError { }

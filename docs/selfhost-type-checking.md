@@ -401,9 +401,23 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    `tests/test_borrows.py` (was `test_borrow_checker.py`), whose `accepts` cases
    record the analysis D16 removed; the corpus label `OWNERSHIP` became
    `DEFINITE_ASSIGNMENT`.
-   (f) Definite assignment becomes its own component, with reachability from the
-   analysis instead of `_statements_fall_through` and handlers starting from every
-   state inside the `try` body. (g) The bootstrap checker follows.
+   (f) **Done.** Definite assignment is its own component (D17),
+   `jack/definite_assignment.py`: `AssignmentState` (place states plus
+   reachability), joins, the `&out` obligations (`Obligation`) and `TryContext`.
+   The semantic pass reports program points and control-flow shape;
+   `ownership_states`, `_statements_fall_through`, `_join_ownership_states` and
+   the stale loop back-edge check (a move-era rule) are gone. Returns and raises
+   end reachability; joins drop unreachable outcomes. Every raising operation
+   (call, `raise`, `rethrow`) records its state with the innermost handler that
+   catches each of its errors, before a call's `&out` arguments count as
+   assigned; a handler starts from the join of those states, or from the state
+   before the `try` when nothing reaches it (kept strict, so a missed raise point
+   cannot hide an unassigned read). Conditions yield true and false states:
+   `&&`/`||` evaluate the right operand on one outcome of the left (this fixed
+   `bool b = c && check(x);` leaving `x` assigned), `elif` conditions run where
+   earlier ones were false, and loops exit where the condition is false. Return
+   obligations are checked after the return value is evaluated. Tests:
+   handler, short-circuit and `elif` cases in `tests/test_definite_initialization.py`. (g) The bootstrap checker follows.
 4. Comptime follows the runtime rules (D14).
 
 Deferred: `MaybeUninit` (judge after 3c), the catch-handler redesign (OPEN-3).
@@ -551,10 +565,9 @@ to stay until that phase exists.
 
 Separate stage-0 defects, deliberately kept out of these commits:
 
-- `_validate_try` starts catch handlers from the join of the states before and after
-  the `try` body, so a value moved in the body is not readable in a handler. A place
-  moved and then reassigned inside the body still looks live there, though the body
-  may have raised between the two; tracking every raising point would close that.
+- Fixed in 3f: `_validate_try` started catch handlers from the join of the states
+  before and after the `try` body. Handlers now start from the states at the
+  raising operations that reach them.
 - Fixed: native code destroyed an assigned owned place before evaluating the
   right-hand side, so `r = make(r.id);` read `r` after its destructor ran and a
   raising right-hand side destroyed the old value twice; the interpreter leaked
@@ -573,9 +586,9 @@ Separate stage-0 defects, deliberately kept out of these commits:
   assignment, the interpreter does not, yet the interpreter destroys the zero
   value of `Pair p;` on reassignment. The language must define whether such a
   declaration creates a live value.
-- `_statements_fall_through` in the same file duplicates return-path reasoning
-  syntactically. Treating `raise` as leaving the function is only correct when
-  no enclosing handler catches it, which interacts with the defect above.
+- Fixed in 3f: `_statements_fall_through` judged reachability syntactically and
+  treated every `raise` as leaving the function. Reachability is now part of the
+  definite-assignment state.
 
 ## Rule Matrix
 

@@ -98,6 +98,22 @@ if (wide) { width = 80; } else { width = 40; }
 print(width);
 ```
 
+The check follows control flow (D17):
+
+- A path that returns or raises does not reach the code after it, so
+  `if (c) { width = 80; } else { return; }` leaves `width` assigned.
+- A loop body may run zero times; an assignment inside it does not count after
+  the loop.
+- The right operand of `&&` and `||` runs on one outcome of the left one. A call
+  there that assigns through an `&out` argument counts only where it ran:
+  `if (ready && fill(x)) { print(x); }` is accepted, but `x` stays possibly
+  unassigned after the `if`.
+- A `catch` handler starts from the states at the operations in the `try` body
+  that can raise the error it catches: a call, `raise` or `rethrow`, taken
+  before the call's `&out` arguments are assigned. An error an inner handler
+  does not catch reaches the outer one. A handler no operation can reach starts
+  from the state before the `try`.
+
 A struct can also be assigned one field at a time; each field is tracked
 separately, and the struct can be used once all are assigned.
 Anything else is assigned as a whole, so `u8[4] b; b[0] = 1;` is rejected.
@@ -112,8 +128,8 @@ Constructed variables use direct construction syntax:
 Widget widget(value);
 ```
 
-This declares and initializes `file`; it does not create a temporary object and
-then copy it.
+This declares `widget` and runs its constructor on it; it does not create a
+temporary object and then copy it.
 
 Functions declare their return type first:
 

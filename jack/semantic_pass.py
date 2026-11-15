@@ -3,6 +3,7 @@ import copy
 
 try:
     from .ast_nodes import MemberExpression
+    from .definite_assignment import AssignmentState, DefiniteAssignment, Obligation
     from .borrow_modes import (
         BORROW_MODES,
         borrow_assigns_referent,
@@ -73,6 +74,7 @@ try:
     )
 except ImportError:
     from ast_nodes import MemberExpression
+    from definite_assignment import AssignmentState, DefiniteAssignment, Obligation
     from borrow_modes import (
         BORROW_MODES,
         borrow_assigns_referent,
@@ -212,8 +214,9 @@ class SemanticPass:
         self.current_rethrow_errors: list[str] = []
         # Nesting depth of deferred statements being validated.
         self.defer_depth = 0
-        self.ownership_states: dict[object, str] = {}
-        self.current_init_parameters: list[tuple[object, str]] = []
+        self.assignment = DefiniteAssignment(SemanticError)
+        # True and false outcomes of the `&&` and `||` expressions just typed.
+        self.condition_outcomes: dict[int, tuple[AssignmentState, AssignmentState]] = {}
         # Synthetic `&out` call arguments that may borrow an unassigned place.
         self.assigning_borrows: set[int] = set()
         self.function_body_states: dict[int, str] = {}
@@ -861,14 +864,14 @@ class SemanticPass:
                 self._validate_raiseable_error_type(field.type, seen)
 
     def _declare_parameter_state(
-        self, name: str, info: SymbolInfo, init_parameters: list[tuple[object, str]]
+        self, name: str, info: SymbolInfo, obligations: list[Obligation]
     ) -> None:
-        """A sized `&out` parameter starts uninitialized, except fields with no lifetime."""
+        """A sized `&out` parameter starts unassigned, except fields with no lifetime."""
         key = info.ownership_key
         if not borrow_assigns_referent(info.type_ref):
-            self.ownership_states[key] = 'initialized'
+            self.assignment.declare_assigned(key)
             return
-        init_parameters.append((key, name))
+        obligations.append(Obligation(key, name))
         self._mark_uninitialized(key, info.type_ref, by_field=True)
 
     def _has_lifetime(self, type_ref: TypeReference) -> bool:
@@ -883,30 +886,17 @@ class SemanticPass:
 
     def _mark_uninitialized(self, key: object, type_ref: TypeReference, *, by_field: bool) -> None:
         if not self._has_lifetime(type_ref):
-            self.ownership_states[key] = 'initialized'
+            self.assignment.declare_assigned(key)
             return
         fields = self._tracked_fields(type_ref) if by_field else None
-        if fields is None:
-            self.ownership_states[key] = 'uninitialized'
-            return
-        self.ownership_states[key] = 'partial' if fields else 'initialized'
-        for field in fields:
-            self.ownership_states[(key, (field.name,))] = 'uninitialized'
-
-    def _require_init_parameters_complete(self) -> None:
-        for key, name in self.current_init_parameters:
-            for state_key, state in self.ownership_states.items():
-                if isinstance(state_key, tuple) and state_key[0] == key and state != 'initialized':
-                    label = name + ''.join(
-                        item if item.startswith('[') else f'.{item}' for item in state_key[1]
-                    )
-                    raise SemanticError(f'"{label}" must be initialized before returning.')
-            if self.ownership_states.get(key) != 'initialized':
-                raise SemanticError(f'"{name}" must be initialized before returning.')
+        self.assignment.declare_unassigned(
+            key, None if fields is None else [field.name for field in fields]
+        )
 
     def _validate_function_body(self, declaration: FunctionDeclaration, parent_scope: SemanticScope) -> None:
         scope = SemanticScope(parent_scope)
-        init_parameters: list[tuple[object, str]] = []
+        obligations: list[Obligation] = []
+        saved_assignment = self.assignment.enter_function(obligations)
         for parameter in declaration.parameters:
             info = SymbolInfo(
                 'variable', parameter.type,
@@ -917,10 +907,8 @@ class SemanticPass:
                 ),
             )
             scope.declare(parameter.name, info)
-            self._declare_parameter_state(parameter.name, info, init_parameters)
+            self._declare_parameter_state(parameter.name, info, obligations)
 
-        previous_init_parameters = self.current_init_parameters
-        self.current_init_parameters = init_parameters
         previous_module_name = self.current_module_name
         previous_imports = self.current_imports
         previous_qualified_imports = self.current_qualified_imports
@@ -941,10 +929,10 @@ class SemanticPass:
         self.unsafe_depth = 1 if declaration.unsafe else 0
         try:
             self._validate_statements(declaration.body, scope, allow_return=True)
-            if self._statements_fall_through(declaration.body):
-                self._require_init_parameters_complete()
+            if self.assignment.state.reachable:
+                self.assignment.require_obligations_met()
         finally:
-            self.current_init_parameters = previous_init_parameters
+            self.assignment.exit_function(saved_assignment)
             self.current_module_name = previous_module_name
             self.current_imports = previous_imports
             self.current_qualified_imports = previous_qualified_imports
@@ -964,9 +952,10 @@ class SemanticPass:
             owned_local=method.self_parameter.type.borrow in {'inout', 'out'},
         )
         scope.declare('self', self_info)
-        init_parameters: list[tuple[object, str]] = []
+        obligations: list[Obligation] = []
+        saved_assignment = self.assignment.enter_function(obligations)
         if self_info.owned_local:
-            self._declare_parameter_state('self', self_info, init_parameters)
+            self._declare_parameter_state('self', self_info, obligations)
         for parameter in method.parameters:
             info = SymbolInfo(
                 'variable', parameter.type,
@@ -977,10 +966,8 @@ class SemanticPass:
                 ),
             )
             scope.declare(parameter.name, info)
-            self._declare_parameter_state(parameter.name, info, init_parameters)
+            self._declare_parameter_state(parameter.name, info, obligations)
 
-        previous_init_parameters = self.current_init_parameters
-        self.current_init_parameters = init_parameters
         previous_module_name = self.current_module_name
         previous_imports = self.current_imports
         previous_qualified_imports = self.current_qualified_imports
@@ -1001,10 +988,10 @@ class SemanticPass:
         self.unsafe_depth = 1 if method.unsafe else 0
         try:
             self._validate_statements(method.body, scope, allow_return=True)
-            if self._statements_fall_through(method.body):
-                self._require_init_parameters_complete()
+            if self.assignment.state.reachable:
+                self.assignment.require_obligations_met()
         finally:
-            self.current_init_parameters = previous_init_parameters
+            self.assignment.exit_function(saved_assignment)
             self.current_module_name = previous_module_name
             self.current_imports = previous_imports
             self.current_qualified_imports = previous_qualified_imports
@@ -1050,14 +1037,7 @@ class SemanticPass:
             elif type(statement) is Match:
                 self._validate_match(statement, scope, allow_return)
             elif type(statement) is While:
-                initial = dict(self.ownership_states)
-                self._validate_condition(statement.condition, scope, 'while condition')
-                self._validate_statements(statement.body, SemanticScope(scope), allow_return)
-                body_outcome = dict(self.ownership_states)
-                self._validate_loop_back_edge(initial, body_outcome)
-                self.ownership_states = self._join_ownership_states(
-                    initial, [initial, body_outcome]
-                )
+                self._validate_while(statement, scope, allow_return)
             elif type(statement) is For:
                 self._validate_for(statement, scope, allow_return)
             elif type(statement) is Try:
@@ -1156,7 +1136,7 @@ class SemanticPass:
             refined for refined in self.refined_nonnull_pointers
             if refined.split('.', 1)[0] != declaration.name
         }
-        self.ownership_states[info.ownership_key] = 'initialized'
+        self.assignment.declare_assigned(info.ownership_key)
         if declaration.expr is None:
             if info.owned_local:
                 self._mark_uninitialized(info.ownership_key, declaration.type, by_field=True)
@@ -1221,7 +1201,7 @@ class SemanticPass:
         self._expect_assignable(target_type, expr_type, assignment.expr, 'assignment')
         place = self._ownership_place(assignment.name, scope)
         if place is not None:
-            self._set_place_state(place, 'initialized')
+            self.assignment.assign(place)
 
     def _require_assignment_base_initialized(
         self, target: str | Expression, scope: SemanticScope
@@ -1241,20 +1221,12 @@ class SemanticPass:
         if place is None:
             self._require_assignment_base_initialized(base, scope)
             return
-        symbol_id, _, projections = place
-        if type(target) is IndexExpression and type(target.index) is not LiteralExpression:
-            # Which element a dynamic index writes is unknown, so the array must
-            # already be assigned as a whole.
-            self._require_place_initialized(place)
-        for length in range(len(projections) + 1):
-            state = self.ownership_states.get(
-                (symbol_id, projections[:length]) if length else symbol_id
-            )
-            if state in {'uninitialized', 'possibly-uninitialized'}:
-                raise SemanticError(
-                    f'Cannot assign part of "{self._ownership_place_label((symbol_id, place[1], projections[:length]))}" '
-                    f'because it is {state.replace("-", " ")}; initialize it as a whole.'
-                )
+        # Which element a dynamic index writes is unknown, so the array must
+        # already be assigned as a whole.
+        self.assignment.require_assignable_part(
+            place,
+            whole_required=type(target) is IndexExpression and type(target.index) is not LiteralExpression,
+        )
 
     def _assignment_root_name(self, target: str | Expression) -> str | None:
         if isinstance(target, str):
@@ -1273,7 +1245,7 @@ class SemanticPass:
         place = self._ownership_place(name, scope)
         if place is None:
             return
-        self._require_place_initialized(place)
+        self.assignment.require(place)
 
     def _ownership_place(
         self,
@@ -1317,95 +1289,28 @@ class SemanticPass:
                 return place
             target = target.target
 
-    def _require_place_initialized(
-        self, place: tuple[object, str, tuple[str, ...]]
-    ) -> None:
-        symbol_id, root, projections = place
-        root_state = self.ownership_states.get(symbol_id, 'initialized')
-        if root_state in {'uninitialized', 'possibly-uninitialized'} or (
-            root_state == 'partial' and not projections
-        ):
-            raise SemanticError(
-                f'Cannot use "{root}" because it is {self._state_description(symbol_id, root_state)}.'
-            )
-        for length in range(1, len(projections) + 1):
-            state = self.ownership_states.get((symbol_id, projections[:length]))
-            if state is not None and state != 'initialized':
-                label = root + ''.join(
-                    item if item.startswith('[') else f'.{item}'
-                    for item in projections[:length]
-                )
-                raise SemanticError(
-                    f'Cannot use "{label}" because it is {self._state_description(symbol_id, state)}.'
-                )
-        descendants = [
-            state
-            for key, state in self.ownership_states.items()
-            if isinstance(key, tuple)
-            and len(key) == 2
-            and key[0] == symbol_id
-            and key[1][:len(projections)] == projections
-            and len(key[1]) > len(projections)
-            and state != 'initialized'
-        ]
-        if descendants:
-            label = root + ''.join(
-                item if item.startswith('[') else f'.{item}' for item in projections
-            )
-            raise SemanticError(
-                f'Cannot use "{label}" because it is {self._state_description(symbol_id, "partial")}.'
-            )
-
-    def _state_description(self, symbol_id: object, state: str) -> str:
-        if state == 'partial':
-            return 'partially initialized'
-        return state.replace('-', ' ')
-
-    def _set_place_state(
-        self, place: tuple[object, str, tuple[str, ...]], state: str
-    ) -> None:
-        symbol_id, _, projections = place
-        if not projections:
-            self.ownership_states[symbol_id] = state
-            if state == 'initialized':
-                # Kept rather than removed: control-flow joins read a missing part
-                # as the state it had before the branch.
-                for key in list(self.ownership_states):
-                    if isinstance(key, tuple) and key[0] == symbol_id:
-                        self.ownership_states[key] = 'initialized'
-            return
-        self.ownership_states[(symbol_id, projections)] = state
-        outstanding = any(
-            value != 'initialized'
-            for key, value in self.ownership_states.items()
-            if isinstance(key, tuple) and key[0] == symbol_id
-        )
-        self.ownership_states[symbol_id] = 'partial' if outstanding else 'initialized'
-
-    def _ownership_place_label(
-        self, place: tuple[object, str, tuple[str, ...]]
-    ) -> str:
-        _, root, projections = place
-        return root + ''.join(
-            item if item.startswith('[') else f'.{item}' for item in projections
-        )
-
     def _validate_raise(self, statement: Raise, scope: SemanticScope) -> None:
         error_type = self._expression_value_type(statement.expr, scope)
         error_name = self._validate_error_type_reference(error_type)
         self._require_error_declared(error_name, f'raise {error_name}')
+        self.assignment.record_raise([error_name])
+        self.assignment.terminate()
 
     def _validate_call_raises(
         self, call_name: str, raised_errors: list[TypeReference]
     ) -> None:
-        for error in raised_errors:
-            self._require_error_declared(self._type_name(error), f'call to "{call_name}"')
+        names = [self._type_name(error) for error in raised_errors]
+        for name in names:
+            self._require_error_declared(name, f'call to "{call_name}"')
+        self.assignment.record_raise(names)
 
     def _validate_rethrow(self) -> None:
         if not self.current_rethrow_errors:
             raise SemanticError('rethrow outside of a catch block.')
         error_name = self.current_rethrow_errors[-1]
         self._require_error_declared(error_name, 'rethrow')
+        self.assignment.record_raise([error_name])
+        self.assignment.terminate()
 
     def _require_error_declared(
         self, error_name: str, context: str
@@ -1446,7 +1351,13 @@ class SemanticPass:
             raise SemanticError('Return statement outside of function.')
         if self.current_return_type is None:
             raise SemanticError('Return statement without an active function.')
-        self._require_init_parameters_complete()
+        self._validate_return_value(statement, scope)
+        # The value is computed before the function returns, so it may assign an
+        # `&out` parameter.
+        self.assignment.require_obligations_met()
+        self.assignment.terminate()
+
+    def _validate_return_value(self, statement: Return, scope: SemanticScope) -> None:
         if statement.expr is None:
             if not self._is_void_type(self.current_return_type):
                 raise SemanticError(
@@ -1474,23 +1385,24 @@ class SemanticPass:
         )
 
     def _validate_if(self, statement: If, scope: SemanticScope, allow_return: bool) -> None:
-        initial = dict(self.ownership_states)
-        outcomes: list[dict[object, str]] = []
+        """Each condition runs where the previous ones were false; a branch runs
+        where its condition is true."""
+        initial = self.assignment.snapshot()
+        outcomes: list[AssignmentState] = []
         previous_refinements = set(self.refined_nonnull_pointers)
         for branch in statement.branches:
-            self.ownership_states = dict(initial)
             self.refined_nonnull_pointers = set(previous_refinements)
-            self._validate_condition(branch.condition, scope, 'if condition')
+            when_true, when_false = self._validate_condition(branch.condition, scope, 'if condition')
+            self.assignment.restore(when_true)
             self.refined_nonnull_pointers.update(
                 self._nonnull_refinements(branch.condition, when_true=True)
             )
             self._validate_statements(
                 branch.body, SemanticScope(scope), allow_return
             )
-            if self._statements_fall_through(branch.body):
-                outcomes.append(dict(self.ownership_states))
+            outcomes.append(self.assignment.snapshot())
+            self.assignment.restore(when_false)
         if statement.else_body is not None:
-            self.ownership_states = dict(initial)
             self.refined_nonnull_pointers = set(previous_refinements)
             if len(statement.branches) == 1:
                 self.refined_nonnull_pointers.update(
@@ -1499,12 +1411,9 @@ class SemanticPass:
                     )
                 )
             self._validate_statements(statement.else_body, SemanticScope(scope), allow_return)
-            if self._statements_fall_through(statement.else_body):
-                outcomes.append(dict(self.ownership_states))
-        else:
-            outcomes.append(initial)
+        outcomes.append(self.assignment.snapshot())
         self.refined_nonnull_pointers = previous_refinements
-        self.ownership_states = self._join_ownership_states(initial, outcomes)
+        self.assignment.restore(self.assignment.join(outcomes, initial))
 
     def _nonnull_refinements(
         self, expression: Expression, *, when_true: bool
@@ -1530,77 +1439,36 @@ class SemanticPass:
                 return {candidate.name}
         return set()
 
-    def _join_ownership_states(
-        self, initial: dict[object, str], outcomes: list[dict[object, str]]
-    ) -> dict[object, str]:
-        if not outcomes:
-            return dict(initial)
-        joined: dict[object, str] = {}
-        keys = set(initial)
-        for outcome in outcomes:
-            keys.update(outcome)
-        for key in keys:
-            default = initial.get(key, 'initialized')
-            states = {outcome.get(key, default) for outcome in outcomes}
-            if len(states) == 1:
-                joined[key] = next(iter(states))
-            elif states <= {'partial', 'initialized'}:
-                # Each part joins separately, so uses of the parts stay precise.
-                joined[key] = 'partial'
-            else:
-                # Without moves, differing states always involve a missing value.
-                joined[key] = 'possibly-uninitialized'
-        return joined
-
-    def _statements_fall_through(self, statements: list[Statement]) -> bool:
-        """Exclude terminating paths from ownership joins, without guessing loops."""
-        for statement in statements:
-            if type(statement) in {Return, Raise, Rethrow}:
-                return False
-            if type(statement) in {Block, UnsafeBlock}:
-                if not self._statements_fall_through(statement.body):
-                    return False
-            elif type(statement) is If and statement.else_body is not None:
-                if (all(not self._statements_fall_through(branch.body)
-                        for branch in statement.branches)
-                        and not self._statements_fall_through(statement.else_body)):
-                    return False
-            elif type(statement) is Match and statement.arms:
-                if all(arm.body is not None and not self._statements_fall_through(arm.body)
-                       for arm in statement.arms):
-                    return False
-            elif type(statement) is Try:
-                if (not self._statements_fall_through(statement.body)
-                        and all(not self._statements_fall_through(catch.body)
-                                for catch in statement.catches)):
-                    return False
-        return True
-
-    def _validate_loop_back_edge(
-        self, initial: dict[object, str], outcome: dict[object, str]
-    ) -> None:
-        for key, initial_state in initial.items():
-            if initial_state == 'initialized' and outcome.get(key, 'initialized') != 'initialized':
-                raise SemanticError(
-                    'A loop-carried value moved in the loop body must be reinitialized '
-                    'on every continuing path.'
-                )
-
     def _validate_for(self, statement: For, scope: SemanticScope, allow_return: bool) -> None:
         loop_scope = SemanticScope(scope)
         if statement.initializer is not None:
             self._validate_statement(statement.initializer, loop_scope, allow_return=False)
-        initial = dict(self.ownership_states)
-        if statement.condition is not None:
-            self._validate_condition(statement.condition, loop_scope, 'for condition')
-        self._validate_statements(statement.body, SemanticScope(loop_scope), allow_return)
-        if statement.update is not None:
-            self._validate_statement(statement.update, loop_scope, allow_return=False)
-        body_outcome = dict(self.ownership_states)
-        self._validate_loop_back_edge(initial, body_outcome)
-        self.ownership_states = self._join_ownership_states(
-            initial, [initial, body_outcome]
-        )
+        self._validate_loop(statement.condition, statement.body, statement.update,
+                            loop_scope, allow_return, 'for condition')
+
+    def _validate_while(self, statement: While, scope: SemanticScope, allow_return: bool) -> None:
+        self._validate_loop(statement.condition, statement.body, None,
+                            scope, allow_return, 'while condition')
+
+    def _validate_loop(
+        self, condition: Expression | None, body: list[Statement], update: Statement | None,
+        scope: SemanticScope, allow_return: bool, context: str,
+    ) -> None:
+        """The body runs where the condition is true and the loop exits where it
+        is false. Nothing becomes unassigned, so one pass over the body reaches
+        the fixed point: later iterations start at least as assigned."""
+        initial = self.assignment.snapshot()
+        if condition is None:
+            when_true, when_false = initial, initial
+        else:
+            when_true, when_false = self._validate_condition(condition, scope, context)
+        self.assignment.restore(when_true)
+        self._validate_statements(body, SemanticScope(scope), allow_return)
+        if update is not None:
+            self._validate_statement(update, scope, allow_return=False)
+        self.assignment.restore(self.assignment.join(
+            [when_false, self.assignment.snapshot()], initial
+        ))
 
     def _validate_defer(self, statement: Defer, scope: SemanticScope) -> None:
         """A deferred statement runs at a block exit, so it cannot leave the block itself.
@@ -1609,7 +1477,7 @@ class SemanticPass:
         or let an error escape, and it cannot change what code after it sees as
         assigned.
         """
-        before = dict(self.ownership_states)
+        before = self.assignment.snapshot()
         saved = (self.current_raises, self.current_caught_errors, self.current_rethrow_errors)
         self.current_raises = set()
         self.current_caught_errors = set()
@@ -1620,33 +1488,32 @@ class SemanticPass:
         finally:
             self.defer_depth -= 1
             self.current_raises, self.current_caught_errors, self.current_rethrow_errors = saved
-        if any(self.ownership_states.get(key) != state for key, state in before.items()):
+        if not self.assignment.unchanged_since(before):
             raise SemanticError(
                 'A deferred statement cannot assign a variable declared outside it '
                 'that is not yet assigned.'
             )
-        self.ownership_states = before
+        self.assignment.restore(before)
 
     def _validate_try(self, statement: Try, scope: SemanticScope, allow_return: bool) -> None:
+        """A handler starts from the states at the points in the body that can
+        raise the error it catches; with none it is unreachable."""
         catch_error_names = [self._validate_catch_clause(catch) for catch in statement.catches]
-        initial = dict(self.ownership_states)
-        outcomes: list[dict[int, str]] = []
+        initial = self.assignment.snapshot()
+        outcomes: list[AssignmentState] = []
 
         previous_caught_errors = set(self.current_caught_errors)
+        context = self.assignment.enter_try(catch_error_names)
         try:
-            self.ownership_states = dict(initial)
             self.current_caught_errors = previous_caught_errors | set(catch_error_names)
             self._validate_statements(statement.body, SemanticScope(scope), allow_return)
-            body_end = dict(self.ownership_states)
-            if self._statements_fall_through(statement.body):
-                outcomes.append(body_end)
+            outcomes.append(self.assignment.snapshot())
         finally:
             self.current_caught_errors = previous_caught_errors
+            self.assignment.exit_try(context)
 
-        # The body may have raised after any of its effects, or before them.
-        handler_start = self._join_ownership_states(initial, [initial, body_end])
         for catch, error_name in zip(statement.catches, catch_error_names):
-            self.ownership_states = dict(handler_start)
+            self.assignment.restore(self.assignment.handler_state(context, error_name, initial))
             catch_scope = SemanticScope(scope)
             if catch.name is not None:
                 info = SymbolInfo(
@@ -1655,23 +1522,34 @@ class SemanticPass:
                     owned_local=True,
                 )
                 catch_scope.declare(catch.name, info)
-                self.ownership_states[info.ownership_key] = 'initialized'
+                self.assignment.declare_assigned(info.ownership_key)
             self.current_rethrow_errors.append(error_name)
             try:
                 self._validate_statements(catch.body, catch_scope, allow_return)
-                if self._statements_fall_through(catch.body):
-                    outcomes.append(dict(self.ownership_states))
+                outcomes.append(self.assignment.snapshot())
             finally:
                 self.current_rethrow_errors.pop()
-        self.ownership_states = self._join_ownership_states(initial, outcomes)
+        self.assignment.restore(self.assignment.join(outcomes, initial))
 
     def _validate_catch_clause(self, catch: CatchClause) -> str:
         return self._validate_error_type_reference(catch.error_type)
 
-    def _validate_condition(self, expression: Expression, scope: SemanticScope, context: str) -> None:
+    def _validate_condition(
+        self, expression: Expression, scope: SemanticScope, context: str
+    ) -> tuple[AssignmentState, AssignmentState]:
+        """Check a condition; return the states where it is true and false."""
         condition_type = self._expression_value_type(expression, scope)
         if not self._is_bool_type(condition_type):
             raise SemanticError(f'Expected bool for {context}, got "{self._type_name(condition_type)}".')
+        return self._condition_outcomes(expression)
+
+    def _condition_outcomes(self, expression: Expression) -> tuple[AssignmentState, AssignmentState]:
+        """The states where a just-typed boolean expression is true and false."""
+        outcomes = self.condition_outcomes.pop(id(expression), None)
+        if outcomes is None:
+            state = self.assignment.snapshot()
+            return state, state
+        return outcomes
 
     def _expression_type_for_target(
         self, expression: Expression, target_type: TypeReference, scope: SemanticScope
@@ -1766,7 +1644,7 @@ class SemanticPass:
             if check_reads:
                 place = self._ownership_place(expression, scope)
                 if place is not None:
-                    self._require_place_initialized(place)
+                    self.assignment.require(place)
                 if self._contains_non_readable_borrow(expression.target, scope):
                     raise SemanticError('Cannot read through a write-only borrow.')
                 self._require_place_access(expression, 'in', scope)
@@ -1858,7 +1736,7 @@ class SemanticPass:
                     scope,
                 )
                 if indexed is not None:
-                    self._require_place_initialized(indexed)
+                    self.assignment.require(indexed)
             return self._indexed_element_type(target_type)
         if type(expression) is SliceExpression:
             return self._slice_type(expression, scope)
@@ -1868,7 +1746,7 @@ class SemanticPass:
             if id(expression) not in self.assigning_borrows:
                 borrowed = self._borrowed_place(expression.expr, scope)
                 if borrowed is not None:
-                    self._require_place_initialized(borrowed)
+                    self.assignment.require(borrowed)
             if (
                 info is not None
                 and info.constant
@@ -2001,14 +1879,14 @@ class SemanticPass:
         if type(declaration) is not EnumDeclaration:
             raise SemanticError('match requires a union value.')
         variants = {variant.name: variant for variant in declaration.variants}
-        initial = dict(self.ownership_states)
-        outcomes: list[dict[object, str]] = []
+        initial = self.assignment.snapshot()
+        outcomes: list[AssignmentState] = []
         seen: set[str] = set()
         wildcard = False
         result_type: TypeReference | None = None
         expression_form = bool(statement.arms and statement.arms[0].expr is not None)
         for index, arm in enumerate(statement.arms):
-            self.ownership_states = dict(initial)
+            self.assignment.restore(initial)
             if arm.variant_name is None:
                 if wildcard or index != len(statement.arms) - 1:
                     raise SemanticError('Wildcard match arm must appear once and last.')
@@ -2036,7 +1914,7 @@ class SemanticPass:
                         owned_local=scrutinee_type.borrow is None,
                     )
                     arm_scope.declare(binding.name, info)
-                    self.ownership_states[info.ownership_key] = 'initialized'
+                    self.assignment.declare_assigned(info.ownership_key)
             if expression_form:
                 if arm.expr is None:
                     raise SemanticError('Cannot mix match expression and statement arms.')
@@ -2049,27 +1927,43 @@ class SemanticPass:
                 if arm.body is None:
                     raise SemanticError('Cannot mix match expression and statement arms.')
                 self._validate_statements(arm.body, arm_scope, allow_return)
-            if expression_form or self._statements_fall_through(arm.body):
-                outcomes.append(dict(self.ownership_states))
+            outcomes.append(self.assignment.snapshot())
         if not wildcard and seen != set(variants):
             missing = sorted(set(variants) - seen)
             raise SemanticError('Non-exhaustive match; missing ' + ', '.join(missing) + '.')
-        self.ownership_states = self._join_ownership_states(initial, outcomes)
+        self.assignment.restore(self.assignment.join(outcomes, initial))
         return result_type or TypeReference('void')
 
+    def _logical_type(self, expression: CompositeExpression, scope: SemanticScope) -> TypeReference:
+        """`&&` and `||` evaluate their right operand on one outcome of the left,
+        so definite assignment keeps the states where the result is true and false."""
+        initial = self.assignment.snapshot()
+        left_type = self._expression_value_type(expression.left, scope)
+        left_true, left_false = self._condition_outcomes(expression.left)
+        conjunction = expression.operator == '&&'
+        self.assignment.restore(left_true if conjunction else left_false)
+        right_type = self._expression_value_type(expression.right, scope)
+        right_true, right_false = self._condition_outcomes(expression.right)
+        if conjunction:
+            outcomes = (right_true, self.assignment.join([left_false, right_false], initial))
+        else:
+            outcomes = (self.assignment.join([left_true, right_true], initial), right_false)
+        self.condition_outcomes[id(expression)] = outcomes
+        self.assignment.restore(self.assignment.join(list(outcomes), initial))
+        if self._type_name(left_type) != 'bool' or self._type_name(right_type) != 'bool':
+            raise SemanticError(
+                f'Logical operator "{expression.operator}" requires bool operands.'
+            )
+        return TypeReference('bool')
+
     def _composite_type(self, expression: CompositeExpression, scope: SemanticScope) -> TypeReference:
+        if expression.operator in {'&&', '||'}:
+            return self._logical_type(expression, scope)
         left_type = self._expression_value_type(expression.left, scope)
         right_type = self._expression_value_type(expression.right, scope)
         left_type, right_type = self._adapt_literal_operands(expression, left_type, right_type)
         left_name = self._type_name(left_type)
         right_name = self._type_name(right_type)
-
-        if expression.operator in {'&&', '||'}:
-            if left_name != 'bool' or right_name != 'bool':
-                raise SemanticError(
-                    f'Logical operator "{expression.operator}" requires bool operands.'
-                )
-            return TypeReference('bool')
 
         if expression.operator in {'&', '|', '^'}:
             if left_name != right_name or not is_bitwise_type(left_name):
@@ -2300,8 +2194,10 @@ class SemanticPass:
             raise SemanticError(
                 f'Call to unsafe function "{call.function_name}" requires an unsafe context.'
             )
-        self._validate_call_arguments(call.function_name, declaration.parameters, call.parameters, scope)
-        self._validate_call_raises(call.function_name, declaration.raises)
+        self._validate_call_arguments(
+            call.function_name, declaration.parameters, call.parameters, scope,
+            raises=declaration.raises,
+        )
         return declaration.return_type
 
     def _validate_maybe_uninit_call(
@@ -2404,11 +2300,10 @@ class SemanticPass:
                 f'Call to unsafe method "{type_decl.name}.{method_name}" requires an unsafe context.'
             )
         self_parameter = self._method_self_parameter(type_decl, method)
-        self._validate_call_argument(self_parameter, self_argument, scope)
         self._validate_call_arguments(
             f'{type_decl.name}.{method_name}', method.parameters, call.parameters, scope,
+            raises=method.raises, receiver=(self_parameter, self_argument),
         )
-        self._validate_call_raises(f'{type_decl.name}.{method_name}', method.raises)
         return method.return_type
 
     def _visible_method_for_call(
@@ -2449,17 +2344,30 @@ class SemanticPass:
         parameters: list[VariableDeclaration],
         arguments: list[Expression],
         scope: SemanticScope,
+        *,
+        raises: list[TypeReference] = (),
+        receiver: tuple[VariableDeclaration, Expression] | None = None,
     ) -> None:
+        """Check a call's receiver and arguments, then its raises. A raise leaves
+        the places its `&out` parameters would assign unassigned, so the call
+        reaches a handler before they count as assigned."""
         if len(arguments) != len(parameters):
             raise SemanticError(
                 f'Function "{function_name}" expects {len(parameters)} argument(s), got {len(arguments)}.'
             )
-        for parameter, argument in zip(parameters, arguments):
-            self._validate_call_argument(parameter, argument, scope)
+        pairs = list(zip(parameters, arguments))
+        if receiver is not None:
+            pairs.insert(0, receiver)
+        assigned = [self._validate_call_argument(parameter, argument, scope) for parameter, argument in pairs]
+        self._validate_call_raises(function_name, list(raises))
+        for place in assigned:
+            if place is not None:
+                self.assignment.assign(place)
 
     def _validate_call_argument(
         self, parameter: VariableDeclaration, argument: Expression, scope: SemanticScope,
-    ) -> None:
+    ) -> tuple[object, str, tuple[str, ...]] | None:
+        """Check one argument; return the place a sized `&out` parameter assigns."""
         if type(argument) is BorrowExpression:
             raise SemanticError(
                 f'Call arguments do not accept explicit borrow markers; '
@@ -2486,12 +2394,11 @@ class SemanticPass:
                 raise SemanticError(
                     f'Cannot pass value of type "{self._type_name(actual_type)}" to parameter "{parameter.name}" of type "{self._type_name(parameter.type)}".'
                 )
-            if assigned_place is not None:
-                self._set_place_state(assigned_place, 'initialized')
-            return
+            return assigned_place
 
         actual_type = self._expression_type_for_target(argument, parameter.type, scope)
         self._expect_assignable(parameter.type, actual_type, argument, f'parameter "{parameter.name}"')
+        return None
 
     def _validate_borrow_return(self, expression: Expression, scope: SemanticScope) -> None:
         """A returned borrow may dangle, as in C (D16), but it cannot point into a

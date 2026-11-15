@@ -868,6 +868,22 @@ CASES += (
                      "possibly uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
     DifferentialCase("array_element_of_uninitialized_array", "void f() { u8[2] b; b[0] = 1; }",
                      "initialize it as a whole", Check(), later_pass=DEFINITE_ASSIGNMENT),
+    DifferentialCase("handler_starts_from_raise_point",
+                     "struct F {} void fail() raises F { raise F {}; } "
+                     "void f() raises F { i32 x; try { x = 1; fail(); } catch F { i32 y = x; } }",
+                     None, Check()),
+    DifferentialCase("handler_reached_before_assignment",
+                     "struct F {} void fail() raises F { raise F {}; } "
+                     "void f() raises F { i32 x; try { fail(); x = 1; } catch F { i32 y = x; } }",
+                     "because it is uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+    DifferentialCase("short_circuit_assignment_is_conditional",
+                     "bool check(&out i32 v) { v = 1; return true; } "
+                     "void f(bool c) { i32 x; bool b = c && check(x); i32 y = x; }",
+                     "possibly uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+    DifferentialCase("short_circuit_true_branch_is_assigned",
+                     "bool check(&out i32 v) { v = 1; return true; } "
+                     "void f(bool c) { i32 x; if (c && check(x)) { i32 y = x; } }",
+                     None, Check()),
     DifferentialCase("global_without_initializer", "i32 g;",
                      'Global "g" needs an initializer', Reject("type.uninitialized-global")),
     DifferentialCase("global_array_without_initializer", "u8[4] g;",

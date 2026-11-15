@@ -15,6 +15,10 @@ struct Point { i32 x; i32 y; }
 struct Fault { }
 union Choice { first; second(i32 value); }
 void fail(bool really) raises Fault { if (really) { raise Fault { }; } }
+struct Other { }
+void fail_other(bool really) raises Other { if (really) { raise Other { }; } }
+void set_or_fail(&out i32 value, bool really) raises Fault { fail(really); value = 1; }
+bool check(&out i32 value) { value = 1; return true; }
 R make(i32 id) { return R { id = id }; }
 void consume(R r) { }
 void set(&out i32 value) { value = 1; }
@@ -36,6 +40,19 @@ class DefiniteInitializationRuleTests(unittest.TestCase):
             'i32 x; if (c) { x = 1; } else { raise Fault { }; } i32 y = x;',
             'i32 x; try { fail(c); x = 1; } catch Fault { x = 2; } i32 y = x;',
             'i32 x; try { fail(c); x = 1; } catch Fault { return; } i32 y = x;',
+            'i32 x; try { x = 1; fail(c); } catch Fault { i32 y = x; }',
+            'i32 x; try { x = 1; fail(c); x = 2; fail(c); } catch Fault { i32 y = x; }',
+            'i32 x; try { set_or_fail(x, c); i32 y = x; } catch Fault { x = 2; } i32 z = x;',
+            'i32 x; try { x = 1; try { fail(c); } catch Fault { rethrow; } } catch Fault { } i32 y = x;',
+            # `&&` and `||` evaluate their right operand on one outcome of the left.
+            'i32 x; if (c && check(x)) { i32 y = x; }',
+            'i32 x; if (c || check(x)) { } else { i32 y = x; }',
+            'i32 x; while (c && check(x)) { i32 y = x; }',
+            'i32 x; if (check(x)) { } elif (c) { i32 y = x; }',
+            'i32 x; if (c && check(x)) { } else { return; } i32 y = x;',
+            # Only the error a handler catches reaches it.
+            'i32 x; try { try { fail(c); } catch Fault { x = 1; return; } x = 2; fail(c); } catch Fault { i32 y = x; }',
+            'i32 x; try { fail_other(c); x = 1; fail(c); } catch Fault { i32 y = x; } catch Other { return; }',
             'Choice k = Choice.first; i32 x; match (&in k) { .first { x = 1; } .second(v) { x = v; } } i32 y = x;',
             'Point p; p.x = 1; p.y = 2; Point q = p;',
             'Point p; p.x = 1; i32 y = p.x;',
@@ -50,7 +67,7 @@ class DefiniteInitializationRuleTests(unittest.TestCase):
             'while (c) { i32 x; x = 1; }',
         ):
             with self.subTest(body=body):
-                compile_source(f'void f(bool c) raises Fault {{ {body} }}')
+                compile_source(f'void f(bool c) raises Fault, Other {{ {body} }}')
 
     def test_rejected(self):
         for body, message in (
@@ -59,7 +76,20 @@ class DefiniteInitializationRuleTests(unittest.TestCase):
             ('i32 x; if (c) { x = 1; } i32 y = x;', '"x" because it is possibly uninitialized'),
             ('i32 x; while (c) { x = 1; } i32 y = x;', '"x" because it is possibly uninitialized'),
             ('i32 x; try { fail(c); x = 1; } catch Fault { } i32 y = x;', 'possibly uninitialized'),
-            ('i32 x; try { x = 1; fail(c); } catch Fault { i32 y = x; }', 'possibly uninitialized'),
+            # A handler starts from the states at the points that raise its error.
+            ('i32 x; try { fail(c); x = 1; } catch Fault { i32 y = x; }', '"x" because it is uninitialized'),
+            ('i32 x; try { fail(c); x = 1; fail(c); } catch Fault { i32 y = x; }', 'possibly uninitialized'),
+            ('i32 x; try { set_or_fail(x, c); } catch Fault { i32 y = x; }', '"x" because it is uninitialized'),
+            ('i32 x; try { x = 1; } catch Fault { i32 y = x; }', '"x" because it is uninitialized'),
+            ('i32 x; bool b = c && check(x); i32 y = x;', 'possibly uninitialized'),
+            ('i32 x; if (c || check(x)) { i32 y = x; }', 'possibly uninitialized'),
+            ('i32 x; if (c && check(x)) { } i32 y = x;', 'possibly uninitialized'),
+            ('i32 x; while (c || check(x)) { } i32 y = x;', 'possibly uninitialized'),
+            # An error an inner handler does not catch reaches the outer one.
+            ('i32 x; try { try { fail(c); } catch Other { } x = 1; fail(c); } catch Fault { i32 y = x; }',
+             'possibly uninitialized'),
+            ('i32 x; try { try { fail(c); } catch Fault { rethrow; } x = 1; } catch Fault { } i32 y = x;',
+             'possibly uninitialized'),
             ('u8[2] b; b[0] = 1;', 'initialize it as a whole'),
             ('u8[2] b; usize i = usize(0); u8 x = b[i];', '"b" because it is uninitialized'),
             ('u8[2] b; u8 x = b[0];', '"b" because it is uninitialized'),
@@ -70,7 +100,7 @@ class DefiniteInitializationRuleTests(unittest.TestCase):
         ):
             with self.subTest(body=body):
                 with self.assertRaisesRegex(SemanticError, message):
-                    compile_source(f'void f(bool c) raises Fault {{ {body} }}')
+                    compile_source(f'void f(bool c) raises Fault, Other {{ {body} }}')
 
     def test_globals_need_an_initializer(self):
         for source in ('i32 g;', 'u8[4] g;', 'Point g;', 'R g;'):

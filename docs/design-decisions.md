@@ -200,7 +200,8 @@ Native code has undefined behavior. This is a known gap in D19.
 
 ### D17. Definite assignment is a separate static check
 
-Accepted, 2026-11-08. D2's rules stay, checked by their own analysis instead of
+Accepted, 2026-11-08; implemented 2026-11-15 (step 3f) in
+`jack/definite_assignment.py`. D2's rules stay, checked by their own analysis instead of
 the ownership states. It has no runtime cost and catches reads of unassigned
 variables.
 
@@ -326,11 +327,12 @@ handler redesigned.
 
 Deferred 2026-11-08: the maintainer will revisit it once ownership is removed.
 
-Known problems: stage 0 decides which values are live in a handler from the
-states before and after the `try` body, which is wrong for a place moved and
-reassigned inside the body. It also judges reachability from the syntax rather
-than from the analysis. Most of this comes from tracking moves and
-destructors, so the shape of the redesign depends on OPEN-1.
+Known problems, fixed 2026-11-15 (step 3f): stage 0 decided which values were
+assigned in a handler from the states before and after the `try` body, and
+judged reachability from the syntax rather than from the analysis. Definite
+assignment now starts a handler from the states at the operations that raise
+the error it catches, and tracks reachability itself. The redesign of the
+handler syntax and semantics remains open.
 
 ### OPEN-4. What the interpreter and comptime report
 

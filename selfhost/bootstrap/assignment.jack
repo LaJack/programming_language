@@ -1,0 +1,1170 @@
+module bootstrap.assignment;
+
+// Definite assignment (D2, D17), after typing. A local declared without a
+// value and a sized `&out` parameter start unassigned; a read of a place that
+// may be unassigned, and a normal return that leaves an `&out` parameter
+// unassigned, are errors. This mirrors stage 0's `jack/definite_assignment.py`:
+// joins drop unreachable paths, `&&` and `||` keep the states where they are
+// true and false, and a handler starts from the states at the operations that
+// raise the error it catches. Comptime code is not checked here (D14).
+
+import bootstrap.memory;
+import bootstrap.diagnostics;
+import bootstrap.frontend;
+import bootstrap.project;
+import bootstrap.syntax;
+import bootstrap.types;
+import bootstrap.type_model;
+import bootstrap.type_support;
+import bootstrap.type_relations;
+import std.collections.vector;
+import std.memory;
+
+union AssignState { assigned; unassigned; possibly_unassigned; partial; }
+
+// A tracked place: a variable, or one field of a struct tracked field by field.
+// Places without an entry are assigned.
+struct PlaceState {
+    SymbolId root;
+    SymbolLink field;
+    AssignState state;
+}
+
+struct AssignmentState {
+    Vector(PlaceState, Memory) places;
+    // False once every path to this point has returned or raised.
+    bool reachable;
+}
+
+// The place a place expression denotes, as far as this analysis tracks it.
+union TrackedPlace { none; place(SymbolId root, SymbolLink field); }
+
+// A state raised into a handler of the enclosing `try`.
+struct RaisedState {
+    usize handler;
+    AssignmentState state;
+}
+
+struct TryContext {
+    Vector(TypeResult, Memory) caught;
+    Vector(RaisedState, Memory) raised;
+}
+
+// A sized `&out` parameter, which every normal return must leave assigned.
+struct Obligation {
+    SymbolId root;
+}
+
+struct TruthStates {
+    AssignmentState when_true;
+    AssignmentState when_false;
+}
+
+struct AssignmentChecker {
+    Memory memory;
+    AssignmentState state;
+    Vector(TryContext, Memory) tries;
+    Vector(Obligation, Memory) obligations;
+    // The error each enclosing handler caught, for `rethrow`.
+    Vector(TypeResult, Memory) rethrown;
+}
+
+bool same_link(SymbolLink left, SymbolLink right) {
+    return match (&in left) {
+        .none => match (&in right) { .none => true, _ => false, },
+        .present(a) => match (&in right) { .present(b) => a.equals(b), _ => false, },
+    };
+}
+
+AssignmentState empty_state(Memory memory) raises CapacityError, LayoutError, AllocationError {
+    Vector(PlaceState, Memory) places(memory, usize(0));
+    return AssignmentState { places = places, reachable = true };
+}
+
+// States hold a vector, so a copy must copy its entries (D15).
+AssignmentState copy_state(Memory memory, &in AssignmentState state)
+    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    Vector(PlaceState, Memory) places(memory, state.places.len());
+    usize index = usize(0);
+    while (index < state.places.len()) {
+        places.push(state.places.get(index));
+        index = index + usize(1);
+    }
+    return AssignmentState { places = places, reachable = state.reachable };
+}
+
+usize find_place(&in AssignmentState state, SymbolId root, SymbolLink field) raises BoundsError {
+    usize index = usize(0);
+    while (index < state.places.len()) {
+        &in PlaceState entry = state.places.get(index);
+        if (entry.root.equals(root) && same_link(entry.field, field)) { return index; }
+        index = index + usize(1);
+    }
+    return state.places.len();
+}
+
+AssignState state_of(&in AssignmentState state, SymbolId root, SymbolLink field, AssignState missing)
+    raises BoundsError {
+    usize index = find_place(state, root, field);
+    if (index == state.places.len()) { return missing; }
+    return state.places.get(index).state;
+}
+
+void set_state(&inout AssignmentState state, SymbolId root, SymbolLink field, AssignState value)
+    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    usize index = find_place(state, root, field);
+    if (index == state.places.len()) {
+        state.places.push(PlaceState { root = root, field = field, state = value });
+        return;
+    }
+    state.places.get_mut(index).state = value;
+}
+
+bool definitely_assigned(AssignState state) {
+    return match (&in state) { .assigned => true, _ => false, };
+}
+
+bool lacks_value(AssignState state) {
+    return match (&in state) { .unassigned => true, .possibly_unassigned => true, _ => false, };
+}
+
+// Where reachable `outcomes` meet. A place missing from an outcome has the
+// state it had in `base`, before the paths diverged.
+AssignmentState join_states(Memory memory, &in Vector(AssignmentState, Memory) outcomes,
+    &in AssignmentState base)
+    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    AssignmentState joined = empty_state(memory);
+    joined.reachable = false;
+    usize outcome = usize(0);
+    while (outcome < outcomes.len()) {
+        if (outcomes.get(outcome).reachable) { joined.reachable = true; }
+        outcome = outcome + usize(1);
+    }
+    if (joined.reachable == false) {
+        AssignmentState unreachable = copy_state(memory, base);
+        unreachable.reachable = false;
+        return unreachable;
+    }
+    // Every key from the base and the reachable outcomes.
+    Vector(PlaceState, Memory) keys(memory, usize(0));
+    usize index = usize(0);
+    while (index < base.places.len()) { keys.push(base.places.get(index)); index = index + usize(1); }
+    outcome = usize(0);
+    while (outcome < outcomes.len()) {
+        &in AssignmentState candidate = outcomes.get(outcome);
+        if (candidate.reachable) {
+            index = usize(0);
+            while (index < candidate.places.len()) {
+                PlaceState entry = candidate.places.get(index);
+                bool known = false;
+                usize key = usize(0);
+                while (key < keys.len()) {
+                    if (keys.get(key).root.equals(entry.root) && same_link(keys.get(key).field, entry.field)) { known = true; }
+                    key = key + usize(1);
+                }
+                if (known == false) { keys.push(entry); }
+                index = index + usize(1);
+            }
+        }
+        outcome = outcome + usize(1);
+    }
+    index = usize(0);
+    while (index < keys.len()) {
+        PlaceState key = keys.get(index);
+        AssignState fallback = state_of(base, key.root, key.field, AssignState.assigned);
+        bool first = true;
+        AssignState merged = AssignState.assigned;
+        bool differs = false;
+        bool only_partial_or_assigned = true;
+        outcome = usize(0);
+        while (outcome < outcomes.len()) {
+            &in AssignmentState candidate = outcomes.get(outcome);
+            if (candidate.reachable) {
+                AssignState value = state_of(candidate, key.root, key.field, fallback);
+                if (first) { merged = value; first = false; }
+                elif (value != merged) { differs = true; }
+                if (lacks_value(value)) { only_partial_or_assigned = false; }
+            }
+            outcome = outcome + usize(1);
+        }
+        if (differs) {
+            // Each part joins separately, so uses of the parts stay precise.
+            if (only_partial_or_assigned) { merged = AssignState.partial; }
+            else { merged = AssignState.possibly_unassigned; }
+        }
+        joined.places.push(PlaceState { root = key.root, field = key.field, state = merged });
+        index = index + usize(1);
+    }
+    return joined;
+}
+
+AssignmentState join_two(Memory memory, &in AssignmentState left, &in AssignmentState right,
+    &in AssignmentState base)
+    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    Vector(AssignmentState, Memory) outcomes(memory, usize(2));
+    outcomes.push(copy_state(memory, left));
+    outcomes.push(copy_state(memory, right));
+    return join_states(memory, outcomes, base);
+}
+
+bool same_states(&in AssignmentState left, &in AssignmentState right) raises BoundsError {
+    usize index = usize(0);
+    while (index < left.places.len()) {
+        &in PlaceState entry = left.places.get(index);
+        if (state_of(right, entry.root, entry.field, AssignState.assigned) != entry.state) { return false; }
+        index = index + usize(1);
+    }
+    return true;
+}
+
+// Assignments and reads.
+
+void assign_place(&inout AssignmentState state, SymbolId root, SymbolLink field)
+    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    match (&in field) {
+        .none {
+            usize index = usize(0);
+            while (index < state.places.len()) {
+                if (state.places.get(index).root.equals(root)) {
+                    state.places.get_mut(index).state = AssignState.assigned;
+                }
+                index = index + usize(1);
+            }
+        }
+        .present(_) {
+            if (find_place(state, root, SymbolLink.none) == state.places.len()) { return; }
+            set_state(state, root, field, AssignState.assigned);
+            bool outstanding = false;
+            usize index = usize(0);
+            while (index < state.places.len()) {
+                &in PlaceState entry = state.places.get(index);
+                match (&in entry.field) {
+                    .present(_) {
+                        if (entry.root.equals(root) && definitely_assigned(entry.state) == false) { outstanding = true; }
+                    }
+                    .none { }
+                }
+                index = index + usize(1);
+            }
+            if (outstanding) { set_state(state, root, SymbolLink.none, AssignState.partial); }
+            else { set_state(state, root, SymbolLink.none, AssignState.assigned); }
+        }
+    }
+}
+
+void report(&inout ProjectBuilder builder, &inout DiagnosticBag diagnostics, NodeRef node,
+    str code, str message)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    typing_error(builder, diagnostics, builder.project().frontend().node(node).source_span(), code, message);
+}
+
+void require_place(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout DiagnosticBag diagnostics, NodeRef node, TrackedPlace place)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    match (&in place) {
+        .none { }
+        .place(root, field) {
+            AssignState whole = state_of(checker.state, root, SymbolLink.none, AssignState.assigned);
+            bool missing = lacks_value(whole);
+            match (&in field) {
+                .none { if (whole == AssignState.partial) { missing = true; } }
+                .present(_) {
+                    if (definitely_assigned(state_of(checker.state, root, field, AssignState.assigned)) == false) {
+                        missing = true;
+                    }
+                }
+            }
+            if (missing) {
+                report(builder, diagnostics, node, "assignment.unassigned-read",
+                    "this place may be read before it is assigned");
+                // One report per place: treat it as assigned from here on.
+                assign_place(checker.state, root, field);
+            }
+        }
+    }
+}
+
+// Places.
+
+bool tracked_symbol_kind(SymbolKind kind) {
+    return kind == SymbolKind.local || kind == SymbolKind.parameter;
+}
+
+TrackedPlace place_of(&inout ProjectBuilder builder, &in TypeTables table, NodeRef node)
+    raises BoundsError, ProjectReferenceError, FrontendReferenceError {
+    NodeRef target = unparenthesized(builder.project(), node);
+    SyntaxData data = builder.project().frontend().node(target).payload();
+    match (&in data) {
+        .name_expression(_) {
+            ReferenceStatus status = builder.project().latest_status_for(target);
+            match (&in status) {
+                .resolved(id) {
+                    if (tracked_symbol_kind(builder.project().symbol(id).symbol_kind())) {
+                        return TrackedPlace.place(id, SymbolLink.none);
+                    }
+                }
+                _ { }
+            }
+            return TrackedPlace.none;
+        }
+        .member_expression(_, receiver) {
+            TrackedPlace base = place_of(builder, table, linked_child(builder.project(), target, receiver));
+            match (&in base) {
+                .place(root, field) {
+                    match (&in field) {
+                        .none {
+                            SymbolLink member = table.target_for(target);
+                            match (&in member) {
+                                .present(id) {
+                                    if (builder.project().symbol(id).symbol_kind() == SymbolKind.field) {
+                                        return TrackedPlace.place(root, member);
+                                    }
+                                }
+                                .none { }
+                            }
+                            return base;
+                        }
+                        .present(_) { return base; }
+                    }
+                }
+                .none { return base; }
+            }
+        }
+        .index_expression(receiver, _) {
+            return place_of(builder, table, linked_child(builder.project(), target, receiver));
+        }
+        .slice_expression(receiver, _, _) {
+            return place_of(builder, table, linked_child(builder.project(), target, receiver));
+        }
+        _ { return TrackedPlace.none; }
+    }
+}
+
+bool is_place_syntax(&in FrontendProject project, NodeRef node)
+    raises ProjectReferenceError, FrontendReferenceError {
+    SyntaxKind kind = project.frontend().node(unparenthesized(project, node)).kind();
+    return kind == SyntaxKind.name_expression || kind == SyntaxKind.member_expression
+        || kind == SyntaxKind.index_expression || kind == SyntaxKind.slice_expression;
+}
+
+// Check what a place expression evaluates without reading the place itself:
+// indexes, slice bounds, and any receiver that is not a place.
+void check_place_operands(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    NodeRef target = unparenthesized(builder.project(), node);
+    SyntaxData data = builder.project().frontend().node(target).payload();
+    match (&in data) {
+        .member_expression(_, receiver) {
+            check_place_base(checker, builder, table, diagnostics, linked_child(builder.project(), target, receiver));
+        }
+        .index_expression(receiver, index) {
+            check_place_base(checker, builder, table, diagnostics, linked_child(builder.project(), target, receiver));
+            check_expression(checker, builder, table, diagnostics, linked_child(builder.project(), target, index));
+        }
+        .slice_expression(receiver, start, end) {
+            check_place_base(checker, builder, table, diagnostics, linked_child(builder.project(), target, receiver));
+            match (&in start) { .present(_) { check_expression(checker, builder, table, diagnostics, linked_child(builder.project(), target, start)); } .absent { } }
+            match (&in end) { .present(_) { check_expression(checker, builder, table, diagnostics, linked_child(builder.project(), target, end)); } .absent { } }
+        }
+        .name_expression(_) { }
+        _ { check_expression(checker, builder, table, diagnostics, target); }
+    }
+}
+
+void check_place_base(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    if (is_place_syntax(builder.project(), node)) {
+        check_place_operands(checker, builder, table, diagnostics, node);
+    } else {
+        check_expression(checker, builder, table, diagnostics, node);
+    }
+}
+
+// A read of a place: its operands, then the place itself.
+void read_place(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    check_place_operands(checker, builder, table, diagnostics, node);
+    require_place(checker, builder, diagnostics, node, place_of(builder, table, node));
+}
+
+// Declarations.
+
+// Fields assigned one at a time, or none when the type is assigned as a whole.
+bool tracked_fields(&inout ProjectBuilder builder, &in TypeTables table, TypeResult result,
+    &inout Vector(SymbolId, Memory) fields)
+    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError {
+    match (&in result) {
+        .known(id) {
+            TypeShape shape = table.shape(id);
+            match (&in shape) {
+                .nominal(owner, _, _) {
+                    if (builder.project().symbol(owner).symbol_kind() != SymbolKind.structure) { return false; }
+                    usize index = usize(0);
+                    while (index < builder.project().inherent_member_count()) {
+                        MemberRecord member = builder.project().inherent_member(index);
+                        if (member.member_owner().equals(owner)
+                            && builder.project().symbol(member.member_symbol()).symbol_kind() == SymbolKind.field) {
+                            SymbolOrigin origin = builder.project().symbol(member.member_symbol()).declaration_origin();
+                            match (&in origin) {
+                                .source(declaration, _) {
+                                    if (has_lifetime(builder.project(), table, table.result_for(declaration))) {
+                                        fields.push(member.member_symbol());
+                                    }
+                                }
+                                .builtin { }
+                            }
+                        }
+                        index = index + usize(1);
+                    }
+                    return true;
+                }
+                _ { return false; }
+            }
+        }
+        _ { return false; }
+    }
+}
+
+void declare_unassigned(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &in TypeTables table, SymbolId root, TypeResult result, bool by_field)
+    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError {
+    if (has_lifetime(builder.project(), table, result) == false) {
+        assign_place(checker.state, root, SymbolLink.none);
+        return;
+    }
+    Vector(SymbolId, Memory) fields(checker.memory, usize(0));
+    if (by_field == false || tracked_fields(builder, table, result, fields) == false) {
+        set_state(checker.state, root, SymbolLink.none, AssignState.unassigned);
+        return;
+    }
+    if (fields.is_empty()) { set_state(checker.state, root, SymbolLink.none, AssignState.assigned); }
+    else { set_state(checker.state, root, SymbolLink.none, AssignState.partial); }
+    usize index = usize(0);
+    while (index < fields.len()) {
+        set_state(checker.state, root, SymbolLink.present(fields.get(index)), AssignState.unassigned);
+        index = index + usize(1);
+    }
+}
+
+// A sized `&out` borrow: the callee assigns its referent (D16).
+TypeResult assigned_referent(&in TypeTables table, TypeResult result) raises ProjectReferenceError {
+    match (&in result) {
+        .known(id) {
+            TypeShape shape = table.shape(id);
+            match (&in shape) {
+                .borrow(element, access) {
+                    if (access != TypeAccess.write) { return TypeResult.deferred(TypeDeferred.generic_body); }
+                    TypeShape referent = table.shape(element);
+                    match (&in referent) {
+                        .slice(_) { return TypeResult.deferred(TypeDeferred.generic_body); }
+                        _ { return TypeResult.known(element); }
+                    }
+                }
+                _ { }
+            }
+        }
+        _ { }
+    }
+    return TypeResult.deferred(TypeDeferred.generic_body);
+}
+
+bool known_result(TypeResult result) {
+    return match (&in result) { .known(_) => true, _ => false, };
+}
+
+// Raised errors.
+
+bool same_error(TypeResult caught, TypeResult raised) {
+    match (&in caught) {
+        .known(left) {
+            match (&in raised) { .known(right) { return left.equals(right); } _ { return false; } }
+        }
+        _ { return false; }
+    }
+}
+
+// A point that may raise `error` (unknown when not known): it reaches the
+// innermost enclosing handler that catches it, with the current state.
+void record_raise(&inout AssignmentChecker checker, TypeResult error)
+    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    if (checker.state.reachable == false) { return; }
+    bool known = known_result(error);
+    usize depth = checker.tries.len();
+    while (depth > usize(0)) {
+        depth = depth - usize(1);
+        bool caught = false;
+        usize handler = usize(0);
+        while (handler < checker.tries.get(depth).caught.len()) {
+            if (known == false || same_error(checker.tries.get(depth).caught.get(handler), error)) {
+                AssignmentState snapshot = copy_state(checker.memory, checker.state);
+                checker.tries.get_mut(depth).raised.push(RaisedState { handler = handler, state = snapshot });
+                caught = true;
+            }
+            handler = handler + usize(1);
+        }
+        if (caught && known) { return; }
+    }
+}
+
+void require_obligations(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    usize index = usize(0);
+    while (index < checker.obligations.len()) {
+        SymbolId root = checker.obligations.get(index).root;
+        bool missing = false;
+        usize place = usize(0);
+        while (place < checker.state.places.len()) {
+            &in PlaceState entry = checker.state.places.get(place);
+            if (entry.root.equals(root) && definitely_assigned(entry.state) == false) { missing = true; }
+            place = place + usize(1);
+        }
+        if (missing) {
+            report(builder, diagnostics, node, "assignment.unassigned-out",
+                "an `&out` parameter must be assigned before every normal return");
+            assign_place(checker.state, root, SymbolLink.none);
+        }
+        index = index + usize(1);
+    }
+}
+
+// Expressions.
+
+void check_link(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, NodeLink link)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    match (&in link) {
+        .present(_) { check_expression(checker, builder, table, diagnostics, linked_child(builder.project(), owner, link)); }
+        .absent { }
+    }
+}
+
+void check_range(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, ChildRange range)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    usize index = usize(0);
+    while (index < range.len()) {
+        check_expression(checker, builder, table, diagnostics, range_child(builder.project(), owner, range, index));
+        index = index + usize(1);
+    }
+}
+
+// The states where a boolean expression is true and where it is false.
+TruthStates check_condition(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    NodeRef target = unparenthesized(builder.project(), node);
+    SyntaxData data = builder.project().frontend().node(target).payload();
+    match (&in data) {
+        .binary_expression(_, operation, left, right) {
+            if (operation == SyntaxOperator.logical_and || operation == SyntaxOperator.logical_or) {
+                AssignmentState initial = copy_state(checker.memory, checker.state);
+                TruthStates lhs = check_condition(checker, builder, table, diagnostics,
+                    linked_child(builder.project(), target, left));
+                bool conjunction = operation == SyntaxOperator.logical_and;
+                if (conjunction) { checker.state = copy_state(checker.memory, lhs.when_true); }
+                else { checker.state = copy_state(checker.memory, lhs.when_false); }
+                TruthStates rhs = check_condition(checker, builder, table, diagnostics,
+                    linked_child(builder.project(), target, right));
+                TruthStates result;
+                if (conjunction) {
+                    result = TruthStates { when_true = rhs.when_true,
+                        when_false = join_two(checker.memory, lhs.when_false, rhs.when_false, initial) };
+                } else {
+                    result = TruthStates { when_true = join_two(checker.memory, lhs.when_true, rhs.when_true, initial),
+                        when_false = rhs.when_false };
+                }
+                checker.state = join_two(checker.memory, result.when_true, result.when_false, initial);
+                return result;
+            }
+        }
+        _ { }
+    }
+    check_expression(checker, builder, table, diagnostics, target);
+    return TruthStates { when_true = copy_state(checker.memory, checker.state),
+        when_false = copy_state(checker.memory, checker.state) };
+}
+
+void check_expression(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    if (table.in_comptime_region(node)) { return; }
+    SyntaxData data = builder.project().frontend().node(node).payload();
+    match (&in data) {
+        .parenthesized_expression(inner) { check_link(checker, builder, table, diagnostics, node, inner); }
+        .name_expression(_) { read_place(checker, builder, table, diagnostics, node); }
+        .member_expression(_, _) { read_place(checker, builder, table, diagnostics, node); }
+        .index_expression(_, _) { read_place(checker, builder, table, diagnostics, node); }
+        .slice_expression(_, _, _) { read_place(checker, builder, table, diagnostics, node); }
+        .borrow_expression(_, operand) {
+            read_place(checker, builder, table, diagnostics, linked_child(builder.project(), node, operand));
+        }
+        .dereference_expression(operand) { check_link(checker, builder, table, diagnostics, node, operand); }
+        .unary_expression(_, _, operand) { check_link(checker, builder, table, diagnostics, node, operand); }
+        .binary_expression(_, operation, left, right) {
+            if (operation == SyntaxOperator.logical_and || operation == SyntaxOperator.logical_or) {
+                check_condition(checker, builder, table, diagnostics, node);
+            } else {
+                check_link(checker, builder, table, diagnostics, node, left);
+                check_link(checker, builder, table, diagnostics, node, right);
+            }
+        }
+        .call_expression(callee, arguments) {
+            check_call(checker, builder, table, diagnostics, node,
+                linked_child(builder.project(), node, callee), arguments, TrackedPlace.none);
+        }
+        .struct_literal(_, fields) {
+            usize index = usize(0);
+            while (index < fields.len()) {
+                NodeRef field = range_child(builder.project(), node, fields, index);
+                SyntaxData field_data = builder.project().frontend().node(field).payload();
+                match (&in field_data) {
+                    .struct_literal_field(_, value) { check_link(checker, builder, table, diagnostics, field, value); }
+                    _ { }
+                }
+                index = index + usize(1);
+            }
+        }
+        .array_literal(elements) { check_range(checker, builder, table, diagnostics, node, elements); }
+        .array_repeat(value, count) {
+            check_link(checker, builder, table, diagnostics, node, value);
+            check_link(checker, builder, table, diagnostics, node, count);
+        }
+        .union_variant_expression(_, arguments) { check_range(checker, builder, table, diagnostics, node, arguments); }
+        .formatted_string(parts) {
+            usize index = usize(0);
+            while (index < parts.len()) {
+                NodeRef part = range_child(builder.project(), node, parts, index);
+                if (builder.project().frontend().node(part).kind() != SyntaxKind.formatted_text) {
+                    check_expression(checker, builder, table, diagnostics, part);
+                }
+                index = index + usize(1);
+            }
+        }
+        .match_expression(scrutinee, arms) { check_match(checker, builder, table, diagnostics, node, scrutinee, arms); }
+        _ { }
+    }
+}
+
+// The intrinsics `len` and `raw` do not read the place they name.
+bool names_place_without_reading(&inout ProjectBuilder builder, &in TypeTables table, NodeRef call)
+    raises BoundsError, ProjectReferenceError {
+    SymbolLink target = table.target_for(call);
+    match (&in target) {
+        .present(symbol) {
+            if (builder.project().symbol(symbol).symbol_kind() != SymbolKind.builtin_function) { return false; }
+            str name = builder.project().name(builder.project().symbol(symbol).symbol_name());
+            return name == "len" || name == "raw";
+        }
+        .none { return false; }
+    }
+}
+
+// A call checks its receiver and arguments, then reaches the handlers of the
+// errors it may raise, and only then assigns the places its `&out` parameters
+// name: a raise leaves them unassigned. `receiver` is the place a constructor
+// declaration initializes.
+void check_call(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node,
+    NodeRef callee, ChildRange arguments, TrackedPlace receiver)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    if (names_place_without_reading(builder, table, node)) {
+        usize index = usize(0);
+        while (index < arguments.len()) {
+            NodeRef argument = unparenthesized(builder.project(), range_child(builder.project(), node, arguments, index));
+            SyntaxData data = builder.project().frontend().node(argument).payload();
+            match (&in data) {
+                .borrow_expression(_, operand) { check_place_base(checker, builder, table, diagnostics, linked_child(builder.project(), argument, operand)); }
+                _ { check_place_base(checker, builder, table, diagnostics, argument); }
+            }
+            index = index + usize(1);
+        }
+        return;
+    }
+    // The receiver of a method call is its `self` argument.
+    NodeLink receiver_link = NodeLink.absent;
+    NodeRef callee_target = unparenthesized(builder.project(), callee);
+    SyntaxData callee_data = builder.project().frontend().node(callee_target).payload();
+    match (&in callee_data) { .member_expression(_, base) { receiver_link = base; } _ { } }
+    if (table.has_call(node) == false) {
+        // Typing could not resolve the contract and has reported why; leave
+        // bare places unchanged rather than guess how the call uses them.
+        match (&in receiver_link) {
+            .present(_) { check_place_base(checker, builder, table, diagnostics, linked_child(builder.project(), callee_target, receiver_link)); }
+            .absent { }
+        }
+        usize index = usize(0);
+        while (index < arguments.len()) {
+            check_place_base(checker, builder, table, diagnostics, range_child(builder.project(), node, arguments, index));
+            index = index + usize(1);
+        }
+        return;
+    }
+    TypeCall call = table.call_for(node);
+    SignatureId signature = call.source_signature();
+    Vector(TrackedPlace, Memory) assigned(checker.memory, usize(0));
+    usize argument_index = usize(0);
+    usize parameter = usize(0);
+    while (parameter < call.parameter_count()) {
+        SignatureParameter contract = table.parameter(signature, parameter);
+        TypeResult effective = table.effective_parameter(node, parameter);
+        bool self_parameter = builder.project().name(builder.project().symbol(contract.parameter_symbol()).symbol_name()) == "self";
+        bool assigns = known_result(assigned_referent(table, effective));
+        if (self_parameter) {
+            match (&in receiver) {
+                .place(_, _) { if (assigns) { assigned.push(receiver); } }
+                .none {
+                    match (&in receiver_link) {
+                        .present(_) {
+                            NodeRef base = linked_child(builder.project(), callee_target, receiver_link);
+                            if (assigns && is_place_syntax(builder.project(), base)) {
+                                check_place_operands(checker, builder, table, diagnostics, base);
+                                assigned.push(place_of(builder, table, base));
+                            } else {
+                                check_expression(checker, builder, table, diagnostics, base);
+                            }
+                        }
+                        .absent { }
+                    }
+                }
+            }
+        } elif (argument_index < arguments.len()) {
+            NodeRef argument = range_child(builder.project(), node, arguments, argument_index);
+            argument_index = argument_index + usize(1);
+            if (assigns && is_place_syntax(builder.project(), argument)) {
+                check_place_operands(checker, builder, table, diagnostics, argument);
+                assigned.push(place_of(builder, table, argument));
+            } else {
+                check_expression(checker, builder, table, diagnostics, argument);
+            }
+        }
+        parameter = parameter + usize(1);
+    }
+    while (argument_index < arguments.len()) {
+        check_expression(checker, builder, table, diagnostics, range_child(builder.project(), node, arguments, argument_index));
+        argument_index = argument_index + usize(1);
+    }
+    if (table.signature(signature).raises_pending()) {
+        record_raise(checker, TypeResult.deferred(TypeDeferred.inferred_errors));
+    }
+    usize error = usize(0);
+    while (error < call.error_count()) {
+        record_raise(checker, table.effective_error(node, error));
+        error = error + usize(1);
+    }
+    usize index = usize(0);
+    while (index < assigned.len()) {
+        TrackedPlace place = assigned.get(index);
+        match (&in place) {
+            .place(root, field) { assign_place(checker.state, root, field); }
+            .none { }
+        }
+        index = index + usize(1);
+    }
+}
+
+void check_match(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node,
+    NodeLink scrutinee, ChildRange arms)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    check_link(checker, builder, table, diagnostics, node, scrutinee);
+    AssignmentState initial = copy_state(checker.memory, checker.state);
+    Vector(AssignmentState, Memory) outcomes(checker.memory, usize(0));
+    usize index = usize(0);
+    while (index < arms.len()) {
+        NodeRef arm = range_child(builder.project(), node, arms, index);
+        checker.state = copy_state(checker.memory, initial);
+        SyntaxData data = builder.project().frontend().node(arm).payload();
+        match (&in data) {
+            .match_arm(_, body) {
+                NodeRef body_node = linked_child(builder.project(), arm, body);
+                if (is_expression_syntax(builder.project().frontend().node(body_node).kind())) {
+                    check_expression(checker, builder, table, diagnostics, body_node);
+                } else {
+                    check_statement(checker, builder, table, diagnostics, body_node);
+                }
+            }
+            _ { }
+        }
+        outcomes.push(copy_state(checker.memory, checker.state));
+        index = index + usize(1);
+    }
+    checker.state = join_states(checker.memory, outcomes, initial);
+}
+
+// Statements.
+
+void check_statement_link(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, NodeLink link)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    match (&in link) {
+        .present(_) { check_statement(checker, builder, table, diagnostics, linked_child(builder.project(), owner, link)); }
+        .absent { }
+    }
+}
+
+void check_statements(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, ChildRange statements)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    usize index = usize(0);
+    while (index < statements.len()) {
+        check_statement(checker, builder, table, diagnostics, range_child(builder.project(), owner, statements, index));
+        index = index + usize(1);
+    }
+}
+
+void check_assignment(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeRef target, NodeLink value)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    NodeRef place_node = unparenthesized(builder.project(), target);
+    SyntaxData target_data = builder.project().frontend().node(place_node).payload();
+    // Only a whole field of an unassigned value can be assigned, and a write
+    // through a dynamic index needs the whole array assigned first.
+    NodeLink base_link = NodeLink.absent;
+    bool dynamic_index = false;
+    match (&in target_data) {
+        .member_expression(_, receiver) { base_link = receiver; }
+        .index_expression(receiver, index) {
+            base_link = receiver;
+            dynamic_index = builder.project().frontend().node(unparenthesized(builder.project(),
+                linked_child(builder.project(), place_node, index))).kind() != SyntaxKind.integer_literal;
+        }
+        _ { }
+    }
+    match (&in base_link) {
+        .present(_) {
+            TrackedPlace base = place_of(builder, table, linked_child(builder.project(), place_node, base_link));
+            if (dynamic_index) {
+                require_place(checker, builder, diagnostics, target, base);
+            } else {
+                match (&in base) {
+                    .place(root, field) {
+                        bool partial = lacks_value(state_of(checker.state, root, SymbolLink.none, AssignState.assigned));
+                        match (&in field) {
+                            .present(_) {
+                                if (lacks_value(state_of(checker.state, root, field, AssignState.assigned))) { partial = true; }
+                            }
+                            .none { }
+                        }
+                        if (partial) {
+                            report(builder, diagnostics, target, "assignment.partial-write",
+                                "a part of an unassigned value cannot be assigned; assign it as a whole");
+                            assign_place(checker.state, root, field);
+                        }
+                    }
+                    .none { }
+                }
+            }
+        }
+        .absent { }
+    }
+    check_place_operands(checker, builder, table, diagnostics, target);
+    check_link(checker, builder, table, diagnostics, node, value);
+    TrackedPlace place = place_of(builder, table, target);
+    match (&in place) {
+        .place(root, field) {
+            // A write through an index assigns the array only if it was whole already.
+            if (builder.project().frontend().node(place_node).kind() != SyntaxKind.index_expression
+                && builder.project().frontend().node(place_node).kind() != SyntaxKind.slice_expression) {
+                assign_place(checker.state, root, field);
+            }
+        }
+        .none { }
+    }
+}
+
+void check_variable_declaration(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node,
+    DeclarationModifiers modifiers, NodeLink initializer, ChildRange arguments)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    if (modifiers.comptime_flag()) { return; }
+    SymbolId symbol = builder.project().declaration_symbol(node);
+    match (&in initializer) {
+        .present(_) {
+            check_link(checker, builder, table, diagnostics, node, initializer);
+            assign_place(checker.state, symbol, SymbolLink.none);
+            set_state(checker.state, symbol, SymbolLink.none, AssignState.assigned);
+            return;
+        }
+        .absent { }
+    }
+    declare_unassigned(checker, builder, table, symbol, table.result_for(node), true);
+    if (table.has_call(node)) {
+        // `T x(args);` runs `init` on `x`.
+        check_call(checker, builder, table, diagnostics, node, node, arguments,
+            TrackedPlace.place(symbol, SymbolLink.none));
+    }
+}
+
+void check_if(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, ChildRange branches)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    // Each condition runs where the previous ones were false.
+    AssignmentState initial = copy_state(checker.memory, checker.state);
+    Vector(AssignmentState, Memory) outcomes(checker.memory, usize(0));
+    usize index = usize(0);
+    while (index < branches.len()) {
+        NodeRef branch = range_child(builder.project(), node, branches, index);
+        SyntaxData data = builder.project().frontend().node(branch).payload();
+        match (&in data) {
+            .if_branch(condition, body) {
+                TruthStates outcome = check_condition(checker, builder, table, diagnostics,
+                    linked_child(builder.project(), branch, condition));
+                checker.state = copy_state(checker.memory, outcome.when_true);
+                check_statement_link(checker, builder, table, diagnostics, branch, body);
+                outcomes.push(copy_state(checker.memory, checker.state));
+                checker.state = copy_state(checker.memory, outcome.when_false);
+            }
+            .else_branch(body) {
+                check_statement_link(checker, builder, table, diagnostics, branch, body);
+            }
+            _ { }
+        }
+        index = index + usize(1);
+    }
+    // Without an `else`, the last false state also falls through.
+    outcomes.push(copy_state(checker.memory, checker.state));
+    checker.state = join_states(checker.memory, outcomes, initial);
+}
+
+// The body runs where the condition is true and the loop exits where it is
+// false. Nothing becomes unassigned, so one pass reaches the fixed point.
+void check_loop(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node,
+    NodeLink condition, NodeLink update, NodeLink body)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    AssignmentState initial = copy_state(checker.memory, checker.state);
+    TruthStates outcome = TruthStates { when_true = copy_state(checker.memory, initial),
+        when_false = copy_state(checker.memory, initial) };
+    match (&in condition) {
+        .present(_) {
+            outcome = check_condition(checker, builder, table, diagnostics,
+                linked_child(builder.project(), node, condition));
+        }
+        .absent { }
+    }
+    checker.state = copy_state(checker.memory, outcome.when_true);
+    check_statement_link(checker, builder, table, diagnostics, node, body);
+    check_statement_link(checker, builder, table, diagnostics, node, update);
+    checker.state = join_two(checker.memory, outcome.when_false, checker.state, initial);
+}
+
+void check_try(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeLink body, ChildRange catches)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    AssignmentState initial = copy_state(checker.memory, checker.state);
+    Vector(TypeResult, Memory) caught(checker.memory, catches.len());
+    usize index = usize(0);
+    while (index < catches.len()) {
+        NodeRef clause = range_child(builder.project(), node, catches, index);
+        SyntaxData data = builder.project().frontend().node(clause).payload();
+        TypeResult error = TypeResult.deferred(TypeDeferred.inferred_errors);
+        match (&in data) {
+            .catch_clause(_, error_type, _) {
+                match (&in error_type) {
+                    .present(_) { error = table.result_for(linked_child(builder.project(), clause, error_type)); }
+                    .absent { }
+                }
+            }
+            _ { }
+        }
+        caught.push(error);
+        index = index + usize(1);
+    }
+    Vector(RaisedState, Memory) raised(checker.memory, usize(0));
+    checker.tries.push(TryContext { caught = caught, raised = raised });
+    check_statement_link(checker, builder, table, diagnostics, node, body);
+    TryContext context = checker.tries.pop();
+    Vector(AssignmentState, Memory) outcomes(checker.memory, usize(0));
+    outcomes.push(copy_state(checker.memory, checker.state));
+    index = usize(0);
+    while (index < catches.len()) {
+        NodeRef clause = range_child(builder.project(), node, catches, index);
+        // A handler starts from the states its error was raised from; with
+        // none it is unreachable and starts from the state before the `try`.
+        Vector(AssignmentState, Memory) sources(checker.memory, usize(0));
+        usize source = usize(0);
+        while (source < context.raised.len()) {
+            if (context.raised.get(source).handler == index) {
+                sources.push(copy_state(checker.memory, context.raised.get(source).state));
+            }
+            source = source + usize(1);
+        }
+        checker.state = join_states(checker.memory, sources, initial);
+        SyntaxData data = builder.project().frontend().node(clause).payload();
+        match (&in data) {
+            .catch_clause(_, _, handler) {
+                checker.rethrown.push(context.caught.get(index));
+                check_statement_link(checker, builder, table, diagnostics, clause, handler);
+                checker.rethrown.pop();
+            }
+            _ { }
+        }
+        outcomes.push(copy_state(checker.memory, checker.state));
+        index = index + usize(1);
+    }
+    checker.state = join_states(checker.memory, outcomes, initial);
+}
+
+void check_statement(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    if (table.in_comptime_region(node)) { return; }
+    SyntaxData data = builder.project().frontend().node(node).payload();
+    match (&in data) {
+        .block_statement(statements) { check_statements(checker, builder, table, diagnostics, node, statements); }
+        .unsafe_block(body) { check_statements(checker, builder, table, diagnostics, node, body); }
+        .comptime_statement(_) { }
+        .defer_statement(statement) { check_deferred(checker, builder, table, diagnostics, node, statement); }
+        .errdefer_statement(statement) { check_deferred(checker, builder, table, diagnostics, node, statement); }
+        .expression_statement(expression) { check_link(checker, builder, table, diagnostics, node, expression); }
+        .assignment_statement(target, value) {
+            check_assignment(checker, builder, table, diagnostics, node,
+                linked_child(builder.project(), node, target), value);
+        }
+        .variable_declaration(_, modifiers, _, initializer, arguments) {
+            check_variable_declaration(checker, builder, table, diagnostics, node, modifiers, initializer, arguments);
+        }
+        .if_statement(branches) { check_if(checker, builder, table, diagnostics, node, branches); }
+        .while_statement(condition, body) {
+            check_loop(checker, builder, table, diagnostics, node, condition, NodeLink.absent, body);
+        }
+        .for_statement(initializer, condition, update, body) {
+            check_statement_link(checker, builder, table, diagnostics, node, initializer);
+            check_loop(checker, builder, table, diagnostics, node, condition, update, body);
+        }
+        .try_statement(body, catches) { check_try(checker, builder, table, diagnostics, node, body, catches); }
+        .return_statement(value) {
+            check_link(checker, builder, table, diagnostics, node, value);
+            // The value is computed before the function returns, so it may
+            // assign an `&out` parameter.
+            require_obligations(checker, builder, diagnostics, node);
+            checker.state.reachable = false;
+        }
+        .raise_statement(error) {
+            check_link(checker, builder, table, diagnostics, node, error);
+            TypeResult raised = TypeResult.deferred(TypeDeferred.inferred_errors);
+            match (&in error) {
+                .present(_) { raised = table.result_for(linked_child(builder.project(), node, error)); }
+                .absent { }
+            }
+            record_raise(checker, raised);
+            checker.state.reachable = false;
+        }
+        .rethrow_statement {
+            TypeResult raised = TypeResult.deferred(TypeDeferred.inferred_errors);
+            if (checker.rethrown.is_empty() == false) {
+                raised = checker.rethrown.get(checker.rethrown.len() - usize(1));
+            }
+            record_raise(checker, raised);
+            checker.state.reachable = false;
+        }
+        .print_statement(value) { check_link(checker, builder, table, diagnostics, node, value); }
+        .match_statement(scrutinee, arms) { check_match(checker, builder, table, diagnostics, node, scrutinee, arms); }
+        _ {
+            if (is_expression_syntax(builder.project().frontend().node(node).kind())) {
+                check_expression(checker, builder, table, diagnostics, node);
+            }
+        }
+    }
+}
+
+// A deferred statement runs at a block exit; it cannot change what the code
+// after it sees as assigned.
+void check_deferred(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeLink statement)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    AssignmentState before = copy_state(checker.memory, checker.state);
+    check_statement_link(checker, builder, table, diagnostics, node, statement);
+    if (same_states(before, checker.state) == false) {
+        report(builder, diagnostics, node, "assignment.deferred-write",
+            "a deferred statement cannot assign a variable declared outside it that is not yet assigned");
+    }
+    checker.state = before;
+}
+
+// Functions.
+
+void check_function(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeRef body)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    checker.state = empty_state(checker.memory);
+    checker.tries.clear();
+    checker.obligations.clear();
+    checker.rethrown.clear();
+    SymbolId symbol = builder.project().declaration_symbol(node);
+    if (table.has_signature(symbol)) {
+        SignatureId signature = table.signature_for(symbol);
+        usize index = usize(0);
+        while (index < table.signature(signature).parameter_count()) {
+            SignatureParameter parameter = table.parameter(signature, index);
+            TypeResult referent = assigned_referent(table, parameter.declared_type());
+            if (known_result(referent)) {
+                declare_unassigned(checker, builder, table, parameter.parameter_symbol(), referent, true);
+                checker.obligations.push(Obligation { root = parameter.parameter_symbol() });
+            }
+            index = index + usize(1);
+        }
+    }
+    check_statement(checker, builder, table, diagnostics, body);
+    if (checker.state.reachable) { require_obligations(checker, builder, diagnostics, node); }
+}
+
+pub void check_definite_assignment(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    Memory memory = builder.memory();
+    Vector(TryContext, Memory) tries(memory, usize(0));
+    Vector(Obligation, Memory) obligations(memory, usize(0));
+    Vector(TypeResult, Memory) rethrown(memory, usize(0));
+    AssignmentChecker checker = AssignmentChecker {
+        memory = memory, state = empty_state(memory), tries = tries,
+        obligations = obligations, rethrown = rethrown
+    };
+    usize index = usize(0);
+    while (index < builder.project().declaration_count()) {
+        NodeRef declaration = builder.project().declaration(index).syntax_node();
+        SyntaxData data = builder.project().frontend().node(declaration).payload();
+        match (&in data) {
+            .function_declaration(_, _, _, _, _, body) {
+                match (&in body) {
+                    .present(_) {
+                        if (table.in_comptime_region(declaration) == false) {
+                            check_function(checker, builder, table, diagnostics, declaration,
+                                linked_child(builder.project(), declaration, body));
+                        }
+                    }
+                    .absent { }
+                }
+            }
+            _ { }
+        }
+        index = index + usize(1);
+    }
+}

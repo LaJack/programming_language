@@ -297,3 +297,28 @@ pub bool integer_fits(str spelling, u64 magnitude) {
     if (bits >= u32(64)) { return true; }
     return magnitude <= (u64(1) << bits) - u64(1);
 }
+
+pub bool is_expression_syntax(SyntaxKind kind) {
+    return kind == SyntaxKind.invalid_expression
+        || kind == SyntaxKind.match_expression
+        || kind == SyntaxKind.name_expression
+        || kind == SyntaxKind.integer_literal
+        || kind == SyntaxKind.floating_literal
+        || kind == SyntaxKind.string_literal
+        || kind == SyntaxKind.boolean_literal
+        || kind == SyntaxKind.null_literal
+        || kind == SyntaxKind.formatted_string
+        || kind == SyntaxKind.unary_expression
+        || kind == SyntaxKind.binary_expression
+        || kind == SyntaxKind.borrow_expression
+        || kind == SyntaxKind.dereference_expression
+        || kind == SyntaxKind.call_expression
+        || kind == SyntaxKind.member_expression
+        || kind == SyntaxKind.index_expression
+        || kind == SyntaxKind.slice_expression
+        || kind == SyntaxKind.array_literal
+        || kind == SyntaxKind.array_repeat
+        || kind == SyntaxKind.struct_literal
+        || kind == SyntaxKind.union_variant_expression
+        || kind == SyntaxKind.parenthesized_expression;
+}

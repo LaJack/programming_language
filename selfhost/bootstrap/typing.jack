@@ -15,6 +15,7 @@ import bootstrap.type_support;
 import bootstrap.type_resolution;
 import bootstrap.type_terms;
 import bootstrap.type_relations;
+import bootstrap.assignment;
 import std.collections.arena;
 import std.collections.vector;
 import std.memory;
@@ -122,30 +123,6 @@ ReferenceStatus callable_status(&inout ProjectBuilder builder,
 
 
 
-bool is_expression_syntax(SyntaxKind kind) {
-    return kind == SyntaxKind.invalid_expression
-        || kind == SyntaxKind.match_expression
-        || kind == SyntaxKind.name_expression
-        || kind == SyntaxKind.integer_literal
-        || kind == SyntaxKind.floating_literal
-        || kind == SyntaxKind.string_literal
-        || kind == SyntaxKind.boolean_literal
-        || kind == SyntaxKind.null_literal
-        || kind == SyntaxKind.formatted_string
-        || kind == SyntaxKind.unary_expression
-        || kind == SyntaxKind.binary_expression
-        || kind == SyntaxKind.borrow_expression
-        || kind == SyntaxKind.dereference_expression
-        || kind == SyntaxKind.call_expression
-        || kind == SyntaxKind.member_expression
-        || kind == SyntaxKind.index_expression
-        || kind == SyntaxKind.slice_expression
-        || kind == SyntaxKind.array_literal
-        || kind == SyntaxKind.array_repeat
-        || kind == SyntaxKind.struct_literal
-        || kind == SyntaxKind.union_variant_expression
-        || kind == SyntaxKind.parenthesized_expression;
-}
 
 
 TypeResult infer_expression(&inout ProjectBuilder builder, &inout TypeTables table,
@@ -1841,24 +1818,6 @@ void validate_stored_layouts(&inout ProjectBuilder builder,
     }
 }
 
-// MaybeUninit storage, or an array of it, begins no object lifetime.
-bool has_lifetime(&in FrontendProject project, &in TypeTables table, TypeResult result)
-    raises ProjectReferenceError {
-    match (&in result) {
-        .known(id) {
-            TypeShape shape = table.shape(id);
-            match (&in shape) {
-                .array(element, _) { return has_lifetime(project, table, TypeResult.known(element)); }
-                .symbolic_array(element, _) { return has_lifetime(project, table, TypeResult.known(element)); }
-                .nominal(owner, _, _) {
-                    return project.name(project.symbol(owner).symbol_name()) != "MaybeUninit";
-                }
-                _ { return true; }
-            }
-        }
-        _ { return false; }
-    }
-}
 
 bool memory_receiver(&in FrontendProject project, &in TypeTables table, TypeResult result)
     raises ProjectReferenceError {
@@ -5106,6 +5065,7 @@ pub TypedProject analyze_typed_project(Memory memory, str entry, &in ProjectOpti
     validate_analysis(builder.project());
     TypeTables table = collect_project_types(builder, diagnostics);
     check_project_bodies(builder, table, diagnostics);
+    check_definite_assignment(builder, table, diagnostics);
     FrontendProject project = finish_project(builder);
     return finish_typed_project(project, table);
 }

@@ -793,7 +793,11 @@ pub LexerTables(States, Rules) freeze_lexer(
     comptime bool generating,
     &in CompiledLexer source
 ) raises BoundsError {
+    // Each array is assigned as a whole before its elements are filled (D2).
     LexerTables(States, Rules) result;
+    result.transitions = [u16(0); States * usize(256)];
+    result.accepts = [u16(0); States];
+    result.rules = [FrozenRule { token = u16(0), handler = u8(0), skip = false }; Rules];
     usize index = usize(0);
     while (index < States * usize(256)) {
         result.transitions[index] = source.transitions.get(index);

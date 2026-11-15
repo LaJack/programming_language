@@ -4,10 +4,11 @@ Each case pairs a single-file program with stage 0's static verdict and the
 bootstrap `--check-types` contract. Stage 0 is the oracle for language rules;
 the bootstrap contract states how far its checker is expected to go:
 
-- `Reject(code)`: the rule belongs to type checking, so status 1 with `code`.
+- `Reject(code)`: the rule belongs to the bootstrap checker (types or definite
+  assignment), so status 1 with `code`.
 - `Check(pending)`: no diagnostics; status 0, or 3 with exactly these deferral
   reasons. When stage 0 rejects such a program, `later_pass` names the
-  stage-0 pass that owns the rule (for example definite assignment or comptime
+  stage-0 pass that owns the rule (for example comptime
   execution), which the bootstrap checker deliberately does not perform.
 
 `gap` marks a known bootstrap defect: its bootstrap test is a strict expected
@@ -47,7 +48,6 @@ class DifferentialCase:
     divergence: str | None = None
 
 
-DEFINITE_ASSIGNMENT = "definite assignment (stage-0 semantic pass)"
 COMPTIME_EXECUTION = "comptime execution (stage-0 compile-time pass)"
 
 FWRITE = ('extern "c" type FILE; extern "c" &inout FILE stdout; '
@@ -492,7 +492,7 @@ CASES = (
     DifferentialCase(
         "defer_assigns_outer_unassigned",
         "void f() { i32 x; defer x = 1; print(x); }",
-        "cannot assign a variable declared outside it", Check(), later_pass=DEFINITE_ASSIGNMENT),
+        "cannot assign a variable declared outside it", Reject("assignment.deferred-write")),
 
     # A null refinement lasts until its place, or a place containing it, may change.
     DifferentialCase(
@@ -805,7 +805,7 @@ CASES += (
                      None, Check()),
     DifferentialCase("out_passed_to_in_before_assignment",
                      "void accept(&in i32 value) {} void caller(&out i32 value) { accept(value); }",
-                     "because it is uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "because it is uninitialized", Reject("assignment.unassigned-read")),
     DifferentialCase("out_slice_passed_to_in",
                      "void accept(&in i32[] value) {} void caller(&out i32[] value) { accept(value); }",
                      "readable borrow from a write-only borrow", Reject("type.unreadable-value")),
@@ -838,23 +838,23 @@ CASES += (
                      "Expected in, out, or inout", Reject("parse.expected-token")),
     DifferentialCase("out_field_never_assigned",
                      "struct P { i32 a; init(&out self) { } }",
-                     "must be initialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "must be initialized", Reject("assignment.unassigned-out")),
     DifferentialCase("out_field_read_before_assignment",
                      "struct P { i32 a; i32 b; init(&out self) { self.b = self.a; self.a = 1; } }",
-                     "because it is uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "because it is uninitialized", Reject("assignment.unassigned-read")),
     DifferentialCase("out_method_call_before_complete",
                      "struct P { i32 a; i32 b; i32 get(&in self) { return self.a; } "
                      "init(&out self) { self.a = 1; self.b = self.get(); } }",
-                     "partially initialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "partially initialized", Reject("assignment.unassigned-read")),
     DifferentialCase("out_part_of_uninitialized_field",
                      "struct Q { i32 v; } struct P { Q q; init(&out self) { self.q.v = 1; } }",
-                     "initialize it as a whole", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "initialize it as a whole", Reject("assignment.partial-write")),
     DifferentialCase("out_parameter_conditionally_assigned",
                      "void set(&out i32 value, bool c) { if (c) { value = 1; } }",
-                     "must be initialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "must be initialized", Reject("assignment.unassigned-out")),
     DifferentialCase("out_parameter_read_before_assignment",
                      "void set(&out i32 v) { i32 copy = v; v = 1; }",
-                     "because it is uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "because it is uninitialized", Reject("assignment.unassigned-read")),
 )
 
 # Declarations without an initializer create no value. Tracking them is the
@@ -862,12 +862,12 @@ CASES += (
 CASES += (
     DifferentialCase("local_assigned_before_use", "void f() { i32 x; x = 1; i32 y = x; }", None, Check()),
     DifferentialCase("local_read_before_assignment", "void f() { i32 x; i32 y = x; }",
-                     "because it is uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "because it is uninitialized", Reject("assignment.unassigned-read")),
     DifferentialCase("local_possibly_uninitialized",
                      "void f(bool c) { i32 x; if (c) { x = 1; } i32 y = x; }",
-                     "possibly uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "possibly uninitialized", Reject("assignment.unassigned-read")),
     DifferentialCase("array_element_of_uninitialized_array", "void f() { u8[2] b; b[0] = 1; }",
-                     "initialize it as a whole", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "initialize it as a whole", Reject("assignment.partial-write")),
     DifferentialCase("handler_starts_from_raise_point",
                      "struct F {} void fail() raises F { raise F {}; } "
                      "void f() raises F { i32 x; try { x = 1; fail(); } catch F { i32 y = x; } }",
@@ -875,11 +875,28 @@ CASES += (
     DifferentialCase("handler_reached_before_assignment",
                      "struct F {} void fail() raises F { raise F {}; } "
                      "void f() raises F { i32 x; try { fail(); x = 1; } catch F { i32 y = x; } }",
-                     "because it is uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "because it is uninitialized", Reject("assignment.unassigned-read")),
     DifferentialCase("short_circuit_assignment_is_conditional",
                      "bool check(&out i32 v) { v = 1; return true; } "
                      "void f(bool c) { i32 x; bool b = c && check(x); i32 y = x; }",
-                     "possibly uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+                     "possibly uninitialized", Reject("assignment.unassigned-read")),
+    DifferentialCase("handler_reached_from_uncaught_inner_error",
+                     "struct F {} struct G {} void fail() raises F { raise F {}; } "
+                     "void f() raises F { i32 x; try { try { fail(); } catch G { } x = 1; fail(); } "
+                     "catch F { i32 y = x; } }",
+                     "possibly uninitialized", Reject("assignment.unassigned-read")),
+    DifferentialCase("rethrow_after_assignment_reaches_outer_handler",
+                     "struct F {} void fail() raises F { raise F {}; } "
+                     "void f() raises F { i32 x; try { x = 1; try { fail(); } catch F { rethrow; } } "
+                     "catch F { } i32 y = x; }",
+                     None, Check()),
+    DifferentialCase("maybe_uninit_field_needs_no_assignment",
+                     "struct P { MaybeUninit(i32) slot; i32 a; init(&out self) { self.a = 1; } }",
+                     None, Check()),
+    DifferentialCase("loop_exit_where_condition_is_false",
+                     "bool check(&out i32 v) { v = 1; return true; } "
+                     "void f(bool c) { i32 x; while (c || check(x)) { } i32 y = x; }",
+                     "possibly uninitialized", Reject("assignment.unassigned-read")),
     DifferentialCase("short_circuit_true_branch_is_assigned",
                      "bool check(&out i32 v) { v = 1; return true; } "
                      "void f(bool c) { i32 x; if (c && check(x)) { i32 y = x; } }",

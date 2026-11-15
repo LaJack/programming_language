@@ -272,10 +272,10 @@ class BootstrapTypingTests(unittest.TestCase):
              "void f(&in S(3) s) { &in i32[4] x = &in s.items; }", "type.incompatible-initializer"),
             ("module app; struct V(comptime type T, comptime T value) { T[value] items; } "
              "void f(&in V(usize, 3) v) { &in usize[4] x = &in v.items; }", "type.incompatible-initializer"),
-            (take + "void f() { i32[4] a; take(usize(3), a); }", "type.incompatible-argument"),
-            (take + "void f() { i32[4] a; take(3, a); }", "type.incompatible-argument"),
-            (take + "void f() { i32[3] a; take(usize(3), a); }", None),
-            (take + "void f() { i32[3] a; take(3, a); }", None),
+            (take + "void f() { i32[4] a = [0; 4]; take(usize(3), a); }", "type.incompatible-argument"),
+            (take + "void f() { i32[4] a = [0; 4]; take(3, a); }", "type.incompatible-argument"),
+            (take + "void f() { i32[3] a = [0; 3]; take(usize(3), a); }", None),
+            (take + "void f() { i32[3] a = [0; 3]; take(3, a); }", None),
         ):
             with self.subTest(source=source):
                 result = self.run_source(source, "--check-types", "--diagnostic-format", "stable")
@@ -420,7 +420,7 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertEqual(1, result.returncode, result.stderr)
                 self.assertIn("type.unreadable-value", result.stderr)
         result = self.run_source("module app; struct Record { i32 field; } "
-            "i32 read(&out Record value) { return value.field + 1; }",
+            "i32 read(&out Record value) { value = Record { field = 1 }; return value.field + 1; }",
             "--check-types", "--diagnostic-format", "stable")
         self.assertEqual(0, result.returncode, result.stderr)
 
@@ -481,9 +481,10 @@ class BootstrapTypingTests(unittest.TestCase):
         prefix = "module app; struct Resource { void deinit(&inout self) {} } "
         for contract in ("T", "&in T", "&out T", "&inout T"):
             with self.subTest(contract=contract):
+                fill = "value = source; " if contract == "&out T" else ""
                 result = self.run_source(prefix +
-                    f"void accept(comptime type T, {contract} value) {{}} "
-                    "void check() { Resource value; accept(Resource, value); }",
+                    f"void accept(comptime type T, {contract} value, T source) {{ {fill}}} "
+                    "void check() { Resource value; accept(Resource, value, value); }",
                     "--check-types", "--diagnostic-format", "stable")
                 self.assertIn(result.returncode, (0, 3), result.stderr)
                 self.assertNotIn("diagnostic\t", result.stderr)
@@ -698,23 +699,27 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertEqual(expected, result.returncode, result.stderr)
         result = self.run_source(
             "module app; void fill(&out u8[] destination) {} "
-            "void use_array() { u8[4] values; fill(values[..]); }",
+            "void use_array() { u8[4] values = [0; 4]; fill(values[..]); }",
             "--check-types", "--diagnostic-format", "stable",
         )
         self.assertEqual(0, result.returncode, result.stderr)
 
     def test_borrow_capabilities_can_weaken_but_not_upgrade(self):
-        # A sized `&out` is readable, so it can serve `&in`; definite assignment
-        # (a later pass) decides whether it is assigned yet. An `&out` slice cannot (D16).
+        # A sized `&out` is readable, so it can serve `&in`; the definite-assignment
+        # pass decides whether it is assigned yet. An `&out` slice cannot (D16).
         for actual, expected, element, status in (
                 ("inout", "in", "i32", 0), ("inout", "out", "i32", 0),
                 ("in", "inout", "i32", 1), ("in", "out", "i32", 1),
                 ("out", "in", "i32", 0), ("out", "inout", "i32", 1),
                 ("out", "in", "i32[]", 1)):
             with self.subTest(actual=actual, expected=expected, element=element):
+                # Each sized `&out` is assigned, so only the borrow relation is tested.
+                sized = not element.endswith("[]")
+                fill = "value = 1; " if expected == "out" and sized else ""
+                first = "value = 1; " if actual == "out" and sized else ""
                 result = self.run_source(
-                    f"module app; void accept(&{expected} {element} value) {{}} "
-                    f"void caller(&{actual} {element} value) {{ accept(value); }}",
+                    f"module app; void accept(&{expected} {element} value) {{ {fill}}} "
+                    f"void caller(&{actual} {element} value) {{ {first}accept(value); }}",
                     "--check-types", "--diagnostic-format", "stable",
                 )
                 self.assertEqual(status, result.returncode, result.stderr)
@@ -1516,7 +1521,7 @@ class BootstrapTypingTests(unittest.TestCase):
             module app;
             void inspect(&in i32[] values) {}
             void slices(&in i32[] input) {
-                i32[4] values;
+                i32[4] values = [0; 4];
                 inspect(values[1..3]);
                 inspect(input[..]);
             }
@@ -1713,7 +1718,7 @@ class BootstrapTypingTests(unittest.TestCase):
         # A sized `&out` is readable; definite assignment decides when.
         result = self.run_source(
             "module app; void check(&in i32[] values, &out usize index, &out bool flag) { "
-            "i32 value = values[index]; if (flag) {} }",
+            "index = usize(0); flag = true; i32 value = values[index]; if (flag) {} }",
             "--check-types", "--diagnostic-format", "stable",
         )
         self.assertEqual(0, result.returncode, result.stderr)

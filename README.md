@@ -251,7 +251,8 @@ code. Independent tests compare its bindings with stage 0 and account for
 identifiers throughout the complete bootstrap graph. A separate type pass
 records canonical types, signatures, and concrete expression checks; generic,
 computed, and other unfinished checks remain explicit pending obligations.
-Specialization and definite assignment remain in stage 0.
+The type pass is followed by a definite-assignment pass. Specialization
+remains in stage 0.
 See the [self-hosting documentation](selfhost/README.md) for APIs and dumps, and
 the [checker guide](docs/selfhost-type-checking.md) for verified coverage,
 invariants, and fast versus acceptance test commands. The Python compiler

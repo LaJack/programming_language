@@ -751,3 +751,22 @@ pub bool fieldless_union(&in FrontendProject project, &in TypeTables table, Type
         _ { return false; }
     }
 }
+
+// MaybeUninit storage, or an array of it, begins no object lifetime.
+pub bool has_lifetime(&in FrontendProject project, &in TypeTables table, TypeResult result)
+    raises ProjectReferenceError {
+    match (&in result) {
+        .known(id) {
+            TypeShape shape = table.shape(id);
+            match (&in shape) {
+                .array(element, _) { return has_lifetime(project, table, TypeResult.known(element)); }
+                .symbolic_array(element, _) { return has_lifetime(project, table, TypeResult.known(element)); }
+                .nominal(owner, _, _) {
+                    return project.name(project.symbol(owner).symbol_name()) != "MaybeUninit";
+                }
+                _ { return true; }
+            }
+        }
+        _ { return false; }
+    }
+}

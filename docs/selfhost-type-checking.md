@@ -1,7 +1,8 @@
 # Self-Hosted Type Checking
 
 The bootstrap checker analyzes syntax without executing analyzed comptime code.
-Its completion status describes this pass, not definite assignment or compilability.
+It also checks definite assignment after typing (`assignment.jack`). Its
+completion status describes these checks, not compilability.
 `--check-types` returns 0 for complete checking, 1 for diagnosed errors, 2 for
 invalid invocation, and 3 for required work that remains pending without errors.
 
@@ -43,6 +44,9 @@ The symbolic-model migration separates these responsibilities:
 - `type_relations.jack`: substitution of members, compatibility, storage legality,
   and error-payload rules.
 - `typing.jack`: body traversal, contextual checks, flow, and refinement.
+- `assignment.jack`: definite assignment (D17) over the typed bodies, mirroring
+  `jack/definite_assignment.py`. It reads symbol targets, result types and call
+  records, and reports the `assignment.*` diagnostics.
 
 `TypeTables` owns symbolic storage. Value arguments and dependent extents now
 refer to checked `TermId` values, not syntax-node identities. Parentheses and
@@ -417,7 +421,27 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    `bool b = c && check(x);` leaving `x` assigned), `elif` conditions run where
    earlier ones were false, and loops exit where the condition is false. Return
    obligations are checked after the return value is evaluated. Tests:
-   handler, short-circuit and `elif` cases in `tests/test_definite_initialization.py`. (g) The bootstrap checker follows.
+   handler, short-circuit and `elif` cases in `tests/test_definite_initialization.py`.
+   (g) **Done.** The bootstrap checks definite assignment in
+   `selfhost/bootstrap/assignment.jack`, run by `analyze_typed_project` after
+   `check_project_bodies`. Same model as stage 0: places are a local or
+   parameter, or one field of a struct tracked field by field (`MaybeUninit`
+   fields exempt); joins drop unreachable paths; `&&`/`||` keep true and false
+   states; `elif` and loop exits use the false state; a raising call, `raise` or
+   `rethrow` records its state with the innermost handler catching each error
+   (all enclosing handlers when the error is not known), before the call's
+   `&out` arguments count as assigned; `len` and `raw` do not read the place
+   they name; a call without a call record (typing already reported or
+   deferred it) leaves bare places unchanged instead of guessing. Comptime
+   regions are skipped (step 4). Diagnostics: `assignment.unassigned-read`,
+   `assignment.partial-write`, `assignment.unassigned-out`,
+   `assignment.deferred-write`. Every former `later_pass=DEFINITE_ASSIGNMENT`
+   corpus case is now a `Reject`, and the label is gone. `has_lifetime` moved to
+   `type_relations.jack` and `is_expression_syntax` to `type_support.jack` so
+   the pass does not import `typing.jack`. Running it on its own graph found
+   `freeze_lexer` filling unassigned arrays element by element (stage 0 never
+   checked it because it only runs at comptime); it now assigns each array
+   first.
 4. Comptime follows the runtime rules (D14).
 
 Deferred: `MaybeUninit` (judge after 3c), the catch-handler redesign (OPEN-3).
@@ -428,8 +452,8 @@ through every static stage-0 pass exposed entry-point rules the bootstrap does
 enforce: an entry module's `main` must be `i32 main(&in str[] arguments)`
 without explicit errors, and a typed `main` cannot coexist with runtime
 top-level statements. The step-2 follow-up implements them. The remaining
-disagreements are definite-assignment, comptime-execution and
-interface-conformance rules owned by later phases.
+disagreements are comptime-execution and interface-conformance rules owned by
+later phases.
 
 ### Plan
 
@@ -600,6 +624,7 @@ Separate stage-0 defects, deliberately kept out of these commits:
 | Calls | Signature fixes arity and borrow contracts | Direct calls and concrete inherent methods; generic substitution remains partial | `test_concrete_call_arguments_and_arity_are_checked`, `test_concrete_methods_check_receiver_and_explicit_arguments` |
 | Access | Immutable places cannot be written or mutably borrowed | Assignment, mutating receivers, implicit call borrows and explicit `&inout`/`&out` borrows on known names, fields, indexes and dereferences | `test_immutable_fields_and_constants_reject_assignment`, `test_mutable_methods_and_implicit_borrows_require_writable_places`; differential `writable_borrow_of_*` |
 | Explicit borrows | Stored and returned borrows are explicit; calls borrow implicitly | Initializers, struct-literal fields and returns of borrow type need a borrow-typed value; `c_void` borrows erase their referent | Differential `borrow_initializer_requires_explicit_borrow`, `implicit_borrow_to_*_c_void_parameter` |
+| Definite assignment (D2, D17) | A read, a part write, a deferred write and a normal return need the places involved assigned | Locals, sized `&out` parameters and `self`, struct fields tracked one by one; control-flow joins, short-circuit outcomes, raise points per handler | Differential `local_*`, `out_*`, `handler_*`, `short_circuit_*`, `loop_exit_*`, `rethrow_after_*`, `defer_assigns_outer_unassigned`, `array_element_of_uninitialized_array` |
 | Borrow modes (D16) | A borrow is a pointer with an access mode; no lifetime, escape or aliasing analysis | `&inout` serves `&in` and `&out`; a sized `&out` is readable (definite assignment decides when), an `&out` slice is write-only; constructors declare `&out self`; `&init` is not a mode; a stored or returned explicit borrow cannot point into a by-value call result | `test_receivers_must_be_typed_borrows`; differential `out_*`, `init_*`, `*_borrow_of_temporary`, `str_field_of_temporary_is_copied`, `overlapping_writable_borrows`, `returned_borrow_of_local` |
 | Comptime positions | Comptime code and type arguments cannot depend on runtime bindings | Syntactic comptime region index; runtime variables, parameters and pattern bindings report `type.runtime-dependency` in terms and comptime regions | Differential `runtime_*`, `comptime_parameter_as_array_extent`, `local_declared_in_comptime_block` |
 | Phases | Comptime-only values and callables stay at comptime, runtime externs at runtime | Comptime extern calls, host extern calls, whole aggregate comptime values and unmarked comptime assignments in the wrong phase | Differential `comptime_*`, `runtime_extern_called_at_comptime`, `unmarked_assignment_to_comptime_variable` |
@@ -663,8 +688,8 @@ intrinsic gaps are implementation work, not legitimate deferrals.
   bootstrap/runtime acceptance, Node and packaging checks. Refresh measurements
   on that final snapshot. Earlier passing subsets do not close this gate.
 
-Definite assignment, interface conformance, inferred-error computation,
-comptime execution, specialization and HIR lowering remain outside this checklist.
+Interface conformance, inferred-error computation, comptime execution,
+specialization and HIR lowering remain outside this checklist.
 Unknown internal state is not a legitimate pending reason.
 The bootstrap graph now returns status 3 without type diagnostics. Its computed
 and generic dependencies still require later phases. This is a regression gate,

@@ -105,7 +105,6 @@ str parameter_contract(&in TypedProject typed, SignatureParameter parameter)
                 .borrow(_, access) {
                     if (access == TypeAccess.read) { return "in"; }
                     if (access == TypeAccess.write) { return "out"; }
-                    if (access == TypeAccess.initialize) { return "init"; }
                     return "inout";
                 }
                 _ { }
@@ -139,7 +138,6 @@ pub String(Memory) dump_types(&in TypedProject typed)
                 number(output, element.type_index());
                 if (access == TypeAccess.read) { field(output, "in"); }
                 elif (access == TypeAccess.write) { field(output, "out"); }
-                elif (access == TypeAccess.initialize) { field(output, "init"); }
                 else { field(output, "inout"); }
             }
             .pointer(element, access, nullable) {

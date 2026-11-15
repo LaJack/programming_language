@@ -5,7 +5,7 @@ import std.memory;
 import std.string;
 
 unsafe extern "c" i32 jack_io_canonical_path(
-    str path, *inout u8 data, usize capacity, &init usize length
+    str path, *inout u8 data, usize capacity, &out usize length
 );
 
 // Returns the required byte count. An undersized destination is left untouched.

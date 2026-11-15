@@ -315,7 +315,7 @@ i32 later = 2;
             'void f() { match (&inout value) { .some(item, _) { item = 1; } _ { } } }',
             'i32 a = 1 | 2 ^ 3 & 4 == 5 << 6 + 7 * 8; i32 b = ~a[0];',
             '&in u8[] whole = &in values[..]; &in u8[] prefix = &in values[..2];',
-            'Box(N + 1, u8[4], &in T) box; interface Copier { init(&init self, &in Self other); }',
+            'Box(N + 1, u8[4], &in T) box; interface Copier { init(&out self, &in Self other); }',
             'comptime print(1); comptime for (i32 i = 0; i < 3; i = i + 1) { print(i); }',
             'for (comptime i32 i = 0; i < 3; comptime i = i + 1) { print(i); }',
             'struct Generic(comptime type T: Sized + Printable) { T value; }',

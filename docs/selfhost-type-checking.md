@@ -1,7 +1,7 @@
 # Self-Hosted Type Checking
 
 The bootstrap checker analyzes syntax without executing analyzed comptime code.
-Its completion status describes this pass, not ownership safety or compilability.
+Its completion status describes this pass, not definite assignment or compilability.
 `--check-types` returns 0 for complete checking, 1 for diagnosed errors, 2 for
 invalid invocation, and 3 for required work that remains pending without errors.
 
@@ -118,7 +118,7 @@ uses stage 0 as the oracle for language rules instead.
   bootstrap contract: `Reject(code)`, or `Check(pending)` with the exact
   deferral reasons. A program stage 0 rejects may only complete in the bootstrap
   checker when `later_pass` names the stage-0 pass that owns the rule, such as
-  ownership dataflow or comptime execution.
+  definite assignment or comptime execution.
 - `tests/test_bootstrap_differential.py` generates two tests per case. The
   stage-0 test always runs, through `CompilerDriver.backend_hir`, which performs
   every static stage-0 pass and executes only comptime code. The bootstrap test
@@ -373,11 +373,34 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    `type.invalid-parameter-contract` no longer exist. A receiver without a
    borrow type (`reset(self)`) is now a parse error in both compilers; the
    corpus records the former copy rejections as accepted programs. No copy
-   restriction remains; borrow aliasing is still governed by the borrow
-   checker until (e).
+   restriction remains.
    `tests/test_copies.py` covers copy semantics on every backend;
    `test_ownership.py` was removed (its refinement test moved to
-   `test_semantic_pass.py`). (e) Borrows become plain pointers, `&init` becomes `&out`.
+   `test_semantic_pass.py`).
+   (e) **Done.** Borrows are plain pointers with an access mode (D16), in both
+   compilers. `&init` is gone; `&out` takes its role for sized referents (the
+   caller may pass any writable place, assigned or not; the callee starts
+   unassigned, must assign before every normal return and may read once
+   assigned), while an `&out` slice is write-only with no duty (decided
+   2026-11-15). `jack/borrow_modes.py` owns the rule (`borrow_assigns_referent`,
+   `borrow_can_read`); the bootstrap mirrors it in `borrow_permits_read`. Stage 0
+   lost its borrow tracker (`BorrowAccess`, live borrows, conflict checks,
+   return-origin summaries, about 1000 lines). What stays has explicit owners:
+   `_require_place_access` (a borrow root or view field grants only its mode),
+   `_is_borrowable` (only places and call results), and
+   `_reject_temporary_referent` (a stored or returned explicit borrow cannot
+   point into a by-value call result; reading a `str` field of a temporary
+   copies its pointer). The bootstrap gained the same temporary rule as
+   `type.temporary-borrow` and lost `type.invalid-init-argument`. Comptime lost
+   its dynamic aliasing and escape checks; dangling uses are not detected
+   anywhere (decided 2026-11-15). Fixed on the way: unassigned arrays reached
+   through a slice or dynamic index were not checked when borrowed; method
+   bodies did not restore the enclosing `&out` obligations; a comptime block
+   returning a local crashed on a call left behind by (d). Tests:
+   `tests/test_out_parameters.py` (was `test_init_parameters.py`) and
+   `tests/test_borrows.py` (was `test_borrow_checker.py`), whose `accepts` cases
+   record the analysis D16 removed; the corpus label `OWNERSHIP` became
+   `DEFINITE_ASSIGNMENT`.
    (f) Definite assignment becomes its own component, with reachability from the
    analysis instead of `_statements_fall_through` and handlers starting from every
    state inside the `try` body. (g) The bootstrap checker follows.
@@ -391,8 +414,8 @@ through every static stage-0 pass exposed entry-point rules the bootstrap does
 enforce: an entry module's `main` must be `i32 main(&in str[] arguments)`
 without explicit errors, and a typed `main` cannot coexist with runtime
 top-level statements. The step-2 follow-up implements them. The remaining
-disagreements are ownership, comptime-execution and interface-conformance rules
-owned by later phases.
+disagreements are definite-assignment, comptime-execution and
+interface-conformance rules owned by later phases.
 
 ### Plan
 
@@ -561,9 +584,10 @@ Separate stage-0 defects, deliberately kept out of these commits:
 | Declared names and types | Resolve to original declarations | Primitive/nominal identities; symbolic generic/computed types | `test_invalid_declared_type_takes_precedence`, `test_std_memory_generic_value_arguments` |
 | Stored layouts | Reject infinite inline recursion | Substituted concrete struct/union/array cycles; indirection stops traversal; expansion bounded at 128 | `test_concrete_stored_layout_cycles_are_rejected`, `test_instantiated_layouts_substitute_fields_before_cycle_detection` |
 | Initializers | Validate destination compatibility and literal range | Variables, fields, constants; declared types survive errors | `test_field_and_constant_initializers_are_checked`, `test_integer_literal_range_boundaries` |
-| Calls | Signature fixes arity and ownership/borrow contracts | Direct calls and concrete inherent methods; generic substitution remains partial | `test_concrete_call_arguments_and_arity_are_checked`, `test_concrete_methods_check_receiver_and_explicit_arguments` |
+| Calls | Signature fixes arity and borrow contracts | Direct calls and concrete inherent methods; generic substitution remains partial | `test_concrete_call_arguments_and_arity_are_checked`, `test_concrete_methods_check_receiver_and_explicit_arguments` |
 | Access | Immutable places cannot be written or mutably borrowed | Assignment, mutating receivers, implicit call borrows and explicit `&inout`/`&out` borrows on known names, fields, indexes and dereferences | `test_immutable_fields_and_constants_reject_assignment`, `test_mutable_methods_and_implicit_borrows_require_writable_places`; differential `writable_borrow_of_*` |
 | Explicit borrows | Stored and returned borrows are explicit; calls borrow implicitly | Initializers, struct-literal fields and returns of borrow type need a borrow-typed value; `c_void` borrows erase their referent | Differential `borrow_initializer_requires_explicit_borrow`, `implicit_borrow_to_*_c_void_parameter` |
+| Borrow modes (D16) | A borrow is a pointer with an access mode; no lifetime, escape or aliasing analysis | `&inout` serves `&in` and `&out`; a sized `&out` is readable (definite assignment decides when), an `&out` slice is write-only; constructors declare `&out self`; `&init` is not a mode; a stored or returned explicit borrow cannot point into a by-value call result | `test_receivers_must_be_typed_borrows`; differential `out_*`, `init_*`, `*_borrow_of_temporary`, `str_field_of_temporary_is_copied`, `overlapping_writable_borrows`, `returned_borrow_of_local` |
 | Comptime positions | Comptime code and type arguments cannot depend on runtime bindings | Syntactic comptime region index; runtime variables, parameters and pattern bindings report `type.runtime-dependency` in terms and comptime regions | Differential `runtime_*`, `comptime_parameter_as_array_extent`, `local_declared_in_comptime_block` |
 | Phases | Comptime-only values and callables stay at comptime, runtime externs at runtime | Comptime extern calls, host extern calls, whole aggregate comptime values and unmarked comptime assignments in the wrong phase | Differential `comptime_*`, `runtime_extern_called_at_comptime`, `unmarked_assignment_to_comptime_variable` |
 | Declaration placement | Module-level declarations, constants and computed types only at module level | Indexing reports nested forms in bodies and blocks; member bodies are exempt | Differential `*_declared_in_*`, `constant_declared_in_function` |
@@ -626,7 +650,7 @@ intrinsic gaps are implementation work, not legitimate deferrals.
   bootstrap/runtime acceptance, Node and packaging checks. Refresh measurements
   on that final snapshot. Earlier passing subsets do not close this gate.
 
-Ownership/lifetime analysis, interface conformance, inferred-error computation,
+Definite assignment, interface conformance, inferred-error computation,
 comptime execution, specialization and HIR lowering remain outside this checklist.
 Unknown internal state is not a legitimate pending reason.
 The bootstrap graph now returns status 3 without type diagnostics. Its computed

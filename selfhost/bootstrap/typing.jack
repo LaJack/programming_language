@@ -1177,6 +1177,61 @@ bool is_borrow_result(&in TypeTables table, TypeResult result) raises ProjectRef
     }
 }
 
+// A borrow kept past its full expression cannot point into a temporary (D16).
+// Only an explicit borrow points into storage: reading a borrow, slice or `str`
+// value out of a temporary copies its pointer.
+bool borrows_temporary(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef value)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    NodeRef node = unparenthesized(builder.project(), value);
+    SyntaxData data = builder.project().frontend().node(node).payload();
+    match (&in data) {
+        .borrow_expression(_, operand) {
+            return temporary_storage(builder, table, linked_child(builder.project(), node, operand));
+        }
+        _ { return false; }
+    }
+}
+
+// Whether a place is a by-value call result or part of one. A projection
+// through a borrow, slice, pointer or `str` reaches storage that already exists.
+bool temporary_storage(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef place)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    NodeRef node = unparenthesized(builder.project(), place);
+    SyntaxData data = builder.project().frontend().node(node).payload();
+    NodeRef base = node;
+    match (&in data) {
+        .member_expression(_, receiver) { base = linked_child(builder.project(), node, receiver); }
+        .index_expression(receiver, _) { base = linked_child(builder.project(), node, receiver); }
+        .slice_expression(receiver, _, _) { base = linked_child(builder.project(), node, receiver); }
+        .call_expression(_, _) { return refers_elsewhere(builder, table, node) == false; }
+        _ { return false; }
+    }
+    if (refers_elsewhere(builder, table, base)) { return false; }
+    return temporary_storage(builder, table, base);
+}
+
+// Whether a value's type points to storage it does not hold, or is unknown here.
+bool refers_elsewhere(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, NameReferenceError {
+    if (table.has_result(node) == false) { return true; }
+    TypeResult result = table.result_for(node);
+    match (&in result) {
+        .known(id) {
+            TypeShape shape = table.shape(id);
+            match (&in shape) {
+                .borrow(_, _) { return true; }
+                .pointer(_, _, _) { return true; }
+                .slice(_) { return true; }
+                _ { return is_primitive_type(builder, table, id, "str"); }
+            }
+        }
+        _ { return true; }
+    }
+}
+
 bool is_array_literal_value(&in FrontendProject project, NodeRef value)
     raises ProjectReferenceError, FrontendReferenceError {
     SyntaxKind kind = project.frontend().node(unparenthesized(project, value)).kind();
@@ -1339,6 +1394,12 @@ void check_value_relation(&inout ProjectBuilder builder,
             .known(_) { record_check_error(builder, table, diagnostics, value, kind, code, message); return; }
             _ { }
         }
+    }
+    if ((kind == TypeCheckKind.initializer || kind == TypeCheckKind.return_value)
+        && borrows_temporary(builder, table, value)) {
+        record_check_error(builder, table, diagnostics, value, kind, "type.temporary-borrow",
+            "a stored or returned borrow cannot point into a temporary");
+        return;
     }
     TypeCompatibility compatibility = value_compatibility(builder, table, value, expected, actual,
         explicit_conversion);
@@ -1520,7 +1581,7 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
                         match (&in shape) {
                             .borrow(_, access) {
                                 borrowed = true;
-                                initializes = access == TypeAccess.initialize;
+                                initializes = access == TypeAccess.write;
                             }
                             .array(_, _) {
                                 record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
@@ -1534,7 +1595,7 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
                         }
                         if (self_parameter && constructor && initializes == false) {
                             record_check_error(builder, table, diagnostics, declaration, TypeCheckKind.declaration,
-                                "type.invalid-constructor", "constructors must declare `&init self`");
+                                "type.invalid-constructor", "constructors must declare `&out self`");
                         }
                         if (self_parameter && method) {
                             SymbolLink owner_link = builder.project().symbol(symbol).symbol_owner();
@@ -2429,23 +2490,6 @@ void validate_struct_literal(&inout ProjectBuilder builder, &inout TypeTables ta
     }
 }
 
-// A place rooted in an owned variable, or in an `&init` parameter being forwarded.
-bool initializable_place(&in FrontendProject project, &in TypeTables table, NodeRef argument)
-    raises ProjectReferenceError, FrontendReferenceError {
-    if (is_place_expression(project, argument) == false) { return false; }
-    TypeResult root = table.result_for(projection_root(project, argument));
-    match (&in root) {
-        .known(id) {
-            TypeShape shape = table.shape(id);
-            match (&in shape) {
-                .borrow(_, access) { return access == TypeAccess.initialize; }
-                _ { return true; }
-            }
-        }
-        _ { return true; }
-    }
-}
-
 void check_call_argument(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef argument, TypeResult expected)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
@@ -2496,13 +2540,6 @@ void check_call_argument(&inout ProjectBuilder builder, &inout TypeTables table,
                                 record_check_error(builder, table, diagnostics, argument,
                                     TypeCheckKind.call, "type.mutable-borrow-required",
                                     "this parameter requires a writable argument");
-                                return;
-                            }
-                            if (access == TypeAccess.initialize
-                                && initializable_place(builder.project(), table, argument) == false) {
-                                record_check_error(builder, table, diagnostics, argument,
-                                    TypeCheckKind.call, "type.invalid-init-argument",
-                                    "an `&init` parameter requires an owned place");
                                 return;
                             }
                         }
@@ -2739,7 +2776,10 @@ bool readable_projection(&in FrontendProject project, &in TypeTables table, Node
         match (&in result) {
             .known(id) {
                 TypeShape shape = table.shape(id);
-                match (&in shape) { .borrow(_, access) { if (access == TypeAccess.write) { return false; } } _ { } }
+                match (&in shape) {
+                    .borrow(element, access) { if (borrow_permits_read(table, element, access) == false) { return false; } }
+                    _ { }
+                }
             }
             _ { }
         }

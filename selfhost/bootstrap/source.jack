@@ -34,7 +34,7 @@ pub struct SourceMap {
     usize identity;
     Memory memory;
 
-    init(&init self, Memory memory)
+    init(&out self, Memory memory)
         raises CapacityError, LayoutError, AllocationError, SourceMapError
     {
         self.memory = memory;

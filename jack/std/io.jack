@@ -23,23 +23,23 @@ pub struct Metadata {
 unsafe extern "c" ?*inout FILE jack_io_open(str path, u8 mode);
 unsafe extern "c" i32 jack_io_last_error();
 unsafe extern "c" i32 jack_io_read(
-    *inout FILE file, *inout u8 data, usize length, &init usize count
+    *inout FILE file, *inout u8 data, usize length, &out usize count
 );
 unsafe extern "c" i32 jack_io_write(
-    *inout FILE file, *in u8 data, usize length, &init usize count
+    *inout FILE file, *in u8 data, usize length, &out usize count
 );
 unsafe extern "c" i32 jack_io_write_str(
-    *inout FILE file, str value, &init usize count
+    *inout FILE file, str value, &out usize count
 );
 unsafe extern "c" i32 jack_io_flush(*inout FILE file);
 unsafe extern "c" i32 jack_io_close(*inout FILE file);
 unsafe extern "c" void jack_io_close_discard(*inout FILE file);
 unsafe extern "c" i32 jack_io_seek(
-    *inout FILE file, i64 offset, i32 origin, &init usize position
+    *inout FILE file, i64 offset, i32 origin, &out usize position
 );
-unsafe extern "c" i32 jack_io_tell(*inout FILE file, &init usize position);
+unsafe extern "c" i32 jack_io_tell(*inout FILE file, &out usize position);
 unsafe extern "c" i32 jack_io_metadata(
-    str path, &init usize size, &init bool is_file, &init bool is_directory
+    str path, &out usize size, &out bool is_file, &out bool is_directory
 );
 unsafe extern "c" *inout FILE jack_io_stdin();
 unsafe extern "c" *inout FILE jack_io_stdout();

@@ -226,7 +226,7 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
         '''
         self.assert_runtime_output(source, ['1', '7'])
 
-    def test_borrow_from_owned_temporary_cannot_escape(self):
+    def test_borrow_of_an_owned_temporary_cannot_escape(self):
         source = '''
             struct Resource {
                 i32 value;
@@ -235,13 +235,17 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
             Resource make() { return Resource { value = 7 }; }
         '''
         with self.assertRaisesRegex(SemanticError, 'owned temporary'):
-            compile_to_hir(parse(source + '&in i32 value = make().borrow_value();'))
-        with self.assertRaisesRegex(SemanticError, 'local value'):
+            compile_to_hir(parse(source + '&in i32 value = &in make().value;'))
+        with self.assertRaisesRegex(SemanticError, 'borrow of a temporary'):
             compile_to_hir(parse(source + '''
-                &in i32 bad() { return make().borrow_value(); }
+                &in i32 bad() { return &in make().value; }
             '''))
+        # A borrow a method returns is not traced to its receiver (D16), so these
+        # compile and dangle, as in C.
+        compile_to_hir(parse(source + '&in i32 value = make().borrow_value();'))
+        compile_to_hir(parse(source + '&in i32 dangling() { return make().borrow_value(); }'))
 
-    def test_string_view_of_a_temporary_cannot_be_stored(self):
+    def test_string_view_returned_from_a_temporary_is_not_traced(self):
         source = '''
             struct Resource {
                 str text;
@@ -256,11 +260,10 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
             }
         '''
         self.assert_runtime_output(source, ['1', 'hello', 'static'])
-        with self.assertRaisesRegex(SemanticError, 'owned temporary'):
-            compile_to_hir(parse(source.replace(
-                'print(make().text_view());',
-                'str escaped = make().text_view();'
-            )))
+        compile_to_hir(parse(source.replace(
+            'print(make().text_view());',
+            'str escaped = make().text_view();'
+        )))
 
     def test_call_arguments_are_evaluated_left_to_right(self):
         source = '''
@@ -385,15 +388,17 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
             }
             Owner owner = Owner { leaf = Leaf { value = 1 } };
         '''
+        with self.assertRaisesRegex(SemanticError, 'through a read-only borrow'):
+            compile_to_hir(parse(prefix + 'owner.get().value = 2;'))
+        # Borrows are not tracked (D16): a later write may alias an earlier loan.
         for suffix in (
-            'owner.get().value = 2;',
             '&in i32 loan = &in owner.get().value; owner.get_mut().value = 2;',
+            '&inout Owner loan = &inout owner; loan.get_mut().value = 2;',
         ):
-            with self.subTest(suffix=suffix), self.assertRaises(SemanticError):
+            with self.subTest(suffix=suffix):
                 compile_to_hir(parse(prefix + suffix))
-        compile_to_hir(parse(prefix + '&inout Owner loan = &inout owner; loan.get_mut().value = 2;'))
 
-    def test_assignment_receiver_loan_lasts_through_value_evaluation(self):
+    def test_assignment_resolves_its_target_before_the_replacement(self):
         prefix = '''
             struct Leaf { i32 value; }
             struct Owner {
@@ -403,8 +408,8 @@ class ExpressionChainingRuntimeTests(unittest.TestCase):
             i32 change(&inout Owner owner) { owner.leaf.value = 9; return 2; }
             Owner owner = Owner { leaf = Leaf { value = 1 } };
         '''
-        with self.assertRaisesRegex(SemanticError, 'assignment receiver'):
-            compile_to_hir(parse(prefix + 'owner.get_mut().value = change(owner);'))
+        # The replacement may write the receiver's owner; borrows are not tracked (D16).
+        compile_to_hir(parse(prefix + 'owner.get_mut().value = change(owner);'))
         compile_to_hir(parse(prefix + 'owner.leaf.value = owner.leaf.value + 1;'))
         compile_to_hir(parse(prefix + '''
             Owner other = Owner { leaf = Leaf { value = 3 } };

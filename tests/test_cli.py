@@ -187,7 +187,7 @@ class CliTests(unittest.TestCase):
     def test_interpreter_error_reports_source_span(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             source = Path(tmpdir) / 'program.jk'
-            source.write_text('i32 value = 1;\n&in i32 ref = &in value;\nvalue = 2;\n')
+            source.write_text('i32 value = 1;\n&in i32 ref = &in value;\nref = 2;\n')
 
             errors = io.StringIO()
             with redirect_stderr(errors):
@@ -196,8 +196,8 @@ class CliTests(unittest.TestCase):
         self.assertEqual(1, status)
         diagnostic = errors.getvalue()
         self.assertIn(f'jack: {source}:3:1:', diagnostic)
-        self.assertIn('overlaps live &in borrow', diagnostic)
-        self.assertIn('value = 2;', diagnostic)
+        self.assertIn('through &in borrow "ref"', diagnostic)
+        self.assertIn('ref = 2;', diagnostic)
         self.assertIn('^', diagnostic)
 
     def test_comptime_error_reports_source_span(self):

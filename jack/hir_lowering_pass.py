@@ -7,7 +7,7 @@ from typing import Callable, Iterator
 
 try:
     from .ast_nodes import MemberExpression
-    from .borrow_modes import borrow_mode_can_read
+    from .borrow_modes import borrow_can_read
     from .builtin_types import is_builtin_type
     from .compile_time_pass import ComptimeEffects, apply_compile_time_pass
     from .ast_nodes import (
@@ -118,7 +118,7 @@ try:
     from .semantic_pass import SemanticError, SemanticPass, SemanticScope, SymbolInfo
 except ImportError:
     from ast_nodes import MemberExpression
-    from borrow_modes import borrow_mode_can_read
+    from borrow_modes import borrow_can_read
     from builtin_types import is_builtin_type
     from compile_time_pass import ComptimeEffects, apply_compile_time_pass
     from ast_nodes import (
@@ -518,7 +518,6 @@ class HIRLoweringPass(SemanticPass):
                     'variable',
                     parameter.type,
                     module_name=declaration.module_name,
-                    can_return_borrow=self._is_borrow_type(parameter.type),
                 ),
             )
 
@@ -559,7 +558,6 @@ class HIRLoweringPass(SemanticPass):
                 'variable',
                 self_parameter.type,
                 module_name=type_decl.module_name,
-                can_return_borrow=True,
             ),
         )
         for parameter in method.parameters:
@@ -569,7 +567,6 @@ class HIRLoweringPass(SemanticPass):
                     'variable',
                     parameter.type,
                     module_name=type_decl.module_name,
-                    can_return_borrow=self._is_borrow_type(parameter.type),
                 ),
             )
 
@@ -794,7 +791,6 @@ class HIRLoweringPass(SemanticPass):
                     module_name=declaration.module_name or self.current_module_name,
                     public=declaration.public,
                     source_name=declaration.source_name or declaration.name,
-                    can_return_borrow=False,
                     owned_local=declaration.type.borrow is None,
                     hir_name=symbol.name,
                 ),
@@ -1968,7 +1964,7 @@ class HIRLoweringPass(SemanticPass):
             and not self._is_slice_type(type_ref)
             and not self._is_view_borrow_type(type_ref)
         ):
-            if not borrow_mode_can_read(type_ref.borrow):
+            if not borrow_can_read(type_ref):
                 return None
             return self._copy_type(self._element_type(type_ref))
         return self._copy_type(type_ref)

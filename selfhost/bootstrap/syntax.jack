@@ -291,11 +291,11 @@ pub union SyntaxData {
 }
 
 // Draft records exist only while the parser constructs a typed node.
-pub union SyntaxAccess { read; write; read_write; initialize; invalid; }
+pub union SyntaxAccess { read; write; read_write; invalid; }
 
 pub str syntax_access_name(SyntaxAccess access) {
     return match (&in access) {
-        .read => "in", .write => "out", .read_write => "inout", .initialize => "init", .invalid => "invalid",
+        .read => "in", .write => "out", .read_write => "inout", .invalid => "invalid",
     };
 }
 
@@ -505,7 +505,7 @@ pub struct SyntaxBuilder {
     Memory memory;
 
     init(
-        &init self,
+        &out self,
         Memory memory,
         SourceId source,
         Vector(Token, Memory) tokens
@@ -598,7 +598,7 @@ pub struct SyntaxBuilder {
 pub struct ParsedFile {
     SyntaxBuilder storage;
 
-    init(&init self, SyntaxBuilder storage) { self.storage = storage; }
+    init(&out self, SyntaxBuilder storage) { self.storage = storage; }
     Memory memory(&in self) { return self.storage.memory(); }
     bool has_errors(&in self) { return self.storage.has_errors(); }
     usize node_size(&in self) { return sizeof(SyntaxNode); }
@@ -2690,7 +2690,7 @@ void validate_qualifier(&in SourceMap sources, &in SyntaxNode parent,
     validate_text(sources, parent, span);
     SyntaxAccess access = qualifier.access_mode();
     if (access == SyntaxAccess.invalid
-        || (allow_out == false && (access == SyntaxAccess.write || access == SyntaxAccess.initialize))
+        || (allow_out == false && access == SyntaxAccess.write)
         || sources.text_equals(span, syntax_access_name(access)) == false) {
         raise SyntaxValidationError { };
     }

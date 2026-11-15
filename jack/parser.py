@@ -1089,7 +1089,7 @@ class Parser:
         shorthand_start = self.current
         if self._match('&'):
             borrow_token = self._previous()
-            borrow = self._borrow_mode('in self parameter', allow_init=True)
+            borrow = self._borrow_mode('in self parameter')
             if self._check('IDENT') and self._peek().value == 'self' and (self._check_next(')') or self._check_next(',')):
                 self_token = self._advance()
                 parameter_type = self._with_span(
@@ -1106,7 +1106,7 @@ class Parser:
                 )
             self.current = shorthand_start
 
-        parameter_type = self._type_reference(allow_init=True)
+        parameter_type = self._type_reference()
         parameter_name = self._identifier_value('Expected parameter name.')
         constraints: list[TypeReference] = []
         if self._match(':'):
@@ -1123,14 +1123,14 @@ class Parser:
             start_token,
         )
 
-    def _type_reference(self, allow_init: bool = False) -> TypeReference:
+    def _type_reference(self) -> TypeReference:
         start_token = self._peek()
-        return self._with_span(self._type_reference_inner(allow_init), start_token)
+        return self._with_span(self._type_reference_inner(), start_token)
 
     def _speculative_type_reference(self) -> TypeReference:
         return self._type_reference()
 
-    def _type_reference_inner(self, allow_init: bool = False) -> TypeReference:
+    def _type_reference_inner(self) -> TypeReference:
         nullable = self._match('?')
         if nullable and not self._check('*'):
             raise self._error(
@@ -1162,7 +1162,7 @@ class Parser:
             )
         borrow = None
         if self._match('&'):
-            borrow = self._borrow_mode('in type reference', allow_init=allow_init)
+            borrow = self._borrow_mode('in type reference')
 
         name = self._type_name_value('Expected type.')
         arguments: list[object] = []
@@ -1518,13 +1518,10 @@ class Parser:
             return LiteralExpression(-operand.value, operand.type)
         return UnaryExpression('-', operand)
 
-    def _borrow_mode(self, context: str, allow_init: bool = False) -> str:
+    def _borrow_mode(self, context: str) -> str:
         for mode in ('inout', 'in', 'out'):
             if self._match_keyword(mode):
                 return mode
-        if allow_init and self._check('IDENT') and self._peek().value == 'init':
-            self._advance()
-            return 'init'
         suffix = f' {context}' if context else ''
         raise self._error(self._peek(), f'Expected in, out, or inout after &{suffix}.')
 

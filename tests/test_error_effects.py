@@ -339,7 +339,7 @@ class ErrorEffectsTests(unittest.TestCase):
         program = lower_to_hir(compile_and_validate(
             access_error_source() + fail_source() + '''
                 struct Resource {
-                    init(&init self, i32 marker) raises AccessError {
+                    init(&out self, i32 marker) raises AccessError {
                         fail();
                     }
                 }

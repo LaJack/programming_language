@@ -187,7 +187,7 @@ pub struct DiagnosticBag {
     usize omitted_count;
     Memory memory;
 
-    init(&init self, Memory memory, usize maximum)
+    init(&out self, Memory memory, usize maximum)
         raises CapacityError, LayoutError, AllocationError
     {
         self.memory = memory;

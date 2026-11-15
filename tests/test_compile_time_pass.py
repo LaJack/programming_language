@@ -531,19 +531,19 @@ class CompileTimePassTests(unittest.TestCase):
         apply_compile_time_pass(ast, print_handler=output.append)
         self.assertEqual(['1 = 1', '2 = 2'], output[-2:])
 
-    def test_comptime_borrow_cannot_escape_owned_receiver(self):
-        ast = parse('''
+    def test_comptime_borrows_of_temporaries_follow_the_runtime_rule(self):
+        prefix = '''
             struct Resource {
                 i32 value;
                 &in i32 borrow_value(&in self) { return &in self.value; }
-                void deinit(&inout self) { }
             }
             Resource make_resource() { return Resource { value = 7 }; }
-            comptime &in i32 escaped = make_resource().borrow_value();
-        ''')
-
-        with self.assertRaisesRegex(CompileTimeError, 'owned temporary'):
-            apply_compile_time_pass(ast)
+        '''
+        # An explicit borrow of a temporary is rejected; a borrow a method
+        # returns is not traced to its receiver (D16), as at runtime.
+        with self.assertRaisesRegex(CompileTimeError, 'comptime temporary'):
+            apply_compile_time_pass(parse(prefix + 'comptime &in i32 escaped = &in make_resource().value;'))
+        apply_compile_time_pass(parse(prefix + 'comptime &in i32 escaped = make_resource().borrow_value();'))
 
     def test_comptime_struct_parameter_specializes_runtime_function_variant(self):
         ast = parse('''
@@ -693,7 +693,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct File {
                 &inout FILE handle;
 
-                init(&init self, i32 marker) {
+                init(&out self, i32 marker) {
                     self.handle = open_handle();
                 }
             }
@@ -847,7 +847,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct ExampleDriver(comptime type Accessor) {
                 Accessor device;
 
-                init(&init self, Accessor device) {
+                init(&out self, Accessor device) {
                     self.device = device;
                 }
 
@@ -859,7 +859,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct CanDriver {
                 i32 slave_address;
 
-                init(&init self, i32 slave_address) {
+                init(&out self, i32 slave_address) {
                     self.slave_address = slave_address;
                 }
 
@@ -899,7 +899,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct ExampleDriver(comptime type Accessor) {
                 Accessor device;
 
-                init(&init self, Accessor device) {
+                init(&out self, Accessor device) {
                     self.device = device;
                 }
 
@@ -1049,7 +1049,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct CanDriver {
                 i32 slave_address;
 
-                init(&init self, i32 slave_address) {
+                init(&out self, i32 slave_address) {
                     self.slave_address = slave_address;
                 }
             }
@@ -1072,7 +1072,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct CanDriver {
                 i32 slave_address;
 
-                init(&init self, i32 slave_address) {
+                init(&out self, i32 slave_address) {
                     self.slave_address = slave_address;
                 }
             }
@@ -1091,7 +1091,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct Box(comptime type T) {
                 T value;
 
-                init(&init self, T value) {
+                init(&out self, T value) {
                     self.value = value;
                 }
             }
@@ -1113,7 +1113,7 @@ class CompileTimePassTests(unittest.TestCase):
             struct Tracer {
                 i32 value;
 
-                init(&init self, i32 value) {
+                init(&out self, i32 value) {
                     self.value = value;
                 }
 

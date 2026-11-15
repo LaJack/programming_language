@@ -86,12 +86,19 @@ class LexicalBlockTests(unittest.TestCase):
         CompileTimePass(print_handler=lines.append).apply(parse(source))
         self.assertEqual(['2', '3', '4', '5', '1'], [line.rsplit(' = ', 1)[1] for line in lines])
 
-    def test_comptime_rejects_local_borrow_return(self):
-        for source in (
-            '&in i32 bad() { { i32 local = 1; return &in local; } } comptime { &in i32 value = bad(); }',
-        ):
-            with self.subTest(source=source), self.assertRaises(CompileTimeError):
-                CompileTimePass().apply(parse(source))
+    def test_comptime_does_not_detect_dangling_borrows(self):
+        # Borrows are plain pointers (D16); comptime reads the stale value.
+        CompileTimePass().apply(parse(
+            '&in i32 dangling() { { i32 local = 1; return &in local; } } '
+            'comptime { &in i32 value = dangling(); }'))
+
+    def test_comptime_block_returns_a_copy_of_a_local(self):
+        lines = []
+        CompileTimePass(print_handler=lines.append).apply(parse(
+            'struct P { i32 a; } P make() { { P local = P { a = 4 }; return local; } } '
+            'i32 total() { { i32 local = 3; return local; } } '
+            'comptime { P p = make(); i32 t = total(); print(p.a); print(t); }'))
+        self.assertEqual(['4', '3'], [line.rsplit(' = ', 1)[1] for line in lines])
 
     def test_comptime_io_and_owned_string_views(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -111,12 +118,14 @@ class LexicalBlockTests(unittest.TestCase):
             CompileTimePass(print_handler=lines.append, effects=effects).apply(load_source_file(entry))
             self.assertEqual(['text = hello'], lines)
             self.assertIn(data.resolve(), effects.dependencies)
+            # A view outliving or overlapping a mutation of its owner is not
+            # detected (D16).
             for suffix in (
                 'str text = source.as_str(); source.clear();',
                 'leaked = source.as_str();',
             ):
                 entry.write_text(prefix + 'comptime str leaked = ""; comptime { ' + read + suffix + ' }')
-                with self.subTest(suffix=suffix), self.assertRaisesRegex(CompileTimeError, 'borrow'):
+                with self.subTest(suffix=suffix):
                     CompileTimePass(print_handler=None).apply(load_source_file(entry))
 
     def test_borrow_release_and_definite_assignment(self):
@@ -130,8 +139,8 @@ class LexicalBlockTests(unittest.TestCase):
                 print(owner);
             }
         '''))
-        with self.assertRaises(SemanticError):
-            compile_to_hir(parse('&in i32 bad() { { i32 local = 1; return &in local; } }'))
+        # Returning a borrow of a block local is allowed and dangles, as in C (D16).
+        compile_to_hir(parse('&in i32 dangling() { { i32 local = 1; return &in local; } }'))
         compile_to_hir(parse('unsafe void update(*inout i32 pointer) { { *pointer = 2; } }'))
         with self.assertRaises(SemanticError):
             compile_to_hir(parse('void update(*inout i32 pointer) { { *pointer = 2; } }'))

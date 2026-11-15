@@ -181,7 +181,7 @@ class FormattedStringPlacementTests(unittest.TestCase):
             'void f(str n) { i32 c = ~(f"{n}" == "b"); }',
             'void f(str n) { if (f"{n}" == "b") { } }',
             'void h(str s) { } void f(str n) { h(f"{n}"); }',
-            'struct S { str s; void init(&init self, str v) { self.s = v; } } void f(str n) { S x(f"{n}"); }',
+            'struct S { str s; void init(&out self, str v) { self.s = v; } } void f(str n) { S x(f"{n}"); }',
             'struct S { str s; } void f(str n) { S x = S { s = f"{n}" }; }',
             'void f(str n) { str[1] a = [f"{n}"]; }',
         ):

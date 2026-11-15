@@ -7,7 +7,7 @@ the bootstrap contract states how far its checker is expected to go:
 - `Reject(code)`: the rule belongs to type checking, so status 1 with `code`.
 - `Check(pending)`: no diagnostics; status 0, or 3 with exactly these deferral
   reasons. When stage 0 rejects such a program, `later_pass` names the
-  stage-0 pass that owns the rule (for example ownership or comptime
+  stage-0 pass that owns the rule (for example definite assignment or comptime
   execution), which the bootstrap checker deliberately does not perform.
 
 `gap` marks a known bootstrap defect: its bootstrap test is a strict expected
@@ -47,7 +47,7 @@ class DifferentialCase:
     divergence: str | None = None
 
 
-OWNERSHIP = "ownership and borrow dataflow (stage-0 semantic pass)"
+DEFINITE_ASSIGNMENT = "definite assignment (stage-0 semantic pass)"
 COMPTIME_EXECUTION = "comptime execution (stage-0 compile-time pass)"
 
 FWRITE = ('extern "c" type FILE; extern "c" &inout FILE stdout; '
@@ -87,7 +87,7 @@ CASES = (
         "overlapping_writable_borrows",
         "i32 value = 1; &inout i32 first = &inout value; "
         "&inout i32 second = &inout value; first = 2;",
-        "overlaps live &inout borrow", Check(), later_pass=OWNERSHIP),
+        None, Check()),
     DifferentialCase(
         "copied_argument_stays_usable",
         "void consume(i32 value) {} void check(bool first) { "
@@ -95,8 +95,26 @@ CASES = (
         None, Check()),
     DifferentialCase(
         "returned_borrow_of_local",
-        "&in i32 bad() { i32 value = 1; return &in value; }",
-        "Cannot return borrow of local value", Check(), later_pass=OWNERSHIP),
+        "&in i32 dangling() { i32 value = 1; return &in value; }",
+        None, Check()),
+    DifferentialCase(
+        "returned_borrow_of_temporary",
+        "i32 make() { return 1; } &in i32 f() { return &in make(); }",
+        "borrow of a temporary", Reject("type.temporary-borrow")),
+    DifferentialCase(
+        "stored_borrow_of_temporary",
+        "i32 make() { return 1; } void f() { &in i32 r = &in make(); }",
+        "owned temporary", Reject("type.temporary-borrow")),
+    DifferentialCase(
+        "stored_projection_borrow_of_temporary",
+        "struct R { i32[2] v; } R make() { return R { v = [1, 2] }; } "
+        "void f() { &in i32[] s = &in make().v[..]; }",
+        "owned temporary", Reject("type.temporary-borrow")),
+    DifferentialCase(
+        "str_field_of_temporary_is_copied",
+        'struct R { str text; } R make() { return R { text = "a" }; } '
+        "str f() { str s = make().text; return make().text; }",
+        None, Check()),
     DifferentialCase(
         "comptime_extern_without_host_binding",
         "comptime extern i32 host_add(i32 left, i32 right); "
@@ -474,7 +492,7 @@ CASES = (
     DifferentialCase(
         "defer_assigns_outer_unassigned",
         "void f() { i32 x; defer x = 1; print(x); }",
-        "cannot assign a variable declared outside it", Check(), later_pass=OWNERSHIP),
+        "cannot assign a variable declared outside it", Check(), later_pass=DEFINITE_ASSIGNMENT),
 
     # A null refinement lasts until its place, or a place containing it, may change.
     DifferentialCase(
@@ -743,40 +761,70 @@ CASES += (
                      "void f(&inout u8[2] b) { u8[2] o = [1, 2]; b = o; }", None, Check()),
 )
 
-INIT_RESOURCE = ("struct R { i32 id; void deinit(&inout self) { } } "
-                 "R make() { return R { id = 1 }; } ")
-
-# `&init T` parameters. Definite assignment belongs to the ownership phase; the
-# checker owns the syntax, the access relation and where the mode may appear.
+# `&out T` parameters (D16). Definite assignment belongs to a later stage-0 pass;
+# the checker owns the syntax, the access relation and where the mode may appear.
 CASES += (
-    DifferentialCase("init_constructor",
-                     "struct P { i32 a; init(&init self) { self.a = 1; } }", None, Check()),
-    DifferentialCase("init_constructor_reads_assigned_field",
-                     "struct P { i32 a; i32 b; init(&init self) { self.a = 1; self.b = self.a; } }",
+    DifferentialCase("out_constructor",
+                     "struct P { i32 a; init(&out self) { self.a = 1; } }", None, Check()),
+    DifferentialCase("out_constructor_reads_assigned_field",
+                     "struct P { i32 a; i32 b; init(&out self) { self.a = 1; self.b = self.a; } }",
                      None, Check()),
-    DifferentialCase("init_constructor_calls_method_when_complete",
+    DifferentialCase("out_constructor_calls_method_when_complete",
                      "struct P { i32 a; i32 get(&in self) { return self.a; } "
-                     "init(&init self) { self.a = 1; i32 x = self.get(); } }", None, Check()),
-    DifferentialCase("init_field_constructor",
-                     "struct Q { i32 v; init(&init self) { self.v = 1; } } "
-                     "struct P { Q q; init(&init self) { self.q.init(); } }", None, Check()),
-    DifferentialCase("init_explicit_call_on_local",
-                     "struct Q { i32 v; init(&init self) { self.v = 1; } } "
+                     "init(&out self) { self.a = 1; i32 x = self.get(); } }", None, Check()),
+    DifferentialCase("out_field_constructor",
+                     "struct Q { i32 v; init(&out self) { self.v = 1; } } "
+                     "struct P { Q q; init(&out self) { self.q.init(); } }", None, Check()),
+    DifferentialCase("out_explicit_call_on_local",
+                     "struct Q { i32 v; init(&out self) { self.v = 1; } } "
                      "void f() { Q q; q.init(); }", None, Check()),
-    DifferentialCase("init_empty_constructor_syntax",
-                     "struct Q { i32 v; init(&init self) { self.v = 1; } } Q q();", None, Check()),
-    DifferentialCase("init_function_parameter",
-                     "void set(&init i32 value) { value = 1; } void f() { i32 x; set(x); }",
+    DifferentialCase("out_explicit_call_on_assigned_local",
+                     "struct Q { i32 v; init(&out self) { self.v = 1; } } "
+                     "void f() { Q q(); q.init(); }", None, Check()),
+    DifferentialCase("out_empty_constructor_syntax",
+                     "struct Q { i32 v; init(&out self) { self.v = 1; } } Q q();", None, Check()),
+    DifferentialCase("out_function_parameter",
+                     "void set(&out i32 value) { value = 1; } void f() { i32 x; set(x); i32 y = x; }",
                      None, Check()),
-    DifferentialCase("init_parameter_forwarded",
-                     "void set(&init i32 value) { value = 1; } "
-                     "void forward(&init i32 value) { set(value); }", None, Check()),
-    DifferentialCase("init_constructor_requires_init_self",
+    DifferentialCase("out_parameter_forwarded",
+                     "void set(&out i32 value) { value = 1; } "
+                     "void forward(&out i32 value) { set(value); }", None, Check()),
+    DifferentialCase("out_argument_already_assigned",
+                     "void set(&out i32 v) { v = 1; } void f() { i32 x = 0; set(x); }", None, Check()),
+    DifferentialCase("out_argument_possibly_assigned",
+                     "void set(&out i32 v) { v = 1; } "
+                     "void f(bool c) { i32 x; if (c) { x = 1; } set(x); i32 y = x; }", None, Check()),
+    DifferentialCase("out_argument_through_borrow",
+                     "void set(&out i32 value) { value = 1; } void f(&inout i32 x) { set(x); }",
+                     None, Check()),
+    DifferentialCase("out_argument_temporary",
+                     "void set(&out i32 value) { value = 1; } i32 get() { return 1; } "
+                     "void f() { set(get()); }", None, Check()),
+    DifferentialCase("out_parameter_read_after_assignment",
+                     "void set(&out i32 v) { v = 1; i32 copy = v; &in i32 again = &in v; }",
+                     None, Check()),
+    DifferentialCase("out_passed_to_in_before_assignment",
+                     "void accept(&in i32 value) {} void caller(&out i32 value) { accept(value); }",
+                     "because it is uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+    DifferentialCase("out_slice_passed_to_in",
+                     "void accept(&in i32[] value) {} void caller(&out i32[] value) { accept(value); }",
+                     "readable borrow from a write-only borrow", Reject("type.unreadable-value")),
+    DifferentialCase("out_slice_needs_no_assignment",
+                     "void fill(&out u8[] d) { }", None, Check()),
+    DifferentialCase("out_slice_is_write_only",
+                     "void fill(&out u8[] d) { u8 x = d[0]; }",
+                     "write-only", Reject("type.unreadable-value")),
+    DifferentialCase("out_constructor_requires_out_self",
                      "struct P { i32 a; init(&inout self) { self.a = 1; } }",
-                     "must declare `&init self`", Reject("type.invalid-constructor")),
-    DifferentialCase("init_constructor_rejects_out_self",
-                     "struct P { i32 a; init(&out self) { self.a = 1; } }",
-                     "must declare `&init self`", Reject("type.invalid-constructor")),
+                     "must declare `&out self`", Reject("type.invalid-constructor")),
+    DifferentialCase("out_constructor_rejects_in_self",
+                     "struct P { i32 a; init(&in self) { } }",
+                     "must declare `&out self`", Reject("type.invalid-constructor")),
+    # `&init` is not a borrow mode (D16) anywhere.
+    DifferentialCase("init_parameter", "void f(&init i32 x) { }",
+                     "Expected in, out, or inout", Reject("parse.invalid-type")),
+    DifferentialCase("init_self", "struct P { i32 a; init(&init self) { self.a = 1; } }",
+                     "Expected in, out, or inout", Reject("parse.invalid-type")),
     DifferentialCase("init_local_variable", "i32 y = 1; &init i32 x = y;",
                      "Expected expression", Reject("parse.invalid-type")),
     DifferentialCase("init_struct_field", "struct P { &init i32 x; }",
@@ -788,48 +836,38 @@ CASES += (
                      "Expected in, out, or inout", Reject("parse.invalid-type")),
     DifferentialCase("init_borrow_expression", "i32 y = 1; void f() { g(&init y); }",
                      "Expected in, out, or inout", Reject("parse.expected-token")),
-    DifferentialCase("init_argument_through_borrow",
-                     "void set(&init i32 value) { value = 1; } void f(&inout i32 x) { set(x); }",
-                     "requires an owned place", Reject("type.invalid-init-argument")),
-    DifferentialCase("init_argument_temporary",
-                     "void set(&init i32 value) { value = 1; } i32 get() { return 1; } "
-                     "void f() { set(get()); }",
-                     "requires an owned place", Reject("type.invalid-init-argument")),
-    DifferentialCase("init_field_never_assigned",
-                     "struct P { i32 a; init(&init self) { } }",
-                     "must be initialized", Check(), later_pass=OWNERSHIP),
-    DifferentialCase("init_field_read_before_assignment",
-                     "struct P { i32 a; i32 b; init(&init self) { self.b = self.a; self.a = 1; } }",
-                     "because it is uninitialized", Check(), later_pass=OWNERSHIP),
-    DifferentialCase("init_method_call_before_complete",
+    DifferentialCase("out_field_never_assigned",
+                     "struct P { i32 a; init(&out self) { } }",
+                     "must be initialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+    DifferentialCase("out_field_read_before_assignment",
+                     "struct P { i32 a; i32 b; init(&out self) { self.b = self.a; self.a = 1; } }",
+                     "because it is uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+    DifferentialCase("out_method_call_before_complete",
                      "struct P { i32 a; i32 b; i32 get(&in self) { return self.a; } "
-                     "init(&init self) { self.a = 1; self.b = self.get(); } }",
-                     "partially initialized", Check(), later_pass=OWNERSHIP),
-    DifferentialCase("init_part_of_uninitialized_field",
-                     "struct Q { i32 v; } struct P { Q q; init(&init self) { self.q.v = 1; } }",
-                     "initialize it as a whole", Check(), later_pass=OWNERSHIP),
-    DifferentialCase("init_parameter_conditionally_assigned",
-                     "void set(&init i32 value, bool c) { if (c) { value = 1; } }",
-                     "must be initialized", Check(), later_pass=OWNERSHIP),
+                     "init(&out self) { self.a = 1; self.b = self.get(); } }",
+                     "partially initialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+    DifferentialCase("out_part_of_uninitialized_field",
+                     "struct Q { i32 v; } struct P { Q q; init(&out self) { self.q.v = 1; } }",
+                     "initialize it as a whole", Check(), later_pass=DEFINITE_ASSIGNMENT),
+    DifferentialCase("out_parameter_conditionally_assigned",
+                     "void set(&out i32 value, bool c) { if (c) { value = 1; } }",
+                     "must be initialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
+    DifferentialCase("out_parameter_read_before_assignment",
+                     "void set(&out i32 v) { i32 copy = v; v = 1; }",
+                     "because it is uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
 )
 
 # Declarations without an initializer create no value. Tracking them is the
-# ownership phase's job; a global cannot be tracked, so it must be initialized.
+# definite-assignment pass; a global cannot be tracked, so it must be initialized.
 CASES += (
     DifferentialCase("local_assigned_before_use", "void f() { i32 x; x = 1; i32 y = x; }", None, Check()),
     DifferentialCase("local_read_before_assignment", "void f() { i32 x; i32 y = x; }",
-                     "because it is uninitialized", Check(), later_pass=OWNERSHIP),
+                     "because it is uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
     DifferentialCase("local_possibly_uninitialized",
                      "void f(bool c) { i32 x; if (c) { x = 1; } i32 y = x; }",
-                     "possibly uninitialized", Check(), later_pass=OWNERSHIP),
+                     "possibly uninitialized", Check(), later_pass=DEFINITE_ASSIGNMENT),
     DifferentialCase("array_element_of_uninitialized_array", "void f() { u8[2] b; b[0] = 1; }",
-                     "initialize it as a whole", Check(), later_pass=OWNERSHIP),
-    DifferentialCase("init_argument_already_initialized",
-                     "void set(&init i32 v) { v = 1; } void f() { i32 x = 0; set(x); }",
-                     "to be uninitialized", Check(), later_pass=OWNERSHIP),
-    DifferentialCase("out_argument_uninitialized",
-                     "void set(&out i32 v) { v = 1; } void f() { i32 x; set(x); }",
-                     "because it is uninitialized", Check(), later_pass=OWNERSHIP),
+                     "initialize it as a whole", Check(), later_pass=DEFINITE_ASSIGNMENT),
     DifferentialCase("global_without_initializer", "i32 g;",
                      'Global "g" needs an initializer', Reject("type.uninitialized-global")),
     DifferentialCase("global_array_without_initializer", "u8[4] g;",
@@ -837,13 +875,13 @@ CASES += (
     DifferentialCase("global_struct_without_initializer", "struct P { i32 x; } P g;",
                      'Global "g" needs an initializer', Reject("type.uninitialized-global")),
     DifferentialCase("global_with_constructor",
-                     "struct P { i32 x; init(&init self) { self.x = 1; } } P g();", None, Check()),
+                     "struct P { i32 x; init(&out self) { self.x = 1; } } P g();", None, Check()),
     DifferentialCase("global_maybe_uninit", "MaybeUninit(i32) g;", None, Check()),
     DifferentialCase("global_comptime_without_initializer", "comptime i32 g;", None, Check()),
 )
 
 CASES += (
     DifferentialCase("local_empty_constructor_syntax",
-                     "struct Q { i32 v; init(&init self) { self.v = 1; } } void f() { Q q(); }",
+                     "struct Q { i32 v; init(&out self) { self.v = 1; } } void f() { Q q(); }",
                      None, Check()),
 )

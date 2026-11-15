@@ -1,6 +1,7 @@
 // Borrow examples:
 // - &in borrows are readable views.
-// - &out borrows are write-only destinations.
+// - &out borrows are destinations: a sized one must be assigned before the
+//   callee returns, and a slice is write-only.
 // - &inout borrows can be read and written.
 // - Views can expose only selected fields with selected access modes.
 
@@ -99,6 +100,7 @@ print(packet.header);
 print(packet.flags);
 
 // Rejected examples worth keeping in mind:
-// - reading from an &out borrow: u8 value = dst[0];
+// - reading from an &out slice: u8 value = dst[0];
 // - writing through an &in borrow: src[0] = 1;
-// - writing the owner while a live &in borrow may still point to it.
+// Borrows are plain pointers (D16): nothing stops writing the owner while a
+// borrow of it exists, or keeping a borrow after its storage ends.

@@ -24,9 +24,9 @@ class SemanticPassTests(unittest.TestCase):
 
     def test_semantic_error_carries_statement_span(self):
         with self.assertRaises(SemanticError) as caught:
-            validate_runtime_ast(parse('i32 value = 1;\n&in i32 ref = &in value;\nvalue = 2;\n'))
+            validate_runtime_ast(parse('i32 value = 1;\n&in i32 ref = &in value;\nref = 2;\n'))
 
-        self.assertIn('overlaps live &in borrow', str(caught.exception))
+        self.assertIn('through &in borrow "ref"', str(caught.exception))
         self.assertEqual(3, caught.exception.span.start_line)
         self.assertEqual(1, caught.exception.span.start_column)
 

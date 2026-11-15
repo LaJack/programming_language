@@ -213,7 +213,9 @@ void run(&in ArenaHandle(i64) handle) raises CapacityError, LayoutError, Allocat
                     entry, CompilationOptions()
                 )
 
-    def test_live_element_borrow_blocks_insertion(self):
+    def test_element_borrow_is_not_tracked_across_insertion(self):
+        # Borrows are plain pointers (D16): insertion may move the storage, so
+        # using `value` afterwards is undefined behavior the compiler does not report.
         source = '''
 import std.collections.arena;
 import std.memory;
@@ -229,10 +231,7 @@ void run() raises CapacityError, LayoutError, AllocationError, ArenaHandleError 
         with tempfile.TemporaryDirectory() as tmpdir:
             entry = Path(tmpdir) / 'main.jack'
             entry.write_text(source)
-            with self.assertRaisesRegex(SemanticError, 'borrow'):
-                CompilerDriver(print_handler=None).compile_hir(
-                    entry, CompilationOptions()
-                )
+            CompilerDriver(print_handler=None).compile_hir(entry, CompilationOptions())
 
     def test_shared_arena_borrow_cannot_insert(self):
         source = '''

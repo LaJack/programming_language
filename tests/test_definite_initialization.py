@@ -17,9 +17,8 @@ union Choice { first; second(i32 value); }
 void fail(bool really) raises Fault { if (really) { raise Fault { }; } }
 R make(i32 id) { return R { id = id }; }
 void consume(R r) { }
-void set(&init i32 value) { value = 1; }
-void fill(&init R value) { value = make(1); }
-void update(&out i32 value) { value = 1; }
+void set(&out i32 value) { value = 1; }
+void fill(&out R value) { value = make(1); }
 void change(&inout i32 value) { value = value + 1; }
 '''
 
@@ -43,7 +42,10 @@ class DefiniteInitializationRuleTests(unittest.TestCase):
             # Nothing is destroyed (D15), so any struct can be built field by field.
             'R r; r.id = 1; i32 y = r.id;',
             'i32 x; set(x); i32 y = x;',
-            'i32 x = 0; update(x); change(x);',
+            # An `&out` argument may be assigned already or only on some paths (D16).
+            'i32 x = 0; set(x); change(x);',
+            'i32 x; if (c) { x = 1; } set(x); i32 y = x;',
+            'R r = make(1); fill(r);',
             'u8[2] b = [0; 2]; usize i = usize(0); b[i] = 1;',
             'while (c) { i32 x; x = 1; }',
         ):
@@ -63,12 +65,8 @@ class DefiniteInitializationRuleTests(unittest.TestCase):
             ('u8[2] b; u8 x = b[0];', '"b" because it is uninitialized'),
             ('Point p; i32 y = p.x;', '"p.x" because it is uninitialized'),
             ('Point p; p.x = 1; Point q = p;', '"p" because it is partially initialized'),
-            ('i32 x; update(x);', '"x" because it is uninitialized'),
             ('i32 x; change(x);', '"x" because it is uninitialized'),
             ('i32 x; &in i32 b = &in x;', '"x" because it is uninitialized'),
-            ('i32 x = 0; set(x);', 'requires "x" to be uninitialized'),
-            ('i32 x; if (c) { x = 1; } set(x);', 'requires "x" to be uninitialized'),
-            ('R r = make(1); fill(r);', 'requires "r" to be uninitialized'),
         ):
             with self.subTest(body=body):
                 with self.assertRaisesRegex(SemanticError, message):
@@ -80,12 +78,18 @@ class DefiniteInitializationRuleTests(unittest.TestCase):
                 with self.assertRaisesRegex(SemanticError, 'Global "g" needs an initializer'):
                     compile_source(source)
         compile_source('i32 g = 1; Point p = Point { x = 1, y = 2 }; '
-                       'struct Q { i32 v; init(&init self) { self.v = 1; } } Q q(); MaybeUninit(i32) slot;')
+                       'struct Q { i32 v; init(&out self) { self.v = 1; } } Q q(); MaybeUninit(i32) slot;')
 
-    def test_constructor_on_a_live_value_is_rejected(self):
-        with self.assertRaisesRegex(SemanticError, 'requires "q" to be uninitialized'):
-            compile_source('struct Q { i32 v; init(&init self) { self.v = 1; } } '
-                           'void f() { Q q(); q.init(); }')
+    def test_constructor_reassigns_an_assigned_value(self):
+        self.assertEqual(["q.v = 2"], outputs(self, '''
+            struct Q { i32 v; init(&out self, i32 v) { self.v = v; } }
+            i32 main(&in str[] arguments) {
+                Q q(1);
+                q.init(2);
+                print(q.v);
+                return 0;
+            }
+        '''))
 
 
 class WritesTests(unittest.TestCase):

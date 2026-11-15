@@ -10,7 +10,7 @@ pub struct Vector(comptime type T, comptime type A: Allocator) {
     usize length;
     usize capacity;
 
-    init(&init self, A allocator, usize initial_capacity)
+    init(&out self, A allocator, usize initial_capacity)
         raises CapacityError, LayoutError, AllocationError
     {
         self.allocator = allocator;

@@ -26,7 +26,7 @@ pub extern "c" u8 jack_str_byte(str value, usize index);
 pub struct ByteBuffer(comptime type A: Allocator) {
     Vector(u8, A) values;
 
-    init(&init self, A allocator)
+    init(&out self, A allocator)
         raises CapacityError, LayoutError, AllocationError
     {
         Vector(u8, A) values(allocator, usize(0));
@@ -99,7 +99,7 @@ pub struct ByteBuffer(comptime type A: Allocator) {
 pub struct StringBuilder(comptime type A: Allocator) {
     ByteBuffer(A) buffer;
 
-    init(&init self, A allocator)
+    init(&out self, A allocator)
         raises CapacityError, LayoutError, AllocationError
     {
         ByteBuffer(A) buffer(allocator);
@@ -150,7 +150,7 @@ pub struct StringBuilder(comptime type A: Allocator) {
 pub struct String(comptime type A: Allocator) {
     ByteBuffer(A) buffer;
 
-    init(&init self, A allocator, str initial)
+    init(&out self, A allocator, str initial)
         raises CapacityError, LayoutError, AllocationError
     {
         ByteBuffer(A) buffer(allocator);

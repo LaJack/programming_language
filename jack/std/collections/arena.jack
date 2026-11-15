@@ -19,7 +19,7 @@ pub struct Arena(
 ) {
     Vector(T, A) values;
 
-    init(&init self, A allocator, usize initial_capacity)
+    init(&out self, A allocator, usize initial_capacity)
         raises CapacityError, LayoutError, AllocationError
     {
         Vector(T, A) values(allocator, initial_capacity);

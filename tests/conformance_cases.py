@@ -69,7 +69,7 @@ CONFORMANCE_CASES = (
             struct Resource {
                 i32 value;
 
-                init(&init self, i32 value) { self.value = value; }
+                init(&out self, i32 value) { self.value = value; }
             }
 
             Resource implements Tagged {
@@ -135,7 +135,7 @@ CONFORMANCE_CASES = (
             struct Box(comptime type T) {
                 T value;
 
-                init(&init self, T value) {
+                init(&out self, T value) {
                     self.value = value;
                 }
             }
@@ -151,7 +151,7 @@ CONFORMANCE_CASES = (
             struct Packet {
                 i32 value;
 
-                init(&init self, i32 value) {
+                init(&out self, i32 value) {
                     self.value = value;
                 }
 
@@ -233,7 +233,7 @@ CONFORMANCE_CASES = (
         source='''
             struct Resource {
                 i32 id;
-                init(&init self, i32 id) { self.id = id; }
+                init(&out self, i32 id) { self.id = id; }
                 void deinit(&inout self) { print(self.id); }
             }
 

@@ -254,11 +254,16 @@ slice stores its length as a `usize`.
 
 ## Borrows
 
-Borrows are explicit:
+A borrow is a pointer with an access mode (D16):
 
 - `&in T` is readable.
-- `&out T` is write-only.
+- `&out T` is writable. Through a sized referent it is also readable once
+  definite assignment proves the place assigned; an `&out` slice and an `out`
+  view field are write-only. See [`&out` Parameters](#out-parameters).
 - `&inout T` is readable and writable.
+
+An `&in` or `&out` borrow can be made from an `&inout` one, but never the
+reverse, and a view field grants only the access its own mode declares.
 
 ```jack
 void copy(&in u8[] src, &out u8[] dst) {
@@ -273,12 +278,19 @@ borrow is created:
 copy(source[..], destination[..]);
 ```
 
-The borrow checker rejects overlapping live accesses when at least one access
-may write. Disjoint struct fields may be borrowed independently.
+There is no lifetime, escape or aliasing analysis. Two writable borrows may
+refer to the same place, a place may be read or written while a borrow of it
+exists, and a function may return a borrow of one of its locals. Using a borrow
+whose storage has ended, or that a collection has moved by growing, is
+undefined behavior, as in C; neither the compiler, the interpreter nor comptime
+execution reports it.
 
-Borrowed values can be returned only when their origin is allowed to escape,
-such as a borrowed parameter, `self`, a global, or a borrow returned by another
-checked function.
+Only places and call results can be borrowed: `&in 5` and `&in (a + b)` are
+rejected. A borrow that outlives its full expression, because it initializes a
+variable or is returned, cannot point into a temporary: `&in make()` and
+`&in make().field` are rejected there when `make` returns a value, as C rejects
+`&f()`. Reading a borrow, slice or `str` value out of a temporary copies its
+pointer and is allowed.
 
 ### Chained Receivers And Temporaries
 
@@ -291,11 +303,12 @@ project.file(file_id).node(node_id).span();
 owner.get_mut().value = replacement();
 ```
 
-Assignment resolves its target once, before evaluating the replacement. A
-returned receiver borrow stays live during replacement evaluation, so that
-evaluation cannot invalidate the target. If target evaluation raises, the
-replacement is not evaluated; if replacement evaluation raises, no assignment
-takes place. An immutable receiver never permits mutation through a chain.
+Assignment resolves its target once, before evaluating the replacement. The
+replacement may write the place the target was reached through; if it moves the
+target's storage, the store is undefined behavior. If target evaluation raises,
+the replacement is not evaluated; if replacement evaluation raises, no
+assignment takes place. An immutable receiver never permits mutation through a
+chain.
 
 Intermediate results live until the end of the full expression. This allows a
 temporary to supply a borrow to an enclosing operation:
@@ -305,9 +318,11 @@ print(make_vector().get(0));
 ```
 
 A temporary ends with its full expression and is not released: a temporary
-that owns resources leaks unless the code names it and releases it. A borrowed
-result cannot be stored or returned past that boundary; introduce a named owner when
-the borrow must survive into a later statement. Receivers and arguments are
+that owns resources leaks unless the code names it and releases it. An explicit
+borrow of a temporary cannot be stored or returned past that boundary. A borrow
+that a method returns is not traced to its receiver, so
+`&in i32 value = make().borrow_value();` compiles and dangles; introduce a named
+owner when the borrow must survive into a later statement. Receivers and arguments are
 evaluated exactly once from left to right. Short-circuited operands and
 unselected match arms create no temporaries. Calls remain statically resolved:
 chaining does not introduce function values or dynamic dispatch.
@@ -355,7 +370,8 @@ void refresh(&inout PacketChecksumView packet) {
 }
 ```
 
-Views allow independent borrowing of disjoint field sets.
+A view restricts what code may do through it; it does not prevent other
+borrows of the same struct.
 
 ## Structs And Methods
 
@@ -374,7 +390,7 @@ Methods are declared inside a struct. Every method must declare an explicit
 struct Counter {
     i32 value;
 
-    init(&init self, i32 value) {
+    init(&out self, i32 value) {
         self.value = value;
     }
 
@@ -397,12 +413,12 @@ void refresh(&inout PacketChecksumView self) {
 }
 ```
 
-Constructors are named `init`, return `void` implicitly and declare `&init self`:
+Constructors are named `init`, return `void` implicitly and declare `&out self`:
 
 ```jack
 struct Counter {
     i32 value;
-    init(&init self, i32 start) { self.value = start; }
+    init(&out self, i32 start) { self.value = start; }
 }
 
 Counter counter(3);
@@ -410,27 +426,32 @@ Counter other();     // runs init with no arguments
 ```
 
 `x.init(...)` is an ordinary call on `x`, so `Counter c; c.init(3);` also
-constructs a value.
+constructs a value, and calling it on an assigned `c` assigns it again.
 
-### `&init` Parameters
+### `&out` Parameters
 
-`&init T` gives a function write access to an uninitialized place, which it must
-initialize. It is allowed only on parameters, including `self`, and the argument
-must be an owned place or an `&init` parameter being forwarded.
+A caller may pass an unassigned place to an `&out T` parameter of sized type.
+The place is assigned after a normal return, and the callee must assign it
+(D16):
 
-- A field of an uninitialized struct, or the whole parameter, is initialized by
-  assignment or by passing it to another `&init` parameter. Assigning to a part
-  of something still uninitialized is rejected: initialize it as a whole.
-- Nothing can be read before it is assigned. A method cannot be called on `self`
-  until every field is assigned.
+- In the callee the parameter starts unassigned. A field of an unassigned
+  struct, or the whole parameter, is assigned by assignment or by passing it to
+  another `&out` parameter. Assigning to a part of something still unassigned is
+  rejected: assign it as a whole.
+- Nothing can be read before it is assigned; once assigned it is readable. A
+  method cannot be called on `self` until every field is assigned.
 - Every field must be assigned on every path that returns normally. Fields of
-  type `MaybeUninit(T)` begin no lifetime, so they are exempt.
-- A normal return hands the value to the caller. If the function raises, the
-  caller's place holds no value, and nothing it had assigned is released: a
-  constructor that owns resources releases what it built with `errdefer`.
-- The place passed by the caller must be definitely uninitialized: never
-  assigned. Passing a place that may hold a value is rejected, so
-  `x.init(...)` cannot run on a live value.
+  type `MaybeUninit(T)` are exempt.
+- The argument may be any writable place, assigned or not: nothing is destroyed
+  (D15). A temporary argument is allowed and its new value is discarded.
+- If the callee raises, a place that was unassigned before the call stays
+  unassigned, and nothing the callee had assigned is released: a constructor
+  that owns resources releases what it built with `errdefer`.
+
+Definite assignment cannot track the elements of a slice, so an `&out T[]`
+parameter is write-only: the callee need not assign it and cannot read it, and
+the caller must pass assigned storage. `File.read` uses one to write only the
+bytes it reads.
 
 By convention a type that owns a resource releases it with an ordinary method
 named `deinit`, conventionally `void deinit(&inout self)`. Nothing calls it
@@ -878,8 +899,8 @@ not extend object or allocation lifetime. `raw(&in value)` and
 typed `offset`, and `cast(T)` require an unsafe context. Nullable pointers must
 first be refined by a `null` comparison; the refinement is lexical to the
 proven branch. It ends where the refined place may change: when the place, or
-a place containing it, is assigned or passed to an `&out`, `&inout` or `&init`
-parameter (including an `&inout self` receiver), when a declaration shadows its
+a place containing it, is assigned or passed to an `&out` or `&inout`
+parameter (including an `&out self` or `&inout self` receiver), when a declaration shadows its
 root, and, for a global, at any call. Writes to sibling places keep it, so
 `self.used = n;` does not end a refinement of `self.current`.
 
@@ -947,8 +968,8 @@ elements that own resources first.
 
 `HashMap(K: HashKey, V, A: Allocator)` owns its keys and values and supports
 lookup, insertion/replacement, removal, reservation, clearing, and checked
-cursor iteration. It uses open addressing with tombstones; entry borrows obey
-ordinary lexical lifetimes. See [the hash-map contract](hash-map.md) for
+cursor iteration. It uses open addressing with tombstones; an entry borrow
+must not be used after the map changes. See [the hash-map contract](hash-map.md) for
 ownership, allocator failures, cursor invalidation, and complexity guarantees.
 
 `Arena(T, A: Allocator)` is a monotonic typed arena built on `Vector`. Insertion
@@ -962,8 +983,8 @@ values.
 A handle is valid only with the arena instance that created it and while that
 arena remains alive. This first implementation does not encode an arena
 identity, so using an in-range handle with another arena of the same element
-type is a logic error that cannot be detected. Lexical borrows returned by
-`get` and `get_mut` prevent insertion while they remain live.
+type is a logic error that cannot be detected. A borrow returned by `get` or
+`get_mut` must not be used after an insertion, which may relocate values.
 
 ## Built-Ins
 
@@ -989,7 +1010,7 @@ limitations include:
 - comptime methods, comptime method parameters (including on interface
   requirements) and comptime fields are not supported yet; they are reported as
   unsupported features rather than invalid programs;
-- no user-facing lifetime syntax;
-- non-lexical borrow lifetimes are not supported;
+- borrows carry no lifetime, escape or aliasing analysis (D16); static
+  analysis for dangling borrows may come later;
 - C emission is useful but not yet a stable ABI contract;
 - the language reference follows the implementation and may change quickly.

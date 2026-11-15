@@ -1,7 +1,7 @@
 # Jack
 
 Jack is an experimental systems programming language built around explicit
-ownership, static dispatch, and compile-time specialization. It is primarily
+resource management, static dispatch, and compile-time specialization. It is primarily
 aimed at embedded and critical software, while the current bootstrap work uses
 host IO and dynamic allocation to move toward a compiler written in Jack.
 
@@ -79,9 +79,9 @@ dependency.
 
 ### Copies And Borrows
 
-Values copy as bytes: plain parameters, assignments and returns copy, and
-borrow parameters alias temporarily. Call sites use ordinary call syntax in
-every case:
+Values copy as bytes: plain parameters, assignments and returns copy. A
+borrow is a pointer with an access mode, with no lifetime or aliasing analysis.
+Call sites use ordinary call syntax in every case:
 
 ```jack
 void inspect(&in Message message) { }
@@ -187,7 +187,7 @@ import std.io;
 
 void read_header() raises IoError {
     File file = open_read("examples/io.txt");
-    u8[8] buffer;
+    u8[8] buffer = [0; 8];
     usize count = file.read(buffer[..]);
     close(file);
 
@@ -251,7 +251,7 @@ code. Independent tests compare its bindings with stage 0 and account for
 identifiers throughout the complete bootstrap graph. A separate type pass
 records canonical types, signatures, and concrete expression checks; generic,
 computed, and other unfinished checks remain explicit pending obligations.
-Specialization and ownership validation remain in stage 0.
+Specialization and definite assignment remain in stage 0.
 See the [self-hosting documentation](selfhost/README.md) for APIs and dumps, and
 the [checker guide](docs/selfhost-type-checking.md) for verified coverage,
 invariants, and fast versus acceptance test commands. The Python compiler

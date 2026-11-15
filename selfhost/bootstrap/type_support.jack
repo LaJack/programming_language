@@ -65,7 +65,6 @@ pub TypeAccess access_for(SyntaxQualifier qualifier) raises ProjectReferenceErro
     return match (&in access) {
         .read => TypeAccess.read, .write => TypeAccess.write,
         .read_write => TypeAccess.read_write,
-        .initialize => TypeAccess.initialize,
         .invalid => invalid_access(),
     };
 }

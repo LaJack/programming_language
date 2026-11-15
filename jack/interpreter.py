@@ -5,7 +5,9 @@ import copy
 import sys
 import math
 try:
-    from .borrow_modes import borrow_mode_can_read, borrow_mode_can_write, borrow_mode_compatible
+    from .borrow_modes import (
+        borrow_assigns_referent, borrow_mode_can_read, borrow_mode_can_write, borrow_mode_compatible,
+    )
     from .builtin_types import (
         BUILTIN_TYPE_SPECS,
         bitwise_value,
@@ -80,7 +82,9 @@ try:
     from .memory_model import MaybeUninit as MemoryMaybeUninit
     from .source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue
 except ImportError:
-    from borrow_modes import borrow_mode_can_read, borrow_mode_can_write, borrow_mode_compatible
+    from borrow_modes import (
+        borrow_assigns_referent, borrow_mode_can_read, borrow_mode_can_write, borrow_mode_compatible,
+    )
     from builtin_types import (
         BUILTIN_TYPE_SPECS,
         bitwise_value,
@@ -269,7 +273,7 @@ class JackBorrow:
         return JackBorrow(self.value, self.mutable, self.mode, field_modes)
 
     def get_field(self, name: str) -> object:
-        if not borrow_mode_can_read(self._field_mode(name)):
+        if not self._field_readable(name):
             raise EvaluationError('Cannot read through a write-only borrow.')
         if isinstance(self.value, (JackBorrow, JackArrayElementBorrow)):
             return self.value.get_field(name)
@@ -287,6 +291,13 @@ class JackBorrow:
         if self.field_modes is not None and name in self.field_modes:
             return self.field_modes[name]
         return self.mode
+
+    def _field_readable(self, name: str) -> bool:
+        # A view field's own mode is final; a sized referent is readable
+        # through `&out` once assigned, which the semantic pass proves (D16).
+        if self.field_modes is not None and name in self.field_modes:
+            return borrow_mode_can_read(self.field_modes[name])
+        return borrow_mode_can_read(self.mode, sized=True)
 
 
 class JackEnumPayloadBorrow(JackBorrow):
@@ -379,7 +390,7 @@ class JackArrayElementBorrow:
 
     @property
     def value(self) -> object:
-        if not borrow_mode_can_read(self.mode):
+        if not borrow_mode_can_read(self.mode, sized=True):
             raise EvaluationError('Cannot read through a write-only borrow.')
         return self.array.values[self.index]
 
@@ -390,7 +401,7 @@ class JackArrayElementBorrow:
         self.array.values[self.index] = value
 
     def get_field(self, name: str) -> object:
-        if not borrow_mode_can_read(self._field_mode(name)):
+        if not JackBorrow._field_readable(self, name):
             raise EvaluationError('Cannot read through a write-only borrow.')
         return getattr(self.value, name)
 
@@ -569,7 +580,7 @@ class JackAllocationRecord:
     typed_views: dict[tuple[str, int, int], JackArray] = field(default_factory=dict)
 
 
-# Storage that holds no value yet: an unassigned field or `&init` place.
+# Storage that holds no value yet: an unassigned field or `&out` place.
 _UNSET_VALUE = object()
 _UNINITIALIZED_VALUE = object()
 
@@ -1324,7 +1335,7 @@ class Interpreter:
             if target.extern:
                 # Host bindings store through the borrow into typed storage.
                 for parameter, argument in zip(target.parameters, hir_call.arguments):
-                    if parameter.type_ref.borrow == 'init' and isinstance(argument, HIRBorrowExpression):
+                    if borrow_assigns_referent(parameter.type_ref) and isinstance(argument, HIRBorrowExpression):
                         self._begin_initialization(argument.expr, scope)
                 return self._eval_hir_extern_function_call(target, hir_call, scope)
             declaration = self.hir_functions_by_name.get(target.name)
@@ -1359,13 +1370,13 @@ class Interpreter:
     def _hir_init_places(
         self, declaration: HIRFunctionDeclaration, hir_call: HIRCallExpression
     ) -> list[HIRExpression]:
-        """Places a call initializes. An `&init` parameter forwarded by name is its
-        original caller's place, which that caller already tracks."""
+        """Places a call assigns through sized `&out` parameters. One forwarded by
+        name is its original caller's place, which that caller already tracks."""
         indexes = self.hir_init_parameter_indexes.get(id(declaration))
         if indexes is None:
             indexes = tuple(
                 index for index, parameter in enumerate(declaration.parameters)
-                if parameter.type_ref.borrow == 'init'
+                if borrow_assigns_referent(parameter.type_ref)
             )
             self.hir_init_parameter_indexes[id(declaration)] = indexes
         places = [
@@ -1374,7 +1385,7 @@ class Interpreter:
         ]
         if (
             declaration.self_parameter is not None
-            and declaration.self_parameter.type_ref.borrow == 'init'
+            and borrow_assigns_referent(declaration.self_parameter.type_ref)
         ):
             receiver = hir_call.receiver
             places.append(receiver.expr if isinstance(receiver, HIRBorrowExpression) else receiver)
@@ -1383,17 +1394,17 @@ class Interpreter:
     def _eval_initializing_call(
         self, places: list[HIRExpression], scope: SymbolTable, call: Callable[[], object],
     ) -> object:
-        """Run a call that starts object lifetimes in `places`.
+        """Run a call that assigns `places` through sized `&out` parameters.
 
-        If the call raises, a place other than a whole variable is left without
-        a value; nothing is destroyed (D15).
+        If the call raises, a place other than a whole variable that held no
+        value before the call is left without one; nothing is destroyed (D15).
         """
         started = [self._begin_initialization(place, scope) for place in places]
         try:
             result = call()
         except JackRaisedError:
-            for place, _, _, assign in reversed(started):
-                if not isinstance(place, HIRVariableExpression):
+            for place, fresh, _, assign in reversed(started):
+                if fresh and not isinstance(place, HIRVariableExpression):
                     assign(_UNSET_VALUE)
             raise
         for _, _, stored, _ in started:
@@ -1414,13 +1425,13 @@ class Interpreter:
 
     def _begin_initialization(
         self, place: HIRExpression, scope: SymbolTable
-    ) -> tuple[HIRExpression, object, Callable[[], object], Callable[[object], None]]:
+    ) -> tuple[HIRExpression, bool, Callable[[], object], Callable[[object], None]]:
         assign, stored = self._resolve_hir_assignment_target(place, scope)
         value = stored()
-        if value is _UNSET_VALUE or value is None:
-            value = self._init_storage(replace(place.type_ref, borrow=None), scope)
-            assign(value)
-        return place, value, stored, assign
+        fresh = value is _UNSET_VALUE or value is None
+        if fresh:
+            assign(self._init_storage(replace(place.type_ref, borrow=None), scope))
+        return place, fresh, stored, assign
 
     def _eval_hir_len_function_call(
         self, hir_call: HIRCallExpression, scope: SymbolTable
@@ -1794,7 +1805,7 @@ class Interpreter:
         if isinstance(value, JackArrayElementBorrow):
             return self._read_value(value.value)
         if isinstance(value, JackBorrow):
-            if not borrow_mode_can_read(value.mode):
+            if not borrow_mode_can_read(value.mode, sized=True):
                 raise EvaluationError('Cannot read through a write-only borrow.')
             return self._read_value(value.value)
         return value
@@ -2279,7 +2290,7 @@ class Interpreter:
 
     def _get_indexed_value(self, target: object, index: int) -> object:
         if isinstance(target, JackBorrow):
-            if not borrow_mode_can_read(target.mode):
+            if not borrow_mode_can_read(target.mode, sized=True):
                 raise EvaluationError('Cannot read through a write-only borrow.')
             return self._get_indexed_value(target.value, index)
         if isinstance(target, JackSlice):

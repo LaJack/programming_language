@@ -155,6 +155,19 @@ pub PendingDependency evaluation_dependency(&in TypeTables table, TypeId id)
     return PendingDependency.unlinked;
 }
 
+// A sized `&out` becomes readable once assigned, which definite assignment
+// checks; it cannot track the elements of a slice, so an `&out` slice is
+// write-only (D16).
+pub bool borrow_permits_read(&in TypeTables table, TypeId element, TypeAccess access)
+    raises ProjectReferenceError {
+    if (access != TypeAccess.write) { return true; }
+    TypeShape shape = table.shape(element);
+    match (&in shape) {
+        .slice(_) { return false; }
+        _ { return true; }
+    }
+}
+
 pub bool type_requires_evaluation(&in TypeTables table, TypeId id)
     raises ProjectReferenceError {
     TypeShape shape = table.shape(id);
@@ -402,14 +415,12 @@ pub bool type_compatible(&inout ProjectBuilder builder, &inout TypeTables table,
             match (&in actual_shape) {
                 .borrow(actual_element, actual_access) {
                     bool element = erased || expected_element.equals(actual_element);
-                    // Reads of an `&init` place are governed by definite assignment.
-                    if (expected_access != TypeAccess.initialize
-                        && (actual_access == TypeAccess.initialize
-                            || (expected_access != TypeAccess.read_write
-                                && actual_access == TypeAccess.read_write))) {
-                        return element;
-                    }
-                    return expected_access == actual_access && element;
+                    // An `&inout` borrow serves either narrower mode, and a
+                    // readable `&out` also serves `&in` (D16).
+                    return element && (expected_access == actual_access
+                        || actual_access == TypeAccess.read_write
+                        || (expected_access == TypeAccess.read
+                            && borrow_permits_read(table, actual_element, actual_access)));
                 }
                 _ { return erased || expected_element.equals(actual); }
             }
@@ -418,7 +429,7 @@ pub bool type_compatible(&inout ProjectBuilder builder, &inout TypeTables table,
     }
     match (&in actual_shape) {
         .borrow(element, access) {
-            if (access == TypeAccess.write) { return false; }
+            if (borrow_permits_read(table, element, access) == false) { return false; }
             return type_compatible(builder, table, expected, element);
         }
         _ { }

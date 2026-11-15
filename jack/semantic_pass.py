@@ -5,6 +5,8 @@ try:
     from .ast_nodes import MemberExpression
     from .borrow_modes import (
         BORROW_MODES,
+        borrow_assigns_referent,
+        borrow_can_read,
         borrow_mode_can_read,
         borrow_mode_can_write,
         borrow_mode_compatible,
@@ -73,6 +75,8 @@ except ImportError:
     from ast_nodes import MemberExpression
     from borrow_modes import (
         BORROW_MODES,
+        borrow_assigns_referent,
+        borrow_can_read,
         borrow_mode_can_read,
         borrow_mode_can_write,
         borrow_mode_compatible,
@@ -153,9 +157,6 @@ class SymbolInfo:
     module_name: str | None = None
     public: bool = False
     source_name: str | None = None
-    borrow_accesses: tuple['BorrowAccess', ...] = ()
-    view_borrow_accesses: tuple['ViewBorrowAccess', ...] = ()
-    can_return_borrow: bool = False
     owned_local: bool = False
     constant: bool = False
     ownership_key: object = field(default_factory=object, compare=False, repr=False)
@@ -164,35 +165,10 @@ class SymbolInfo:
     hir_name: str | None = None
 
 
-@dataclass(frozen=True)
-class BorrowPath:
-    root: str
-    fields: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class BorrowAccess:
-    path: BorrowPath
-    mode: str
-
-
-@dataclass(frozen=True)
-class ViewBorrowAccess:
-    field_name: str
-    accesses: tuple[BorrowAccess, ...]
-
-
-@dataclass(frozen=True)
-class LiveBorrow:
-    owner: str
-    access: BorrowAccess
-
-
 class SemanticScope:
     def __init__(self, parent: 'SemanticScope | None' = None) -> None:
         self.parent = parent
         self.symbols: dict[str, SymbolInfo] = {}
-        self.active_borrows: list[LiveBorrow] = []
 
     def declare(self, name: str, info: SymbolInfo) -> None:
         if name in self.symbols:
@@ -205,15 +181,6 @@ class SemanticScope:
         if self.parent is not None:
             return self.parent.get(name)
         return None
-
-    def add_borrow(self, owner: str, access: BorrowAccess) -> None:
-        self.active_borrows.append(LiveBorrow(owner, access))
-
-    def live_borrows(self) -> list[LiveBorrow]:
-        borrows = list(self.active_borrows)
-        if self.parent is not None:
-            borrows.extend(self.parent.live_borrows())
-        return borrows
 
 
 RUNTIME_SCALAR_TYPES = {'str', 'c_char', 'c_void', *BUILTIN_TYPE_SPECS.keys()}
@@ -245,11 +212,10 @@ class SemanticPass:
         self.current_rethrow_errors: list[str] = []
         # Nesting depth of deferred statements being validated.
         self.defer_depth = 0
-        self.current_borrow_return_accesses: list[BorrowAccess] | None = None
-        self.borrow_return_summaries: dict[int, tuple[BorrowAccess, ...]] = {}
         self.ownership_states: dict[object, str] = {}
         self.current_init_parameters: list[tuple[object, str]] = []
-        self.constructed_global: str | None = None
+        # Synthetic `&out` call arguments that may borrow an unassigned place.
+        self.assigning_borrows: set[int] = set()
         self.function_body_states: dict[int, str] = {}
         self.unsafe_depth = 0
         self.refined_nonnull_pointers: set[str] = set()
@@ -812,8 +778,8 @@ class SemanticPass:
         self._validate_parameter(parameter, context)
         if not self._is_borrow_type(parameter.type):
             raise SemanticError(f'Method "{context}" self parameter must be an explicit borrow type.')
-        if method.name == 'init' and parameter.type.borrow != 'init':
-            raise SemanticError(f'Constructor "{context}" must declare `&init self`.')
+        if method.name == 'init' and parameter.type.borrow != 'out':
+            raise SemanticError(f'Constructor "{context}" must declare `&out self`.')
 
         self_type_name = self._type_name(self._element_type(parameter.type))
         if self_type_name == type_decl.name:
@@ -897,9 +863,9 @@ class SemanticPass:
     def _declare_parameter_state(
         self, name: str, info: SymbolInfo, init_parameters: list[tuple[object, str]]
     ) -> None:
-        """An `&init` parameter starts uninitialized, except fields with no lifetime."""
+        """A sized `&out` parameter starts uninitialized, except fields with no lifetime."""
         key = info.ownership_key
-        if info.type_ref.borrow != 'init':
+        if not borrow_assigns_referent(info.type_ref):
             self.ownership_states[key] = 'initialized'
             return
         init_parameters.append((key, name))
@@ -927,25 +893,6 @@ class SemanticPass:
         for field in fields:
             self.ownership_states[(key, (field.name,))] = 'uninitialized'
 
-    def _definitely_uninitialized(
-        self, place: tuple[object, str, tuple[str, ...]], type_ref: TypeReference
-    ) -> bool:
-        symbol_id, _, projections = place
-        for length in range(len(projections) + 1):
-            state = self.ownership_states.get(
-                (symbol_id, projections[:length]) if length else symbol_id, 'initialized'
-            )
-            if state == 'uninitialized':
-                return True
-        fields = self._tracked_fields(type_ref)
-        if fields is None:
-            return False
-        return all(
-            self.ownership_states.get((symbol_id, (*projections, field.name)))
-            == 'uninitialized'
-            for field in fields
-        )
-
     def _require_init_parameters_complete(self) -> None:
         for key, name in self.current_init_parameters:
             for state_key, state in self.ownership_states.items():
@@ -964,10 +911,9 @@ class SemanticPass:
             info = SymbolInfo(
                 'variable', parameter.type,
                 module_name=declaration.module_name,
-                can_return_borrow=self._is_reference_type(parameter.type),
                 owned_local=(
                     not self._is_reference_type(parameter.type)
-                    or parameter.type.borrow == 'init'
+                    or borrow_assigns_referent(parameter.type)
                 ),
             )
             scope.declare(parameter.name, info)
@@ -983,10 +929,6 @@ class SemanticPass:
         previous_raises = self.current_raises
         previous_caught_errors = self.current_caught_errors
         previous_rethrow_errors = self.current_rethrow_errors
-        previous_borrow_return_accesses = self.current_borrow_return_accesses
-        borrow_return_accesses: list[BorrowAccess] | None = (
-            [] if self._is_reference_type(declaration.return_type) else None
-        )
         self.current_module_name = declaration.module_name
         self.current_imports = list(declaration.imports)
         self.current_qualified_imports = list(declaration.qualified_imports)
@@ -995,17 +937,12 @@ class SemanticPass:
         self.current_raises = set(self._type_name(error) for error in declaration.raises)
         self.current_caught_errors = set()
         self.current_rethrow_errors = []
-        self.current_borrow_return_accesses = borrow_return_accesses
         previous_unsafe_depth = self.unsafe_depth
         self.unsafe_depth = 1 if declaration.unsafe else 0
         try:
             self._validate_statements(declaration.body, scope, allow_return=True)
             if self._statements_fall_through(declaration.body):
                 self._require_init_parameters_complete()
-            if borrow_return_accesses is not None:
-                self.borrow_return_summaries[id(declaration)] = self._unique_borrow_accesses(
-                    tuple(borrow_return_accesses)
-                )
         finally:
             self.current_init_parameters = previous_init_parameters
             self.current_module_name = previous_module_name
@@ -1016,7 +953,6 @@ class SemanticPass:
             self.current_raises = previous_raises
             self.current_caught_errors = previous_caught_errors
             self.current_rethrow_errors = previous_rethrow_errors
-            self.current_borrow_return_accesses = previous_borrow_return_accesses
             self.unsafe_depth = previous_unsafe_depth
 
     def _validate_method_body(self, type_decl: TypeDeclaration, method: FunctionDeclaration) -> None:
@@ -1025,8 +961,7 @@ class SemanticPass:
             'variable',
             self._method_self_type(type_decl, method),
             module_name=type_decl.module_name,
-            can_return_borrow=True,
-            owned_local=method.self_parameter.type.borrow in {'inout', 'init'},
+            owned_local=method.self_parameter.type.borrow in {'inout', 'out'},
         )
         scope.declare('self', self_info)
         init_parameters: list[tuple[object, str]] = []
@@ -1036,10 +971,9 @@ class SemanticPass:
             info = SymbolInfo(
                 'variable', parameter.type,
                 module_name=type_decl.module_name,
-                can_return_borrow=self._is_reference_type(parameter.type),
                 owned_local=(
                     not self._is_reference_type(parameter.type)
-                    or parameter.type.borrow == 'init'
+                    or borrow_assigns_referent(parameter.type)
                 ),
             )
             scope.declare(parameter.name, info)
@@ -1055,10 +989,6 @@ class SemanticPass:
         previous_raises = self.current_raises
         previous_caught_errors = self.current_caught_errors
         previous_rethrow_errors = self.current_rethrow_errors
-        previous_borrow_return_accesses = self.current_borrow_return_accesses
-        borrow_return_accesses: list[BorrowAccess] | None = (
-            [] if self._is_reference_type(method.return_type) else None
-        )
         self.current_module_name = type_decl.module_name
         self.current_imports = list(type_decl.imports)
         self.current_qualified_imports = list(method.qualified_imports or type_decl.qualified_imports)
@@ -1067,20 +997,14 @@ class SemanticPass:
         self.current_raises = set(self._type_name(error) for error in method.raises)
         self.current_caught_errors = set()
         self.current_rethrow_errors = []
-        self.current_borrow_return_accesses = borrow_return_accesses
         previous_unsafe_depth = self.unsafe_depth
         self.unsafe_depth = 1 if method.unsafe else 0
         try:
             self._validate_statements(method.body, scope, allow_return=True)
             if self._statements_fall_through(method.body):
                 self._require_init_parameters_complete()
-            if self._statements_fall_through(method.body):
-                self._require_init_parameters_complete()
-            if borrow_return_accesses is not None:
-                self.borrow_return_summaries[id(method)] = self._unique_borrow_accesses(
-                    tuple(borrow_return_accesses)
-                )
         finally:
+            self.current_init_parameters = previous_init_parameters
             self.current_module_name = previous_module_name
             self.current_imports = previous_imports
             self.current_qualified_imports = previous_qualified_imports
@@ -1089,7 +1013,6 @@ class SemanticPass:
             self.current_raises = previous_raises
             self.current_caught_errors = previous_caught_errors
             self.current_rethrow_errors = previous_rethrow_errors
-            self.current_borrow_return_accesses = previous_borrow_return_accesses
             self.unsafe_depth = previous_unsafe_depth
 
     def _validate_statements(
@@ -1194,7 +1117,6 @@ class SemanticPass:
                     module_name=declaration.module_name or self.current_module_name,
                     public=declaration.public,
                     source_name=declaration.source_name or declaration.name,
-                    can_return_borrow=True,
                 ),
             )
             return
@@ -1208,23 +1130,14 @@ class SemanticPass:
         if self._is_slice_type(declaration.type) and declaration.expr is None:
             raise SemanticError(f'Variable "{declaration.name}" of slice type needs an initializer.')
 
-        borrow_accesses: tuple[BorrowAccess, ...] = ()
-        view_borrow_accesses: tuple[ViewBorrowAccess, ...] = ()
         if declaration.expr is not None and not declaration.constant:
             expr_type = self._expression_type_for_target(declaration.expr, declaration.type, scope)
             self._expect_assignable(declaration.type, expr_type, declaration.expr, f'initializer for "{declaration.name}"')
             if self._is_reference_type(declaration.type):
-                borrow_accesses = self._borrow_accesses_for_initializer(
-                    declaration.expr, declaration.type, scope
-                )
-                view_borrow_accesses = self._view_borrow_accesses_for_initializer(
-                    declaration.expr, declaration.type, scope
-                )
-                self._check_borrow_conflicts(
-                    borrow_accesses,
-                    scope,
-                    f'borrow variable "{declaration.name}"',
-                    ignore_owners=self._borrow_source_owners(declaration.expr, scope),
+                self._reject_temporary_referent(
+                    declaration.expr, scope,
+                    'Cannot store a borrow from an owned temporary in an initializer; '
+                    'the temporary ends with the full expression.',
                 )
 
         info = SymbolInfo(
@@ -1232,9 +1145,6 @@ class SemanticPass:
             module_name=declaration.module_name or self.current_module_name,
             public=declaration.public,
             source_name=declaration.source_name or declaration.name,
-            borrow_accesses=borrow_accesses,
-            view_borrow_accesses=view_borrow_accesses,
-            can_return_borrow=scope is self.global_scope,
             owned_local=scope is not self.global_scope and (
                 not self._is_reference_type(declaration.type) or declaration.expr is None
             ),
@@ -1256,18 +1166,10 @@ class SemanticPass:
                 and self._has_lifetime(declaration.type)
             ):
                 raise SemanticError(f'Global "{declaration.name}" needs an initializer.')
-        for access in borrow_accesses:
-            scope.add_borrow(declaration.name, access)
         if declaration.constructor_args is not None:
-            previous_constructed = self.constructed_global
-            if not info.owned_local:
-                self.constructed_global = declaration.name
-            try:
-                self._validate_method_call(
-                    FunctionCall(f'{declaration.name}.init', declaration.constructor_args), scope
-                )
-            finally:
-                self.constructed_global = previous_constructed
+            self._validate_method_call(
+                FunctionCall(f'{declaration.name}.init', declaration.constructor_args), scope
+            )
 
     def _validate_assignment(self, assignment: Assignment, scope: SemanticScope) -> None:
         self._validate_assignment_inner(assignment, scope)
@@ -1314,19 +1216,10 @@ class SemanticPass:
         self._require_assignment_base_initialized(assignment.name, scope)
         target_type = self._assignment_target_type(assignment.name, scope)
         if not self._is_borrow_type(target_type):
-            write_accesses = self._place_accesses(assignment.name, 'out', scope)
-            self._check_borrow_conflicts(
-                write_accesses,
-                scope,
-                'assignment target',
-                ignore_owners=self._place_source_owners(assignment.name, scope),
-            )
-        value_scope = SemanticScope(scope)
-        for access in self._assignment_receiver_borrows(assignment.target, scope):
-            value_scope.add_borrow('<assignment receiver>', access)
-        expr_type = self._expression_type_for_target(assignment.expr, target_type, value_scope)
+            self._require_place_access(assignment.name, 'out', scope)
+        expr_type = self._expression_type_for_target(assignment.expr, target_type, scope)
         self._expect_assignable(target_type, expr_type, assignment.expr, 'assignment')
-        place = self._ownership_place(assignment.name, scope, require_static_index=False)
+        place = self._ownership_place(assignment.name, scope)
         if place is not None:
             self._set_place_state(place, 'initialized')
 
@@ -1344,7 +1237,7 @@ class SemanticPass:
             base = target.target
         else:
             return
-        place = self._ownership_place(base, scope, require_static_index=False)
+        place = self._ownership_place(base, scope)
         if place is None:
             self._require_assignment_base_initialized(base, scope)
             return
@@ -1363,19 +1256,6 @@ class SemanticPass:
                     f'because it is {state.replace("-", " ")}; initialize it as a whole.'
                 )
 
-    def _assignment_receiver_borrows(
-        self, target: Expression, scope: SemanticScope
-    ) -> tuple[BorrowAccess, ...]:
-        if isinstance(target, (MemberExpression, IndexExpression, SliceExpression)):
-            return self._assignment_receiver_borrows(target.target, scope)
-        if isinstance(target, DereferenceExpression):
-            return self._assignment_receiver_borrows(target.expr, scope)
-        if isinstance(target, FunctionCall):
-            result_type = self._expression_type(target, scope, check_reads=False)
-            if self._is_borrow_type(result_type):
-                return self._place_accesses(target, result_type.borrow, scope)
-        return ()
-
     def _assignment_root_name(self, target: str | Expression) -> str | None:
         if isinstance(target, str):
             return target.split('.', 1)[0]
@@ -1390,7 +1270,7 @@ class SemanticPass:
         return None
 
     def _require_initialized(self, name: str, scope: SemanticScope) -> None:
-        place = self._ownership_place(name, scope, require_static_index=False)
+        place = self._ownership_place(name, scope)
         if place is None:
             return
         self._require_place_initialized(place)
@@ -1399,8 +1279,6 @@ class SemanticPass:
         self,
         target: str | Expression,
         scope: SemanticScope,
-        *,
-        require_static_index: bool,
     ) -> tuple[object, str, tuple[str, ...]] | None:
         if isinstance(target, str):
             parts = target.split('.')
@@ -1409,21 +1287,16 @@ class SemanticPass:
             parts = target.name.split('.')
             root, projections = parts[0], tuple(parts[1:])
         elif isinstance(target, MemberExpression):
-            base = self._ownership_place(target.target, scope, require_static_index=require_static_index)
+            base = self._ownership_place(target.target, scope)
             return None if base is None else (base[0], base[1], (*base[2], target.member))
         elif type(target) is IndexExpression:
             base = self._ownership_place(
-                target.target, scope, require_static_index=require_static_index
-            )
+                target.target, scope)
             if base is None:
                 return None
             if type(target.index) is not LiteralExpression or not self._is_integer_type(
                 TypeReference(target.index.type)
             ):
-                if require_static_index:
-                    raise SemanticError(
-                        'Partial moves require a compile-time fixed-array index.'
-                    )
                 return None
             return (base[0], base[1], (*base[2], f'[{int(target.index.value)}]'))
         else:
@@ -1432,6 +1305,17 @@ class SemanticPass:
         if info is None or not info.owned_local:
             return None
         return (info.ownership_key, root, projections)
+
+    def _borrowed_place(
+        self, target: Expression, scope: SemanticScope
+    ) -> tuple[object, str, tuple[str, ...]] | None:
+        """The tracked place a borrow reaches; a slice or a dynamic index reaches
+        the whole array."""
+        while True:
+            place = self._ownership_place(target, scope)
+            if place is not None or not isinstance(target, (SliceExpression, IndexExpression)):
+                return place
+            target = target.target
 
     def _require_place_initialized(
         self, place: tuple[object, str, tuple[str, ...]]
@@ -1547,7 +1431,7 @@ class SemanticPass:
             self._require_initialized(statement.name, scope)
             value_type = self._resolve_name_type(statement.name, scope)
             if self._expression_reads_place(value_type):
-                self._validate_read_access(statement.name, scope, f'print of "{statement.name}"')
+                self._require_place_access(statement.name, 'in', scope)
             value_type = self._read_value_type(value_type)
         else:
             value_type = self._expression_value_type(statement.expr, scope)
@@ -1578,7 +1462,7 @@ class SemanticPass:
             self._expect_assignable(
                 self.current_return_type, expr_type, statement.expr, 'return value'
             )
-            self._validate_borrow_return(statement.expr, self.current_return_type, scope)
+            self._validate_borrow_return(statement.expr, scope)
             return
 
         expression = statement.expr
@@ -1859,7 +1743,7 @@ class SemanticPass:
             and not self._is_slice_type(type_ref)
             and not self._is_view_borrow_type(type_ref)
         ):
-            if not borrow_mode_can_read(type_ref.borrow):
+            if not borrow_can_read(type_ref):
                 raise SemanticError('Cannot read through a write-only borrow.')
             return self._element_type(type_ref)
         return type_ref
@@ -1880,13 +1764,12 @@ class SemanticPass:
             owner = self._expression_type(expression.target, scope, check_reads=False)
             field_type = self._member_type(owner, expression.member)
             if check_reads:
-                accesses = self._place_accesses(expression, 'in', scope)
-                for access in accesses:
-                    self._require_initialized(self._borrow_path_label(access.path), scope)
+                place = self._ownership_place(expression, scope)
+                if place is not None:
+                    self._require_place_initialized(place)
                 if self._contains_non_readable_borrow(expression.target, scope):
                     raise SemanticError('Cannot read through a write-only borrow.')
-                self._check_borrow_conflicts(accesses, scope, 'member read',
-                                           ignore_owners=self._place_source_owners(expression, scope))
+                self._require_place_access(expression, 'in', scope)
             return field_type
         if type(expression) is LiteralExpression:
             if expression.type == 'null':
@@ -1911,7 +1794,7 @@ class SemanticPass:
                 value_type = copy.deepcopy(value_type)
                 value_type.nullable = False
             if check_reads and self._expression_reads_place(value_type):
-                self._validate_read_access(expression, scope, f'read of "{expression.name}"')
+                self._require_place_access(expression, 'in', scope)
             return value_type
         if type(expression) is DereferenceExpression:
             if self.unsafe_depth == 0:
@@ -1965,14 +1848,14 @@ class SemanticPass:
             if not self._is_integer_type(index_type):
                 raise SemanticError(f'Index must be an integer, got "{self._type_name(index_type)}".')
             target_type = self._expression_type(expression.target, scope, check_reads=False)
-            if (self._is_slice_type(target_type) or self._is_borrow_type(target_type)) and not borrow_mode_can_read(target_type.borrow):
+            if (self._is_slice_type(target_type) or self._is_borrow_type(target_type)) and not borrow_can_read(target_type):
                 raise SemanticError('Cannot read through a write-only borrow or slice.')
             if check_reads:
-                self._validate_read_access(expression, scope, 'indexed read')
+                self._require_place_access(expression, 'in', scope)
                 # A dynamic index could reach any element.
                 indexed = self._ownership_place(
                     expression if type(expression.index) is LiteralExpression else expression.target,
-                    scope, require_static_index=False,
+                    scope,
                 )
                 if indexed is not None:
                     self._require_place_initialized(indexed)
@@ -1982,10 +1865,8 @@ class SemanticPass:
         if type(expression) is BorrowExpression:
             root = self._assignment_root_name(expression.expr)
             info = scope.get(root) if root is not None else None
-            if expression.mode != 'init':
-                borrowed = self._ownership_place(
-                    expression.expr, scope, require_static_index=False
-                )
+            if id(expression) not in self.assigning_borrows:
+                borrowed = self._borrowed_place(expression.expr, scope)
                 if borrowed is not None:
                     self._require_place_initialized(borrowed)
             if (
@@ -1997,12 +1878,15 @@ class SemanticPass:
                     f'Cannot create writable borrow of constant "{root}".'
                 )
             inner_type = self._borrow_target_type(expression.expr, scope)
+            if not self._is_borrowable(expression.expr):
+                raise SemanticError('Cannot borrow a temporary value.')
             if expression.mode not in BORROW_MODES:
                 raise SemanticError(f'Unknown borrow mode "{expression.mode}".')
             if borrow_mode_can_write(expression.mode) and self._contains_non_writable_borrow(expression.expr, scope):
                 raise SemanticError('Cannot create a writable borrow from a read-only borrow.')
             if borrow_mode_can_read(expression.mode) and self._contains_non_readable_borrow(expression.expr, scope):
                 raise SemanticError('Cannot create a readable borrow from a write-only borrow.')
+            self._require_place_access(expression.expr, expression.mode, scope)
             if type(expression.expr) is DereferenceExpression:
                 pointer_type = self._expression_type(expression.expr.expr, scope)
                 if (
@@ -2520,15 +2404,9 @@ class SemanticPass:
                 f'Call to unsafe method "{type_decl.name}.{method_name}" requires an unsafe context.'
             )
         self_parameter = self._method_self_parameter(type_decl, method)
-        self_borrows = self._validate_call_argument(
-            f'{type_decl.name}.{method_name}', self_parameter, self_argument, scope
-        )
+        self._validate_call_argument(self_parameter, self_argument, scope)
         self._validate_call_arguments(
-            f'{type_decl.name}.{method_name}',
-            method.parameters,
-            call.parameters,
-            scope,
-            temporary_borrows=[('self', access) for access in self_borrows],
+            f'{type_decl.name}.{method_name}', method.parameters, call.parameters, scope,
         )
         self._validate_call_raises(f'{type_decl.name}.{method_name}', method.raises)
         return method.return_type
@@ -2571,161 +2449,124 @@ class SemanticPass:
         parameters: list[VariableDeclaration],
         arguments: list[Expression],
         scope: SemanticScope,
-        temporary_borrows: list[tuple[str, BorrowAccess]] | None = None,
     ) -> None:
         if len(arguments) != len(parameters):
             raise SemanticError(
                 f'Function "{function_name}" expects {len(parameters)} argument(s), got {len(arguments)}.'
             )
-        temporary_borrows = list(temporary_borrows or [])
         for parameter, argument in zip(parameters, arguments):
-            argument_borrows = self._validate_call_argument(function_name, parameter, argument, scope)
-            self._check_temporary_borrow_conflicts(
-                argument_borrows, temporary_borrows, f'call to function "{function_name}"'
-            )
-            temporary_borrows.extend((parameter.name, access) for access in argument_borrows)
+            self._validate_call_argument(parameter, argument, scope)
 
     def _validate_call_argument(
-        self,
-        function_name: str,
-        parameter: VariableDeclaration,
-        argument: Expression,
-        scope: SemanticScope,
-    ) -> tuple[BorrowAccess, ...]:
+        self, parameter: VariableDeclaration, argument: Expression, scope: SemanticScope,
+    ) -> None:
         if type(argument) is BorrowExpression:
             raise SemanticError(
                 f'Call arguments do not accept explicit borrow markers; '
                 f'parameter "{parameter.name}" determines its passing behavior.'
             )
-        if parameter.type.borrow in {'out', 'inout', 'init'}:
+        if parameter.type.borrow in {'out', 'inout'}:
             self._end_refinements_of(argument)
         if self._is_borrow_type(parameter.type):
-            init_place = None
-            if parameter.type.borrow == 'init':
-                init_place = self._ownership_place(argument, scope, require_static_index=False)
-                constructed = (
-                    type(argument) is VariableExpression
-                    and argument.name == self.constructed_global
-                )
-                if init_place is None and not constructed:
-                    raise SemanticError(
-                        f'Parameter "{parameter.name}" of type "{self._type_name(parameter.type)}" '
-                        'requires an owned place.'
-                    )
-                if init_place is not None and not self._definitely_uninitialized(
-                    init_place, self._element_type(parameter.type)
-                ):
-                    raise SemanticError(
-                        f'Parameter "{parameter.name}" of type "{self._type_name(parameter.type)}" '
-                        f'requires "{self._ownership_place_label(init_place)}" to be uninitialized.'
-                    )
+            # A sized `&out` argument may be unassigned; the call assigns it (D16).
+            assigns = borrow_assigns_referent(parameter.type)
+            assigned_place = (
+                self._ownership_place(argument, scope)
+                if assigns else None
+            )
             synthetic = BorrowExpression(parameter.type.borrow or 'in', argument)
             synthetic.span = argument.span
-            actual_type = self._expression_type(synthetic, scope)
+            if assigns:
+                self.assigning_borrows.add(id(synthetic))
+            try:
+                actual_type = self._expression_type(synthetic, scope)
+            finally:
+                self.assigning_borrows.discard(id(synthetic))
             if not self._borrow_compatible(parameter.type, actual_type):
                 raise SemanticError(
                     f'Cannot pass value of type "{self._type_name(actual_type)}" to parameter "{parameter.name}" of type "{self._type_name(parameter.type)}".'
                 )
-            borrow_accesses = self._borrow_accesses_for_expression(
-                argument, parameter.type.borrow or 'in', scope,
-                expected_type=parameter.type,
-            )
-            mode = parameter.type.borrow or 'in'
-            if mode != 'init':
-                for access in borrow_accesses:
-                    info = scope.get(access.path.root)
-                    if info is not None and info.owned_local:
-                        self._require_place_initialized(
-                            (info.ownership_key, access.path.root, access.path.fields)
-                        )
-                    else:
-                        self._require_initialized(access.path.root, scope)
-            self._check_borrow_conflicts(
-                borrow_accesses,
-                scope,
-                f'parameter "{parameter.name}" of function "{function_name}"',
-                ignore_owners=self._place_source_owners(argument, scope),
-            )
-            if init_place is not None:
-                self._set_place_state(init_place, 'initialized')
-            return borrow_accesses
+            if assigned_place is not None:
+                self._set_place_state(assigned_place, 'initialized')
+            return
 
         actual_type = self._expression_type_for_target(argument, parameter.type, scope)
         self._expect_assignable(parameter.type, actual_type, argument, f'parameter "{parameter.name}"')
-        return ()
 
-    def _validate_borrow_return(
-        self, expression: Expression, return_type: TypeReference, scope: SemanticScope
+    def _validate_borrow_return(self, expression: Expression, scope: SemanticScope) -> None:
+        """A returned borrow may dangle, as in C (D16), but it cannot point into a
+        temporary of the return expression itself."""
+        self._reject_temporary_referent(
+            expression, scope,
+            f'Cannot return a borrow of a temporary from function "{self.current_function_name}".',
+        )
+
+    def _reject_temporary_referent(
+        self, expression: Expression, scope: SemanticScope, message: str
     ) -> None:
-        if self._is_str_type(return_type) and self._is_static_str_expression(expression):
-            return
-        if (
-            type(expression) is FunctionCall
-            and expression.function_name.endswith(
-                ('jack_bytes_view', 'jack_bytes_view_mut', 'jack_string_view')
-            )
-            and self.unsafe_depth > 0
-        ):
-            return
-        if (
-            type(expression) is FunctionCall
-            and expression.function_name == 'initialized_slice'
-            and self.unsafe_depth > 0
-        ):
-            if self.current_borrow_return_accesses is not None:
-                self.current_borrow_return_accesses.append(
-                    BorrowAccess(BorrowPath('self'), return_type.borrow or 'in')
-                )
-            return
-        if type(expression) is FunctionCall and isinstance(expression.callee, MemberExpression):
-            method_name = expression.callee.member
-            receiver_type = self._expression_type(expression.callee.target, scope, check_reads=False)
-            receiver_decl = self._type_declaration_for(receiver_type)
-            if (
-                getattr(receiver_decl, 'language_item', None) == 'MaybeUninit'
-                and method_name in {'borrow', 'borrow_mut'}
-                and self.unsafe_depth > 0
-            ):
-                return
-        accesses = self._borrow_return_accesses(expression, return_type, scope)
-        if not accesses:
-            raise SemanticError(
-                f'Cannot return borrow from function "{self.current_function_name}" because its origin is unknown.'
-            )
-        for access in accesses:
-            info = scope.get(access.path.root)
-            if info is None or not info.can_return_borrow:
-                raise SemanticError(
-                    f'Cannot return borrow of local value "{access.path.root}" from function "{self.current_function_name}".'
-                )
-        if self.current_borrow_return_accesses is not None:
-            self.current_borrow_return_accesses.extend(accesses)
+        """A borrow kept past its full expression cannot point into a temporary.
+        Only an explicit borrow points into storage; reading a borrow, slice or
+        `str` value out of a temporary copies its pointer."""
+        if type(expression) is BorrowExpression and self._is_temporary_storage(expression.expr, scope):
+            raise SemanticError(message)
 
-    def _is_static_str_expression(self, expression: Expression) -> bool:
-        if type(expression) is LiteralExpression:
-            return expression.type == 'str'
-        if isinstance(expression, Match):
-            return bool(expression.arms) and all(
-                arm.expr is not None
-                and self._is_static_str_expression(arm.expr)
-                for arm in expression.arms
-            )
+    def _is_temporary_storage(self, expression: Expression, scope: SemanticScope) -> bool:
+        """Whether a place denotes storage that ends with its full expression: a
+        by-value call result, or part of one. Projections through a borrow, slice
+        or pointer reach storage that already exists."""
+        while isinstance(expression, (MemberExpression, IndexExpression, SliceExpression)):
+            base_type = self._expression_type(expression.target, scope, check_reads=False)
+            if self._is_reference_type(base_type) or base_type.pointer_mode is not None:
+                return False
+            expression = expression.target
+        if isinstance(expression, FunctionCall):
+            result_type = self._expression_type(expression, scope, check_reads=False)
+            return not (self._is_reference_type(result_type) or result_type.pointer_mode is not None)
         return False
 
-    def _borrow_return_accesses(
-        self, expression: Expression, return_type: TypeReference, scope: SemanticScope
-    ) -> tuple[BorrowAccess, ...]:
-        if type(expression) is BorrowExpression:
-            return self._borrow_accesses_for_expression(
-                expression.expr, expression.mode, scope, expected_type=return_type
+    def _is_borrowable(self, expression: Expression) -> bool:
+        """Places and call results have storage a borrow can point to."""
+        while isinstance(expression, (MemberExpression, IndexExpression, SliceExpression)):
+            expression = expression.target
+        return type(expression) in {VariableExpression, DereferenceExpression, FunctionCall}
+
+    def _require_place_access(
+        self, place: str | Expression, mode: str, scope: SemanticScope
+    ) -> None:
+        """A place grants only the access of the borrow or view field it is
+        reached through. A sized `&out` becomes readable once assigned, which
+        definite assignment checks separately (D16)."""
+        if isinstance(place, (str, VariableExpression)):
+            name = place if isinstance(place, str) else place.name
+            parts = name.split('.')
+            info = scope.get(parts[0])
+            root_type = None if info is None else info.type_ref
+            if root_type is not None and self._is_borrow_type(root_type) and not (
+                (mode == 'out' or borrow_can_read(root_type))
+                and (mode == 'in' or borrow_mode_can_write(root_type.borrow))
+            ):
+                raise SemanticError(
+                    f'Cannot create &{mode} access through &{root_type.borrow} borrow "{parts[0]}".'
+                )
+            if len(parts) < 2:
+                return
+            field = self._view_field_for_type(root_type, parts[1])
+            label = f'{parts[0]}.{parts[1]}'
+        elif isinstance(place, (MemberExpression, IndexExpression, SliceExpression)):
+            self._require_place_access(place.target, mode, scope)
+            if not isinstance(place, MemberExpression):
+                return
+            owner = self._expression_type(place.target, scope, check_reads=False)
+            field = self._view_field_for_type(owner, place.member)
+            label = place.member
+            if type(place.target) is VariableExpression:
+                label = f'{place.target.name}.{place.member}'
+        else:
+            return
+        if field is not None and not borrow_mode_compatible(mode, field.mode):
+            raise SemanticError(
+                f'Cannot create &{mode} access through &{field.mode} view field "{label}".'
             )
-        if self._raw_place_paths(expression):
-            return self._borrow_accesses_for_existing_borrow(
-                expression, return_type.borrow or 'in', scope
-            )
-        if type(expression) is FunctionCall:
-            return self._borrow_accesses_for_call_result(expression, return_type, scope)
-        return ()
 
     def _expression_reads_place(self, type_ref: TypeReference) -> bool:
         return not (
@@ -2733,433 +2574,6 @@ class SemanticPass:
             or self._is_array_type(type_ref)
             or self._is_slice_type(type_ref)
         )
-
-    def _validate_read_access(
-        self, target: str | Expression, scope: SemanticScope, context: str
-    ) -> None:
-        if not self._raw_place_paths(target):
-            return
-        read_accesses = self._place_accesses(target, 'in', scope)
-        self._check_borrow_conflicts(
-            read_accesses,
-            scope,
-            context,
-            ignore_owners=self._place_source_owners(target, scope),
-        )
-
-    def _borrow_accesses_for_existing_borrow(
-        self, expression: Expression, mode: str, scope: SemanticScope
-    ) -> tuple[BorrowAccess, ...]:
-        if not self._raw_place_paths(expression):
-            return ()
-        return self._place_accesses(expression, mode, scope)
-
-    def _borrow_accesses_for_initializer(
-        self, expression: Expression, expected_type: TypeReference, scope: SemanticScope
-    ) -> tuple[BorrowAccess, ...]:
-        if type(expression) is BorrowExpression:
-            return self._borrow_accesses_for_expression(
-                expression.expr, expression.mode, scope, expected_type=expected_type
-            )
-        if type(expression) is VariableExpression and '.' not in expression.name:
-            info = scope.get(expression.name)
-            if info is not None and info.borrow_accesses:
-                return self._place_accesses(expression, expected_type.borrow or 'in', scope)
-        if isinstance(expression, FunctionCall):
-            accesses = self._borrow_accesses_for_call_result(expression, expected_type, scope)
-            self._reject_temporary_borrow_escape(accesses, 'initializer')
-            return accesses
-        if isinstance(expression, (MemberExpression, IndexExpression, SliceExpression)):
-            accesses = self._place_accesses(expression, expected_type.borrow or 'in', scope)
-            self._reject_temporary_borrow_escape(accesses, 'initializer')
-            return accesses
-        return ()
-
-    def _reject_temporary_borrow_escape(
-        self, accesses: tuple[BorrowAccess, ...], context: str
-    ) -> None:
-        if any(access.path.root.startswith('$temporary$') for access in accesses):
-            raise SemanticError(
-                f'Cannot store a borrow from an owned temporary in a {context}; '
-                'the temporary ends with the full expression.'
-            )
-
-    def _view_borrow_accesses_for_initializer(
-        self, expression: Expression, expected_type: TypeReference, scope: SemanticScope
-    ) -> tuple[ViewBorrowAccess, ...]:
-        if not self._is_view_borrow_type(expected_type):
-            return ()
-        if type(expression) is BorrowExpression:
-            return self._view_borrow_field_accesses(
-                expression.expr, expression.mode, scope, expected_type
-            )
-        if type(expression) is VariableExpression and '.' not in expression.name:
-            info = scope.get(expression.name)
-            if info is not None and info.view_borrow_accesses:
-                return info.view_borrow_accesses
-        return ()
-
-    def _view_borrow_field_accesses(
-        self, expression: Expression, mode: str, scope: SemanticScope, expected_type: TypeReference
-    ) -> tuple[ViewBorrowAccess, ...]:
-        view_name = self._type_name(self._element_type(expected_type))
-        if view_name not in self.views:
-            return ()
-        if mode != 'inout':
-            raise SemanticError(
-                f'View borrow type "{self._type_name(expected_type)}" must be created with &inout; view fields carry their own access modes.'
-            )
-        target_type = self._borrow_target_type(expression, scope)
-        if not self._view_accepts_type(view_name, target_type):
-            raise SemanticError(
-                f'Cannot borrow value of type "{self._type_name(target_type)}" as view "{view_name}".'
-            )
-        paths = self._raw_place_paths(expression)
-        if not paths:
-            raise SemanticError('Cannot borrow a temporary value.')
-
-        fields: list[ViewBorrowAccess] = []
-        view = self.views[view_name]
-        for field in view.fields:
-            accesses: list[BorrowAccess] = []
-            for path in paths:
-                field_path = BorrowPath(path.root, (*path.fields, field.name))
-                accesses.extend(self._normalize_borrow_path(field_path, field.mode, scope))
-            fields.append(ViewBorrowAccess(field.name, tuple(accesses)))
-        return tuple(fields)
-
-    def _borrow_accesses_for_call_result(
-        self, call: FunctionCall, expected_type: TypeReference, scope: SemanticScope
-    ) -> tuple[BorrowAccess, ...]:
-        if isinstance(call.callee, MemberExpression):
-            receiver_type = self._expression_type(call.callee.target, scope, check_reads=False)
-            receiver_decl = self._type_declaration_for(receiver_type)
-            if (getattr(receiver_decl, 'language_item', None) == 'MaybeUninit'
-                    and call.callee.member in {'borrow', 'borrow_mut'}):
-                return self._place_accesses(
-                    call.callee.target, expected_type.borrow or 'in', scope
-                )
-        target = self._borrow_return_call_target(call, scope)
-        if target is None:
-            return ()
-        declaration, parameters, receiver_name, type_decl = target
-        if not self._is_reference_type(declaration.return_type):
-            return ()
-        if not declaration.extern:
-            if type_decl is None:
-                self._ensure_function_body_validated(declaration, self.global_scope)
-            else:
-                self._ensure_method_body_validated(type_decl, declaration)
-
-        summary = self.borrow_return_summaries.get(id(declaration), ())
-        if not summary and type_decl is not None and not declaration.extern:
-            summary = (
-                BorrowAccess(
-                    BorrowPath('self'), declaration.return_type.borrow or 'in'
-                ),
-            )
-        if not summary:
-            return ()
-
-        arguments_by_parameter = {
-            parameter.name: (parameter, argument)
-            for parameter, argument in zip(parameters, call.parameters)
-        }
-        accesses: list[BorrowAccess] = []
-        for access in summary:
-            if receiver_name is not None and access.path.root == 'self':
-                accesses.extend(
-                    self._map_return_access_to_place(receiver_name, access, scope)
-                )
-                continue
-
-            parameter_argument = arguments_by_parameter.get(access.path.root)
-            if parameter_argument is not None:
-                parameter, argument = parameter_argument
-                accesses.extend(
-                    self._map_return_access_to_argument(
-                        parameter, argument, access, scope
-                    )
-                )
-                continue
-
-            accesses.extend(self._normalize_borrow_path(access.path, access.mode, scope))
-
-        return self._unique_borrow_accesses(tuple(accesses))
-
-    def _borrow_return_call_target(
-        self, call: FunctionCall, scope: SemanticScope
-    ) -> tuple[FunctionDeclaration, list[VariableDeclaration], str | Expression | None, TypeDeclaration | None] | None:
-        if call.function_name in {'sizeof', 'alignof', 'len'} or is_builtin_type(call.function_name):
-            return None
-        if '.' in call.function_name or isinstance(call.callee, MemberExpression):
-            if call.function_name:
-                receiver_name, method_name = call.function_name.rsplit('.', 1)
-                receiver_type = self._resolve_name_type(receiver_name, scope)
-            else:
-                receiver_name, method_name = call.callee.target, call.callee.member
-                receiver_type = self._expression_type(receiver_name, scope, check_reads=False)
-            type_decl = self._type_declaration_for(receiver_type)
-            method = self._visible_method_for_call(
-                type_decl, method_name, call.interface_name
-            )
-            if method is None:
-                raise SemanticError(f'Type "{type_decl.name}" has no method "{method_name}".')
-            return method, method.parameters, receiver_name, type_decl
-
-        declaration = self.functions.get(call.function_name)
-        if declaration is None:
-            raise SemanticError(f'Unknown function "{call.function_name}".')
-        return declaration, declaration.parameters, None, None
-
-    def _map_return_access_to_place(
-        self, place_name: str | Expression, access: BorrowAccess, scope: SemanticScope
-    ) -> tuple[BorrowAccess, ...]:
-        target = VariableExpression(place_name) if isinstance(place_name, str) else place_name
-        base_accesses = self._place_accesses(target, access.mode, scope)
-        return self._append_return_access_fields(base_accesses, access.path.fields)
-
-    def _map_return_access_to_argument(
-        self,
-        parameter: VariableDeclaration,
-        argument: Expression,
-        access: BorrowAccess,
-        scope: SemanticScope,
-    ) -> tuple[BorrowAccess, ...]:
-        if not self._is_reference_type(parameter.type):
-            return ()
-        if type(argument) is BorrowExpression:
-            expected_type = None if access.path.fields else parameter.type
-            base_accesses = self._borrow_accesses_for_expression(
-                argument.expr, access.mode, scope, expected_type=expected_type
-            )
-        else:
-            base_accesses = self._borrow_accesses_for_existing_borrow(
-                argument, access.mode, scope
-            )
-        return self._append_return_access_fields(base_accesses, access.path.fields)
-
-    def _append_return_access_fields(
-        self, accesses: tuple[BorrowAccess, ...], fields: tuple[str, ...]
-    ) -> tuple[BorrowAccess, ...]:
-        if not fields:
-            return accesses
-        return tuple(
-            BorrowAccess(self._append_path(access.path, fields), access.mode)
-            for access in accesses
-        )
-
-    def _borrow_accesses_for_expression(
-        self,
-        expression: Expression,
-        mode: str,
-        scope: SemanticScope,
-        expected_type: TypeReference | None = None,
-    ) -> tuple[BorrowAccess, ...]:
-        if mode not in BORROW_MODES:
-            raise SemanticError(f'Unknown borrow mode "{mode}".')
-        if expected_type is not None and self._type_name(self._element_type(expected_type)) in self.views:
-            return self._view_borrow_accesses(expression, mode, scope, expected_type)
-        return self._place_accesses(expression, mode, scope)
-
-    def _view_borrow_accesses(
-        self, expression: Expression, mode: str, scope: SemanticScope, expected_type: TypeReference
-    ) -> tuple[BorrowAccess, ...]:
-        accesses: list[BorrowAccess] = []
-        for field_access in self._view_borrow_field_accesses(
-            expression, mode, scope, expected_type
-        ):
-            accesses.extend(field_access.accesses)
-        return tuple(accesses)
-
-    def _place_accesses(
-        self, target: str | Expression, mode: str, scope: SemanticScope
-    ) -> tuple[BorrowAccess, ...]:
-        if isinstance(target, MemberExpression):
-            return self._append_return_access_fields(self._place_accesses(target.target, mode, scope), (target.member,))
-        if isinstance(target, FunctionCall):
-            result_type = self._expression_type(target, scope, check_reads=False)
-            if self._is_reference_type(result_type):
-                return tuple(BorrowAccess(access.path, mode) for access in
-                             self._borrow_accesses_for_call_result(target, result_type, scope))
-            return (BorrowAccess(BorrowPath(f'$temporary${id(target)}'), mode),)
-        if isinstance(target, (IndexExpression, SliceExpression)) and not self._raw_place_paths(target):
-            return self._append_return_access_fields(self._place_accesses(target.target, mode, scope), ('*',))
-        if type(target) is DereferenceExpression:
-            return ()
-        paths = self._raw_place_paths(target)
-        if not paths:
-            raise SemanticError('Cannot borrow a temporary value.')
-        accesses: list[BorrowAccess] = []
-        for path in paths:
-            accesses.extend(self._normalize_borrow_path(path, mode, scope))
-        return tuple(accesses)
-
-    def _raw_place_paths(self, target: str | Expression) -> tuple[BorrowPath, ...]:
-        if type(target) is str:
-            return (self._path_from_name(target),)
-        if type(target) is VariableExpression:
-            return (self._path_from_name(target.name),)
-        if isinstance(target, MemberExpression):
-            return tuple(self._append_path(path, (target.member,)) for path in self._raw_place_paths(target.target))
-        if type(target) is IndexExpression:
-            return tuple(self._append_path(path, ('*',)) for path in self._raw_place_paths(target.target))
-        if type(target) is SliceExpression:
-            return tuple(self._append_path(path, ('*',)) for path in self._raw_place_paths(target.target))
-        return ()
-
-    def _path_from_name(self, name: str) -> BorrowPath:
-        parts = name.split('.')
-        if any(part == '' for part in parts):
-            raise SemanticError(f'Invalid name "{name}".')
-        return BorrowPath(parts[0], tuple(parts[1:]))
-
-    def _append_path(self, path: BorrowPath, suffix: tuple[str, ...]) -> BorrowPath:
-        return BorrowPath(path.root, (*path.fields, *suffix))
-
-    def _unique_borrow_accesses(
-        self, accesses: tuple[BorrowAccess, ...]
-    ) -> tuple[BorrowAccess, ...]:
-        seen: set[tuple[str, tuple[str, ...], str]] = set()
-        unique: list[BorrowAccess] = []
-        for access in accesses:
-            key = (access.path.root, access.path.fields, access.mode)
-            if key in seen:
-                continue
-            seen.add(key)
-            unique.append(access)
-        return tuple(unique)
-
-    def _normalize_borrow_path(
-        self, path: BorrowPath, mode: str, scope: SemanticScope
-    ) -> tuple[BorrowAccess, ...]:
-        info = scope.get(path.root)
-        if info is None:
-            return (BorrowAccess(path, mode),)
-
-        if path.fields and info.view_borrow_accesses:
-            field_name = path.fields[0]
-            field_access = next(
-                (field for field in info.view_borrow_accesses if field.field_name == field_name),
-                None,
-            )
-            if field_access is not None:
-                suffix = path.fields[1:]
-                accesses: list[BorrowAccess] = []
-                for origin in field_access.accesses:
-                    if not borrow_mode_compatible(mode, origin.mode):
-                        raise SemanticError(
-                            f'Cannot create &{mode} access through &{origin.mode} view field "{path.root}.{field_name}".'
-                        )
-                    accesses.append(BorrowAccess(self._append_path(origin.path, suffix), mode))
-                return tuple(accesses)
-
-        view_field = self._view_field_for_borrow_path(info.type_ref, path)
-        if view_field is not None:
-            if not borrow_mode_compatible(mode, view_field.mode):
-                raise SemanticError(
-                    f'Cannot create &{mode} access through &{view_field.mode} view field "{path.root}.{view_field.name}".'
-                )
-            return (BorrowAccess(path, mode),)
-
-        if not info.borrow_accesses:
-            if info.type_ref is not None and self._is_borrow_type(info.type_ref):
-                actual_mode = info.type_ref.borrow
-                if not borrow_mode_compatible(mode, actual_mode):
-                    raise SemanticError(
-                        f'Cannot create &{mode} access through &{actual_mode} borrow "{path.root}".'
-                    )
-            return (BorrowAccess(path, mode),)
-        accesses = []
-        for origin in info.borrow_accesses:
-            if not borrow_mode_compatible(mode, origin.mode):
-                raise SemanticError(
-                    f'Cannot create &{mode} access through &{origin.mode} borrow "{path.root}".'
-                )
-            accesses.append(BorrowAccess(self._append_path(origin.path, path.fields), mode))
-        return tuple(accesses)
-
-    def _borrow_source_owners(self, expression: Expression, scope: SemanticScope) -> set[str]:
-        if type(expression) is BorrowExpression:
-            return self._place_source_owners(expression.expr, scope)
-        return self._place_source_owners(expression, scope)
-
-    def _place_source_owners(self, target: str | Expression, scope: SemanticScope) -> set[str]:
-        if isinstance(target, (MemberExpression, IndexExpression, SliceExpression)):
-            return self._place_source_owners(target.target, scope)
-        if isinstance(target, FunctionCall):
-            owners = set()
-            if isinstance(target.callee, MemberExpression):
-                owners.update(self._place_source_owners(target.callee.target, scope))
-            for argument in target.parameters:
-                owners.update(self._place_source_owners(argument, scope))
-            return owners
-        return {path.root for path in self._raw_place_paths(target) if self._is_tracked_borrow_owner(path.root, scope)}
-
-    def _is_tracked_borrow_owner(self, name: str, scope: SemanticScope) -> bool:
-        info = scope.get(name)
-        return info is not None and bool(info.borrow_accesses)
-
-    def _check_borrow_conflicts(
-        self,
-        accesses: tuple[BorrowAccess, ...],
-        scope: SemanticScope,
-        context: str,
-        ignore_owners: set[str] | None = None,
-    ) -> None:
-        ignored = ignore_owners or set()
-        for access in accesses:
-            for live in scope.live_borrows():
-                if live.owner in ignored:
-                    continue
-                if self._borrow_accesses_conflict(access, live.access):
-                    raise SemanticError(
-                        f'Cannot access "{self._borrow_path_label(access.path)}" for {context}; '
-                        f'it overlaps live &{live.access.mode} borrow of '
-                        f'"{self._borrow_path_label(live.access.path)}" held by "{live.owner}".'
-                    )
-
-    def _check_temporary_borrow_conflicts(
-        self,
-        accesses: tuple[BorrowAccess, ...],
-        existing: list[tuple[str, BorrowAccess]],
-        context: str,
-    ) -> None:
-        for access in accesses:
-            for owner, existing_access in existing:
-                if self._borrow_accesses_conflict(access, existing_access):
-                    raise SemanticError(
-                        f'Cannot access "{self._borrow_path_label(access.path)}" for {context}; '
-                        f'it overlaps temporary &{existing_access.mode} borrow of '
-                        f'"{self._borrow_path_label(existing_access.path)}" for parameter "{owner}".'
-                    )
-
-    def _borrow_accesses_conflict(self, left: BorrowAccess, right: BorrowAccess) -> bool:
-        return (
-            self._borrow_paths_overlap(left.path, right.path)
-            and (borrow_mode_can_write(left.mode) or borrow_mode_can_write(right.mode))
-        )
-
-    def _borrow_paths_overlap(self, left: BorrowPath, right: BorrowPath) -> bool:
-        if left.root != right.root:
-            return False
-        left_fields = left.fields
-        right_fields = right.fields
-        for index in range(min(len(left_fields), len(right_fields))):
-            if left_fields[index] == '*' or right_fields[index] == '*':
-                return True
-            if left_fields[index] != right_fields[index]:
-                return False
-        return True
-
-    def _borrow_path_label(self, path: BorrowPath) -> str:
-        label = path.root
-        for field in path.fields:
-            if field == '*':
-                label += '[..]'
-            else:
-                label += f'.{field}'
-        return label
 
     def _view_accepts_type(self, view_name: str, actual: TypeReference) -> bool:
         actual_name = self._type_name(self._element_type(actual))
@@ -3206,13 +2620,6 @@ class SemanticPass:
         if field is None:
             raise SemanticError(f'View "{view_name}" has no field "{field_name}".')
         return field
-
-    def _view_field_for_borrow_path(
-        self, type_ref: TypeReference | None, path: BorrowPath
-    ) -> ViewField | None:
-        if not path.fields:
-            return None
-        return self._view_field_for_type(type_ref, path.fields[0])
 
     def _borrow_target_type(self, target: Expression, scope: SemanticScope) -> TypeReference:
         if type(target) is SliceExpression:
@@ -3280,7 +2687,7 @@ class SemanticPass:
         if (
             require_readable
             and (self._is_slice_type(target_type) or self._is_borrow_type(target_type))
-            and not borrow_mode_can_read(target_type.borrow)
+            and not borrow_can_read(target_type)
         ):
             raise SemanticError('Cannot read through a write-only borrow or slice.')
         if not (self._is_array_type(target_type) or self._is_slice_type(target_type)):
@@ -3619,9 +3026,9 @@ class SemanticPass:
                 return True
         if type(expression) is SliceExpression:
             target_type = self._expression_type(expression.target, scope, check_reads=False)
-            return target_type.borrow is not None and not borrow_mode_can_read(target_type.borrow)
+            return target_type.borrow is not None and not borrow_can_read(target_type)
         expr_type = self._expression_type(expression, scope, check_reads=False)
-        return expr_type.borrow is not None and not borrow_mode_can_read(expr_type.borrow)
+        return expr_type.borrow is not None and not borrow_can_read(expr_type)
 
     def _is_read_only_index_target(self, type_ref: TypeReference) -> bool:
         return (

@@ -224,7 +224,7 @@ class LLVMEmitPassTests(unittest.TestCase):
             struct Counter {
                 i32 value;
 
-                init(&init self, i32 value) {
+                init(&out self, i32 value) {
                     self.value = value;
                 }
 
@@ -486,7 +486,7 @@ class LLVMEmitPassTests(unittest.TestCase):
             source = '''
                 struct Point {
                     i32 x;
-                    init(&init self, i32 value) { self.x = value; }
+                    init(&out self, i32 value) { self.x = value; }
                 }
 
                 i32 inspect(i32 input) {

@@ -154,7 +154,9 @@ i32 run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError,
 ''' + PROGRAM[PROGRAM.index("i32 main("):]
         self.check_program(source)
 
-    def test_live_entry_borrow_blocks_insertion(self):
+    def test_entry_borrow_is_not_tracked_across_insertion(self):
+        # Borrows are plain pointers (D16): insertion may rehash, so using
+        # `value` afterwards is undefined behavior the compiler does not report.
         source = PRELUDE + '''
 void run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError {
     SystemAllocator allocator();
@@ -169,8 +171,7 @@ void run() raises CapacityError, LayoutError, AllocationError, KeyNotFoundError 
         with tempfile.TemporaryDirectory() as directory:
             entry = Path(directory) / "main.jack"
             entry.write_text(source)
-            with self.assertRaises(SemanticError):
-                CompilerDriver(print_handler=None).compile_hir(entry)
+            CompilerDriver(print_handler=None).compile_hir(entry)
 
     def test_zero_static_capacity_and_layout_overflow(self):
         source = PRELUDE + '''

@@ -52,7 +52,7 @@ reports recovery through the structured diagnostic bag.
 ## Compact syntax tree
 
 `bootstrap.parser` targets the current Python parser grammar. The typed syntax
-representation in `bootstrap.syntax` covers declarations, types, ownership
+representation in `bootstrap.syntax` covers declarations, types, borrow
 contracts, control flow, matches, and expressions, including embedded formatted
 string expressions. This is a compiler AST, not a lossless formatting tree or
 a semantic model.
@@ -246,8 +246,8 @@ Stored types, error payloads and implementation targets require complete generic
 applications, including nested arguments and borrowed or pointer-qualified types.
 Remaining declaration rules, interface coherence, dependent match checking and
 other expression forms remain unfinished.
-Ownership dataflow, lifetime/alias validation, comptime execution,
-specialization, and HIR lowering are later passes. Status 1 means diagnosed
+Definite assignment, comptime execution, specialization, and HIR lowering
+are later passes; borrows have no lifetime or alias validation (D16). Status 1 means diagnosed
 errors, and 2 means invalid invocation. `--diagnostic-format stable` is
 available for machine-readable diagnostics.
 

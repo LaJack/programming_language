@@ -63,7 +63,7 @@ class ExplicitMethodSelfBorrowTests(unittest.TestCase):
             struct Counter {
                 i32 value;
 
-                init(&init self, i32 value) {
+                init(&out self, i32 value) {
                     self.value = value;
                 }
 

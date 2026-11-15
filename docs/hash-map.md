@@ -64,7 +64,9 @@ Successful insertion/replacement, removal, clear, or rehash invalidates existing
 cursors. Removing an absent key, reserve without growth, and value mutation
 through `get_mut/value_mut` do not. Map movement preserves cursor identity.
 Foreign, invalidated, or unpositioned access raises `HashMapCursorError`.
-The ordinary borrow checker prevents mutation while an entry borrow is live.
+Borrows are not tracked (D16): an entry borrow kept across insertion, removal,
+clear or rehash may point into moved storage, and using it is undefined
+behavior.
 
 The implementation uses unsafe uninitialized storage internally. Safe callers
 cannot inspect buckets, manufacture cursors, or mutate stored keys.

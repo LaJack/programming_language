@@ -174,7 +174,7 @@ def coverage_for_source(executable: Path, source, symbols, references,
     invalid_regions = []
     field_spans = set()
     path_spans = set()
-    # `init` in `&init` is a mode, and unlike `in` or `inout` it is not a keyword.
+    # `init` in `&out` is a mode, and unlike `in` or `inout` it is not a keyword.
     syntax_spans = set()
     problems = []
     for line in result.stdout.splitlines():

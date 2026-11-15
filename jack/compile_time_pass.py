@@ -249,16 +249,6 @@ class ComptimeStringBuilderValue:
     data: bytearray
 
 
-class ComptimeStringView(str):
-    def __new__(cls, text: str, owner: ComptimeStringValue):
-        value = super().__new__(cls, text)
-        value.owner = owner
-        return value
-
-    def __deepcopy__(self, memo):
-        return self
-
-
 @dataclass
 class ComptimeEffects:
     dependencies: dict[Path, str]
@@ -3026,16 +3016,12 @@ class CompileTimePass:
         ):
             receiver = receiver.value.cell
         if type(receiver.value) is ComptimeVectorValue:
-            if self.executor.lexical_depth and method_name in {'push', 'reserve', 'replace', 'pop', 'clear'}:
-                self.executor._ensure_unborrowed(receiver, scope)
             return self._eval_comptime_vector_method(
                 receiver.value, method_name, call.parameters, scope
             )
         if type(receiver.value) in {
             ComptimeFileValue, ComptimeStringValue, ComptimeStringBuilderValue
         }:
-            if self.executor.lexical_depth and method_name in {'clear', 'append', 'append_bytes', 'finish'}:
-                self.executor._ensure_unborrowed(receiver, scope)
             return self._eval_comptime_resource_method(
                 receiver.value, method_name, call.parameters, scope
             )
@@ -3180,10 +3166,7 @@ class CompileTimePass:
     ) -> LiteralExpression:
         if type(resource) is ComptimeStringValue:
             if method_name == 'as_str':
-                text = resource.data.decode('utf-8')
-                if self.executor.lexical_depth:
-                    text = ComptimeStringView(text, resource)
-                return LiteralExpression(text, 'str')
+                return LiteralExpression(resource.data.decode('utf-8'), 'str')
             if method_name == 'bytes':
                 array = ComptimeArrayValue(
                     TypeReference('u8'),
@@ -4695,8 +4678,6 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         self.compile_time_pass = compile_time_pass
         self.caught_errors: list[ComptimeRaisedError] = []
         self.lexical_depth = 0
-        self.expression_depth = 0
-        self.expression_temporaries: list[LiteralExpression] = []
 
     def _execute_statement(self, statement, scope, allow_return):
         if isinstance(statement, Block):
@@ -4739,105 +4720,15 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
             raise
         finally:
             self._run_deferred(child, raised)
-        if self.lexical_depth:
-            owned = set()
-            for name, literal in child.variables.items():
-                if name != 'self':
-                    self._collect_owned(literal, owned)
-            if returned is not None and self._borrows_owned(returned.value, owned):
-                raise CompileTimeError('A comptime borrow cannot escape its local owner.')
-            ancestor = child.parent
-            while ancestor is not None:
-                if any(self._borrows_owned(value, owned) for value in ancestor.variables.values()):
-                    raise CompileTimeError('A comptime borrow cannot escape its local owner.')
-                ancestor = ancestor.parent
         return returned
 
-    def _collect_owned(self, literal, owned):
-        value = literal.value
-        if isinstance(value, ComptimeBorrowValue):
-            return
-        owned.add(id(literal))
-        if isinstance(value, (ComptimeStructValue, ComptimeStringValue, ComptimeFileValue,
-                              ComptimeStringBuilderValue, ComptimeArrayValue, ComptimeVectorValue,
-                              ComptimeEnumValue)):
-            owned.add(id(value))
-        if isinstance(value, ComptimeStructValue):
-            for field in value.fields.values():
-                self._collect_owned(field, owned)
-        elif isinstance(value, (ComptimeArrayValue, ComptimeVectorValue)):
-            owned.add(id(value.elements))
-            for element in value.elements:
-                self._collect_owned(element, owned)
-        elif isinstance(value, ComptimeEnumValue):
-            for field in value.fields:
-                self._collect_owned(field, owned)
-
-    def _borrows_owned(self, literal, owned):
-        value = literal.value
-        if isinstance(value, ComptimeBorrowValue):
-            return (value.cell is not None and id(value.cell) in owned) or (
-                value.array is not None and id(value.array.elements) in owned
-            )
-        if isinstance(value, ComptimeStringView):
-            return id(value.owner) in owned
-        if isinstance(value, ComptimeStructValue):
-            return any(self._borrows_owned(field, owned) for field in value.fields.values())
-        if isinstance(value, ComptimeEnumValue):
-            return any(self._borrows_owned(field, owned) for field in value.fields)
-        if isinstance(value, (ComptimeArrayValue, ComptimeVectorValue)):
-            return any(self._borrows_owned(element, owned) for element in value.elements)
-        return False
-
-    def _ensure_unborrowed(self, value, scope):
-        owned = set()
-        self._collect_owned(value, owned)
-        while scope is not None:
-            if any(self._borrows_owned(item, owned) for item in scope.variables.values()):
-                raise CompileTimeError('Cannot overwrite a borrowed comptime owner.')
-            scope = scope.parent
-
     def _eval_expression(self, expression, scope):
-        outermost = self.expression_depth == 0
-        result = None
-        if outermost:
-            self.expression_temporaries = []
-        self.expression_depth += 1
-        try:
-            variant = self.compile_time_pass._generic_variant_expression(expression)
-            if variant is not None:
-                result = self._eval_enum_variant(variant, scope)
-            elif isinstance(expression, MemberExpression):
-                result = _clone_comptime_literal(self._member_cell(expression, scope))
-            else:
-                result = super()._eval_expression(expression, scope)
-            return result
-        finally:
-            self.expression_depth -= 1
-            if outermost:
-                self._finish_expression_temporaries(
-                    result, scope, getattr(expression, 'span', None)
-                )
-
-    def _finish_expression_temporaries(
-        self,
-        result: LiteralExpression | None,
-        scope: CompileTimeScope,
-        span=None,
-    ) -> None:
-        temporaries = self.expression_temporaries
-        self.expression_temporaries = []
-        owned = set()
-        for temporary in temporaries:
-            self._collect_owned(temporary, owned)
-        if result is not None and self._borrows_owned(result, owned):
-            raise CompileTimeError(
-                'A comptime borrow cannot escape an owned temporary.', span
-            )
-
-    def _register_expression_temporary(self, value: LiteralExpression) -> None:
-        if not any(item is value for item in self.expression_temporaries):
-            self.expression_temporaries.append(value)
+        variant = self.compile_time_pass._generic_variant_expression(expression)
+        if variant is not None:
+            return self._eval_enum_variant(variant, scope)
+        if isinstance(expression, MemberExpression):
+            return _clone_comptime_literal(self._member_cell(expression, scope))
+        return super()._eval_expression(expression, scope)
 
     def _is_comptime_place(self, expression: Expression) -> bool:
         if isinstance(expression, VariableExpression):
@@ -4851,9 +4742,7 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
     ) -> LiteralExpression:
         if self._is_comptime_place(expression):
             return self._assignment_cell(expression, scope)
-        value = self._eval_expression(expression, scope)
-        self._register_expression_temporary(value)
-        return value
+        return self._eval_expression(expression, scope)
 
     def _member_cell(
         self, expression: MemberExpression, scope: CompileTimeScope
@@ -4873,13 +4762,6 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
             )
         return field
 
-    def _eval_return(self, statement, scope):
-        if self.lexical_depth and isinstance(statement.expr, VariableExpression) and '.' not in statement.expr.name:
-            value = scope.get(statement.expr.name)
-            owner = scope._scope_containing(statement.expr.name)
-            if value is not None and owner.parent is not None and not isinstance(value.value, ComptimeBorrowValue):
-                return self._take_variable(statement.expr, scope)
-        return super()._eval_return(statement, scope)
 
     def _adapt_literal_operands(
         self, expression: CompositeExpression, left: LiteralExpression, right: LiteralExpression
@@ -4920,19 +4802,7 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                 scope,
             )
 
-    def _execute_assignment(self, assignment: Assignment, scope: CompileTimeScope) -> None:
-        outermost = self.expression_depth == 0
-        if outermost:
-            self.expression_temporaries = []
-        self.expression_depth += 1
-        try:
-            self._execute_assignment_inner(assignment, scope)
-        finally:
-            self.expression_depth -= 1
-            if outermost:
-                self._finish_expression_temporaries(None, scope, assignment.span)
-
-    def _execute_assignment_inner(
+    def _execute_assignment(
         self, assignment: Assignment, scope: CompileTimeScope
     ) -> None:
         target = (
@@ -4969,8 +4839,6 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
             replacement = self.compile_time_pass._cast_comptime(
                 value.value, current_type, source_type=value.type
             )
-            if self.lexical_depth:
-                self._ensure_unborrowed(current, scope)
             scope.assign(
                 assignment.name,
                 LiteralExpression(

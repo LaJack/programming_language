@@ -13,7 +13,7 @@ pub struct ParseFailed { }
 
 pub struct ParserOptions {
     usize limit;
-    init(&init self, usize maximum_nesting) {
+    init(&out self, usize maximum_nesting) {
         self.limit = maximum_nesting;
         if (self.limit == usize(0)) { self.limit = usize(1); }
     }
@@ -29,11 +29,9 @@ struct ParserState {
     usize nesting;
     usize maximum_nesting;
     usize scratch_peak;
-    // Set by a parameter for the type it is about to parse; only it may be `&init`.
-    bool allow_init;
 
     init(
-        &init self,
+        &out self,
         Memory memory,
         SourceId source,
         Vector(Token, Memory) tokens
@@ -49,7 +47,6 @@ struct ParserState {
         self.nesting = usize(0);
         self.maximum_nesting = usize(128);
         self.scratch_peak = usize(0);
-        self.allow_init = false;
     }
 }
 
@@ -282,7 +279,6 @@ SyntaxAccess current_access(&in ParserState parser, &in SourceMap context)
     if (token_is(parser, context, "in")) { return SyntaxAccess.read; }
     if (token_is(parser, context, "out")) { return SyntaxAccess.write; }
     if (token_is(parser, context, "inout")) { return SyntaxAccess.read_write; }
-    if (token_is(parser, context, "init")) { return SyntaxAccess.initialize; }
     return SyntaxAccess.invalid;
 }
 
@@ -293,8 +289,7 @@ ArenaHandle(SyntaxNode) insert_qualified_node(&inout ParserState parser,
     ChildRange range = finish_list(parser, children);
     if (access == SyntaxAccess.invalid
         || (access == SyntaxAccess.write && kind != SyntaxKind.borrow_type
-            && kind != SyntaxKind.borrow_expression)
-        || (access == SyntaxAccess.initialize && kind != SyntaxKind.borrow_type)) {
+            && kind != SyntaxKind.borrow_expression)) {
         if (kind == SyntaxKind.borrow_expression) {
             return insert_node(parser, SyntaxKind.invalid_expression, span, NodeDraft.none);
         }
@@ -1118,14 +1113,11 @@ ArenaHandle(SyntaxNode) parse_type_syntax_inner(
     SourceSpan mode_span = first;
     SyntaxAccess access = SyntaxAccess.invalid;
     bool wrapped = false;
-    bool allow_init = parser.allow_init;
-    parser.allow_init = false;
     if (advance_if(parser, context, "&")) {
         wrapper = SyntaxKind.borrow_type; wrapped = true;
         mode_span = current_span(parser); access = current_access(parser, context);
         if (token_is(parser, context, "in") || token_is(parser, context, "out")
-            || token_is(parser, context, "inout")
-            || (allow_init && token_is(parser, context, "init"))) {
+            || token_is(parser, context, "inout")) {
             parser.current = parser.current + usize(1);
         } else {
             record_error(parser, diagnostics, "parse.invalid-type", current_span(parser), "expected borrow mode");
@@ -1240,7 +1232,7 @@ ArenaHandle(SyntaxNode) parse_parameter_syntax(
         SourceSpan mode_span = current_span(parser);
         SyntaxAccess access = current_access(parser, context);
         if (token_is(parser, context, "in") || token_is(parser, context, "out")
-            || token_is(parser, context, "inout") || token_is(parser, context, "init")) {
+            || token_is(parser, context, "inout")) {
             parser.current = parser.current + usize(1);
         }
         if (token_is(parser, context, "self")) {
@@ -1259,9 +1251,7 @@ ArenaHandle(SyntaxNode) parse_parameter_syntax(
         }
         parser.current = type_start;
     }
-    parser.allow_init = true;
     ArenaHandle(SyntaxNode) type_node = parse_type_syntax(parser, context, diagnostics);
-    parser.allow_init = false;
     SourceSpan name = require_name(parser, context, diagnostics);
     usize children = child_list(parser);
     push_child(parser, children, type_node);

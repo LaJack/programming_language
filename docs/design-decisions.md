@@ -82,8 +82,8 @@ had to be destroyed. Without destructors (D15) the difference disappears.
 
 ### D5. Constructors are `init(&init self, ...)`
 
-Accepted, implemented, 2026-11-02 (`86e1f7d`). With D16, the receiver becomes
-`&out self`; the rest holds. `T x(args);` declares and runs `init`; `T x();` runs `init` with no
+Accepted, implemented, 2026-11-02 (`86e1f7d`). Since D16 (2026-11-15) the
+receiver is `&out self`; the rest holds. `T x(args);` declares and runs `init`; `T x();` runs `init` with no
 arguments. An explicit `x.init(...)` call stays as an ordinary call.
 `self.method()` is rejected until every field is assigned; partial views may
 relax this later.
@@ -176,7 +176,7 @@ releases or use after release; static analysis may cover these later.
 
 ### D16. Borrows are plain pointers with an access mode
 
-Accepted, not implemented, 2026-11-08. Supersedes D4. The modes are `&in`
+Accepted, 2026-11-08; implemented 2026-11-15 (step 3e). Supersedes D4. The modes are `&in`
 (read), `&out` (write) and `&inout` (read and write); `&init` is removed. A
 borrow is a pointer with no lifetime, escape or aliasing analysis. `&out` takes
 over `&init`'s role for definite assignment: the caller may pass an unassigned
@@ -186,6 +186,17 @@ every normal return.
 Borrowing a temporary (`&in f()`) stays rejected, because the pointer would
 dangle at once, as C rejects `&f()`. Returning a borrow of a local is allowed and
 dangles, as in C.
+
+Slices, decided 2026-11-15: definite assignment cannot track the elements of a
+slice whose length is not known, so `&out T[]` is write-only with no duty. The
+callee need not assign it, it never becomes readable, and the caller must pass
+assigned storage. A sized `&out T` follows the rule above: it starts unassigned
+in the callee and becomes readable once definitely assigned. Partial writers such
+as `File.read` keep `&out u8[]`.
+
+Dangling borrows, decided 2026-11-15: the interpreter and comptime do not detect
+a use of a borrow or pointer whose storage has ended; they read the stale value.
+Native code has undefined behavior. This is a known gap in D19.
 
 ### D17. Definite assignment is a separate static check
 
@@ -204,7 +215,8 @@ them (P1).
 ### D19. Comptime and the interpreter report only undefined behavior
 
 Accepted, implemented for arithmetic, 2026-11-08. Out-of-range indexes are
-already reported; reads of unassigned comptime values wait for D14. Resolves OPEN-4. Comptime and the
+already reported; reads of unassigned comptime values wait for D14. Uses of
+dangling borrows are not detected (D16). Resolves OPEN-4. Comptime and the
 interpreter wrap and truncate exactly as native code does (P3). They report
 undefined behavior as errors: division by zero, `MIN / -1`, `MIN % -1`,
 out-of-range indexes and reads of unassigned values. Implicit conversions are

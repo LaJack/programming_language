@@ -41,7 +41,7 @@ pub struct FrontendContext {
     SourceMap sources;
     Vector(ParsedFile, Memory) files;
 
-    init(&init self, Memory memory) raises CapacityError, LayoutError, AllocationError,
+    init(&out self, Memory memory) raises CapacityError, LayoutError, AllocationError,
         SourceMapError {
         SourceMap sources = source_map(memory);
         self.sources = sources;

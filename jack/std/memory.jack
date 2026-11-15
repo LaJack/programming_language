@@ -72,7 +72,7 @@ unsafe extern "c" void free(?*inout c_void pointer);
 pub struct SystemAllocator {
     usize identity;
 
-    init(&init self) {
+    init(&out self) {
         self.identity = 1;
     }
 }
@@ -137,7 +137,7 @@ pub struct StaticAllocator(comptime type T, comptime usize N) {
     bool allocated;
     usize identity;
 
-    init(&init self) {
+    init(&out self) {
         self.allocated = false;
         self.identity = 2;
     }
@@ -202,7 +202,7 @@ StaticAllocator(comptime type T, comptime usize N) implements Allocator {
 pub struct AllocatorRef(comptime type A: Allocator) {
     *inout A target;
 
-    init(&init self, &inout A allocator) {
+    init(&out self, &inout A allocator) {
         unsafe {
             self.target = raw(&inout allocator);
         }
@@ -294,7 +294,7 @@ pub struct ArenaAllocator {
     usize chunk_size;
     usize identity;
 
-    init(&init self, usize chunk_size) {
+    init(&out self, usize chunk_size) {
         self.chunks = null;
         self.large = null;
         self.current = null;
@@ -468,7 +468,7 @@ pub struct CountingAllocator(comptime type A: Allocator) {
     usize live;
     usize total;
 
-    init(&init self, A inner) {
+    init(&out self, A inner) {
         self.inner = inner;
         self.live = usize(0);
         self.total = usize(0);

@@ -414,10 +414,15 @@ class BootstrapTypingTests(unittest.TestCase):
         for expression in ("value.field", "value.field + 1"):
             with self.subTest(expression=expression):
                 result = self.run_source("module app; struct Record { i32 field; } "
-                    f"i32 read(&out Record value) {{ return {expression}; }}",
+                    "view Writer { out i32 field; } "
+                    f"i32 read(&inout Writer value) {{ return {expression}; }}",
                     "--check-types", "--diagnostic-format", "stable")
                 self.assertEqual(1, result.returncode, result.stderr)
                 self.assertIn("type.unreadable-value", result.stderr)
+        result = self.run_source("module app; struct Record { i32 field; } "
+            "i32 read(&out Record value) { return value.field + 1; }",
+            "--check-types", "--diagnostic-format", "stable")
+        self.assertEqual(0, result.returncode, result.stderr)
 
     def test_generic_arguments_have_the_declared_category(self):
         for source in ("struct Box(comptime type T) { T value; } Box(1) wrong;",
@@ -483,7 +488,7 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertIn(result.returncode, (0, 3), result.stderr)
                 self.assertNotIn("diagnostic\t", result.stderr)
         for declaration, body in (
-            ("struct Box(comptime type T) { init(&init self, T value) {} }",
+            ("struct Box(comptime type T) { init(&out self, T value) {} }",
              "Box(Resource) box(value);"),
             ("union Choice(comptime type T) { item(T value); }",
              "Choice(Resource) choice = Choice(Resource).item(value);"),
@@ -510,7 +515,7 @@ class BootstrapTypingTests(unittest.TestCase):
 
     def test_constructor_contracts_and_explicit_errors(self):
         prefix = ("module app; struct Fault {} struct Counter { i32 count; "
-                  "init(&init self, i32 count) raises Fault { self.count = count; } } ")
+                  "init(&out self, i32 count) raises Fault { self.count = count; } } ")
         for statement, clause, status, code in (
             ("Counter value(1);", "raises Fault", 0, None),
             ("Counter value(1);", "", 1, "type.unhandled-error"),
@@ -699,12 +704,17 @@ class BootstrapTypingTests(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
 
     def test_borrow_capabilities_can_weaken_but_not_upgrade(self):
-        for actual, expected, status in (("inout", "in", 0), ("inout", "out", 0),
-                                         ("in", "inout", 1), ("out", "in", 1)):
-            with self.subTest(actual=actual, expected=expected):
+        # A sized `&out` is readable, so it can serve `&in`; definite assignment
+        # (a later pass) decides whether it is assigned yet. An `&out` slice cannot (D16).
+        for actual, expected, element, status in (
+                ("inout", "in", "i32", 0), ("inout", "out", "i32", 0),
+                ("in", "inout", "i32", 1), ("in", "out", "i32", 1),
+                ("out", "in", "i32", 0), ("out", "inout", "i32", 1),
+                ("out", "in", "i32[]", 1)):
+            with self.subTest(actual=actual, expected=expected, element=element):
                 result = self.run_source(
-                    f"module app; void accept(&{expected} i32 value) {{}} "
-                    f"void caller(&{actual} i32 value) {{ accept(value); }}",
+                    f"module app; void accept(&{expected} {element} value) {{}} "
+                    f"void caller(&{actual} {element} value) {{ accept(value); }}",
                     "--check-types", "--diagnostic-format", "stable",
                 )
                 self.assertEqual(status, result.returncode, result.stderr)
@@ -1688,22 +1698,25 @@ class BootstrapTypingTests(unittest.TestCase):
         )
         self.assertEqual(0, result.returncode, result.stderr)
 
-    def test_write_only_borrows_cannot_supply_index_condition_or_operator_values(self):
-        for statement in ("i32 value = values[index];", "bool same = index == index;",
-                          "usize inverted = ~index;"):
+    def test_write_only_slices_cannot_supply_index_condition_or_operator_values(self):
+        # An `&out` slice is write-only (D16).
+        for statement in ("i32 value = values[indexes[0]];", "bool same = indexes[0] == indexes[0];",
+                          "usize inverted = ~indexes[0];", "if (flags[0]) {}"):
             with self.subTest(statement=statement):
                 result = self.run_source(
-                    "module app; void check(&in i32[] values, &out usize index) { " + statement + " }",
+                    "module app; void check(&in i32[] values, &out usize[] indexes, &out bool[] flags) { "
+                    + statement + " }",
                     "--check-types", "--diagnostic-format", "stable",
                 )
                 self.assertEqual(1, result.returncode, result.stderr)
                 self.assertIn("type.unreadable-value", result.stderr)
+        # A sized `&out` is readable; definite assignment decides when.
         result = self.run_source(
-            "module app; void check(&out bool flag) { if (flag) {} }",
+            "module app; void check(&in i32[] values, &out usize index, &out bool flag) { "
+            "i32 value = values[index]; if (flag) {} }",
             "--check-types", "--diagnostic-format", "stable",
         )
-        self.assertEqual(1, result.returncode, result.stderr)
-        self.assertIn("type.unreadable-value", result.stderr)
+        self.assertEqual(0, result.returncode, result.stderr)
 
     def test_concrete_expression_types_match_independent_stage0_projection(self):
         fixtures = (

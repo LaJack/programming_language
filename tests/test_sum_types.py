@@ -122,9 +122,7 @@ class SumTypeTests(unittest.TestCase):
 
     def test_generates_nominal_union_from_comptime_string_slice(self):
         ast = self.runtime_ast('''
-            comptime str[2] names;
-            comptime names[0] = "none";
-            comptime names[1] = "some";
+            comptime str[2] names = ["none", "some"];
             pub comptime type Choice = Union(names[..]);
             Choice value = Choice.none;
         ''')
@@ -136,11 +134,9 @@ class SumTypeTests(unittest.TestCase):
 
     def test_generates_union_with_payload_metadata(self):
         ast = self.runtime_ast('''
-            comptime UnionVariant[2] variants;
-            comptime variants[0] = variant("none");
-            comptime variants[1] = variant(
-                "some", field("value", i32)
-            );
+            comptime UnionVariant[2] variants = [
+                variant("none"), variant("some", field("value", i32))
+            ];
             comptime type Choice = Union(variants[..]);
             Choice value = Choice.some(42);
         ''')
@@ -151,8 +147,7 @@ class SumTypeTests(unittest.TestCase):
 
     def test_computed_type_alias_preserves_identity(self):
         ast = self.runtime_ast('''
-            comptime str[1] names;
-            comptime names[0] = "ready";
+            comptime str[1] names = ["ready"];
             comptime type State = Union(names[..]);
             comptime type Alias = State;
             Alias state = State.ready;
@@ -163,8 +158,7 @@ class SumTypeTests(unittest.TestCase):
     def test_computed_type_binding_is_immutable(self):
         with self.assertRaisesRegex(CompileTimeError, 'immutable'):
             self.runtime_ast('''
-                comptime str[1] names;
-                comptime names[0] = "ready";
+                comptime str[1] names = ["ready"];
                 comptime type State = Union(names[..]);
                 comptime State = i32;
             ''')

@@ -443,7 +443,7 @@ class BootstrapTypingTests(unittest.TestCase):
         result = self.run_source("module app; comptime type Integer = i32; Integer value = 1;",
                                  "--check-types", "--diagnostic-format", "stable")
         self.assertEqual(0, result.returncode, result.stderr)
-        result = self.run_source("module app; comptime str[1] names; comptime names[0] = \"only\"; "
+        result = self.run_source("module app; comptime str[1] names = [\"only\"]; "
                                  "comptime type Choice = Union(names[..]); void f() { Choice value; }",
                                  "--check-types", "--diagnostic-format", "stable")
         self.assertEqual(3, result.returncode, result.stderr)

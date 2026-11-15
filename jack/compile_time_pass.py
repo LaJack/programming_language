@@ -7,7 +7,7 @@ from typing import Callable, Iterable
 
 try:
     from .ast_nodes import MemberExpression
-    from .borrow_modes import borrow_mode_can_write, borrow_mode_compatible
+    from .borrow_modes import borrow_assigns_referent, borrow_mode_can_write, borrow_mode_compatible
     from .builtin_types import (
         BUILTIN_TYPE_SPECS,
         bitwise_value,
@@ -76,7 +76,7 @@ try:
     from .source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue, SpelledName
 except ImportError:
     from ast_nodes import MemberExpression
-    from borrow_modes import borrow_mode_can_write, borrow_mode_compatible
+    from borrow_modes import borrow_assigns_referent, borrow_mode_can_write, borrow_mode_compatible
     from builtin_types import (
         BUILTIN_TYPE_SPECS,
         bitwise_value,
@@ -173,6 +173,12 @@ class TypeLayout:
 class ComptimeStructValue:
     type_ref: TypeReference
     fields: dict[str, LiteralExpression]
+
+
+@dataclass
+class ComptimeUnassigned:
+    """Comptime storage that holds no value yet (D2, D14): reading it is an error."""
+    type_ref: TypeReference
 
 
 @dataclass
@@ -311,6 +317,33 @@ class ComptimeBorrowValue:
         )
 
 
+def _require_assigned(literal: LiteralExpression, label: str, context: str = 'use') -> None:
+    """Comptime reports a read of storage with no value as it happens (D14, D19).
+    A struct assigned field by field must have every field assigned."""
+    value = literal.value
+    if type(value) is ComptimeUnassigned:
+        raise CompileTimeError(f'Cannot {context} "{label}" because it is uninitialized.')
+    if type(value) is ComptimeStructValue:
+        for name, field in value.fields.items():
+            if type(field.value) is ComptimeUnassigned:
+                raise CompileTimeError(
+                    f'Cannot {context} "{label}" because it is partially initialized; '
+                    f'"{label}.{name}" has no value.'
+                )
+
+
+def _place_label(expression: object) -> str:
+    if type(expression) is str:
+        return expression
+    if type(expression) is VariableExpression:
+        return expression.name
+    if isinstance(expression, MemberExpression):
+        return f'{_place_label(expression.target)}.{expression.member}'
+    if type(expression) is IndexExpression:
+        return f'{_place_label(expression.target)}[...]'
+    return 'value'
+
+
 def _clone_comptime_literal(literal: LiteralExpression) -> LiteralExpression:
     value = literal.value
     if value is None or type(value) in {bool, int, float, str, bytes}:
@@ -330,6 +363,8 @@ def _clone_comptime_literal(literal: LiteralExpression) -> LiteralExpression:
         cloned_value = ComptimeOpaqueValue(
             value.type_ref.__deepcopy__({}), value.value
         )
+    elif type(value) is ComptimeUnassigned:
+        cloned_value = ComptimeUnassigned(value.type_ref.__deepcopy__({}))
     elif type(value) in {
         ComptimeVectorValue,
         ComptimeFileValue,
@@ -397,9 +432,10 @@ class CompileTimeScope:
         current = scope.variables[parts[0]]
         current_path = parts[0]
         for field_name in parts[1:-1]:
-            current = self._field_value(current, field_name, current_path)
+            current = self._field_value(current, field_name, current_path, writing=True)
             current_path = f'{current_path}.{field_name}'
 
+        current = self._writable_target(current, current_path)
         struct_value = self._struct_value(current, current_path)
         field_name = parts[-1]
         if field_name not in struct_value.fields:
@@ -411,7 +447,9 @@ class CompileTimeScope:
         current_field.type = value.type
         return True
 
-    def get(self, name: str) -> LiteralExpression | None:
+    def get(self, name: str, *, writing: bool = False) -> LiteralExpression | None:
+        """The storage `name` denotes; `writing` applies the rules of a write
+        to the containers along a dotted path."""
         parts = name.split('.')
         scope = self._scope_containing(parts[0])
         if scope is None:
@@ -420,16 +458,34 @@ class CompileTimeScope:
         current = scope.variables[parts[0]]
         current_path = parts[0]
         for field_name in parts[1:]:
-            current = self._field_value(current, field_name, current_path)
+            current = self._field_value(current, field_name, current_path, writing=writing)
             current_path = f'{current_path}.{field_name}'
 
         return current
 
-    def _field_value(
-        self, value: LiteralExpression, field_name: str, current_path: str
-    ) -> LiteralExpression:
+    def _writable_target(self, value: LiteralExpression, current_path: str) -> LiteralExpression:
+        """The storage a write through `value` reaches; part of an unassigned
+        value cannot be written (D2, D14)."""
         if isinstance(value.value, ComptimeBorrowValue):
+            if not value.value.mutable:
+                raise CompileTimeError('Cannot assign through a read-only comptime borrow.')
             value = value.value.element_cell(0)
+        if type(value.value) is ComptimeUnassigned:
+            raise CompileTimeError(
+                f'Cannot assign part of "{current_path}" because it is uninitialized; '
+                'initialize it as a whole.'
+            )
+        return value
+
+    def _field_value(
+        self, value: LiteralExpression, field_name: str, current_path: str, *, writing: bool = False
+    ) -> LiteralExpression:
+        if writing:
+            value = self._writable_target(value, current_path)
+        elif isinstance(value.value, ComptimeBorrowValue):
+            value = value.value.element_cell(0)
+        if type(value.value) is ComptimeUnassigned:
+            raise CompileTimeError(f'Cannot use "{current_path}" because it is uninitialized.')
         struct_value = self._struct_value(value, current_path)
         if field_name not in struct_value.fields:
             raise CompileTimeError(
@@ -984,7 +1040,7 @@ class CompileTimePass:
             )]
         if declaration.comptime:
             if declaration.expr is None:
-                value = self._default_literal(runtime_type, scope)
+                value = self._declared_comptime_value(declaration, runtime_type, scope)
             else:
                 value = self._eval_comptime_expression(declaration.expr, scope)
                 value = LiteralExpression(
@@ -1746,6 +1802,8 @@ class CompileTimePass:
                     return [], copy.deepcopy(expression)
                 if value.type == 'type':
                     raise CompileTimeError(f'Cannot use type "{expression.name}" as a runtime value.')
+                # Runtime code reads the comptime value here (D14).
+                _require_assigned(value, expression.name)
                 if self._is_comptime_struct_literal(value):
                     raise CompileTimeError(
                         f'Cannot use comptime struct value "{expression.name}" as a runtime value; access a field instead.'
@@ -2500,7 +2558,14 @@ class CompileTimePass:
                         self._type_name(runtime_type),
                     )
             expression = BorrowExpression(expected_type.borrow, expression)
-        value = self._eval_comptime_expression(expression, scope)
+        previous = self.executor.assigning_borrow
+        self.executor.assigning_borrow = (
+            type(expression) is BorrowExpression and borrow_assigns_referent(expected_type)
+        )
+        try:
+            value = self._eval_comptime_expression(expression, scope)
+        finally:
+            self.executor.assigning_borrow = previous
         runtime_type = self._apply_type_reference(expected_type, scope)
         return LiteralExpression(
             self._cast_comptime(value.value, runtime_type, source_type=value.type),
@@ -2621,6 +2686,7 @@ class CompileTimePass:
 
         return_type = self._apply_type_reference(declaration.return_type, function_scope)
         returned = self._eval_comptime_statements(declaration.body, function_scope)
+        self._require_out_parameters_assigned(declaration.parameters, function_scope)
         if returned is None:
             if self._is_void_type(return_type):
                 return LiteralExpression(None, 'void')
@@ -3015,6 +3081,25 @@ class CompileTimePass:
             and receiver.value.cell is not None
         ):
             receiver = receiver.value.cell
+        receiver_label = receiver_name or _place_label(call.callee.target if call.callee is not None else 'self')
+        if type(receiver.value) is ComptimeUnassigned:
+            receiver_type = receiver.value.type_ref
+            receiver_declaration = self.types.get(self._type_name(receiver_type))
+            if getattr(receiver_declaration, 'source_name', None) in {'Vector', 'StringBuilder'}:
+                if method_name != 'init':
+                    _require_assigned(receiver, receiver_label)
+                # `init` assigns an unassigned intrinsic resource.
+                receiver.value = self._default_literal(receiver_type, CompileTimeScope()).value
+            elif type(receiver_declaration) is TypeDeclaration:
+                candidate = self._method_declaration_for(receiver_declaration, method_name)
+                if candidate.self_parameter is None or not borrow_assigns_referent(
+                    candidate.self_parameter.type
+                ):
+                    _require_assigned(receiver, receiver_label)
+                # An `&out self` method assigns it field by field.
+                self._open_for_assignment(receiver)
+            else:
+                _require_assigned(receiver, receiver_label)
         if type(receiver.value) is ComptimeVectorValue:
             return self._eval_comptime_vector_method(
                 receiver.value, method_name, call.parameters, scope
@@ -3030,6 +3115,11 @@ class CompileTimePass:
         )
         type_decl = self._type_declaration_for(receiver_value.type_ref)
         method = self._method_declaration_for(type_decl, method_name)
+        self_assigns = (
+            method.self_parameter is not None and borrow_assigns_referent(method.self_parameter.type)
+        )
+        if not self_assigns:
+            _require_assigned(receiver, receiver_label)
 
         expected = len(method.parameters)
         actual = len(call.parameters)
@@ -3039,7 +3129,7 @@ class CompileTimePass:
             )
 
         method_scope = CompileTimeScope(scope)
-        method_scope.declare('self', receiver)
+        method_scope.declare('self', self._self_borrow(receiver, method))
         for parameter, argument in zip(method.parameters, call.parameters):
             value = self._eval_comptime_argument(
                 argument, parameter.type, scope
@@ -3048,6 +3138,12 @@ class CompileTimePass:
 
         return_type = self._apply_type_reference(method.return_type, method_scope)
         returned = self._eval_comptime_statements(method.body, method_scope)
+        self._require_out_parameters_assigned(method.parameters, method_scope)
+        if self_assigns:
+            try:
+                _require_assigned(receiver, 'self')
+            except CompileTimeError:
+                raise CompileTimeError('"self" must be initialized before returning.') from None
         if returned is None:
             if self._is_void_type(return_type):
                 return LiteralExpression(None, 'void')
@@ -3509,6 +3605,87 @@ class CompileTimePass:
             f'Comptime type "{self._type_name(type_ref)}" is not implemented yet.'
         )
 
+    def _unassigned_literal(
+        self, type_ref: TypeReference, scope: CompileTimeScope, *, by_field: bool
+    ) -> LiteralExpression:
+        """Storage with no value yet (D14). A struct is assigned field by field,
+        as at runtime; `MaybeUninit(T)` storage needs no assignment."""
+        name = self._type_name(type_ref)
+        if not self._comptime_has_lifetime(type_ref):
+            return self._default_literal(type_ref, scope)
+        declaration = self.types.get(name)
+        if (
+            by_field
+            and type(declaration) is TypeDeclaration
+            and not declaration.extern
+            and type_ref.array_size is None
+            and declaration.source_name not in {'Vector', 'StringBuilder'}
+            and self._is_struct_type(type_ref)
+        ):
+            fields: dict[str, LiteralExpression] = {}
+            for field in declaration.fields:
+                field_type = self._apply_type_reference(field.type, scope)
+                if self._comptime_has_lifetime(field_type):
+                    fields[field.name] = LiteralExpression(
+                        ComptimeUnassigned(copy.deepcopy(field_type)), self._type_name(field_type)
+                    )
+                else:
+                    fields[field.name] = self._default_literal(field_type, scope)
+            return LiteralExpression(ComptimeStructValue(copy.deepcopy(type_ref), fields), name)
+        return LiteralExpression(ComptimeUnassigned(copy.deepcopy(type_ref)), name)
+
+    def _self_borrow(self, receiver: LiteralExpression, method: FunctionDeclaration) -> LiteralExpression:
+        """`self` is a borrow of the receiver with the method's access mode, so
+        `&in self` cannot write it (D16)."""
+        mode = method.self_parameter.type.borrow if method.self_parameter is not None else 'inout'
+        type_ref = self._literal_type_reference(receiver)
+        type_ref.borrow = mode
+        return LiteralExpression(
+            ComptimeBorrowValue(type_ref, borrow_mode_can_write(mode), cell=receiver),
+            self._type_name(type_ref),
+        )
+
+    def _open_for_assignment(self, cell: LiteralExpression) -> None:
+        """An unassigned struct reached through `&out` is assigned field by field."""
+        if type(cell.value) is ComptimeUnassigned:
+            opened = self._unassigned_literal(cell.value.type_ref, CompileTimeScope(), by_field=True)
+            cell.value = opened.value
+
+    def _require_out_parameters_assigned(
+        self, parameters: Iterable[VariableDeclaration], scope: CompileTimeScope
+    ) -> None:
+        """A normal return leaves every sized `&out` parameter assigned (D16)."""
+        for parameter in parameters:
+            if not borrow_assigns_referent(parameter.type):
+                continue
+            bound = scope.variables.get(parameter.name)
+            if bound is None:
+                continue
+            cell = bound.value.cell if type(bound.value) is ComptimeBorrowValue else bound
+            if cell is None:
+                continue
+            try:
+                _require_assigned(cell, parameter.name)
+            except CompileTimeError:
+                raise CompileTimeError(
+                    f'"{parameter.name}" must be initialized before returning.'
+                ) from None
+
+    def _comptime_has_lifetime(self, type_ref: TypeReference) -> bool:
+        return getattr(self.types.get(type_ref.name), 'language_item', None) != 'MaybeUninit'
+
+    def _declared_comptime_value(
+        self, declaration: VariableDeclaration, runtime_type: TypeReference, scope: CompileTimeScope
+    ) -> LiteralExpression:
+        """A declaration without an initializer holds no value; with constructor
+        arguments, `init` assigns it, except for the intrinsic comptime resources."""
+        intrinsic = getattr(self.types.get(self._type_name(runtime_type)), 'source_name', None) in {
+            'Vector', 'StringBuilder'
+        }
+        if declaration.constructor_args is not None and intrinsic:
+            return self._default_literal(runtime_type, scope)
+        return self._unassigned_literal(runtime_type, scope, by_field=True)
+
     def _default_value(
         self, type_ref: TypeReference, scope: CompileTimeScope | None = None
     ) -> object:
@@ -3767,7 +3944,7 @@ class CompileTimePass:
             return self._array_type(value.value)
         if type(value.value) is ComptimeBorrowValue:
             return copy.deepcopy(value.value.type_ref)
-        if type(value.value) is ComptimeOpaqueValue:
+        if type(value.value) in {ComptimeOpaqueValue, ComptimeUnassigned}:
             return copy.deepcopy(value.value.type_ref)
         return TypeReference(value.type)
 
@@ -4678,6 +4855,8 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         self.compile_time_pass = compile_time_pass
         self.caught_errors: list[ComptimeRaisedError] = []
         self.lexical_depth = 0
+        # Set while binding a sized `&out` argument, which need not hold a value.
+        self.assigning_borrow = False
 
     def _execute_statement(self, statement, scope, allow_return):
         if isinstance(statement, Block):
@@ -4727,7 +4906,9 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         if variant is not None:
             return self._eval_enum_variant(variant, scope)
         if isinstance(expression, MemberExpression):
-            return _clone_comptime_literal(self._member_cell(expression, scope))
+            field = self._member_cell(expression, scope)
+            _require_assigned(field, _place_label(expression))
+            return _clone_comptime_literal(field)
         return super()._eval_expression(expression, scope)
 
     def _is_comptime_place(self, expression: Expression) -> bool:
@@ -4745,11 +4926,21 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         return self._eval_expression(expression, scope)
 
     def _member_cell(
-        self, expression: MemberExpression, scope: CompileTimeScope
+        self, expression: MemberExpression, scope: CompileTimeScope, *, writing: bool = False
     ) -> LiteralExpression:
         target = self._receiver_cell(expression.target, scope)
         if isinstance(target.value, ComptimeBorrowValue) and target.value.cell is not None:
+            if writing and not target.value.mutable:
+                raise CompileTimeError('Cannot assign through a read-only comptime borrow.')
             target = target.value.cell
+        if type(target.value) is ComptimeUnassigned:
+            label = _place_label(expression.target)
+            if writing:
+                raise CompileTimeError(
+                    f'Cannot assign part of "{label}" because it is uninitialized; '
+                    'initialize it as a whole.'
+                )
+            raise CompileTimeError(f'Cannot use "{label}" because it is uninitialized.')
         if not isinstance(target.value, ComptimeStructValue):
             raise CompileTimeError(
                 f'Cannot access member "{expression.member}" on comptime value of type "{target.type}".',
@@ -4786,7 +4977,7 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
     ) -> None:
         runtime_type = self.compile_time_pass._apply_type_reference(declaration.type, scope)
         if declaration.expr is None:
-            value = self.compile_time_pass._default_literal(runtime_type, scope)
+            value = self.compile_time_pass._declared_comptime_value(declaration, runtime_type, scope)
         else:
             value = self._eval_expression(declaration.expr, scope)
             value = LiteralExpression(
@@ -4811,7 +5002,7 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
             else self._assignment_cell(assignment.name, scope)
         )
         if type(assignment.name) is str:
-            current = scope.get(assignment.name)
+            current = scope.get(assignment.name, writing=True)
             if current is None:
                 raise CompileTimeError(
                     f'Comptime assignment targets unknown variable "{assignment.name}".'
@@ -4823,10 +5014,12 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
 
         value = self._eval_expression(assignment.expr, scope)
         if type(assignment.name) is str:
-            current = scope.get(assignment.name)
+            current = scope.get(assignment.name, writing=True)
             assert current is not None
 
             if isinstance(current.value, ComptimeBorrowValue):
+                if not current.value.mutable:
+                    raise CompileTimeError('Cannot assign through a read-only comptime borrow.')
                 target = current.value.element_cell(0)
                 target_type = self.compile_time_pass._literal_type_reference(target)
                 target.value = self.compile_time_pass._cast_comptime(
@@ -4924,7 +5117,9 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                 and value.value.array is None
                 and value.value.cell is not None
             ):
+                _require_assigned(value.value.cell, variable.name)
                 return _clone_comptime_literal(value.value.cell)
+            _require_assigned(value, variable.name)
             return _clone_comptime_literal(value)
         if scope.contains_root(variable.name):
             raise CompileTimeError(
@@ -4991,6 +5186,11 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
             raise CompileTimeError(
                 f'Comptime borrow references runtime name "{expression.expr.name}".'
             )
+        if self.assigning_borrow:
+            # A sized `&out` argument may hold no value; the callee assigns it.
+            self.compile_time_pass._open_for_assignment(target)
+        elif type(target.value) is not ComptimeBorrowValue:
+            _require_assigned(target, expression.expr.name)
         if type(target.value) is ComptimeBorrowValue:
             if mutable and not target.value.mutable:
                 raise CompileTimeError('Cannot create a writable borrow from a read-only borrow.')
@@ -5022,6 +5222,7 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         self, expression: IndexExpression, scope: CompileTimeScope
     ) -> LiteralExpression:
         target = self._storage_value(expression.target, scope)
+        _require_assigned(target, _place_label(expression.target))
         index = self._index_value(expression.index, scope)
         return copy.deepcopy(self._indexed_cell(target, index))
 
@@ -5136,9 +5337,14 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
 
     def _assignment_cell(self, target: Expression, scope: CompileTimeScope) -> LiteralExpression:
         if isinstance(target, MemberExpression):
-            return self._member_cell(target, scope)
+            return self._member_cell(target, scope, writing=True)
         if type(target) is IndexExpression:
             indexed = self._storage_value(target.target, scope)
+            if type(indexed.value) is ComptimeUnassigned:
+                raise CompileTimeError(
+                    f'Cannot assign part of "{_place_label(target.target)}" because it is '
+                    'uninitialized; initialize it as a whole.'
+                )
             index = self._index_value(target.index, scope)
             return self._indexed_cell(indexed, index, require_mutable=True)
         if type(target) is VariableExpression:
@@ -5177,6 +5383,7 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
     ) -> LiteralExpression:
         mutable = borrow_mode_can_write(mode)
         target = self._storage_value(expression.target, scope)
+        _require_assigned(target, _place_label(expression.target))
         if type(target.value) is ComptimeArrayValue:
             array = target.value
             base_start = 0

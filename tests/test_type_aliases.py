@@ -208,8 +208,7 @@ class TypeAliasDeclarationTests(unittest.TestCase):
 
     def test_computed_unions_still_create_types(self):
         ast = apply_compile_time_pass(parse('''
-            comptime str[1] names;
-            comptime names[0] = "ready";
+            comptime str[1] names = ["ready"];
             comptime type State = Union(names[..]);
             comptime type Alias = State;
             Alias state = State.ready;

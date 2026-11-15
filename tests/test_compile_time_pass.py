@@ -9,6 +9,9 @@ from jack.interpreter import EvaluationError, Interpreter
 from jack.parser import ParseError, parse
 from jack.semantic_pass import SemanticError
 
+# A host binding that hands comptime an opaque C handle.
+OPAQUE_HANDLE = {'open_handle': lambda: object()}
+
 
 def assert_no_comptime(test_case: unittest.TestCase, nodes):
     for node in nodes:
@@ -379,6 +382,7 @@ class CompileTimePassTests(unittest.TestCase):
             }
 
             comptime Box box;
+            comptime box.point = Point { x = 0, y = 0 };
             comptime box.point.x = 2;
             comptime box.point.y = 5;
             comptime box.scale = 3;
@@ -584,7 +588,7 @@ class CompileTimePassTests(unittest.TestCase):
                 i32 x;
             }
 
-            comptime Point point;
+            comptime Point point = Point { x = 1 };
             Point runtime = point;
         ''')
 
@@ -597,7 +601,7 @@ class CompileTimePassTests(unittest.TestCase):
                 i32 x;
             }
 
-            comptime Point point;
+            comptime Point point = Point { x = 1 };
             print(point);
         ''')
 
@@ -614,8 +618,8 @@ class CompileTimePassTests(unittest.TestCase):
                 i32 x;
             }
 
-            comptime Left left;
-            comptime Right right;
+            comptime Left left = Left { x = 1 };
+            comptime Right right = Right { x = 2 };
             comptime left = right;
         ''')
 
@@ -670,17 +674,18 @@ class CompileTimePassTests(unittest.TestCase):
     def test_comptime_struct_can_hold_opaque_extern_field(self):
         ast = parse('''
             extern "c" type FILE;
+            extern "c" &inout FILE open_handle();
 
             struct File {
                 &inout FILE handle;
             }
 
-            comptime File file;
+            comptime File file = File { handle = open_handle() };
             comptime print(file);
         ''')
 
         messages: list[str] = []
-        compiled = apply_compile_time_pass(ast, print_handler=messages.append)
+        compiled = apply_compile_time_pass(ast, print_handler=messages.append, externs=OPAQUE_HANDLE)
 
         self.assertEqual(['file = File{handle = <opaque &inout FILE>}'], messages)
         self.assertFalse(any(node.comptime for node in compiled))
@@ -735,21 +740,23 @@ class CompileTimePassTests(unittest.TestCase):
     def test_opaque_comptime_field_cannot_feed_runtime_values(self):
         ast = parse('''
             extern "c" type FILE;
+            extern "c" &inout FILE open_handle();
 
             struct File {
                 &inout FILE handle;
             }
 
-            comptime File file;
+            comptime File file = File { handle = open_handle() };
             &inout FILE leaked = file.handle;
         ''')
 
         with self.assertRaisesRegex(CompileTimeError, 'Cannot use opaque comptime value'):
-            apply_compile_time_pass(ast)
+            apply_compile_time_pass(ast, externs=OPAQUE_HANDLE)
 
     def test_comptime_struct_with_opaque_field_cannot_be_materialized_for_runtime_method_call(self):
         ast = parse('''
             extern "c" type FILE;
+            extern "c" &inout FILE open_handle();
 
             struct File {
                 &inout FILE handle;
@@ -759,16 +766,17 @@ class CompileTimePassTests(unittest.TestCase):
                 }
             }
 
-            comptime File file;
+            comptime File file = File { handle = open_handle() };
             file.touch();
         ''')
 
         with self.assertRaisesRegex(CompileTimeError, 'Cannot materialize opaque comptime field'):
-            apply_compile_time_pass(ast)
+            apply_compile_time_pass(ast, externs=OPAQUE_HANDLE)
 
     def test_nested_opaque_comptime_field_cannot_be_materialized_for_runtime_method_call(self):
         ast = parse('''
             extern "c" type FILE;
+            extern "c" &inout FILE open_handle();
 
             struct File {
                 &inout FILE handle;
@@ -782,12 +790,12 @@ class CompileTimePassTests(unittest.TestCase):
                 }
             }
 
-            comptime Wrapper wrapper;
+            comptime Wrapper wrapper = Wrapper { file = File { handle = open_handle() } };
             wrapper.touch();
         ''')
 
         with self.assertRaisesRegex(CompileTimeError, 'Cannot materialize opaque comptime field'):
-            apply_compile_time_pass(ast)
+            apply_compile_time_pass(ast, externs=OPAQUE_HANDLE)
 
     def test_comptime_receiver_method_call_uses_normal_method_for_plain_receiver_type(self):
         ast = parse('''
@@ -1431,8 +1439,8 @@ class CompileTimePassTests(unittest.TestCase):
 
     def test_comptime_while_is_unwound(self):
         ast = parse('''
-            comptime i32 i;
-            comptime i32 total;
+            comptime i32 i = 0;
+            comptime i32 total = 0;
 
             comptime while (i < 4) {
                 comptime total = total + i;
@@ -1451,7 +1459,7 @@ class CompileTimePassTests(unittest.TestCase):
 
     def test_comptime_for_is_unwound(self):
         ast = parse('''
-            comptime i32 total;
+            comptime i32 total = 0;
 
             comptime for (i32 i = 0; i < 4; i = i + 1) {
                 comptime total = total + i;
@@ -1494,7 +1502,7 @@ class CompileTimePassTests(unittest.TestCase):
 
     def test_comptime_array_index_assignment_len_and_substitution(self):
         ast = parse('''
-            comptime u8[4] buffer;
+            comptime u8[4] buffer = [0; 4];
             comptime buffer[1] = 9;
 
             u8 value = buffer[1];
@@ -1518,7 +1526,7 @@ class CompileTimePassTests(unittest.TestCase):
                 dst[0] = 42;
             }
 
-            comptime u8[4] buffer;
+            comptime u8[4] buffer = [0; 4];
             comptime fill(buffer[..]);
 
             u8 first = buffer[0];
@@ -1534,7 +1542,7 @@ class CompileTimePassTests(unittest.TestCase):
 
     def test_comptime_borrowed_slice_variable_aliases_caller_array(self):
         ast = parse('''
-            comptime u8[4] buffer;
+            comptime u8[4] buffer = [0; 4];
             comptime &inout u8[] window = &inout buffer[1..3];
             comptime window[0] = 77;
 
@@ -1558,7 +1566,7 @@ class CompileTimePassTests(unittest.TestCase):
                 src[0] = 1;
             }
 
-            comptime u8[2] buffer;
+            comptime u8[2] buffer = [0; 2];
             comptime overwrite(buffer[..]);
         ''')
 
@@ -1569,7 +1577,7 @@ class CompileTimePassTests(unittest.TestCase):
         ast = parse('''
             comptime extern "c" i32 second_byte(&in c_void data);
 
-            comptime u8[3] data;
+            comptime u8[3] data = [0; 3];
             comptime data[0] = 10;
             comptime data[1] = 20;
             comptime data[2] = 0;

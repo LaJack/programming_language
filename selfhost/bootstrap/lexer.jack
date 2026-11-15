@@ -9,15 +9,15 @@ import std.memory;
 import std.string;
 
 comptime File token_file = open_read("selfhost/bootstrap/jack.tokens");
-comptime SystemAllocator token_source_allocator;
+comptime SystemAllocator token_source_allocator();
 comptime String(SystemAllocator) token_source = read_to_string(
     SystemAllocator, token_file, token_source_allocator
 );
-comptime SystemAllocator token_variant_allocator;
+comptime SystemAllocator token_variant_allocator();
 comptime Vector(UnionVariant, SystemAllocator) token_variants(
     token_variant_allocator, usize(0)
 );
-comptime SystemAllocator compiled_lexer_allocator;
+comptime SystemAllocator compiled_lexer_allocator();
 comptime CompiledLexer compiled_lexer = compile_lexer(
     true,
     token_source.bytes(),

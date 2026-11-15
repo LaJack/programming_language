@@ -119,8 +119,15 @@ separately, and the struct can be used once all are assigned.
 Anything else is assigned as a whole, so `u8[4] b; b[0] = 1;` is rejected.
 `MaybeUninit(T)` storage begins no lifetime and needs no assignment. A global
 must have an initializer or use constructor syntax, because nothing can show it
-is assigned before a function reads it. Comptime variables are still
-zero-filled; these rules do not yet apply to them.
+is assigned before a function reads it.
+
+Comptime code follows the same rules as it executes (D14): comptime storage
+starts unassigned rather than zero-filled, and comptime evaluation reports a
+read of an unassigned value, a write to part of an unassigned value other than
+a struct field, a normal return that leaves an `&out` parameter unassigned, and
+a write through an `&in` borrow when they happen. A comptime global without an
+initializer is unassigned until a later `comptime` statement assigns it. A path
+comptime does not execute is not checked by it.
 
 Constructed variables use direct construction syntax:
 
@@ -601,7 +608,7 @@ Plain scalar data may cross from compile time to runtime; opaque host values and
 comptime memory resources cannot be materialized as runtime values.
 
 ```jack
-comptime u8[4] buffer;
+comptime u8[4] buffer = [0; 4];
 comptime fill(buffer[..]);
 
 u8 first = buffer[0];
@@ -613,10 +620,7 @@ A comptime type binding can materialize a nominal union from metadata assembled
 by ordinary Jack code:
 
 ```jack
-comptime str[3] names;
-comptime names[0] = "idle";
-comptime names[1] = "running";
-comptime names[2] = "failed";
+comptime str[3] names = ["idle", "running", "failed"];
 pub comptime type State = Union(names[..]);
 ```
 

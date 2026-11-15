@@ -109,7 +109,7 @@ class LexicalBlockTests(unittest.TestCase):
             prefix = 'import std.io; import std.memory; import std.string;\n'
             read = f'''
                 File input = open_read("{data}");
-                SystemAllocator allocator;
+                SystemAllocator allocator();
                 String(SystemAllocator) source = read_to_string(SystemAllocator, input, allocator);
             '''
             entry.write_text(prefix + 'comptime { ' + read + 'str text = source.as_str(); print(text); }')

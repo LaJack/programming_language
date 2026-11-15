@@ -144,10 +144,19 @@ Every length becomes `usize`, including the stored length of a slice.
 
 ### D14. Comptime code follows the runtime rules
 
-Accepted, not implemented, 2026-11-08. This applies P3. In particular,
+Accepted, 2026-11-08; implemented 2026-11-15 (step 4). This applies P3. In particular,
 comptime variables follow D2: no zero fill, and a read before assignment is an
 error. Comptime code runs during compilation, so it can check this exactly as it
 executes.
+
+Scope, decided 2026-11-15: comptime checks the rules as it executes. Storage
+starts unassigned instead of zero-filled, and reading it, writing part of an
+unassigned array, returning without assigning an `&out` parameter and writing
+through an `&in` borrow are reported when they happen. A path comptime does not
+execute is not checked. Stage 0 also never runs its semantic pass on a generic
+specialization used only at comptime, because it never reaches the runtime
+program; the bootstrap checker checks generic bodies before specialization, so
+the self-hosted compiler closes that gap.
 
 ### D15. No ownership: resources are released explicitly with `defer` and `errdefer`
 
@@ -216,7 +225,7 @@ them (P1).
 ### D19. Comptime and the interpreter report only undefined behavior
 
 Accepted, implemented for arithmetic, 2026-11-08. Out-of-range indexes are
-already reported; reads of unassigned comptime values wait for D14. Uses of
+already reported, and since D14 so are reads of unassigned comptime values. Uses of
 dangling borrows are not detected (D16). Resolves OPEN-4. Comptime and the
 interpreter wrap and truncate exactly as native code does (P3). They report
 undefined behavior as errors: division by zero, `MIN / -1`, `MIN % -1`,

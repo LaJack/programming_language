@@ -442,7 +442,25 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    `freeze_lexer` filling unassigned arrays element by element (stage 0 never
    checked it because it only runs at comptime); it now assigns each array
    first.
-4. Comptime follows the runtime rules (D14).
+4. **Done.** Comptime follows the runtime rules as it executes (D14; scope
+   decided 2026-11-15). `ComptimeUnassigned` marks storage with no value:
+   `_unassigned_literal` gives a declaration without an initializer (local or
+   global) an unassigned value, a struct one per field (`MaybeUninit` fields
+   exempt); `_declared_comptime_value` keeps intrinsic `Vector`/`StringBuilder`
+   construction. `_require_assigned` reports reads (variables, members, indexes,
+   slices, explicit borrows, by-value receivers); `_assignment_cell`,
+   `_member_cell(writing=True)` and `CompileTimeScope.get(writing=True)` reject
+   writes to part of an unassigned value; a sized `&out` argument binds without
+   a read (`assigning_borrow`) and `_open_for_assignment` lets an unassigned
+   struct be assigned field by field; `_require_out_parameters_assigned` checks
+   `&out` parameters and `&out self` after a normal return. Methods bind `self`
+   as a borrow with their own access mode (`_self_borrow`), and writes through
+   read-only borrows are rejected. Stage 0's semantic pass still never sees a
+   generic specialization used only at comptime; the bootstrap checker covers
+   generic bodies statically. Tests: `tests/test_comptime_assignment.py`; the
+   fixtures that relied on zero fill now assign whole values, the opaque-handle
+   tests obtain their handle from a registered extern, and the bootstrap lexer
+   constructs its comptime allocators.
 
 Deferred: `MaybeUninit` (judge after 3c), the catch-handler redesign (OPEN-3).
 

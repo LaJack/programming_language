@@ -195,7 +195,7 @@ CASES = (
         "cannot be called at comptime", Reject("type.runtime-only-call")),
     DifferentialCase(
         "comptime_struct_as_runtime_value",
-        "struct Point { i32 x; } comptime Point point; Point runtime = point;",
+        "struct Point { i32 x; } comptime Point point = Point { x = 1 }; Point runtime = point;",
         "as a runtime value", Reject("type.comptime-value-at-runtime")),
     DifferentialCase(
         "unmarked_assignment_to_comptime_variable",
@@ -221,10 +221,15 @@ CASES = (
         "comptime i32 n = 3; i32 y = n;", None, Check()),
     DifferentialCase(
         "comptime_struct_field_read_at_runtime",
-        "struct P { i32 x; } comptime P p; i32 y = p.x;", None, Check()),
+        "struct P { i32 x; } comptime P p = P { x = 1 }; i32 y = p.x;", None, Check()),
     DifferentialCase(
         "comptime_array_element_read_at_runtime",
-        "comptime i32[2] a; i32 y = a[0];", None, Check()),
+        "comptime i32[2] a = [1, 2]; i32 y = a[0];", None, Check()),
+    # Comptime storage starts unassigned and comptime reports a read as it runs (D14).
+    DifferentialCase(
+        "comptime_unassigned_read",
+        "comptime i32 g; i32 y = g;",
+        "because it is uninitialized", Check(), later_pass=COMPTIME_EXECUTION),
     DifferentialCase(
         "comptime_union_value_at_runtime",
         "union U { a; b; } comptime U u = U.a; U v = u;", None, Check()),
@@ -233,20 +238,20 @@ CASES = (
         "comptime i32 offset; comptime offset = 2;", None, Check(("comptime_value",))),
     DifferentialCase(
         "comptime_struct_passed_to_runtime_call",
-        "struct P { i32 x; } comptime P p; void show(&in P q) { } show(p);",
+        "struct P { i32 x; } comptime P p = P { x = 1 }; void show(&in P q) { } show(p);",
         "cannot receive a comptime st", Reject("type.comptime-value-at-runtime")),
     DifferentialCase(
         "comptime_struct_as_generic_value_argument",
-        "struct P { i32 x; } struct D(comptime P cfg) { i32 v; } comptime P p; D(p) d = D(p) { v = 0 };",
+        "struct P { i32 x; } struct D(comptime P cfg) { i32 v; } comptime P p = P { x = 1 }; D(p) d = D(p) { v = 0 };",
         None, Check(("comptime_value",))),
     DifferentialCase(
         "comptime_struct_for_comptime_parameter",
-        "struct P { i32 x; } void configure(comptime P cfg) { } comptime P p; configure(p);",
+        "struct P { i32 x; } void configure(comptime P cfg) { } comptime P p = P { x = 1 }; configure(p);",
         None, Check()),
     DifferentialCase(
         "comptime_struct_for_runtime_parameter",
         "struct P { i32 x; } void configure(comptime P cfg, &in P other) { } "
-        "comptime P p; configure(p, p);",
+        "comptime P p = P { x = 1 }; configure(p, p);",
         "cannot rec", Reject("type.comptime-value-at-runtime")),
     DifferentialCase(
         "constant_declared_in_function",
@@ -330,7 +335,7 @@ CASES = (
         None, Check()),
     DifferentialCase(
         "comptime_print_of_struct",
-        "struct Point { i32 x; } comptime Point point; comptime print(point);",
+        "struct Point { i32 x; } comptime Point point = Point { x = 1 }; comptime print(point);",
         None, Check(("comptime_value",))),
     DifferentialCase(
         "implicit_borrow_to_c_void_parameter",

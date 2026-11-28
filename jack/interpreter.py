@@ -979,8 +979,9 @@ class Interpreter:
 
     def _execute_hir_raise(self, statement: HIRRaise, scope: SymbolTable) -> None:
         payload = self._read_value(self._eval_hir_expression(statement.expr, scope))
-        type_name = payload.__class__.__name__
-        raise JackRaisedError(JackErrorValue(type_name, copy.deepcopy(payload)))
+        # The checked error type, not the value's Python class: a union value is
+        # a JackEnumValue whatever its Jack type.
+        raise JackRaisedError(JackErrorValue(statement.error_type.name, copy.deepcopy(payload)))
 
     def _execute_hir_rethrow(self) -> None:
         if not self.caught_errors:

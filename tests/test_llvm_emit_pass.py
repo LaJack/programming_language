@@ -376,7 +376,7 @@ class LLVMEmitPassTests(unittest.TestCase):
         self.assertEqual(0, completed.returncode)
         self.assertEqual('result = 23\nerror.code = 8\n', completed.stdout)
 
-    def test_error_payloads_are_inline_and_deterministically_ordered(self):
+    def test_error_payloads_are_unions_without_allocation(self):
         llvm_source = self.emit('''
             struct ZebraError { i32 code; }
             struct AlphaError { i32 code; }
@@ -394,13 +394,24 @@ class LLVMEmitPassTests(unittest.TestCase):
             }
         ''')
 
-        self.assertIn(
-            '%jack.error.payload = type { %"AlphaError", %"ZebraError" }',
-            llvm_source,
-        )
-        self.assertIn('insertvalue %jack.error.payload zeroinitializer', llvm_source)
-        self.assertIn('extractvalue %jack.error.payload', llvm_source)
+        # Both errors hold one i32, so the payload is a 4-byte union (D22, E1).
+        self.assertIn('%jack.error.payload.4.4 = type { i32, [0 x i8] }', llvm_source)
+        self.assertRegex(llvm_source, r'%jack\.result\.\d+ = type \{ i1, i32, %jack\.error\.payload\.4\.4 \}')
         self.assertNotIn('@malloc', llvm_source)
+
+    def test_each_function_returns_a_payload_sized_to_its_own_errors(self):
+        llvm_source = self.emit('''
+            struct Small { u8 code; }
+            struct Large { i64 first; i64 second; }
+            i32 small() raises Small { raise Small { code = 1 }; }
+            i32 large() raises Large, Small { raise Large { first = 1, second = 2 }; }
+            i32 caller() raises Large, Small { return small() + large(); }
+            try { print(caller()); } catch Small { print(1); } catch Large error { print(error.second); }
+        ''')
+        self.assertIn('%jack.error.payload.1.1 = type { i8, [0 x i8] }', llvm_source)
+        self.assertIn('%jack.error.payload.16.8 = type { i64, [8 x i8] }', llvm_source)
+        self.assertRegex(llvm_source, r'%jack\.result\.\d+ = type \{ i1, i32, %jack\.error\.payload\.1\.1, i32 \}')
+        self.assertRegex(llvm_source, r'%jack\.result\.\d+ = type \{ i1, i32, %jack\.error\.payload\.16\.8, i32 \}')
 
     def test_all_allocas_are_emitted_in_function_entry_blocks(self):
         llvm_source = self.emit('''

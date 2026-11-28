@@ -86,15 +86,24 @@ class LLVMValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(LLVMValidationError, 'does not contain'):
             module.validate()
 
-    def test_rejects_undeclared_concrete_payload_type(self):
+    def test_rejects_undeclared_error_payload_type(self):
         module = LLVMModule(
             type_definitions=[
-                '%jack.error.payload = type { %"MissingError" }',
+                '%jack.result.0 = type { i1, i32, %jack.error.payload.8.8 }',
             ],
             functions=[self.function('ret void')],
         )
 
-        with self.assertRaisesRegex(LLVMValidationError, 'undeclared type'):
+        with self.assertRaisesRegex(LLVMValidationError, 'payload.8.8 is not declared'):
+            module.validate()
+
+    def test_rejects_result_envelope_without_error_payload(self):
+        module = LLVMModule(
+            type_definitions=['%jack.result.0 = type { i1, i32, i64 }'],
+            functions=[self.function('ret void')],
+        )
+
+        with self.assertRaisesRegex(LLVMValidationError, 'does not contain a declared error payload'):
             module.validate()
 
 

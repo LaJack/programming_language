@@ -107,6 +107,16 @@ class InlineFrame:
     return_slot: str | None
 
 
+@dataclass(frozen=True)
+class ErrorPayload:
+    """The payload of an error in flight: an SSA value of `type_name`, which is
+    either one error's own type or a payload union sized for a set of errors."""
+    operand: str
+    type_name: str
+    size: int
+    align: int
+
+
 class FunctionBuilder:
     def __init__(
         self,
@@ -124,7 +134,7 @@ class FunctionBuilder:
         self.entry_alloca_count = 0
         self.env: dict[str, tuple[str, TypeReference]] = dict(lowerer.global_env)
         self.error_handlers: list[str] = []
-        self.caught_errors: list[tuple[str, str]] = []
+        self.caught_errors: list[tuple[str, ErrorPayload]] = []
         self.has_error_slots = False
         self.current_span = declaration.span if declaration is not None else None
         self.current_scope = 0
@@ -223,8 +233,8 @@ class LLVMLoweringPass:
         self.global_env: dict[str, tuple[str, TypeReference]] = {}
         self.string_globals: dict[bytes, str] = {}
         self.error_tags: dict[str, int] = {}
-        self.error_payload_indices: dict[str, int] = {}
-        self.result_types: dict[str, str] = {}
+        self.payload_types: set[str] = set()
+        self.result_types: dict[tuple[str, str], str] = {}
         self.builder: FunctionBuilder | None = None
 
     def lower(self, program: HIRProgram) -> LLVMModule:
@@ -364,14 +374,42 @@ class LLVMLoweringPass:
         return 8, 8
 
     def _declare_error_payload(self) -> None:
-        names = sorted(self.error_tags)
-        self.error_payload_indices = {
-            name: index for index, name in enumerate(names)
-        }
-        fields = ', '.join(self._named_type(name) for name in names) or 'i8'
-        self.module.type_definitions.append(
-            f'%jack.error.payload = type {{ {fields} }}'
-        )
+        # Local error slots hold any error, so they use the union of every error
+        # type; only the stack frame pays for it, not the calling convention.
+        self.slot_payload = self._payload_type(self.error_tags)
+
+    def _payload_type(self, error_names) -> ErrorPayload:
+        """The payload union for a set of errors: sized and aligned for the
+        largest of them, laid out like a union's payload (D22, E1)."""
+        size, align = 1, 1
+        for name in error_names:
+            error_size, error_align = self._abi_size_align(TypeReference(name))
+            size, align = max(size, error_size), max(align, error_align)
+        size = self._align_to(size, align)
+        type_name = f'%jack.error.payload.{size}.{align}'
+        if type_name not in self.payload_types:
+            scalar = {1: 'i8', 2: 'i16', 4: 'i32', 8: 'i64'}[align]
+            self.module.type_definitions.append(
+                f'{type_name} = type {{ {scalar}, [{size - align} x i8] }}'
+            )
+            self.payload_types.add(type_name)
+        return ErrorPayload('zeroinitializer', type_name, size, align)
+
+    def _error_value_payload(self, value: LLVMValue, error_name: str) -> ErrorPayload:
+        size, align = self._abi_size_align(TypeReference(error_name))
+        return ErrorPayload(value.operand, value.type_name, size, align)
+
+    def _convert_payload(self, payload: ErrorPayload, target: ErrorPayload) -> ErrorPayload:
+        """Reinterpret a payload as another layout through memory. The larger
+        layout of the two, which is also the more aligned one, holds both."""
+        if payload.type_name == target.type_name:
+            return payload
+        holder = target if (target.size, target.align) >= (payload.size, payload.align) else payload
+        slot = self._b.alloca(holder.type_name, 'error.cast')
+        self._b.emit(f'store {payload.type_name} {payload.operand}, ptr {slot}')
+        converted = self._b.temp('error.cast')
+        self._b.emit(f'{converted} = load {target.type_name}, ptr {slot}')
+        return ErrorPayload(converted, target.type_name, target.size, target.align)
 
     def _declare_globals(self, program: HIRProgram) -> None:
         for declaration in program.declarations:
@@ -717,7 +755,7 @@ class LLVMLoweringPass:
         if isinstance(statement, HIRRaise):
             value = self._expression(statement.expr, env)
             value = self._coerce(value, statement.error_type)
-            payload = self._error_payload(value, statement.error_type.name)
+            payload = self._error_value_payload(value, statement.error_type.name)
             self._propagate_error(str(self.error_tags[statement.error_type.name]), payload)
             return
         if isinstance(statement, HIRRethrow):
@@ -906,12 +944,7 @@ class LLVMLoweringPass:
         self._b.error_handlers.pop()
         self._b.branch(merge)
         self._b.start(handler)
-        tag = self._b.temp('error.tag')
-        payload = self._b.temp('error.payload')
-        self._b.emit(f'{tag} = load i32, ptr %jack.error.tag.slot')
-        self._b.emit(
-            f'{payload} = load %jack.error.payload, ptr %jack.error.payload.slot'
-        )
+        tag, payload = self._load_error_slot()
         self._scoped_statements(statement.cleanup, dict(env), statement.span)
         self._propagate_error(tag, payload)
         self._b.start(merge)
@@ -925,12 +958,7 @@ class LLVMLoweringPass:
         self._b.error_handlers.pop()
         self._b.branch(merge)
         self._b.start(handler)
-        tag = self._b.temp('error.tag')
-        payload = self._b.temp('error.payload')
-        self._b.emit(f'{tag} = load i32, ptr %jack.error.tag.slot')
-        self._b.emit(
-            f'{payload} = load %jack.error.payload, ptr %jack.error.payload.slot'
-        )
+        tag, payload = self._load_error_slot()
         for catch in statement.catches:
             body_label = self._b.label('catch.body')
             next_label = self._b.label('catch.next')
@@ -944,13 +972,11 @@ class LLVMLoweringPass:
                 if catch.name is not None:
                     type_name = self._type(catch.error_type)
                     slot = self._b.alloca(type_name, 'caught')
-                    value = self._b.temp('caught')
-                    payload_index = self.error_payload_indices[catch.error_type.name]
-                    self._b.emit(
-                        f'{value} = extractvalue %jack.error.payload {payload}, '
-                        f'{payload_index}'
+                    size, align = self._abi_size_align(catch.error_type)
+                    value = self._convert_payload(
+                        payload, ErrorPayload('', type_name, size, align)
                     )
-                    self._b.emit(f'store {type_name} {value}, ptr {slot}')
+                    self._b.emit(f'store {type_name} {value.operand}, ptr {slot}')
                     self._b.declare_debug_variable(
                         catch.name,
                         catch.error_type,
@@ -1463,7 +1489,10 @@ class LLVMLoweringPass:
         payload = self._b.temp('call.payload')
         self._b.emit(f'{tag} = extractvalue {result_type} {result}, 1')
         self._b.emit(f'{payload} = extractvalue {result_type} {result}, 2')
-        self._propagate_error(tag, payload)
+        layout = self._payload_type(error.name for error in call.target.raises)
+        self._propagate_error(
+            tag, ErrorPayload(payload, layout.type_name, layout.size, layout.align)
+        )
         self._b.start(success)
         value_type = self._type(call.type_ref)
         if value_type == 'void':
@@ -1814,21 +1843,21 @@ class LLVMLoweringPass:
         self._b.emit(f'{length} = extractvalue %jack.str {value.operand}, 1')
         return data, length
 
-    def _error_payload(self, value: LLVMValue, error_name: str) -> str:
-        payload = self._b.temp('payload')
-        index = self.error_payload_indices[error_name]
-        self._b.emit(
-            f'{payload} = insertvalue %jack.error.payload zeroinitializer, '
-            f'{value.type_name} {value.operand}, {index}'
-        )
-        return payload
+    def _load_error_slot(self) -> tuple[str, ErrorPayload]:
+        tag = self._b.temp('error.tag')
+        payload = self._b.temp('error.payload')
+        slot = self.slot_payload
+        self._b.emit(f'{tag} = load i32, ptr %jack.error.tag.slot')
+        self._b.emit(f'{payload} = load {slot.type_name}, ptr %jack.error.payload.slot')
+        return tag, ErrorPayload(payload, slot.type_name, slot.size, slot.align)
 
-    def _propagate_error(self, tag: str, payload: str) -> None:
+    def _propagate_error(self, tag: str, payload: ErrorPayload) -> None:
         if self._b.error_handlers:
             self._ensure_error_slots()
+            stored = self._convert_payload(payload, self.slot_payload)
             self._b.emit(f'store i32 {tag}, ptr %jack.error.tag.slot')
             self._b.emit(
-                f'store %jack.error.payload {payload}, ptr %jack.error.payload.slot'
+                f'store {stored.type_name} {stored.operand}, ptr %jack.error.payload.slot'
             )
             self._b.terminate(f'br label %{self._b.error_handlers[-1]}')
             return
@@ -1838,6 +1867,9 @@ class LLVMLoweringPass:
             self._b.terminate('unreachable')
             return
         result_type = self._function_return_type(declaration)
+        own = self._convert_payload(
+            payload, self._payload_type(error.name for error in declaration.raises)
+        )
         first = self._b.temp('error.result')
         second = self._b.temp('error.result')
         third = self._b.temp('error.result')
@@ -1845,7 +1877,7 @@ class LLVMLoweringPass:
         self._b.emit(f'{second} = insertvalue {result_type} {first}, i32 {tag}, 1')
         self._b.emit(
             f'{third} = insertvalue {result_type} {second}, '
-            f'%jack.error.payload {payload}, 2'
+            f'{own.type_name} {own.operand}, 2'
         )
         self._b.terminate(f'ret {result_type} {third}')
 
@@ -1888,7 +1920,7 @@ class LLVMLoweringPass:
         if self._b.has_error_slots:
             return
         self._b.named_alloca('%jack.error.tag.slot', 'i32')
-        self._b.named_alloca('%jack.error.payload.slot', '%jack.error.payload')
+        self._b.named_alloca('%jack.error.payload.slot', self.slot_payload.type_name)
         self._b.has_error_slots = True
 
     def _collect_error_tags(self, program: HIRProgram) -> None:
@@ -1990,11 +2022,12 @@ class LLVMLoweringPass:
         value_type = self._type(declaration.return_type)
         if not declaration.raises:
             return value_type
-        key = value_type.replace(' ', '').replace('%', '').replace('"', '').replace('[', 'a').replace(']', '')
+        payload = self._payload_type(error.name for error in declaration.raises)
+        key = (value_type, payload.type_name)
         name = self.result_types.get(key)
         if name is None:
             name = f'%jack.result.{len(self.result_types)}'
-            fields = 'i1, i32, %jack.error.payload'
+            fields = f'i1, i32, {payload.type_name}'
             if value_type != 'void':
                 fields += f', {value_type}'
             self.module.type_definitions.append(f'{name} = type {{ {fields} }}')

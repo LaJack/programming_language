@@ -117,42 +117,29 @@ class LLVMModule:
             function_names.add(function.name)
             self._validate_function(function)
 
-        uses_payload = any(
-            '%jack.error.payload' in definition
-            for definition in self.type_definitions
-        ) or any(
-            '%jack.error.payload' in _instruction_text(instruction)
+        # Error payloads are unions named by their size and alignment (D22, E1);
+        # every one used must be declared, and every result envelope carries one.
+        payload_uses = {
+            name
             for function in self.functions
             for _, instructions in function.blocks
             for instruction in instructions
-        )
-        if uses_payload and '%jack.error.payload' not in type_names:
-            raise LLVMValidationError('LLVM error payload type is not declared.')
-        payload_definition = next(
-            (
-                definition
-                for definition in self.type_definitions
-                if definition.startswith('%jack.error.payload = type ')
-            ),
-            None,
-        )
-        if payload_definition is not None:
-            payload_body = payload_definition.split(' = type ', 1)[1]
-            references = re.findall(
-                r'%(?:"(?:[^"\\]|\\.)*"|[-A-Za-z$._0-9]+)', payload_body
-            )
-            missing = next((name for name in references if name not in type_names), None)
-            if missing is not None:
-                raise LLVMValidationError(
-                    f'LLVM error payload uses undeclared type {missing}.'
-                )
+            for name in re.findall(r'%jack\.error\.payload\.\d+\.\d+', _instruction_text(instruction))
+        } | {
+            name
+            for definition in self.type_definitions
+            for name in re.findall(r'%jack\.error\.payload\.\d+\.\d+', definition)
+        }
+        missing_payload = next((name for name in sorted(payload_uses) if name not in type_names), None)
+        if missing_payload is not None:
+            raise LLVMValidationError(f'LLVM error payload type {missing_payload} is not declared.')
         for definition in self.type_definitions:
             if (
                 definition.startswith('%jack.result.')
-                and '%jack.error.payload' not in definition
+                and not re.search(r'%jack\.error\.payload\.\d+\.\d+', definition)
             ):
                 raise LLVMValidationError(
-                    'LLVM result envelope does not contain the declared error payload type.'
+                    'LLVM result envelope does not contain a declared error payload type.'
                 )
         for function in self.functions:
             if (

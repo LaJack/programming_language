@@ -466,8 +466,36 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    constructs its comptime allocators.
 
 Next, as of 2026-11-20, in the order proposed to the maintainer:
-- OPEN-3, the catch-handler redesign, which the maintainer deferred until
-  ownership was gone. It is a language decision: write up the options first.
+- Error handling (D22, decided 2026-11-28). Each step lands as its own commit,
+  in stage 0 and the bootstrap together where the language changes:
+  (E1) **Done.** Per-function error ABI, no language change. A raising
+  function's result carries `%jack.error.payload.<size>.<align>`, a union sized
+  for the largest error in its own set (`_payload_type`); tags stay
+  program-wide. A raise carries the error value itself, and `_convert_payload`
+  reinterprets it through a stack slot wherever it crosses into another layout:
+  a caller's result, a bound handler variable, or the function's local error
+  slot, which uses the union of every error type because it lives in the frame
+  and also receives errors from inlined callees. In the bootstrap executable,
+  1,208 of 1,351 raising functions now return a 1-byte payload, 24 return 4
+  bytes, 113 return 8 and 6 return 16, instead of 64 bytes each; the
+  unoptimized IR grew by 3% (17.3 MB) from conversions on error paths. Fixed on
+  the way: the interpreter tagged a raised union by its Python class, so no
+  handler caught it. Tests: `tests/test_error_abi.py` (every conversion, on the
+  interpreter and natively at -O0 and -O2), plus the LLVM emission and
+  validation tests.
+  (E2) Reject a handler for an error its `try` body cannot raise and a second
+  handler for the same error, in stage 0 and the bootstrap (where the body's set
+  is pending, the check is pending too); fix the code that has either.
+  (E3) Named error sets (`errors Name { ... }`) in both parsers, with visibility
+  and expansion wherever errors are listed, the LSP and the bootstrap.
+  (E4) Handlers for several types and the catch-all `catch { }`.
+  (E5) The expression form `call() catch E => fallback`.
+  (E6) Module-level `fatal`: the static rule, the inferred set of functions a
+  fatal error can cross, propagation that runs deferred statements, and the
+  report at the top natively (a runtime hook that reports and aborts), in the
+  interpreter and at comptime.
+  (E7) Migrate the bootstrap and benchmarks to named sets and `fatal`, then
+  measure `raises` clauses and IR size.
 - `MaybeUninit`, deferred until after 3c: decide whether it stays a language
   item now that nothing is destroyed and definite assignment runs everywhere.
 - Fixed after the 2026-11-20 documentation pass: `std.io.close` took the file

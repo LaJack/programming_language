@@ -266,6 +266,51 @@ while the bootstrap accepted plain names, so the two disagreed. Generic aliases
 would be a separate language feature without a demonstrated need once plain
 aliases exist. Raw pointer aliases are left out until a use needs them.
 
+### D22. Typed errors with named sets, wider handlers and fatal errors
+
+Accepted, not implemented, 2026-11-28. Resolves OPEN-3 with option A, plus fatal
+errors proposed by the maintainer. Errors stay typed values: a struct or union
+raised with `raise`, declared in `raises`, handled with `try`/`catch`, and
+carried in the return value without unwinding. Additions:
+
+- **Named error sets.** `errors StorageError { CapacityError, LayoutError,
+  AllocationError }` names a set once; a set can appear wherever an error type
+  is listed: `raises`, `catch` and `fatal`.
+- **Wider handlers.** `catch CapacityError, LayoutError { }` handles several
+  types and `catch { }` handles every error the `try` body can raise. Only a
+  handler for a single type can bind the value.
+- **Expression form.** `T v = call() catch E => fallback;` handles errors of one
+  call; several arms are separated by commas, and a fallback may also `raise`
+  or `return`.
+- **Fatal errors, per module.** `fatal BoundsError, StorageError;` in a module
+  means that an error a function of that module does not list in its `raises`
+  clause is fatal instead of a compile error. Listing it still propagates it
+  normally, as an interface implementation may need. Inside the function, a
+  handler can still catch it. Once fatal, it leaves each frame like an ordinary
+  error, running `defer` and `errdefer`, no handler can catch it, and at the top
+  the program reports the error's type and where it was raised, then aborts.
+  The interpreter reports it as a run-time error and comptime as a compile
+  error. Which functions a fatal error can cross is inferred, so they keep the
+  error return convention without listing it.
+
+Fixed before the additions, decided the same day: errors travel as a tagged
+union sized to each function's own error set instead of one payload covering
+every error type in the program (implemented 2026-11-28, E1), and the checker
+rejects a handler for an error the `try` body cannot raise and a second handler
+for the same error.
+
+Rationale: in the bootstrap, six invariant errors (`ProjectReferenceError` and
+its kind) are 38% of all `raises` entries; with them, `BoundsError` and the
+memory errors fatal in its modules, 594 of 712 clauses would be empty, and 93
+of 103 handlers that only translate errors would disappear. Fatality is a
+property of the code that receives an error, not of its type: `std` must keep
+`BoundsError` and allocation failures recoverable for embedded callers. Running
+deferred statements was the maintainer's choice over aborting at once; its cost
+is the propagation that functions crossed by a fatal error still perform.
+
+Still open: whether error payloads may contain `str`, slices and borrows, as
+D16 allows elsewhere (OPEN-3, question 4).
+
 ## Open Questions
 
 ### OPEN-1. Keep, reduce or drop ownership
@@ -343,6 +388,123 @@ judged reachability from the syntax rather than from the analysis. Definite
 assignment now starts a handler from the states at the operations that raise
 the error it catches, and tracks reachability itself. The redesign of the
 handler syntax and semantics remains open.
+
+Resolved 2026-11-28 by D22: option A, plus fatal errors. Question 4 below remains
+open. The write-up is kept for the record.
+
+Options written up 2026-11-28 on `68338a4`, for the maintainer's decision.
+
+**Current design.** An error is a value of any struct or union type. A function
+lists the errors it may raise (`raises A, B`) or asks for whole-program inference
+with a bare `raises`. `raise` raises a value; `try { } catch E e { }` handles
+errors by exact type, in order; `rethrow` raises the caught error again. Each
+call's errors must be handled or declared, statically. Errors travel in the
+return value, without unwinding, and `errdefer` releases partial work. Payloads
+cannot contain `str`, slices or borrows.
+
+**Use in the bootstrap and `jack/std`.**
+
+- 803 `raises` clauses, all explicit: 269 list five or more errors and one lists
+  19. None uses inference, which the bootstrap checker cannot compute yet: an
+  inferred set leaves its checks pending.
+- 121 `try` statements, 108 of them with one handler and 81 whose body is one
+  statement. Of 153 handlers, 103 only translate the error into another one:
+
+  ```jack
+  TypeId flow_error(&in self, usize index) raises ProjectReferenceError {
+      try { return self.flow_errors.get(index); }
+      catch BoundsError { raise ProjectReferenceError { }; }
+  }
+  ```
+
+- Three reporting functions in `bootstrap/main.jack` repeat one handler body for
+  seven error types each, and entry points list 11 or 12 handlers. Three
+  handlers bind the error value, and `rethrow` appears 8 times.
+- Every raising function returns `{ ok, tag, payload, value }`, where the payload
+  is one struct with a field for each error type in the program. In the
+  bootstrap executable that is 19 types and 64 bytes, though no single error
+  needs more than 16, and 1,351 of its 2,526 functions return it. Every raise
+  writes it whole, so the cost grows with the program rather than with what the
+  function raises (P1).
+
+**Problems.**
+
+1. Error sets cannot be named, so long `raises` lists repeat across a module.
+   Inference would remove them, but it hides a public function's contract and
+   the bootstrap does not implement it.
+2. Translating one error into another takes a `try` statement, a handler and a
+   `raise`.
+3. A handler names one type; nothing handles several types or any error.
+4. `try` is a statement, so a fallible call that produces a value assigns a
+   variable in each branch.
+5. The ABI cost above.
+6. A handler for an error the body cannot raise, and a second handler for the
+   same type, are accepted silently.
+7. The payload restrictions predate D16. Under it, a `str` or borrow in an error
+   is a pointer like any other, though one into the raising frame always
+   dangles by the time a handler runs.
+
+Problems 5 and 6 can be fixed under any option: errors can travel as a tagged
+union sized to each function's own set, with no language change, and the
+checker can reject unreachable and duplicate handlers.
+
+**Options.**
+
+- **A. Keep typed errors and add what the code lacks.** Each addition can be
+  decided on its own:
+  - named error sets, declared once and usable in `raises` and in handlers:
+
+    ```jack
+    errors StorageError { CapacityError, LayoutError, AllocationError }
+    void push(&inout self, T value) raises StorageError { }
+    ```
+
+  - handlers for several types, `catch CapacityError, LayoutError { }`, and for
+    any error, `catch { }`, which cannot bind the value since it has no single
+    type;
+  - an expression form for a single call, whose fallback may also `raise` or
+    `return`:
+
+    ```jack
+    return self.flow_errors.get(index) catch BoundsError => raise ProjectReferenceError { };
+    ```
+
+  Existing code stays valid. The cost is three syntax additions, each in both
+  parsers and checkers.
+- **B. Error codes, as in Zig.** An error is a name with no payload. Sets are
+  named, merged and inferred; `try f()` propagates and `f() catch fallback`
+  handles; codes are matched like a fieldless union. The ABI is a 16-bit code
+  beside the value, the cheapest possible. Data an error carries today (the code
+  in `IoError`, the position in `Utf8Error`, the lexer generator's
+  `LexerSpecError`) moves to an explicit out-parameter or a diagnostics object.
+  Every error type and handler changes, and typed payloads are gone.
+- **C. One error type per function, as in Rust.** A function raises at most one
+  type, usually a union of its failures. Handlers are `match` arms, and a
+  propagation operator converts between error types through an interface the
+  source type implements, dispatched statically. The ABI is one tagged value of
+  that type. Each layer needs its own union and conversions from the layers
+  below, and all 803 clauses become unions.
+
+All three keep errors as values without unwinding, static checking of what each
+call raises, and `errdefer`. The bootstrap must implement whichever is chosen;
+B and C also migrate every error declaration and handler in `jack/std` and the
+bootstrap.
+
+**Recommendation: A.** Typed payloads carry what the bootstrap needs, such as
+I/O codes, UTF-8 positions and lexer specification errors, without a side
+channel, which fits P2. The measured problems map onto A's three additions, and
+each can be decided and implemented alone. Named sets are preferable to relying
+on inference, because a public function's errors stay written where it is
+declared.
+
+**Questions for the maintainer.**
+
+1. Which problems motivated the redesign: the ones above, the `try`/`catch`
+   syntax itself, or something else?
+2. Typed payloads (A or C) or codes (B)?
+3. Under A, which additions, and spelled how?
+4. Should payloads allow `str`, slices and borrows, as D16 allows elsewhere?
+5. May problems 5 and 6 be fixed now, whatever the choice?
 
 ### OPEN-4. What the interpreter and comptime report
 

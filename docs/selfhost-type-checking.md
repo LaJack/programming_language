@@ -470,11 +470,15 @@ Next, as of 2026-11-20, in the order proposed to the maintainer:
   ownership was gone. It is a language decision: write up the options first.
 - `MaybeUninit`, deferred until after 3c: decide whether it stays a language
   item now that nothing is destroyed and definite assignment runs everywhere.
-- Known defects found during the 2026-11-20 documentation pass:
-  `std.io.close(File file)` takes the file by value, so since 3d the caller's
-  copy still says it is open and the documented `close` then `deinit` pattern
-  would close twice (it needs `&inout File`); and `benchmarks/frontend/*.jack`
-  still use the pre-3c bootstrap API and no longer compile.
+- Fixed after the 2026-11-20 documentation pass: `std.io.close` took the file
+  by value, so since 3d the caller's copy still said it was open and the
+  documented `close` then `deinit` pattern closed the handle twice (glibc
+  aborted natively). It now takes `&inout File`, does nothing on a closed
+  file, and every caller defers `deinit`
+  (`test_close_then_deferred_deinit_releases_the_file_once`). The
+  `benchmarks/frontend/*.jack` programs used the pre-3c bootstrap API; they now
+  create their arena like the bootstrap entry point, and the typing benchmark
+  also times the definite-assignment pass.
 - The concrete-checker closure checklist below.
 
 The survey on the step-2 build reports one program stage 0 accepts that the
@@ -847,8 +851,8 @@ under ignored `benchmarks/results/`; timings are informational.
 
 ### Measurements
 
-These predate D1 and step 3; the benchmark programs no longer compile (see the
-plan). An earlier C `-O2` three-run benchmark analyzed 28 bootstrap modules (962,490
+These predate D1 and step 3 and need refreshing on the frozen snapshot. An
+earlier C `-O2` three-run benchmark analyzed 28 bootstrap modules (962,490
 source bytes, 108,162 syntax nodes) with zero type diagnostics. It recorded 654
 types, 1,045 signatures, 80,926 results, 300 obligations and 7,057 conversions.
 There were 62,681 expression checks and 237,597 analysis requests. Median CPU

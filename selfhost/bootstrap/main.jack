@@ -174,6 +174,7 @@ i32 run(Memory memory, str path, DiagnosticFormat format, bool syntax_mode)
         BoundsError, SourceMapError, ArenaHandleError, FrontendReferenceError, SyntaxValidationError
 {
     File file = open_read(path);
+    defer file.deinit();
     Memory source_allocator = memory;
     String(Memory) source =
         read_to_string(Memory, file, source_allocator);

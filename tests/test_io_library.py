@@ -9,6 +9,7 @@ from pathlib import Path
 from jack.cli import main
 from jack.module_loader import load_source_file
 from jack.semantic_pass import SemanticError
+from tests.test_array_literals import outputs
 
 
 def jack_string_literal(value: str) -> str:
@@ -30,6 +31,7 @@ def io_program(path: Path) -> str:
 
         void run() raises IoError {{
             File file = open_read({jack_string_literal(str(path))});
+            defer file.deinit();
             u8[4] buffer = [0; 4];
             usize bytes_read = file.read(buffer[..]);
             close(file);
@@ -113,6 +115,29 @@ class IoLibraryTests(unittest.TestCase):
             'buffer[3] = 107\n',
             output.getvalue(),
         )
+
+    def test_close_then_deferred_deinit_releases_the_file_once(self):
+        # `close` borrows the file, so the caller's copy records that it is
+        # closed and the deferred `deinit` does nothing; closing twice is a no-op.
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data = Path(tmpdir) / 'data.txt'
+            data.write_bytes(b'Jack IO')
+            self.assertEqual(['count = 4'], outputs(self, f'''
+                import std.io;
+                void run(str path) raises IoError {{
+                    File file = open_read(path);
+                    defer file.deinit();
+                    u8[4] buffer = [0; 4];
+                    usize count = file.read(buffer[..]);
+                    close(file);
+                    close(file);
+                    print(count);
+                }}
+                i32 main(&in str[] arguments) {{
+                    try {{ run({jack_string_literal(str(data))}); }} catch IoError {{ return 1; }}
+                    return 0;
+                }}
+            '''))
 
     def test_stdio_c_symbols_are_private_to_the_module(self):
         with tempfile.TemporaryDirectory() as tmpdir:

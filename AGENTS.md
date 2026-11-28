@@ -34,8 +34,9 @@ the language, the standard library, or the compiler itself.
 - Keep compiler-specific concepts, such as symbolic terms, substitutions, type
   identities, and checking contexts, in compiler modules. Not every useful helper
   belongs in the standard library.
-- Preserve explicit ownership contracts, predictable allocation effects, static
-  dispatch, and source-facing diagnostics when evaluating new capabilities.
+- Preserve explicit resource-release contracts and borrow access modes,
+  predictable allocation effects, static dispatch, and source-facing diagnostics
+  when evaluating new capabilities.
 - Do not replace ordinary Jack implementations with compiler intrinsics solely
   to bypass a missing library capability or an inefficient implementation.
 
@@ -61,7 +62,7 @@ the language, the standard library, or the compiler itself.
 - Use focused tests while iterating, then run broader regression and acceptance
   gates on a stable implementation. Improve build and fixture reuse without
   reducing required coverage or weakening assertions.
-- Verify shared language and library behavior across the interpreter, C, LLVM,
+- Verify shared language and library behavior across the interpreter, LLVM,
   and comptime execution where applicable; include tooling and debug support
   when their contracts are affected.
 - Distinguish record presence, behavioral parity, independent correctness

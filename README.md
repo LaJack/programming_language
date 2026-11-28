@@ -187,6 +187,7 @@ import std.io;
 
 void read_header() raises IoError {
     File file = open_read("examples/io.txt");
+    defer file.deinit();
     u8[8] buffer = [0; 8];
     usize count = file.read(buffer[..]);
     close(file);
@@ -195,8 +196,11 @@ void read_header() raises IoError {
 }
 ```
 
-EOF is represented by a successful zero-byte read. `close` reports errors;
-`file.deinit()` closes a file that is still open and discards any error.
+EOF is represented by a successful zero-byte read. `close` reports errors and
+leaves the file closed even when closing fails; `file.deinit()` closes a file
+that is still open and discards any error. Deferring `deinit` and calling
+`close` on the normal path therefore releases the file exactly once on every
+exit.
 
 ## Modules
 

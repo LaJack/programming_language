@@ -2,6 +2,7 @@ import bootstrap.analysis;
 import bootstrap.modules;
 import bootstrap.project;
 import bootstrap.frontend;
+import bootstrap.memory;
 import bootstrap.syntax;
 import bootstrap.source;
 import bootstrap.diagnostics;
@@ -13,12 +14,12 @@ import std.memory;
 
 extern "c" i64 clock();
 
-void measure(str entry) raises {
-    ProjectOptions options = project_options();
+void measure(Memory memory, str entry) raises {
+    ProjectOptions options = project_options(memory);
     options.add_module_root("selfhost");
     options.add_module_root("jack");
-    DiagnosticBag diagnostics(usize(100));
-    ProjectBuilder builder = project_builder();
+    DiagnosticBag diagnostics(memory, usize(100));
+    ProjectBuilder builder = project_builder(memory);
 
     i64 start = clock();
     load_module_graph_into(builder, entry, options, diagnostics);
@@ -85,8 +86,13 @@ void measure(str entry) raises {
 }
 
 i32 main(&in str[] arguments) {
-    if (usize(len(arguments)) != usize(2)) { return 2; }
-    try { measure(arguments[1]); return 0; }
+    if (len(arguments) != usize(2)) { return 2; }
+    // Everything the measured code allocates lives in this arena until exit,
+    // as in the bootstrap executable.
+    ArenaAllocator arena(bootstrap_chunk_size());
+    defer arena.deinit();
+    Memory memory(arena);
+    try { measure(memory, arguments[1]); return 0; }
     catch CapacityError { return 1; }
     catch LayoutError { return 1; }
     catch AllocationError { return 1; }

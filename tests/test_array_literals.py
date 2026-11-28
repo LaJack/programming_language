@@ -12,6 +12,7 @@ from jack.compile_time_pass import CompileTimeError
 from jack.compiler_driver import CompilationOptions, CompilerDriver
 from jack.hir_lowering_pass import compile_to_hir
 from jack.interpreter import Interpreter
+from jack.runtime_externs import default_runtime_externs
 from jack.parser import ParseError, parse
 from jack.semantic_pass import SemanticError
 
@@ -26,7 +27,8 @@ void consume(R r) { }
 
 
 def outputs(test, source):
-    """Run `source` on the interpreter and require the same output natively."""
+    """Run `source` on the interpreter, with the CLI's host bindings, and require
+    the same output natively."""
     with tempfile.TemporaryDirectory() as directory:
         entry = Path(directory) / "program.jack"
         entry.write_text(source)
@@ -34,7 +36,8 @@ def outputs(test, source):
         frontend = driver.compile_frontend(entry, CompilationOptions())
         output = io.StringIO()
         with redirect_stdout(output):
-            status = Interpreter().eval_hir_program(deepcopy(frontend.program), ["program"])
+            status = Interpreter(externs=default_runtime_externs()).eval_hir_program(
+                deepcopy(frontend.program), ["program"])
         test.assertEqual(0, status)
         expected = output.getvalue()
         for optimization in (0, 2):

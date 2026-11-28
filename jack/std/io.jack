@@ -171,10 +171,14 @@ pub File create(str path) raises IoError { return open_mode(path, u8(1)); }
 pub File open_append(str path) raises IoError { return open_mode(path, u8(2)); }
 pub File open_read_write(str path) raises IoError { return open_mode(path, u8(3)); }
 
-pub void close(File file) raises IoError {
+// Closes the file and reports any error. The file counts as closed even when
+// closing fails, as with C's `fclose`, so a later `deinit` does nothing;
+// closing a file that is already closed does nothing either.
+pub void close(&inout File file) raises IoError {
+    if (file.open == false) { return; }
+    file.open = false;
     unsafe {
         i32 status = jack_io_close(file.handle);
-        file.open = false;
         if (status != 0) { raise IoError { code = status }; }
     }
 }

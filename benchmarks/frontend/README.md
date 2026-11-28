@@ -19,7 +19,7 @@ separately. Use `benchmarks/comptime_lexer/run.py` for its phase breakdown.
 No timing is a test assertion.
 
 Typing mode separates loading, indexing, resolution, declaration collection,
-contextual body checking, and table validation. It reports types, signatures,
+contextual body checking, table validation, and definite assignment. It reports types, signatures,
 results, obligations, conversions, actual expression checks, and expression
 requests. An intrinsic expression is checked once; subsequent requests reuse its
 record. Pending work and diagnosed-error presence are reported without treating

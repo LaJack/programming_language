@@ -433,6 +433,7 @@ ModuleResolution load_canonical_module(&inout ProjectBuilder builder, str path, 
     ParsedFileId file;
     try {
         File input = open_read(path);
+        defer input.deinit();
         Memory allocator = builder.memory();
         String(Memory) text = read_to_string(Memory, input, allocator);
         close(input);

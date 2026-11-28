@@ -2,6 +2,7 @@ import std.io;
 
 void run() raises IoError {
     File file = open_read("examples/io.txt");
+    defer file.deinit();
     u8[8] buffer = [0; 8];
     usize bytes_read = file.read(buffer[..]);
     close(file);

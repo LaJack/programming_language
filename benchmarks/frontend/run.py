@@ -59,7 +59,7 @@ def main():
         report['phase_seconds_median'] = {
             phase: statistics.median(sample[f'{phase}_ticks'] for sample in samples)
             / 1_000_000
-            for phase in (('load', 'index', 'resolve', 'declare', 'body', 'validate')
+            for phase in (('load', 'index', 'resolve', 'declare', 'body', 'validate', 'assignment')
                           if args.mode == 'typing' else ('load', 'index', 'resolve', 'validate'))
         }
         report['counts'] = {

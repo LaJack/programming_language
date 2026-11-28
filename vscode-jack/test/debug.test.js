@@ -93,13 +93,13 @@ test('compiler arguments are deterministic and never require a shell', () => {
   assert.deepEqual(compilerArguments({
     entry: '/w/main.jack',
     output: '/w/program',
-    backend: 'c',
+    backend: 'llvm',
     optimization: 2,
     clang: '/bin/clang',
     moduleRoots: ['/one', '/two'],
     stubs: { zed: 'stub.zed', alpha: 'stub.alpha' },
   }), [
-    '--backend', 'c', '-g', '-O2', '--cc', '/bin/clang',
+    '--backend', 'llvm', '-g', '-O2', '--cc', '/bin/clang',
     '--module-root', '/one', '--module-root', '/two',
     '--stub', 'alpha=stub.alpha', '--stub', 'zed=stub.zed',
     '/w/main.jack', '-o', '/w/program',
@@ -163,7 +163,7 @@ test('task provider maps all public fields to a ProcessExecution', () => {
     type: 'jack',
     entry: '/workspace/main.jack',
     output: '/workspace/build/main',
-    backend: 'c',
+    backend: 'llvm',
     optimization: 3,
     moduleRoots: ['/mods'],
     stubs: { api: 'test.api' },
@@ -173,7 +173,7 @@ test('task provider maps all public fields to a ProcessExecution', () => {
   assert.equal(task.execution.command, '/tools/jack');
   assert.deepEqual(task.problemMatchers, ['$jack']);
   assert.deepEqual(task.execution.args, [
-    '--backend', 'c', '-g', '-O3', '--cc', '/custom/clang',
+    '--backend', 'llvm', '-g', '-O3', '--cc', '/custom/clang',
     '--module-root', '/mods', '--stub', 'api=test.api',
     '/workspace/main.jack', '-o', '/workspace/build/main',
   ]);

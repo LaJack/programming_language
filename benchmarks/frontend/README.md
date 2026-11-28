@@ -4,13 +4,13 @@ From the repository root, on Linux:
 
 ```sh
 .venv/bin/python benchmarks/frontend/run.py --runs 5
-.venv/bin/python benchmarks/frontend/run.py selfhost/bootstrap/syntax.jack --backend c
+.venv/bin/python benchmarks/frontend/run.py selfhost/bootstrap/syntax.jack
 .venv/bin/python benchmarks/frontend/run.py --mode typing --runs 5
 ```
 
 The executable measures process CPU time immediately around `parse_strict`,
 including tree validation and context registration. File IO, source indexing,
-runtime lexing, tree dumping, and final context destruction are outside that
+runtime lexing, tree dumping, and releasing memory at exit are outside that
 interval. Linux `clock()` reports millionths of a second. Very small inputs may
 be below its useful measurement resolution.
 

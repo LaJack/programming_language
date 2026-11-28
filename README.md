@@ -6,7 +6,7 @@ aimed at embedded and critical software, while the current bootstrap work uses
 host IO and dynamic allocation to move toward a compiler written in Jack.
 
 The stage-0 compiler is implemented in Python. It can interpret Jack directly
-or emit native executables through LLVM or C and Clang.
+or emit native executables through LLVM and Clang.
 
 ```jack
 i32 main(&in str[] arguments) {
@@ -161,7 +161,7 @@ import std.collections.vector;
 import std.memory;
 
 void collect() raises CapacityError, LayoutError, AllocationError {
-    StaticAllocator(i32, 8) storage;
+    StaticAllocator(i32, 8) storage();
     Vector(i32, StaticAllocator(i32, 8)) values(storage, 4);
     defer values.deinit();
 
@@ -211,8 +211,8 @@ import geometry as geo;
 import protocol.frame.{Frame, Id};
 
 i32 total = add(2, 3);
-geo.Point origin;
-Frame frame;
+
+void draw(&in geo.Point origin, &in Frame frame) { }
 ```
 
 Module paths map to files such as `protocol/frame.jack`. Imports may be bare,
@@ -273,5 +273,5 @@ cd vscode-jack
 npm test
 ```
 
-The checked-in programs under `examples/` are exercised across the interpreter,
-C, and LLVM implementations as part of the conformance suite.
+The checked-in programs under `examples/` are exercised on the interpreter and
+the LLVM backend as part of the conformance suite.

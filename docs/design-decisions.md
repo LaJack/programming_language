@@ -49,10 +49,11 @@ layouts the LLVM runtime still needs.
 
 ### D2. A declaration without an initializer creates no value
 
-Accepted, implemented for runtime code, 2026-10-28 (`b701c01`). `T x;` leaves
-`x` uninitialized. It must be definitely assigned before it is read, borrowed or
-passed. A struct without its own `deinit` can be assigned one field at a time;
-anything else is assigned whole. There are no implicit zero values.
+Accepted, implemented for runtime code, 2026-10-28 (`b701c01`), and for comptime
+code on 2026-11-15 (D14). `T x;` leaves `x` uninitialized. It must be definitely
+assigned before it is read, borrowed or passed. A struct can be assigned one
+field at a time; anything else is assigned whole. There are no implicit zero
+values.
 
 Globals must have an initializer or use constructor syntax, because nothing can
 show that a global is assigned before a function reads it. This part was chosen
@@ -61,8 +62,8 @@ during implementation, not by the maintainer, and should be confirmed.
 Rationale: zero values hide bugs and cost a store. Under P1 an implicit
 zero fill is a cost the programmer did not write.
 
-Depends on OPEN-1: definite assignment is currently built on the ownership
-states, though it does not need destructors.
+Definite assignment was first built on the ownership states; since D15 and D17
+it is a separate analysis.
 
 ### D3. Array list and repeat literals
 
@@ -80,10 +81,10 @@ uninitialized place, and the callee must initialize it on every normal return.
 Why it was superseded: the two modes differed only in whether an old value
 had to be destroyed. Without destructors (D15) the difference disappears.
 
-### D5. Constructors are `init(&init self, ...)`
+### D5. Constructors are `init(&out self, ...)`
 
-Accepted, implemented, 2026-11-02 (`86e1f7d`). Since D16 (2026-11-15) the
-receiver is `&out self`; the rest holds. `T x(args);` declares and runs `init`; `T x();` runs `init` with no
+Accepted, implemented, 2026-11-02 (`86e1f7d`) as `init(&init self, ...)`. Since
+D16 (2026-11-15) the receiver is `&out self`; the rest holds. `T x(args);` declares and runs `init`; `T x();` runs `init` with no
 arguments. An explicit `x.init(...)` call stays as an ordinary call.
 `self.method()` is rejected until every field is assigned; partial views may
 relax this later.
@@ -118,8 +119,7 @@ Accepted, implemented, 2026-11-04 (`97d3562`). Any borrow converts to a
 Accepted, implemented, 2026-11-04 (`97d3562`). `-x` applies to signed integers
 and floats. A minus on a numeric literal forms a negative literal, which takes
 its type from context and is range-checked as a whole. Negating an unsigned
-value is rejected; `0 - x` says what is meant. Its overflow behavior follows
-OPEN-2.
+value is rejected; `0 - x` says what is meant. It wraps on overflow (D18).
 
 ### D11. Integer division rounds toward zero
 
@@ -138,9 +138,9 @@ with P1. The fixes made in the same commit hold regardless; D11 records them.
 
 ### D13. `len` returns `usize`
 
-Accepted, implemented, 2026-11-08. `len` currently returns `usize` for
-`str` but `i32` for arrays and slices, and native slices store an `i32` length.
-Every length becomes `usize`, including the stored length of a slice.
+Accepted, implemented, 2026-11-08. `len` used to return `usize` for `str` but
+`i32` for arrays and slices, and native slices stored an `i32` length. Every
+length is now `usize`, including the stored length of a slice.
 
 ### D14. Comptime code follows the runtime rules
 
@@ -172,10 +172,10 @@ when the enclosing scope exits, and `errdefer` schedules one to run only when th
 scope exits because of a raised error.
 
 Rules, as in Zig: deferred statements run in reverse order at every exit from
-their block, including `return`, `break` and a raise. `errdefer` runs only when
-the block is left by a raised error, whether or not a handler catches it later.
-A deferred statement cannot `return`, `break` or raise. On `return`, the return
-value is evaluated before deferred statements run.
+their block, including `return` and a raise. `errdefer` runs only when the block
+is left by a raised error, whether or not a handler catches it later. A deferred
+statement cannot `return` or let an error escape. On `return`, the return value
+is evaluated before deferred statements run. Jack has no `break` or `continue`.
 
 Rationale: implicit destruction adds calls and drop flags the programmer did
 not write (P1), it was the main source of recent compiler defects, and it does
@@ -209,10 +209,11 @@ Native code has undefined behavior. This is a known gap in D19.
 
 ### D17. Definite assignment is a separate static check
 
-Accepted, 2026-11-08; implemented 2026-11-15 (step 3f) in
-`jack/definite_assignment.py`. D2's rules stay, checked by their own analysis instead of
-the ownership states. It has no runtime cost and catches reads of unassigned
-variables.
+Accepted, 2026-11-08; implemented 2026-11-15 in `jack/definite_assignment.py`
+(step 3f) and in the bootstrap's `selfhost/bootstrap/assignment.jack` (step 3g).
+D2's rules stay, checked by their own analysis instead of the ownership states.
+It has no runtime cost and catches reads of unassigned variables. Comptime code
+is checked as it executes (D14).
 
 ### D18. Integer arithmetic is unchecked
 
@@ -224,9 +225,9 @@ them (P1).
 
 ### D19. Comptime and the interpreter report only undefined behavior
 
-Accepted, implemented for arithmetic, 2026-11-08. Out-of-range indexes are
-already reported, and since D14 so are reads of unassigned comptime values. Uses of
-dangling borrows are not detected (D16). Resolves OPEN-4. Comptime and the
+Accepted, implemented, 2026-11-08 for arithmetic and 2026-11-15 for reads of
+unassigned comptime values (D14). Out-of-range indexes were already reported.
+Uses of dangling borrows are not detected (D16). Resolves OPEN-4. Comptime and the
 interpreter wrap and truncate exactly as native code does (P3). They report
 undefined behavior as errors: division by zero, `MIN / -1`, `MIN % -1`,
 out-of-range indexes and reads of unassigned values. Implicit conversions are
@@ -305,8 +306,8 @@ Options:
 
 ### OPEN-2. Runtime checks under P1
 
-Resolved 2026-11-08 by D18 (option A, without a division check). The question
-below remains about the interpreter and comptime. This covers arithmetic overflow, division by zero, lossy
+Resolved 2026-11-08 by D18 (option A, without a division check) for native code
+and by D19 for the interpreter and comptime. This covers arithmetic overflow, division by zero, lossy
 conversions and array and slice bounds. Native bounds checks were proposed on
 2026-11-08 but never adopted; native code checks no bounds today.
 
@@ -330,7 +331,7 @@ cost.
 ### OPEN-3. Error handling and catch handlers
 
 Raised 2026-11-08. Functions declare `raises`, errors are raised with `raise`,
-and they are caught with `try { } catch (E e) { }` and `rethrow`. Raised errors
+and they are caught with `try { } catch E e { }` and `rethrow`. Raised errors
 travel as return values, not by unwinding. The maintainer wants the catch
 handler redesigned.
 

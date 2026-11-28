@@ -17,7 +17,7 @@ implementation and no protection against adversarial collision patterns.
 
 ## Operations
 
-Construction consumes an allocator and accepts an initial **element** capacity.
+Construction takes an allocator by value and an initial **element** capacity.
 `len`, `is_empty`, and `contains` do not allocate. `get/get_mut` accept a borrowed
 key and return a value borrow, raising `KeyNotFoundError` when absent. Bind lookup
 keys to locals where the compiler requires an addressable argument.
@@ -47,8 +47,9 @@ For bounded storage, use
 `StaticAllocator(HashMapBucket(K, V), N)`. Bucket fields remain private.
 The first allocation uses the allocator's granted bucket count. A one-token
 static allocator rejects growth or rehash requiring a second allocation.
-The map recomputes storage addresses, so moving it also moves inline storage
-without retaining stale pointers. A zero-capacity map is valid.
+The map recomputes storage addresses on each access, so a map copied to another
+place, for example by being returned, keeps working with inline storage and
+retains no stale pointers. A zero-capacity map is valid.
 
 Lookup, insertion, and removal are expected O(1), with O(n) worst cases. Rehash
 and clear are O(n) in bucket count. Iteration order is unspecified.
@@ -62,7 +63,7 @@ borrow the current entry. No borrow is retained inside the cursor.
 
 Successful insertion/replacement, removal, clear, or rehash invalidates existing
 cursors. Removing an absent key, reserve without growth, and value mutation
-through `get_mut/value_mut` do not. Map movement preserves cursor identity.
+through `get_mut/value_mut` do not. Copying a map preserves cursor identity.
 Foreign, invalidated, or unpositioned access raises `HashMapCursorError`.
 Borrows are not tracked (D16): an entry borrow kept across insertion, removal,
 clear or rehash may point into moved storage, and using it is undefined

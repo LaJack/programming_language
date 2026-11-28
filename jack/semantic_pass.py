@@ -866,7 +866,7 @@ class SemanticPass:
     def _declare_parameter_state(
         self, name: str, info: SymbolInfo, obligations: list[Obligation]
     ) -> None:
-        """A sized `&out` parameter starts unassigned, except fields with no lifetime."""
+        """A sized `&out` parameter starts unassigned, except its `MaybeUninit` fields."""
         key = info.ownership_key
         if not borrow_assigns_referent(info.type_ref):
             self.assignment.declare_assigned(key)

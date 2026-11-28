@@ -66,9 +66,9 @@ Launch it with CodeLLDB from `.vscode/launch.json`:
 }
 ```
 
-Debugging currently targets local Linux x86-64. LLVM provides Jack-aware local
-types; C-backend debugging uses the information Clang can recover from generated
-C and is best effort. Optimized builds may move statements or omit values.
+Debugging currently targets local Linux x86-64. The LLVM backend, the only native
+backend, provides Jack-aware local types. Optimized builds may move statements or
+omit values.
 
 ## Development
 

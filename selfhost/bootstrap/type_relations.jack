@@ -752,7 +752,7 @@ pub bool fieldless_union(&in FrontendProject project, &in TypeTables table, Type
     }
 }
 
-// MaybeUninit storage, or an array of it, begins no object lifetime.
+// MaybeUninit storage, or an array of it, needs no assignment (D2).
 pub bool has_lifetime(&in FrontendProject project, &in TypeTables table, TypeResult result)
     raises ProjectReferenceError {
     match (&in result) {

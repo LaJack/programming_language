@@ -86,7 +86,7 @@
         "properties": {
           "entry": { "type": "string", "description": "Jack entry source file." },
           "output": { "type": "string", "description": "Debug executable path." },
-          "backend": { "type": "string", "enum": ["llvm", "c"], "default": "llvm" },
+          "backend": { "type": "string", "enum": ["llvm"], "default": "llvm" },
           "optimization": { "type": "integer", "minimum": 0, "maximum": 3, "default": 0 },
           "moduleRoots": { "type": "array", "items": { "type": "string" }, "default": [] },
           "stubs": { "type": "object", "additionalProperties": { "type": "string" }, "default": {} },

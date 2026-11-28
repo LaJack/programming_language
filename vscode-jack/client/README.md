@@ -9,8 +9,7 @@ server with:
 python3 -m jack.lsp_server
 ```
 
-For now the server publishes parse diagnostics and document symbols, plus hover
-and same-document go-to-definition from a lightweight per-document symbol index.
-Parser-created AST nodes carry source spans; semantic diagnostics, cross-file
-resolution, and completion still need later passes and richer symbol indexes to
-consume them.
+The server publishes project-aware parse, comptime and semantic diagnostics, and
+provides document symbols, hover, cross-file definitions and references,
+completion, rename, semantic highlighting, signature help and quick fixes. See
+the extension README for details.

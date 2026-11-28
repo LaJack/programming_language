@@ -18,6 +18,8 @@ invalid invocation, and 3 for required work that remains pending without errors.
    in separate tables.
 4. `validate_typed_tables` verifies identities, source references, direct indexes,
    signature ranges, pending-check indexes, conversions, and issue causes.
+5. `check_definite_assignment` (`assignment.jack`) checks definite assignment over
+   the typed bodies; it reads the tables and adds only diagnostics.
 
 The tables enforce declaration/body/check completion order and belong to one
 project. A required result missing from a supported production is an invariant
@@ -122,7 +124,7 @@ uses stage 0 as the oracle for language rules instead.
   bootstrap contract: `Reject(code)`, or `Check(pending)` with the exact
   deferral reasons. A program stage 0 rejects may only complete in the bootstrap
   checker when `later_pass` names the stage-0 pass that owns the rule, such as
-  definite assignment or comptime execution.
+  comptime execution.
 - `tests/test_bootstrap_differential.py` generates two tests per case. The
   stage-0 test always runs, through `CompilerDriver.backend_hir`, which performs
   every static stage-0 pass and executes only comptime code. The bootstrap test
@@ -156,7 +158,8 @@ the differential corpus.
 
 No corpus gaps remain open. Step 3 closed the parser defects; see the plan.
 
-Language decisions (2026-10-28):
+Language decisions (2026-10-28), kept as the record; the `&init`, destruction and
+zero-fill parts were superseded by D14 to D16 (see the Language Simplification Plan):
 
 - Comptime methods, comptime method parameters and comptime fields are an
   unfinished feature, not a language rule. Both implementations reject every
@@ -282,8 +285,8 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    `tests/test_scopes.py`. The bootstrap parses `defer_statement` and
    `errdefer_statement` (each opens a lexical scope) and its checker reports
    `type.return-from-defer` and `type.raise-from-defer` through `deferred_context`;
-   the rule against assigning outer unassigned variables belongs to its ownership
-   phase (`defer_*` corpus cases).
+   the rule against assigning outer unassigned variables is checked by its
+   definite-assignment pass since (g) (`defer_*` corpus cases).
    (b2) **Done.** Type aliases (D21), a prerequisite for the arena migration.
    Stage 0: `CompileTimePass._type_alias_target` owns type-shaped initializers;
    alias bindings are recorded per scope frame (`declare_type_alias`), and a
@@ -462,7 +465,17 @@ Follows D13 to D19 in `design-decisions.md`. Each step lands as its own commit.
    tests obtain their handle from a registered extern, and the bootstrap lexer
    constructs its comptime allocators.
 
-Deferred: `MaybeUninit` (judge after 3c), the catch-handler redesign (OPEN-3).
+Next, as of 2026-11-20, in the order proposed to the maintainer:
+- OPEN-3, the catch-handler redesign, which the maintainer deferred until
+  ownership was gone. It is a language decision: write up the options first.
+- `MaybeUninit`, deferred until after 3c: decide whether it stays a language
+  item now that nothing is destroyed and definite assignment runs everywhere.
+- Known defects found during the 2026-11-20 documentation pass:
+  `std.io.close(File file)` takes the file by value, so since 3d the caller's
+  copy still says it is open and the documented `close` then `deinit` pattern
+  would close twice (it needs `&inout File`); and `benchmarks/frontend/*.jack`
+  still use the pre-3c bootstrap API and no longer compile.
+- The concrete-checker closure checklist below.
 
 The survey on the step-2 build reports one program stage 0 accepts that the
 bootstrap rejects: the `use` parser defect. Re-checking harvested acceptances
@@ -599,35 +612,20 @@ regressions and an update to this section.
    `source_for` remains as a tested capability for locating substituted terms.
 6. Full acceptance on a frozen snapshot, as described in the closure checklist.
 
-Notes for later steps: bit widths of builtin integer and raw types are still
-classified by spelling in both `typing.jack` and `type_relations.jack`; a single
-builtin-type table would remove that duplication. Interface conformance itself
-remains outside this checklist, so the `interface_obligation` count is expected
-to stay until that phase exists.
+Notes for later steps: interface conformance itself remains outside this
+checklist, so the `interface_obligation` count is expected to stay until that
+phase exists.
 
 Separate stage-0 defects, deliberately kept out of these commits:
 
 - Fixed in 3f: `_validate_try` started catch handlers from the join of the states
   before and after the `try` body. Handlers now start from the states at the
   raising operations that reach them.
-- Fixed: native code destroyed an assigned owned place before evaluating the
-  right-hand side, so `r = make(r.id);` read `r` after its destructor ran and a
-  raising right-hand side destroyed the old value twice; the interpreter leaked
-  overwritten owned fields. Both now evaluate the new value, then destroy the
-  old one unless the right-hand side moved it, then store
-  (`_hir_assign_after_evaluation`, `test_assignment_destroys_the_old_value_after_evaluating_the_new_one`).
-- Neither runtime destroys the old value when assigning through a borrow
-  (`target = R { id = 8 };` with `&inout R target`, or `self.r = ...` in an
-  `&inout self` method) or to a dynamically indexed element (`items[i] = ...`):
-  both destroy only statically named owned places. Fixing it needs the
-  semantics of `&out`, whose target may be uninitialized, and of declarations
-  without initializers; generated array copy helpers fill an uninitialized
-  destination through a dynamic index and rely on the current behavior.
-- Resources declared without an initializer are treated inconsistently: native
-  code destroys the zero values of uninitialized array elements on first
-  assignment, the interpreter does not, yet the interpreter destroys the zero
-  value of `Pair p;` on reassignment. The language must define whether such a
-  declaration creates a live value.
+- No longer applicable since 3c (D15): three defects about destroying old values
+  on assignment (destruction before evaluating the right-hand side, no
+  destruction through borrows or dynamic indexes, and inconsistent destruction
+  of zero values). Nothing is destroyed implicitly, and declarations without an
+  initializer create no value.
 - Fixed in 3f: `_statements_fall_through` judged reachability syntactically and
   treated every `raise` as leaving the function. Reachability is now part of the
   definite-assignment state.
@@ -661,7 +659,7 @@ Separate stage-0 defects, deliberately kept out of these commits:
 | Union construction | Variant results have the owning union type | Fieldless values and payload construction with argument count/type checks | `test_union_variant_values_and_construction_are_concrete`, `test_union_variant_construction_checks_payloads` |
 | Matches | Concrete matching is exhaustive and typed | Variant lookup, payload bindings, duplicate/unknown/unreachable arms, exhaustiveness, exact expression results, statement return paths | `test_concrete_match_validation`, `test_match_payload_bindings_are_typed_before_arm_bodies`, `test_statement_match_return_paths_are_checked` |
 | Bare calls | Inherent members require a receiver | Ordinary functions and builtins retain lexical precedence over inherent fields/methods | `test_bare_calls_do_not_bind_inherent_members`, `test_member_fields_do_not_shadow_bare_function_calls` in `test_bootstrap_analysis.py` |
-| Call capabilities | Writable borrows may weaken, never strengthen | `inout` to `in`/`out`; writable slice arguments preserve their storage capability | `test_borrow_capabilities_can_weaken_but_not_upgrade`, `test_writable_slice_arguments_preserve_container_access` |
+| Call capabilities | Writable borrows may weaken, never strengthen | `inout` to `in`/`out`, and a sized `out` to `in` (definite assignment decides when); writable slice arguments preserve their storage capability | `test_borrow_capabilities_can_weaken_but_not_upgrade`, `test_writable_slice_arguments_preserve_container_access` |
 | Intrinsics | Contracts determine types without executing operations | `len`, `sizeof`, `alignof`, raw pointers and `MaybeUninit`; scalar conversion arity and range checks | `test_builtin_length_contract_and_result_types`, `test_builtin_conversions_validate_arity_categories_and_ranges` |
 | Type-query arguments | Layout queries and pointer casts parse type syntax, not ordinary values | Borrow/pointer/array query syntax matches stage 0; reject incomplete generic queries, direct layoutless types and non-value `len` arguments | `test_layout_query_type_syntax_matches_stage0`, `test_layout_queries_reject_values_callables_and_incomplete_types`, `test_length_rejects_types_and_callables_without_generic_deferral` |
 | Generic calls | Supplied arguments substitute signatures, not bodies | Type arguments and literal comptime array extents; arithmetic remains symbolic | `test_generic_function_calls_substitute_type_arguments_without_specializing_bodies`, `test_literal_comptime_arguments_substitute_array_extents` |
@@ -761,8 +759,8 @@ stage-0 differential corpus.
 Acceptance retains complete bootstrap corpus and interpreter/native coverage.
 `tests/test_bootstrap_typing_acceptance.py` also exercises required-result
 failures, phase misuse, foreign identities, table movement, and obligation
-deduplication/removal through the interpreter and both native backends. Focused
-concrete and dependent checking also compares the native backends at `-O2`.
+deduplication/removal through the interpreter and the LLVM backend. Focused
+concrete and dependent checking also runs the native build at `-O2`.
 Builds are reused across test classes within a process, for immutable inputs and
 identical entry/root/stub/backend/optimization/debug/toolchain/extern settings.
 Fixture files and interpreter snapshots remain isolated. Builds that assert
@@ -782,57 +780,21 @@ interpreter and every native configuration, removing about a minute of
 duplicated frontend work per extra build of a program that imports the
 bootstrap stack. Coverage and assertions are unchanged.
 
-The dominant remaining cost is native optimization of oversized functions, not
-the tests themselves. On 2026-10-24 the symbolic-storage fixture took 1,355 s
-to build with LLVM at `-O2` and 109 s with C. The bootstrap executable's IR is
-32 MB in 2,239 functions; `run_project_mode`, 69 source lines, lowers to 42,599
-IR lines with 3,486 calls, mostly field destructors of the project tables
-repeated at every cleanup site. `cleanup_lowering_pass.py` expands the
-destruction of an aggregate without its own `deinit` field by field, inline, at
-each exit (`_hir_cleanup_value`, `_hir_cleanup_place`), so code size grows with
-exits times fields. `clang -O2 -ftime-report` on that IR spends 110 s in
-optimization (LoopRotate and LICM 43%) and 93 s in code generation, all in
-size-dependent passes.
-
-Cleanup lowering is being restructured in phases, each verified by
-interpreter/C/LLVM parity:
-
-1. **Done.** Generated destructors and precise expansion. A function computes
-   the places it moves or assigns anywhere in its body
-   (`_hir_expanded_places`); only their proper prefixes get per-field or
-   per-element drop flags and inline field cleanup. Every other struct without
-   its own `deinit` is destroyed by one call to a generated
-   `$jack$drop$<Type>(&inout value)` function (`_drop_function`), which destroys
-   fields in reverse order through the same rules. Destruction order, drop-flag
-   semantics and partial moves are unchanged; native output matches the
-   previous lowering. HIR node counts after lowering fell from 211,441 to 13,793
-   in `run_project_mode`, 97,958 to 3,987 in `analyze_typed_project` and 125,928
-   to 6,391 in `collect_project_types`. The bootstrap IR shrank from 32 MB to
-   24 MB and `clang -O2` on it from 207 s to 76 s. `tests/test_drop_functions.py`
-   compares destruction across the interpreter and both native backends at
-   `-O0` and `-O2` and asserts that whole values use one destructor call.
-2. **Done.** One error-cleanup path per raising statement.
-   `HIRErrorCleanup(body, cleanup)` runs its body and, if the body raises any
-   error, runs the cleanup once and propagates that error; it replaces the
-   `try` with one identical catch and rethrow per error type. Backend
-   validation rejects a cleanup that raises, rethrows, returns or calls a
-   raising function. LLVM lowers it to a single error handler block and C to a
-   single error frame. Compared with phase 1, `run_project_mode` fell to 6,530
-   HIR nodes, `analyze_typed_project` to 1,165 and `dump_types` to 30,414
-   (from 21,809 before lowering); the bootstrap IR to 21 MB and `clang -O2` to
-   60 s. Regressions in `test_drop_functions.py` cover two error types sharing
-   one path, the propagated payload and the validation rule.
-3. **Not pursued.** Scope-structured cleanup with shared backend cleanup
-   blocks. After phase 2 the largest function is within 1.4x of its size
-   before lowering, so the remaining code is mostly the program itself;
-   reconsider only if new measurements show cleanup dominating again.
+Until 3c, implicit destruction dominated native build cost: on 2026-10-24 the
+symbolic-storage fixture took 1,355 s to build with LLVM at `-O2`, and the
+bootstrap's IR was 32 MB, mostly inline field destruction repeated at every
+cleanup site. Generated drop functions and one error-cleanup path per raising
+statement (both since removed with implicit destruction) brought `clang -O2` on
+the bootstrap from 207 s to 60 s. Since 3c, cleanup lowering only copies deferred
+statements to scope exits, so that cost is gone; reconsider only if new
+measurements show cleanup dominating again.
 
 Type dumps include `checking` counters and separate `conversion`, `refinement`,
 `flow`, and `access` records. `call`, `call-parameter`, and `call-error` expose
 effective substituted contracts while retaining the original signature identity.
 Type records now include primitive names, structural components, or nominal
 declaration locations. Typed occurrences and signatures include result type IDs;
-ordered `parameter` records expose type and move/comptime contracts, and
+ordered `parameter` records expose type and borrow/comptime contracts, and
 `signature-error` records expose declared error types. These IDs
 are local to the dump, not persistent semantic identities.
 Final validation checks structural type components, nominal argument ranges,
@@ -874,24 +836,19 @@ against stage 0's semantic decisions, including chained receivers and intermedia
 field projections. Both comparisons use original declaration locations and UTF-8
 byte spans; neither executes comptime. They are not yet full-project comparisons.
 
-The destructor audit exposed a stage-0 defect: explicit runtime calls were accepted,
-and the comptime guard missed top-level and structured-receiver calls. Focused
-regressions now enforce the existing consuming-destructor contract. Internal
-comptime cleanup remains permitted; no new ownership syntax or ABI is introduced.
-The audit also found an existing grammar discrepancy: bootstrap accepts unary
-minus, while stage 0's strict parser rejects it. This milestone has not changed
-either parser. Bootstrap-only negative-literal checks are not evidence of
-stage-0 grammar parity; that discrepancy requires a separate parser regression
-and an explicit compatibility decision.
+Two findings of an earlier destructor audit are resolved: explicit `deinit`
+calls are ordinary since D15, and stage 0 gained unary minus with D10, so both
+parsers accept negative literals.
 `test_intrinsic_expression_checks_are_once_per_node` asserts structure, not time.
 Use `benchmarks/frontend/run.py --mode typing` for separate loading, indexing,
 resolution, declaration, body, and validation measurements. Clocks live in the
 benchmark harness, and build time is reported separately. Reports are written
 under ignored `benchmarks/results/`; timings are informational.
 
-### Current Measurements
+### Measurements
 
-The current C `-O2` three-run benchmark analyzed 28 bootstrap modules (962,490
+These predate D1 and step 3; the benchmark programs no longer compile (see the
+plan). An earlier C `-O2` three-run benchmark analyzed 28 bootstrap modules (962,490
 source bytes, 108,162 syntax nodes) with zero type diagnostics. It recorded 654
 types, 1,045 signatures, 80,926 results, 300 obligations and 7,057 conversions.
 There were 62,681 expression checks and 237,597 analysis requests. Median CPU
@@ -916,7 +873,13 @@ times. Reports are in ignored `benchmarks/results/frontend/typing-llvm.json` and
 
 ### Verification Status
 
-The latest clean consolidated run passed 388 tests in 245.09s against an unchanged,
+On 2026-11-15 the complete suite, run module by module with `tests/run_parallel.py`
+from a clean worktree of `5c66cf0`, passed 1,270 tests with no failures or errors
+(the LLDB smoke test skips when LLDB is unavailable). The extension's Node tests
+passed on 2026-11-20; VSIX and Python packaging were not rerun. The closure
+checklist's frozen-snapshot gate also needs those and refreshed measurements.
+
+Earlier, a clean consolidated run passed 388 tests in 245.09s against an unchanged,
 previously built LLVM executable: 125 focused typing cases, 261 neighboring
 semantic/compiler/editor regressions, and two independent binding tests. It
 includes complete bootstrap required-record coverage and the full-graph
@@ -954,6 +917,5 @@ The long Python discovery run completed 750 tests with one failure and one skip.
 It had imported an earlier signature adapter before the variable-expression
 type-argument fix. That failure and the subsequent flow regressions pass in
 the clean focused runs. The skip was the optional LLDB
-smoke test because LLDB was unavailable. A single clean discovery run of the
-final snapshot is still outstanding; the earlier run is not reported as green.
-Logs are retained under ignored `benchmarks/results/frontend/`.
+smoke test because LLDB was unavailable. Logs are retained under ignored
+`benchmarks/results/frontend/`.

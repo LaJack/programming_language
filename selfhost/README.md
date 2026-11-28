@@ -60,7 +60,8 @@ a semantic model.
 `bootstrap.frontend.FrontendContext` owns both the shared `SourceMap` and all
 completed `ParsedFile` values. Construct it with `frontend_context(memory)`; standalone
 source maps use `source_map(memory)`. These factories allocate checked process-local
-identities. Default-zero storage is not an initialized source map.
+identities; storage obtained any other way, such as raw zeroed memory, is not a
+valid source map.
 
 Each file owns its tokens, one heterogeneous node arena, a flat child-link
 table, and roots. `SyntaxData` has node-specific payloads: binary nodes name
@@ -71,9 +72,9 @@ links. Names and literal spellings remain source-backed; operators and
 declaration modifiers have typed values.
 
 The context returns opaque `ParsedFileId` and file-qualified `NodeRef` values.
-Public context lookups check their identity and bounds. Moving the context
+Public context lookups check their identity and bounds. Copying the context
 preserves references; reparsing appends a new file identity and retains old
-trees until context destruction. References do not own storage: access always
+trees for the life of the context. References do not own storage: access always
 requires the live owning context. Completed files expose only read operations;
 the separate builder API is used during parsing.
 
@@ -115,7 +116,7 @@ open-addressed hash index never determines public iteration order. `NameId`
 values survive growth and movement; lookups reject default, out-of-range, and
 foreign-interner identities. Names are copied into owned UTF-8 storage, and
 failed insertion leaves existing IDs and text valid. Construct the interner
-with `name_interner(memory)`, not default initialization.
+with `name_interner(memory)`.
 
 `std.path.canonical_path(A, path, allocator)` resolves an existing path,
 including symlinks, into a UTF-8 string allocated from `allocator`; its scratch
@@ -130,11 +131,11 @@ the factories above, and releases everything with `arena.deinit()`.
 
 `bootstrap.project` now owns checked project storage. `project_options(memory)` sets
 ordered roots/stubs, parser options, and a default diagnostic maximum of 100.
-`project_builder()` constructs a `ProjectBuilder` owning its frontend context,
+`project_builder(memory)` constructs a `ProjectBuilder` owning its frontend context,
 interner, modules, import edges, symbols, scopes, and reference occurrences.
 Builder insertion checks identities and source ranges before modifying tables.
-`finish_project` consumes the builder and returns a read-only `FrontendProject`;
-moving it preserves all IDs. Public lookups reject foreign and out-of-range IDs.
+`finish_project` takes the builder, which must not be used afterwards, and returns a
+read-only `FrontendProject`; copying the project preserves all IDs. Public lookups reject foreign and out-of-range IDs.
 
 Import edges distinguish requested names, effective stub replacements, aliases,
 and pending/resolved/invalid targets. Scopes retain parent, module, symbol owner,
@@ -292,7 +293,7 @@ stage-0 representation differences are normalized explicitly.
 
 Malformed fixtures and deterministic token deletions check rejection,
 retained declarations, bounded diagnostics, and termination. Focused syntax
-and recovery cases compare interpreter, C, and LLVM output at `-O0` and native
+and recovery cases compare interpreter and LLVM output at `-O0` and native
 `-O2`. Frontend API tests exercise context movement, cross-context rejection,
 reparsing, strict failure with full diagnostic bags, and injected allocation
 failures. These tests establish structural parity on the tested corpus, not
@@ -300,15 +301,16 @@ semantic correctness or equivalence for every possible malformed input.
 
 `tests/test_bootstrap_analysis.py` compares source-level bindings against an
 independent stage-0 AST projection that reparses original files without running
-comptime. Its complete bootstrap-graph check matches 39,069 references by
+comptime. Its complete bootstrap-graph check matches every reference by
 canonical declaration location, role, and UTF-8 byte span. An exhaustive syntax
-classification accounts for identifier tokens across all 27 loaded modules,
+classification accounts for identifier tokens across all loaded modules,
 including formatted expressions; recovered invalid regions are classified
 individually. Focused cases test each deferral reason, poisoned dependencies,
-visibility, and comptime non-execution. Interpreter, C, and LLVM agree on
+visibility, and comptime non-execution. The interpreter and LLVM agree on
 focused valid and malformed project dumps at `-O0` and native `-O2`.
 
-In a local three-run LLVM `-O2` measurement, the graph contained 27 modules,
+In a local three-run LLVM `-O2` measurement recorded on 2026-10-14
+(`f2c8dbc`), the graph contained 27 modules,
 83,010 syntax nodes, 7,262 symbols, and 46,148 occurrences, with no authoritative
 name errors. Median CPU times were 0.304 s loading, 0.056 s indexing, 0.088 s
 resolving, and 0.022 s validating; the separate compiler build took 91.5 s
@@ -316,8 +318,8 @@ alongside acceptance work.
 Deferred occurrences included 6,133 receiver-dependent members, 16
 computed-type members, and 1,835 pattern variants. The corpus contains no
 generic-type or comptime-selection deferrals; focused fixtures verify both.
-These measurements are informational, not frozen counts or proof of type
-correctness. Neither `--check-names` nor `--check-types` executes comptime code.
+The graph has grown since. These measurements are informational, not frozen
+counts or proof of type correctness. Neither `--check-names` nor `--check-types` executes comptime code.
 
 See [the frontend benchmark](../benchmarks/frontend/README.md) for parser-only
 throughput, node layout, retained storage, and scratch high-water measurements.

@@ -16,17 +16,16 @@ The bootstrap compiler uses this pipeline:
 ```text
 source -> module loading -> AST -> comptime -> typed HIR -> runtime consumer
                                                     |-> interpreter
-                                                    |-> cleanup -> LLVM -> Clang
-                                                    `-> cleanup -> C -> Clang
+                                                    `-> cleanup -> LLVM -> Clang
 ```
 
 `compile_to_hir` is the canonical source-to-runtime boundary. It consumes all
 compile-time constructs, validates the resulting runtime program, and lowers it
 to typed HIR. The interpreter executes `HIRProgram` directly.
 
-`CompilerDriver` owns native compilation and delegates cleaned HIR to a selected
-backend. The dependency-free LLVM backend emits textual opaque-pointer LLVM IR
-and is the only native backend.
+`CompilerDriver` owns native compilation and hands cleaned HIR to the LLVM
+backend, which emits textual opaque-pointer LLVM IR without depending on LLVM
+libraries. It is the only native backend (D1).
 Source spans retain their canonical module path through this pipeline. Native
 builds requested with `-g` emit function and statement locations for Jack
 sources through LLVM debug metadata.
@@ -34,7 +33,7 @@ sources through LLVM debug metadata.
 `lower_hir_static_cleanups` copies deferred statements to every scope exit,
 including error paths, in HIR for native builds; the interpreter executes HIR
 before that pass and runs deferred statements from its scopes. Neither consumer uses the source AST as a runtime side
-table. HIR retains entry-module ownership and ordered module dependencies. Fixed-array extents are normalized to integer metadata during HIR
+table. HIR records the entry module and ordered module dependencies. Fixed-array extents are normalized to integer metadata during HIR
 lowering, so source expressions do not remain attached to runtime types.
 
 ## Source Files
@@ -93,9 +92,11 @@ A declaration without an initializer creates no value. The variable must be
 definitely assigned before it is read, borrowed or passed:
 
 ```jack
-i32 width;
-if (wide) { width = 80; } else { width = 40; }
-print(width);
+void layout(bool wide) {
+    i32 width;
+    if (wide) { width = 80; } else { width = 40; }
+    print(width);
+}
 ```
 
 The check follows control flow (D17):
@@ -117,7 +118,7 @@ The check follows control flow (D17):
 A struct can also be assigned one field at a time; each field is tracked
 separately, and the struct can be used once all are assigned.
 Anything else is assigned as a whole, so `u8[4] b; b[0] = 1;` is rejected.
-`MaybeUninit(T)` storage begins no lifetime and needs no assignment. A global
+`MaybeUninit(T)` storage is not tracked and needs no assignment. A global
 must have an initializer or use constructor syntax, because nothing can show it
 is assigned before a function reads it.
 
@@ -370,8 +371,8 @@ Copies are never customized, and nothing tracks which copy still owns a
 resource; release it exactly once, through one of them. A deep copy is an
 ordinary method that code calls explicitly. There is no `move`.
 
-Named borrows live until their lexical scope exits. Implicit call borrows live
-only for the complete call. Nothing is destroyed implicitly (D15): code releases
+A borrow has no lifetime of its own (D16): it is valid while the storage it
+points to is. Nothing is destroyed implicitly (D15): code releases
 resources by calling their `deinit` (or another releasing method) explicitly,
 usually through `defer` or `errdefer` (see [Deferred Statements](#deferred-statements)).
 
@@ -444,8 +445,13 @@ struct Counter {
     init(&out self, i32 start) { self.value = start; }
 }
 
+struct Clock {
+    u64 ticks;
+    init(&out self) { self.ticks = 0; }
+}
+
 Counter counter(3);
-Counter other();     // runs init with no arguments
+Clock clock();     // runs init with no arguments
 ```
 
 `x.init(...)` is an ordinary call on `x`, so `Counter c; c.init(3);` also
@@ -490,7 +496,7 @@ struct Box(comptime type T, comptime usize N) {
     T[N] storage;
 }
 
-Box(i32, 4) box;
+Box(i32, 4) box = Box(i32, 4) { storage = [0; 4] };
 ```
 
 The compile-time pass specializes generic struct instances into concrete
@@ -571,18 +577,21 @@ Message implements Serializable {
 
 An implementation must be declared by the module owning either the type or the
 interface. Every requirement must appear exactly once, and signatures must
-match after substituting `Self`, including ownership modes and `raises`.
+match after substituting `Self`, including borrow modes and `raises`.
 
-Type parameters list all required interfaces inline:
+A type parameter lists the interfaces it requires, joined by `+`. A generic
+body may call only what those interfaces declare, and each type argument must
+implement every one of them:
 
 ```jack
-void save(comptime type T: Sized + Serializable, &in T value) {
+void save(comptime type T: Serializable, &in T value, &out u8[] destination) {
     value.write(destination);
 }
 ```
 
-Current generic support has no constraints or interfaces. Generic code is
-validated after specialization.
+Stage 0 checks a generic body after specializing it, for each instance its
+runtime code uses. The bootstrap checker also checks generic bodies before
+specialization.
 
 ## Compile-Time Execution
 
@@ -631,8 +640,8 @@ instead.
 Bindings are immutable, become visible in source order, and generated variants
 cannot be renamed independently.
 
-Ordinary `Vector`, `String`, allocator, ownership, and error behavior are
-available while constructing metadata. `Vector.as_slice()` provides the
+Ordinary `Vector`, `String`, allocator, and error behavior are available while
+constructing metadata. `Vector.as_slice()` provides the
 immutable slice accepted by `Union`. Comptime filesystem access is read-only;
 successfully opened files become compiler dependencies. Creation, append,
 read-write access, and output streams are rejected during comptime evaluation.
@@ -657,7 +666,7 @@ them in read-only storage.
 ## Tagged Unions And Matching
 
 Unions are nominal and tagged. Variants are declared in source order and may
-be fieldless or carry owned payload parameters:
+be fieldless or carry payload parameters, which are values rather than borrows:
 
 ```jack
 union Option(comptime type T) {
@@ -720,10 +729,9 @@ value = 2;
 ```
 
 Blocks may be empty or nested and do not take a trailing semicolon. They are
-statements, not expressions. Locals and named borrows end at the closing brace,
-and the block's deferred statements run, including on return and error
-propagation. Changes to outer variables and ownership state
-remain effective afterward. Blocks inherit, but do not grant, unsafe access.
+statements, not expressions. Locals end at the closing brace, and the block's
+deferred statements run, including on return and error propagation.
+Assignments to outer variables remain effective afterward. Blocks inherit, but do not grant, unsafe access.
 Module-level declarations remain module-level; a block cannot export declarations
 or contain imports, local functions, or local nominal types.
 
@@ -761,8 +769,10 @@ When a conditional or loop is marked `comptime`, it is evaluated and unwound
 during the compile-time pass:
 
 ```jack
+comptime usize i = 0;
+comptime u8[4] buffer = [0; 4];
 comptime while (i < 4) {
-    comptime buffer[i] = i;
+    comptime buffer[i] = u8(i);
     comptime i = i + 1;
 }
 ```
@@ -822,15 +832,26 @@ borrows, slices, or `str`.
 `errdefer` schedules one to run only when the block is left by a raised error:
 
 ```jack
-Buffer load(&inout Allocator allocator) raises IoError {
-    File file = open(path);
-    defer file.close();
-    Buffer buffer = Buffer.init(allocator);
-    errdefer buffer.deinit();
-    read_into(file, buffer);
-    return buffer;
+import std.io;
+import std.memory;
+import std.string;
+
+struct EmptyFile { }
+
+String(SystemAllocator) load(str path, SystemAllocator allocator)
+    raises IoError, Utf8Error, CapacityError, LayoutError, AllocationError, EmptyFile
+{
+    File file = open_read(path);
+    defer file.deinit();
+    String(SystemAllocator) text = read_to_string(SystemAllocator, file, allocator);
+    errdefer text.deinit();
+    if (len(text.as_str()) == 0) { raise EmptyFile { }; }
+    return text;
 }
 ```
+
+The file is closed on every exit; the string is released only if `load` raises
+after building it, and otherwise belongs to the caller.
 
 Deferred statements run in reverse order at every exit from their block: its
 end, a `return`, or a raised error. An `errdefer` runs when an error leaves the
@@ -913,8 +934,7 @@ unsafe void inspect(?*in u8 pointer) {
 ```
 
 `*in T` and `*inout T` are non-null raw pointers. Prefixing either with `?`
-makes it nullable. Raw pointers are copyable, do not own their pointee, and do
-not extend object or allocation lifetime. `raw(&in value)` and
+makes it nullable. A raw pointer does not own its pointee. `raw(&in value)` and
 `raw(&inout value)` preserve the provenance of an existing place. Dereference,
 typed `offset`, and `cast(T)` require an unsafe context. Nullable pointers must
 first be refined by a `null` comparison; the refinement is lexical to the
@@ -924,7 +944,8 @@ parameter (including an `&out self` or `&inout self` receiver), when a declarati
 root, and, for a global, at any call. Writes to sibling places keep it, so
 `self.used = n;` does not end a refinement of `self.current`.
 
-Unsafe code disables none of Jack's ownership or borrow checks. Native code has
+Unsafe code disables none of Jack's other checks: borrow access modes and
+definite assignment still apply. Native code has
 undefined behavior when a raw pointer is null, dangling, misaligned,
 out-of-bounds, or points at storage that does not contain a live compatible
 object. The interpreter diagnoses these cases deterministically where its
@@ -935,7 +956,8 @@ storage deallocation are separate operations, and the compiler performs none of
 them implicitly. A type's `deinit` releases what that type owns; releasing the
 values inside it, such as a container's elements, is the caller's job.
 
-`MaybeUninit(T)` has exactly `T`'s layout but does not begin an object lifetime. Its unsafe `write`, `take`, `borrow`, and
+`MaybeUninit(T)` has exactly `T`'s layout and may hold no value; definite
+assignment does not track it. Its unsafe `write`, `take`, `borrow`, and
 `borrow_mut` operations are the only way to assert or change slot
 initialization. The interpreter checks those transitions; invalid native use is
 undefined behavior.
@@ -1011,7 +1033,7 @@ type is a logic error that cannot be detected. A borrow returned by `get` or
 Built-in functions and forms include:
 
 - `print(expr);`
-- `len(array_or_slice)`
+- `len(value)` for an array, slice or `str`
 - `sizeof(type)`
 - `alignof(type)`
 - explicit type conversions such as `u8(value)` or `b32(value)`
@@ -1025,12 +1047,11 @@ limitations include:
 
 - no interface inheritance, associated types, default methods, interface
   objects, or dynamic dispatch;
-- allocator borrowing, shrinking containers, insertion and removal in the
-  middle, pinning, and stable allocator ABI are not implemented;
+- shrinking containers, insertion and removal in the middle, pinning, and a
+  stable allocator ABI are not implemented;
 - comptime methods, comptime method parameters (including on interface
   requirements) and comptime fields are not supported yet; they are reported as
   unsupported features rather than invalid programs;
 - borrows carry no lifetime, escape or aliasing analysis (D16); static
   analysis for dangling borrows may come later;
-- C emission is useful but not yet a stable ABI contract;
 - the language reference follows the implementation and may change quickly.

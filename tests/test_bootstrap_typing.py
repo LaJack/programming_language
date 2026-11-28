@@ -460,11 +460,18 @@ class BootstrapTypingTests(unittest.TestCase):
                                          "--check-types", "--diagnostic-format", "stable")
                 self.assertEqual(0, result.returncode, result.stderr)
 
+    def assert_only_unreachable_handler(self, result):
+        # The handler is rejected (D22) without also making the function seem
+        # to fall through without a return.
+        self.assertEqual(1, result.returncode, result.stderr)
+        codes = {line.split("\t")[3] for line in result.stderr.splitlines()
+                 if line.startswith("diagnostic\t")}
+        self.assertEqual({"type.unreachable-handler"}, codes, result.stderr)
+
     def test_unreachable_catch_does_not_create_function_fallthrough(self):
-        result = self.run_source("module app; struct Fault {} "
-                                 "i32 check() { try { return 1; } catch Fault {} }",
-                                 "--check-types", "--diagnostic-format", "stable")
-        self.assertEqual(0, result.returncode, result.stderr)
+        self.assert_only_unreachable_handler(self.run_source(
+            "module app; struct Fault {} i32 check() { try { return 1; } catch Fault {} }",
+            "--check-types", "--diagnostic-format", "stable"))
 
     def test_receivers_must_be_typed_borrows(self):
         for source, code in (
@@ -546,10 +553,10 @@ class BootstrapTypingTests(unittest.TestCase):
                 self.assertEqual(1, result.returncode, result.stderr)
 
     def test_handled_inner_errors_do_not_reach_outer_catches(self):
-        result = self.run_source("module app; struct Fault {} void fail() raises Fault { raise Fault {}; } "
+        self.assert_only_unreachable_handler(self.run_source(
+            "module app; struct Fault {} void fail() raises Fault { raise Fault {}; } "
             "i32 check() { try { try { fail(); } catch Fault {} return 1; } catch Fault {} }",
-            "--check-types", "--diagnostic-format", "stable")
-        self.assertEqual(0, result.returncode, result.stderr)
+            "--check-types", "--diagnostic-format", "stable"))
 
     def test_invalid_error_payloads_are_rejected_without_execution(self):
         for fields in ("str message;", "&in i32 value;"):

@@ -41,12 +41,15 @@ class SpelledName:
     Visibility applies to what the source wrote. A reference spelled through an
     alias names the alias, one spelled through a type parameter names nothing
     (a parameter is visible wherever it is written), and an instantiation names
-    its generic declaration and the names in its type arguments. This records
-    provenance only and is never part of the type's identity.
+    its generic declaration and the names in its type arguments, and an error
+    type listed through an error set names the set. This records provenance
+    only and is never part of the type's identity.
     """
     source_name: str
     module_name: str | None
     public: bool
+    # What the name declares, for diagnostics.
+    kind: str = 'Type'
 
 
 @dataclass

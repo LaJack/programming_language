@@ -848,14 +848,17 @@ void collect_declaration(&inout ProjectBuilder builder, &inout TypeTables table,
                 validate_storage_type(builder, table, diagnostics, node, result),
                 true, false);
         }
-        .catch_clause(_, error_types, _) {
-            usize error_index = usize(0);
-            while (error_index < error_types.len()) {
-                TypeResult result = resolve_type(builder, table, diagnostics,
-                    range_child(builder.project(), node, error_types, error_index));
-                // A handler for a single error can bind it, so it has that type.
-                if (error_types.len() == usize(1)) { table.record(node, result, true, true); }
-                error_index = error_index + usize(1);
+        .catch_clause(binding, error_types, _) {
+            collect_catch_record(builder, table, diagnostics, node, binding, error_types);
+        }
+        .error_set_declaration(_, _, _) {
+            // A set declared in a body has no symbol; the analysis reports it.
+            SymbolLink set = SymbolLink.none;
+            try { set = SymbolLink.present(builder.project().declaration_symbol(node)); }
+            catch ProjectReferenceError { }
+            match (&in set) {
+                .present(symbol) { expand_error_set(builder, table, diagnostics, symbol); }
+                .none { }
             }
         }
         .binding_pattern(_) {
@@ -1619,22 +1622,39 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .function_declaration(_, _, _, _, errors, _) {
+            // The clause lists error types and sets; the signature holds their
+            // union, and a set's errors are checked where it is declared.
             index = usize(0);
             while (index < errors.len()) {
                 NodeRef error = range_child(builder.project(), node, errors, index);
-                validate_error_payload(builder, table, diagnostics, error, table.signature_error(signature, index));
-                usize previous = usize(0);
-                while (previous < index) {
-                    TypeResult current = table.signature_error(signature, index);
-                    TypeResult prior = table.signature_error(signature, previous);
-                    match (&in current) {
-                        .known(value) { match (&in prior) { .known(other) {
-                            if (value.equals(other)) { record_check_error(builder, table, diagnostics, error,
-                                TypeCheckKind.declaration, "type.duplicate-error", "error type appears more than once in the raises clause"); }
-                        } _ { } } }
-                        _ { }
+                bool repeated = false;
+                SymbolLink set = listed_error_set(builder.project(), error);
+                match (&in set) {
+                    .present(_) { repeated = listed_before(builder.project(), node, errors, index); }
+                    .none {
+                        TypeResult current = table.result_for(error);
+                        validate_error_payload(builder, table, diagnostics, error, current);
+                        usize previous = usize(0);
+                        while (previous < index) {
+                            NodeRef earlier = range_child(builder.project(), node, errors, previous);
+                            SymbolLink earlier_set = listed_error_set(builder.project(), earlier);
+                            bool earlier_type = match (&in earlier_set) { .none => true, .present(_) => false, };
+                            if (earlier_type) {
+                                TypeResult prior = table.result_for(earlier);
+                                match (&in current) {
+                                    .known(value) { match (&in prior) { .known(other) {
+                                        if (value.equals(other)) { repeated = true; }
+                                    } _ { } } }
+                                    _ { }
+                                }
+                            }
+                            previous = previous + usize(1);
+                        }
                     }
-                    previous = previous + usize(1);
+                }
+                if (repeated) {
+                    record_check_error(builder, table, diagnostics, error, TypeCheckKind.declaration,
+                        "type.duplicate-error", "the raises clause lists this error twice");
                 }
                 index = index + usize(1);
             }
@@ -3440,12 +3460,17 @@ void validate_error_operations(&inout ProjectBuilder builder, &inout TypeTables 
             validate_error_payload(builder, table, diagnostics, node, result);
             require_error(builder, table, diagnostics, node, result, context);
         }
-        .catch_clause(_, error_types, _) {
-            usize error_index = usize(0);
-            while (error_index < error_types.len()) {
-                NodeRef error_node = range_child(builder.project(), node, error_types, error_index);
-                validate_error_payload(builder, table, diagnostics, error_node, table.result_for(error_node));
-                error_index = error_index + usize(1);
+        .catch_clause(_, _, _) {
+            // A set's errors are checked where the set is declared.
+            CatchRecord record = table.catch_record(node);
+            usize item = usize(0);
+            while (item < record.items()) {
+                CatchItem listed = table.catch_item(record, item);
+                if (listed.is_set() == false) {
+                    validate_error_payload(builder, table, diagnostics, listed.syntax_node(),
+                        table.catch_item_error(listed, usize(0)));
+                }
+                item = item + usize(1);
             }
         }
         .variable_declaration(_, _, _, _, _) {
@@ -4266,7 +4291,7 @@ void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, No
                 bool uncertain = false;
                 index = usize(0);
                 while (index < catches.len() && caught == false) {
-                    HandlerMatch match_result = handler_catches(builder.project(), table,
+                    HandlerMatch match_result = handler_catches(table,
                         range_child(builder.project(), node, catches, index), error);
                     match (&in match_result) {
                         .catches {
@@ -4343,7 +4368,8 @@ void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, No
 }
 
 // An error an earlier handler catches never reaches a later one, and no handler
-// follows a catch-all (D22).
+// follows a catch-all (D22). A set may overlap earlier handlers, but not only
+// repeat them.
 void report_shadowed_handlers(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, ChildRange catches)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
@@ -4352,43 +4378,37 @@ void report_shadowed_handlers(&inout ProjectBuilder builder, &inout TypeTables t
     usize index = usize(0);
     while (index < catches.len()) {
         NodeRef handler = range_child(builder.project(), node, catches, index);
-        ChildRange listed = catch_error_types(builder.project(), handler);
+        CatchRecord record = table.catch_record(handler);
         if (after_catch_all) {
             record_check_error(builder, table, diagnostics, handler, TypeCheckKind.flow,
                 "type.unreachable-handler", "a handler after a catch-all handler can never run");
         }
-        if (listed.len() == usize(0)) { after_catch_all = true; }
-        usize position = usize(0);
-        while (position < listed.len()) {
-            NodeRef error_node = range_child(builder.project(), handler, listed, position);
-            TypeResult caught = table.result_for(error_node);
-            match (&in caught) {
-                .known(id) {
-                    if (listed_earlier(builder.project(), table, node, catches, index, position, id)) {
-                        record_check_error(builder, table, diagnostics, error_node, TypeCheckKind.flow,
-                            "type.duplicate-handler", "an earlier handler already catches this error");
-                    }
-                }
-                _ { }
+        if (record.catches_all()) { after_catch_all = true; }
+        usize item = usize(0);
+        while (item < record.items()) {
+            if (item_shadowed(builder.project(), table, node, catches, index, item)) {
+                record_check_error(builder, table, diagnostics,
+                    table.catch_item(record, item).syntax_node(), TypeCheckKind.flow,
+                    "type.duplicate-handler", "an earlier handler already catches the errors listed here");
             }
-            position = position + usize(1);
+            item = item + usize(1);
         }
         index = index + usize(1);
     }
 }
 
-// Whether a handler catches an error: unknown while it lists a type that is
-// not known yet. A catch-all catches every error.
+// Whether a handler catches an error: unknown while it lists errors not known
+// yet. A catch-all catches every error.
 union HandlerMatch { catches; misses; unknown; }
 
-HandlerMatch handler_catches(&in FrontendProject project, &in TypeTables table, NodeRef clause,
-    TypeId error) raises FrontendReferenceError, ProjectReferenceError, BoundsError {
-    ChildRange listed = catch_error_types(project, clause);
-    if (listed.len() == usize(0)) { return HandlerMatch.catches; }
+HandlerMatch handler_catches(&in TypeTables table, NodeRef clause, TypeId error)
+    raises ProjectReferenceError {
+    CatchRecord record = table.catch_record(clause);
+    if (record.catches_all()) { return HandlerMatch.catches; }
     HandlerMatch result = HandlerMatch.misses;
     usize index = usize(0);
-    while (index < listed.len()) {
-        TypeResult caught = table.result_for(range_child(project, clause, listed, index));
+    while (index < record.errors()) {
+        TypeResult caught = table.catch_error(record, index);
         match (&in caught) {
             .known(id) { if (id.equals(error)) { return HandlerMatch.catches; } }
             _ { result = HandlerMatch.unknown; }
@@ -4398,29 +4418,35 @@ HandlerMatch handler_catches(&in FrontendProject project, &in TypeTables table, 
     return result;
 }
 
-// The errors a `catch { }` receives, which its `rethrow` raises: those of the
-// body no earlier handler catches. Errors not known yet stay deferred.
-void add_catch_all_errors(&in FrontendProject project, &inout TypeTables table, NodeRef node,
+// The errors that reach a handler, which its `rethrow` raises: those of the
+// body it catches and no earlier handler does. Errors not known yet stay
+// deferred.
+void add_received_errors(&in FrontendProject project, &inout TypeTables table, NodeRef node,
     ChildRange catches, usize handler, TypeFlow protected_flow)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         FrontendReferenceError, ProjectReferenceError {
+    NodeRef clause = range_child(project, node, catches, handler);
     bool unknown = protected_flow.has_unknown_errors();
     usize error_index = usize(0);
     while (error_index < protected_flow.error_count()) {
         TypeId error = table.flow_error(protected_flow.error_start() + error_index);
-        bool caught = false;
+        HandlerMatch own = handler_catches(table, clause, error);
+        bool received = match (&in own) { .catches => true, .unknown => true, .misses => false, };
+        match (&in own) { .unknown { unknown = true; } _ { } }
         usize earlier = usize(0);
-        while (earlier < handler && caught == false) {
-            HandlerMatch match_result = handler_catches(project, table,
+        while (earlier < handler && received) {
+            HandlerMatch match_result = handler_catches(table,
                 range_child(project, node, catches, earlier), error);
             match (&in match_result) {
-                .catches { caught = true; }
+                .catches { received = false; }
                 .unknown { unknown = true; }
                 .misses { }
             }
             earlier = earlier + usize(1);
         }
-        if (caught == false) { table.add_error(TypeResult.known(error)); }
+        if (received) {
+            match (&in own) { .catches { table.add_error(TypeResult.known(error)); } _ { } }
+        }
         error_index = error_index + usize(1);
     }
     if (unknown) { table.add_error(TypeResult.deferred(TypeDeferred.inferred_errors)); }
@@ -4541,12 +4567,11 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
             }
             index = usize(0);
             while (index < catches.len()) {
-                NodeRef handler = range_child(builder.project(), node, catches, index);
-                ChildRange listed = catch_error_types(builder.project(), handler);
-                if (listed.len() == usize(0)) { child_context.catches_all = true; }
+                CatchRecord record = table.catch_record(range_child(builder.project(), node, catches, index));
+                if (record.catches_all()) { child_context.catches_all = true; }
                 usize position = usize(0);
-                while (position < listed.len()) {
-                    errors.push(table.result_for(range_child(builder.project(), handler, listed, position)));
+                while (position < record.errors()) {
+                    errors.push(table.catch_error(record, position));
                     position = position + usize(1);
                 }
                 index = index + usize(1);
@@ -4560,19 +4585,11 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
             index = usize(0);
             while (index < catches.len()) {
                 NodeRef handler = range_child(builder.project(), node, catches, index);
-                ChildRange listed = catch_error_types(builder.project(), handler);
                 CheckingContext catch_context = context;
                 catch_context.in_catch = true;
                 catch_context.rethrow_start = table.error_count();
-                if (listed.len() == usize(0)) {
-                    add_catch_all_errors(builder.project(), table, node, catches, index,
-                        table.flow_for(protected_body));
-                }
-                usize position = usize(0);
-                while (position < listed.len()) {
-                    table.add_error(table.result_for(range_child(builder.project(), handler, listed, position)));
-                    position = position + usize(1);
-                }
+                add_received_errors(builder.project(), table, node, catches, index,
+                    table.flow_for(protected_body));
                 catch_context.rethrow_count = table.error_count() - catch_context.rethrow_start;
                 check_body(builder, table, diagnostics, handler, catch_context);
                 index = index + usize(1);
@@ -5068,6 +5085,7 @@ pub TypeTables collect_project_types(&inout ProjectBuilder builder,
         declaration_index = declaration_index + usize(1);
     }
     validate_stored_layouts(builder, table, diagnostics);
+    validate_error_set_members(builder, table, diagnostics);
     usize signature_index = usize(0);
     while (signature_index < table.signature_count()) {
         SignatureId signature = table.signature_at(signature_index);
@@ -5079,6 +5097,40 @@ pub TypeTables collect_project_types(&inout ProjectBuilder builder,
         signature_index = signature_index + usize(1);
     }
     return table;
+}
+
+// The error types an error set lists follow the rules for any listed error.
+void validate_error_set_members(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    usize record = usize(0);
+    while (record < table.error_set_count()) {
+        SymbolOrigin origin = builder.project().symbol(table.error_set(record).set_symbol()).declaration_origin();
+        match (&in origin) {
+            .source(declaration, _) {
+                SyntaxData data = builder.project().frontend().node(declaration).payload();
+                match (&in data) {
+                    .error_set_declaration(_, _, members) {
+                        usize index = usize(0);
+                        while (index < members.len()) {
+                            NodeRef member = range_child(builder.project(), declaration, members, index);
+                            SymbolLink nested = listed_error_set(builder.project(), member);
+                            bool type_member = match (&in nested) { .none => true, .present(_) => false, };
+                            if (type_member && table.has_result(member)
+                                && listed_before(builder.project(), declaration, members, index) == false) {
+                                validate_error_payload(builder, table, diagnostics, member, table.result_for(member));
+                            }
+                            index = index + usize(1);
+                        }
+                    }
+                    _ { raise ProjectReferenceError { }; }
+                }
+            }
+            .builtin { raise ProjectReferenceError { }; }
+        }
+        record = record + usize(1);
+    }
 }
 
 // An entry module may declare `i32 main(&in str[] arguments)`; it then cannot
@@ -5156,7 +5208,8 @@ bool is_top_level_declaration(SyntaxKind kind) {
     return kind == SyntaxKind.module_declaration || kind == SyntaxKind.import_declaration
         || kind == SyntaxKind.interface_declaration || kind == SyntaxKind.implementation_declaration
         || kind == SyntaxKind.struct_declaration || kind == SyntaxKind.union_declaration
-        || kind == SyntaxKind.view_declaration || kind == SyntaxKind.function_declaration
+        || kind == SyntaxKind.view_declaration || kind == SyntaxKind.error_set_declaration
+        || kind == SyntaxKind.function_declaration
         || kind == SyntaxKind.variable_declaration || kind == SyntaxKind.constant_declaration
         || kind == SyntaxKind.extern_type_declaration || kind == SyntaxKind.comptime_type_declaration
         || kind == SyntaxKind.comptime_statement;

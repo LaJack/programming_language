@@ -68,6 +68,8 @@ pub union SymbolKind {
     inherent_method; interface_requirement; implementation_method;
     global; constant; computed_type; type_parameter; parameter; local;
     field; variant; catch_binding; match_binding; self_type;
+    // A named set of errors (D22), listed wherever errors are.
+    error_set;
 }
 pub union OccurrenceRole {
     declaration; read; write; call; type_use; import_use; member; pattern;

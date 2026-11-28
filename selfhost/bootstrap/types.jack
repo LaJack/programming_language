@@ -263,7 +263,53 @@ PendingKey implements HashKey {
     }
 }
 
+// The errors an error set stands for, expanded once (D22): a range of
+// `set_errors`. `expanding` is set while its members are expanded, so a set
+// that lists itself is found.
+pub struct ErrorSetRecord {
+    SymbolId symbol;
+    usize start;
+    usize count;
+    bool expanding;
+    SymbolId set_symbol(&in self) { return self.symbol; }
+    usize error_start(&in self) { return self.start; }
+    usize error_count(&in self) { return self.count; }
+}
+
+// One thing a handler lists, an error type or an error set, with the errors
+// it stands for as a range of `catch_item_errors`.
+pub struct CatchItem {
+    NodeRef node;
+    SymbolLink set;
+    usize start;
+    usize count;
+    NodeRef syntax_node(&in self) { return self.node; }
+    SymbolLink error_set(&in self) { return self.set; }
+    bool is_set(&in self) { return match (&in self.set) { .present(_) => true, .none => false, }; }
+    usize error_start(&in self) { return self.start; }
+    usize error_count(&in self) { return self.count; }
+}
+
+// What a handler lists, as a range of `catch_items`, and every error it
+// catches, the union of its items, as a range of `catch_errors`. A catch-all
+// lists nothing.
+pub struct CatchRecord {
+    NodeRef clause;
+    usize item_start;
+    usize item_count;
+    usize error_start;
+    usize error_count;
+    NodeRef syntax_node(&in self) { return self.clause; }
+    bool catches_all(&in self) { return self.item_count == usize(0); }
+    usize first_item(&in self) { return self.item_start; }
+    usize items(&in self) { return self.item_count; }
+    usize first_error(&in self) { return self.error_start; }
+    usize errors(&in self) { return self.error_count; }
+}
+
 pub struct TypeFileIndex {
+    // The catch record of each catch clause, plus one; zero before it is collected.
+    Vector(usize, Memory) catches;
     Vector(usize, Memory) results;
     Vector(usize, Memory) targets;
     Vector(usize, Memory) flows;
@@ -295,6 +341,12 @@ pub struct TypeTables {
     Vector(TypeExpressionAccess, Memory) accesses;
     Vector(TypeCall, Memory) calls;
     Vector(TypeResult, Memory) call_types;
+    Vector(ErrorSetRecord, Memory) error_sets;
+    Vector(TypeResult, Memory) set_errors;
+    Vector(CatchRecord, Memory) catch_records;
+    Vector(CatchItem, Memory) catch_items;
+    Vector(TypeResult, Memory) catch_item_errors;
+    Vector(TypeResult, Memory) catch_errors;
     HashMap(PendingKey, usize, Memory) pending_index;
     Vector(TypeFileIndex, Memory) files;
     Vector(usize, Memory) signature_index;
@@ -341,13 +393,16 @@ pub struct TypeTables {
             Vector(SubstitutionLink, Memory) call_environments(environment_allocator, count);
             Memory region_allocator = self.memory;
             Vector(bool, Memory) comptime_regions(region_allocator, count);
+            Memory catch_allocator = self.memory;
+            Vector(usize, Memory) catches(catch_allocator, count);
             usize node = usize(0);
             while (node < count) {
                 results.push(usize(0)); targets.push(usize(0)); flows.push(usize(0)); calls.push(usize(0)); node = node + usize(1);
                 call_environments.push(SubstitutionLink.absent);
                 comptime_regions.push(false);
+                catches.push(usize(0));
             }
-            self.files.push(TypeFileIndex { results = results, targets = targets,
+            self.files.push(TypeFileIndex { catches = catches, results = results, targets = targets,
                 flows = flows, calls = calls, call_environments = call_environments,
                 comptime_regions = comptime_regions });
             index = index + usize(1);
@@ -792,6 +847,109 @@ pub struct TypeTables {
         self.parameters.push(parameter);
         return index;
     }
+    // Error sets (D22). A set is expanded during declarations, once.
+    // The record of an error set, or the record count when it has none yet.
+    usize error_set_index(&in self, SymbolId symbol) raises ProjectReferenceError {
+        usize index = usize(0);
+        try {
+            while (index < self.error_sets.len()) {
+                if (self.error_sets.get(index).symbol.equals(symbol)) { return index; }
+                index = index + usize(1);
+            }
+        } catch BoundsError { raise ProjectReferenceError { }; }
+        return self.error_sets.len();
+    }
+    usize error_set_count(&in self) { return self.error_sets.len(); }
+    &in ErrorSetRecord error_set(&in self, usize index) raises ProjectReferenceError {
+        try { return self.error_sets.get(index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    bool error_set_expanding(&in self, usize index) raises ProjectReferenceError {
+        return self.error_set(index).expanding;
+    }
+    usize begin_error_set(&inout self, SymbolId symbol)
+        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+        if (self.phase != TypePhase.declarations) { raise ProjectReferenceError { }; }
+        self.error_sets.push(ErrorSetRecord {
+            symbol = symbol, start = usize(0), count = usize(0), expanding = true,
+        });
+        return self.error_sets.len() - usize(1);
+    }
+    void finish_error_set(&inout self, usize index, &in Vector(TypeResult, Memory) errors)
+        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+        if (index >= self.error_sets.len()) { raise ProjectReferenceError { }; }
+        usize start = self.set_errors.len();
+        usize error = usize(0);
+        try {
+            while (error < errors.len()) { self.set_errors.push(errors.get(error)); error = error + usize(1); }
+            self.error_sets.replace(index, ErrorSetRecord {
+                symbol = self.error_sets.get(index).symbol, start = start, count = errors.len(),
+                expanding = false,
+            });
+        } catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    TypeResult set_error(&in self, usize index) raises ProjectReferenceError {
+        try { return self.set_errors.get(index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+
+    // Catch records (D22), collected with declarations: every catch clause has one.
+    usize catch_item_count(&in self) { return self.catch_items.len(); }
+    usize catch_error_count(&in self) { return self.catch_errors.len(); }
+    void add_catch_item(&inout self, NodeRef node, SymbolLink set,
+        &in Vector(TypeResult, Memory) errors)
+        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+        usize start = self.catch_item_errors.len();
+        usize error = usize(0);
+        try {
+            while (error < errors.len()) {
+                self.catch_item_errors.push(errors.get(error)); error = error + usize(1);
+            }
+        } catch BoundsError { raise ProjectReferenceError { }; }
+        self.catch_items.push(CatchItem { node = node, set = set, start = start, count = errors.len() });
+    }
+    void add_catch_error(&inout self, TypeResult error)
+        raises CapacityError, LayoutError, AllocationError {
+        self.catch_errors.push(error);
+    }
+    void record_catch(&inout self, CatchRecord record)
+        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+        if (self.phase != TypePhase.declarations) { raise ProjectReferenceError { }; }
+        NodeRef clause = record.clause;
+        try {
+            self.result_index(clause);
+            if (self.files.get(clause.file_ordinal()).catches.get(clause.node_ordinal()) != usize(0)) {
+                raise ProjectReferenceError { };
+            }
+            self.catch_records.push(record);
+            self.files.get_mut(clause.file_ordinal()).catches.replace(
+                clause.node_ordinal(), self.catch_records.len());
+        } catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    CatchRecord catch_record(&in self, NodeRef clause) raises ProjectReferenceError {
+        try {
+            self.result_index(clause);
+            usize index = self.files.get(clause.file_ordinal()).catches.get(clause.node_ordinal());
+            if (index == usize(0)) { raise ProjectReferenceError { }; }
+            return self.catch_records.get(index - usize(1));
+        } catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    CatchItem catch_item(&in self, CatchRecord record, usize index) raises ProjectReferenceError {
+        if (index >= record.item_count) { raise ProjectReferenceError { }; }
+        try { return self.catch_items.get(record.item_start + index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    TypeResult catch_item_error(&in self, CatchItem item, usize index) raises ProjectReferenceError {
+        if (index >= item.count) { raise ProjectReferenceError { }; }
+        try { return self.catch_item_errors.get(item.start + index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+    TypeResult catch_error(&in self, CatchRecord record, usize index) raises ProjectReferenceError {
+        if (index >= record.error_count) { raise ProjectReferenceError { }; }
+        try { return self.catch_errors.get(record.error_start + index); }
+        catch BoundsError { raise ProjectReferenceError { }; }
+    }
+
     usize add_error(&inout self, TypeResult result)
         raises CapacityError, LayoutError, AllocationError {
         usize index = self.errors.len();
@@ -934,6 +1092,18 @@ pub TypeTables type_tables(usize identity, Memory memory)
     Vector(TypeCall, Memory) calls(call_allocator, usize(0));
     Memory call_type_allocator = memory;
     Vector(TypeResult, Memory) call_types(call_type_allocator, usize(0));
+    Memory set_allocator = memory;
+    Vector(ErrorSetRecord, Memory) error_sets(set_allocator, usize(0));
+    Memory set_error_allocator = memory;
+    Vector(TypeResult, Memory) set_errors(set_error_allocator, usize(0));
+    Memory catch_record_allocator = memory;
+    Vector(CatchRecord, Memory) catch_records(catch_record_allocator, usize(0));
+    Memory catch_item_allocator = memory;
+    Vector(CatchItem, Memory) catch_items(catch_item_allocator, usize(0));
+    Memory catch_item_error_allocator = memory;
+    Vector(TypeResult, Memory) catch_item_errors(catch_item_error_allocator, usize(0));
+    Memory catch_error_allocator = memory;
+    Vector(TypeResult, Memory) catch_errors(catch_error_allocator, usize(0));
     Memory pending_index_allocator = memory;
     HashMap(PendingKey, usize, Memory) pending_index(pending_index_allocator, usize(0));
     Memory files_allocator = memory;
@@ -950,6 +1120,9 @@ pub TypeTables type_tables(usize identity, Memory memory)
         flow_errors = flow_errors,
         accesses = accesses,
         calls = calls, call_types = call_types,
+        error_sets = error_sets, set_errors = set_errors, catch_records = catch_records,
+        catch_items = catch_items, catch_item_errors = catch_item_errors,
+        catch_errors = catch_errors,
         pending_index = pending_index,
         files = files, signature_index = signature_index,
         expression_checks = usize(0), expression_requests = usize(0), phase = TypePhase.unprepared,

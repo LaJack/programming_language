@@ -1526,6 +1526,7 @@ def _completion_kind(symbol: SemanticSymbol) -> int:
         'parameter': 6,
         'catch': 6,
         'type': 7,
+        'errors': 7,
         'view': 8,
         'interface': 8,
         'module': 9,
@@ -1534,7 +1535,8 @@ def _completion_kind(symbol: SemanticSymbol) -> int:
 
 def _semantic_symbol_type(symbol: SemanticSymbol) -> str:
     return {
-        'type': 'struct', 'view': 'type', 'interface': 'type', 'function': 'function',
+        'type': 'struct', 'view': 'type', 'interface': 'type', 'errors': 'type',
+        'function': 'function',
         'method': 'method', 'field': 'property', 'parameter': 'parameter',
         'catch': 'variable', 'global': 'variable', 'variable': 'variable',
         'module': 'namespace', 'alias': 'namespace',

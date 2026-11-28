@@ -71,7 +71,9 @@ try:
         VariableExpression,
         ViewDeclaration,
         While,
+        ErrorSetDeclaration,
     )
+    from .error_sets import expand_error_sets
     from .execution import ExecutionEngine
     from .source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue, SpelledName
 except ImportError:
@@ -140,7 +142,9 @@ except ImportError:
         VariableExpression,
         ViewDeclaration,
         While,
+        ErrorSetDeclaration,
     )
+    from error_sets import expand_error_sets
     from execution import ExecutionEngine
     from source_model import FrozenArrayValue, FrozenStructValue, FrozenUnionValue, SpelledName
 
@@ -560,6 +564,7 @@ class CompileTimePass:
         self.literal_conversion_cache: dict[tuple[str, str, object], object] = {}
 
     def apply(self, ast: list[Statement]) -> list[Statement]:
+        expand_error_sets(ast)
         self._register_declarations(ast)
         self._validate_interface_contracts(allow_prospective=True)
         self._validate_generic_copy_contracts(ast)
@@ -860,7 +865,7 @@ class CompileTimePass:
             return [copy.deepcopy(node)]
         if type(node) is ImplementationDeclaration:
             return [] if node.parameters else [copy.deepcopy(node)]
-        if type(node) is ViewDeclaration:
+        if type(node) in {ViewDeclaration, ErrorSetDeclaration}:
             return [copy.deepcopy(node)]
         if type(node) is EnumDeclaration:
             if node.parameters:
@@ -979,7 +984,7 @@ class CompileTimePass:
             if isinstance(statement, (
                 ModuleDeclaration, ImportDeclaration, FunctionDeclaration,
                 TypeDeclaration, EnumDeclaration, InterfaceDeclaration,
-                ImplementationDeclaration, ViewDeclaration,
+                ImplementationDeclaration, ViewDeclaration, ErrorSetDeclaration,
             )) or statement.public or getattr(statement, 'extern', False):
                 raise CompileTimeError('Module-level declarations are not allowed in lexical blocks.', statement.span)
             if isinstance(statement, VariableDeclaration) and (
@@ -1524,6 +1529,7 @@ class CompileTimePass:
                 [self._apply_type_reference(error, scope) for error in catch.error_types],
                 catch.name,
                 self._apply_statements(catch.body, CompileTimeScope(scope)),
+                items=catch.items,
                 span=catch.span,
             )
             for catch in statement.catches
@@ -4334,15 +4340,13 @@ class CompileTimePass:
                 remaining = list(try_errors)
                 received: list[list[TypeReference]] = []
                 for catch in statement.catches:
-                    if catch.error_types:
-                        names = {self._type_name(error) for error in catch.error_types}
-                        received.append([copy.deepcopy(error) for error in catch.error_types])
-                        remaining = [
-                            error for error in remaining if self._type_name(error) not in names
-                        ]
-                    else:
-                        received.append([copy.deepcopy(error) for error in remaining])
-                        remaining = []
+                    names = {self._type_name(error) for error in catch.error_types}
+                    caught = [
+                        error for error in remaining
+                        if not catch.error_types or self._type_name(error) in names
+                    ]
+                    received.append([copy.deepcopy(error) for error in caught])
+                    remaining = [error for error in remaining if error not in caught]
                 self._merge_inferred_errors(errors, remaining)
                 for catch, rethrown in zip(statement.catches, received):
                     catch_env = dict(env)

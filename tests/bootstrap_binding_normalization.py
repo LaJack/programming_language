@@ -205,6 +205,8 @@ class StageZeroBindings:
                     after = node.return_type.span.end_offset if node.return_type.span else None
                     exports[node.name] = self._declare(source, node, node.name, "function",
                                                        after=after)
+                elif isinstance(node, ast.ErrorSetDeclaration):
+                    exports[node.name] = self._declare(source, node, node.name, "error_set")
                 elif isinstance(node, (ast.TypeDeclaration, ast.EnumDeclaration,
                                        ast.ViewDeclaration, ast.InterfaceDeclaration)):
                     kind = ("structure" if isinstance(node, ast.TypeDeclaration) else
@@ -329,6 +331,10 @@ class StageZeroBindings:
             self._type(source, node.type_ref, scope, aliases, expression=True)
             return
         if isinstance(node, (ast.ModuleDeclaration, ast.ImportDeclaration)):
+            return
+        if isinstance(node, ast.ErrorSetDeclaration):
+            for member in node.members:
+                self._type(source, member, scope, aliases)
             return
         if isinstance(node, (ast.TypeDeclaration, ast.EnumDeclaration,
                              ast.ViewDeclaration, ast.InterfaceDeclaration)):

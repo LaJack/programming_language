@@ -94,6 +94,19 @@ bool current_is_identifier(&in ParserState parser) raises BoundsError {
     return token.is_identifier();
 }
 
+// `errors Name {` declares an error set, so `errors` stays a name everywhere
+// else (D22).
+bool looks_like_error_set(&in ParserState parser, &in SourceMap context)
+    raises BoundsError, SourceMapError {
+    if (current_is_identifier(parser) == false || token_is(parser, context, "errors") == false
+        || parser.current + usize(2) >= parser.file.token_count()) {
+        return false;
+    }
+    &in Token name = parser.file.token(parser.current + usize(1));
+    &in Token brace = parser.file.token(parser.current + usize(2));
+    return name.is_identifier() && context.text_equals(brace.source_location(), "{");
+}
+
 bool current_is_invalid(&in ParserState parser) raises BoundsError {
     &in Token token = peek(parser);
     return token.is_invalid();
@@ -1490,6 +1503,28 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
             node_extent(parser, context, first),
             SyntaxData.import_declaration(path, alias, range)
         ));
+    }
+    if (looks_like_error_set(parser, context)) {
+        if ((flags & ~u32(1)) != u32(0)) {
+            record_error(parser, diagnostics, "parse.invalid-modifier", first,
+                "an error set can only be marked pub");
+        }
+        parser.current = parser.current + usize(1);
+        SourceSpan name = require_name(parser, context, diagnostics);
+        expect(parser, context, diagnostics, "{", "expected { after error set name");
+        usize members = child_list(parser);
+        if (token_is(parser, context, "}")) {
+            record_error(parser, diagnostics, "parse.empty-error-set", current_span(parser),
+                "an error set lists at least one error");
+        } else {
+            push_child(parser, members, parse_type_syntax(parser, context, diagnostics));
+            while (advance_if(parser, context, ",")) {
+                push_child(parser, members, parse_type_syntax(parser, context, diagnostics));
+            }
+        }
+        expect(parser, context, diagnostics, "}", "expected } after error set members");
+        return insert_metadata_children_node(parser, SyntaxKind.error_set_declaration,
+            node_extent(parser, context, first), name, flags, abi, members);
     }
     bool aggregate = false;
     if (advance_if(parser, context, "struct")) {

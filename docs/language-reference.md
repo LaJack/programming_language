@@ -836,9 +836,9 @@ catch { print(2); }
 
 Each error goes to the first handler that catches it, so a catch-all comes
 last. Inside a catch block, `rethrow;` raises the caught error again: one of
-the types the handler lists or, in a catch-all, one of the errors that reached
-it. A handler's body, including a `rethrow`, raises to the handlers around its
-`try`, not to the other handlers of the same `try`.
+the errors that reached the handler. A handler's body, including a `rethrow`,
+raises to the handlers around its `try`, not to the other handlers of the same
+`try`.
 
 Every handler must be able to run (D22). Each type a handler lists must be
 raised by a point in the `try` body that can run, and neither an inner handler
@@ -860,6 +860,32 @@ execute (D14), and the rule does not apply to a `try` inside one.
 
 Error types are concrete (non-generic) structs or unions. Their payloads cannot
 contain borrows, slices, or `str`; whether they should is still open (D22).
+
+### Error Sets
+
+An error set names a set of errors at module level, and can be used wherever
+errors are listed: in a `raises` clause, in a handler and in another set.
+
+```jack
+pub errors StorageError { CapacityError, LayoutError, AllocationError }
+pub errors FrontendError { StorageError, SourceMapError }
+
+void load() raises FrontendError, BoundsError { ... }
+
+try { load(); }
+catch BoundsError { ... }
+catch StorageError { ... }
+```
+
+A list means the union of what it names, so it may overlap a set it lists, but
+naming the same error or set twice is an error, and so is a set that contains
+itself. In a handler, a set needs one of its errors to reach it; its other
+errors may be caught by earlier handlers or never raised, but a set every one
+of whose errors an earlier handler catches is rejected. A handler that names a
+set cannot bind the error. A set is not a type, and `errors` is a keyword only
+where it declares a set, so it remains usable as a name. A public set may list
+only public errors and sets, and a set is visible like any declaration: using
+one from another module needs the set, not its members.
 
 ### Deferred Statements
 

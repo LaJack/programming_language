@@ -16,6 +16,217 @@ import bootstrap.type_support;
 import bootstrap.type_relations;
 import bootstrap.type_terms;
 
+// Error lists (D22). A `raises` clause, a handler and an error set list error
+// types and error sets, and a list means the union of what it names.
+
+// The error set a listed name stands for; none for an error type.
+pub SymbolLink listed_error_set(&in FrontendProject project, NodeRef node)
+    raises ProjectReferenceError, FrontendReferenceError {
+    if (project.frontend().node(node).kind() != SyntaxKind.named_type) { return SymbolLink.none; }
+    ReferenceStatus status = project.latest_status_for(node);
+    match (&in status) {
+        .resolved(symbol) {
+            if (project.symbol(symbol).symbol_kind() == SymbolKind.error_set) {
+                return SymbolLink.present(symbol);
+            }
+        }
+        _ { }
+    }
+    return SymbolLink.none;
+}
+
+// Adds `error` unless an equal known error is listed already.
+pub void add_listed_error(&inout Vector(TypeResult, Memory) errors, TypeResult error)
+    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    match (&in error) {
+        .known(id) {
+            usize index = usize(0);
+            while (index < errors.len()) {
+                TypeResult listed = errors.get(index);
+                match (&in listed) { .known(other) { if (other.equals(id)) { return; } } _ { } }
+                index = index + usize(1);
+            }
+        }
+        _ { }
+    }
+    errors.push(error);
+}
+
+// Whether an earlier name of a list resolves to the same declaration.
+pub bool listed_before(&in FrontendProject project, NodeRef owner, ChildRange listed, usize index)
+    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    SymbolLink symbol = listed_name(project, range_child(project, owner, listed, index));
+    match (&in symbol) {
+        .present(target) {
+            usize earlier = usize(0);
+            while (earlier < index) {
+                SymbolLink other = listed_name(project, range_child(project, owner, listed, earlier));
+                match (&in other) { .present(value) { if (value.equals(target)) { return true; } } .none { } }
+                earlier = earlier + usize(1);
+            }
+        }
+        .none { }
+    }
+    return false;
+}
+
+// The declaration a plain listed name resolves to; none for other type syntax.
+SymbolLink listed_name(&in FrontendProject project, NodeRef node)
+    raises ProjectReferenceError, FrontendReferenceError {
+    if (project.frontend().node(node).kind() != SyntaxKind.named_type) { return SymbolLink.none; }
+    ReferenceStatus status = project.latest_status_for(node);
+    return match (&in status) { .resolved(value) => SymbolLink.present(value), _ => SymbolLink.none, };
+}
+
+// The errors an error set stands for, expanded once: the union of its members'
+// errors. Reports, at the member, a set that contains itself, a member listed
+// twice, a member that is neither an error type nor a set, and a private member
+// of a public set.
+pub usize expand_error_set(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, SymbolId set)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    usize existing = table.error_set_index(set);
+    if (existing < table.error_set_count()) { return existing; }
+    usize record = table.begin_error_set(set);
+    NodeRef declaration;
+    SymbolOrigin origin = builder.project().symbol(set).declaration_origin();
+    match (&in origin) {
+        .source(node, _) { declaration = node; }
+        .builtin { raise ProjectReferenceError { }; }
+    }
+    ChildRange members;
+    bool public_set;
+    SyntaxData data = builder.project().frontend().node(declaration).payload();
+    match (&in data) {
+        .error_set_declaration(_, modifiers, listed) {
+            members = listed; public_set = modifiers.public_flag();
+        }
+        _ { raise ProjectReferenceError { }; }
+    }
+    Memory allocator = table.memory();
+    Vector(TypeResult, Memory) errors(allocator, usize(0));
+    usize index = usize(0);
+    while (index < members.len()) {
+        NodeRef member = range_child(builder.project(), declaration, members, index);
+        if (listed_before(builder.project(), declaration, members, index)) {
+            record_check_error(builder, table, diagnostics, member, TypeCheckKind.declaration,
+                "type.duplicate-error", "the error set lists this member twice");
+        } elif (builder.project().frontend().node(member).kind() != SyntaxKind.named_type) {
+            record_check_error(builder, table, diagnostics, member, TypeCheckKind.declaration,
+                "type.invalid-error-set-member", "an error set lists only error types and error sets");
+        } else {
+            ReferenceStatus status = builder.project().latest_status_for(member);
+            match (&in status) {
+                .resolved(symbol) {
+                    SymbolOrigin member_origin = builder.project().symbol(symbol).declaration_origin();
+                    bool source = match (&in member_origin) { .source(_, _) => true, .builtin => false, };
+                    if (public_set && source
+                        && builder.project().symbol(symbol).contracts().public_flag() == false) {
+                        record_check_error(builder, table, diagnostics, member, TypeCheckKind.declaration,
+                            "type.private-error-set-member", "a public error set lists only public errors and sets");
+                    }
+                }
+                _ { }
+            }
+            SymbolLink nested = listed_error_set(builder.project(), member);
+            match (&in nested) {
+                .present(inner) {
+                    usize inner_record = table.error_set_index(inner);
+                    if (inner_record < table.error_set_count() && table.error_set_expanding(inner_record)) {
+                        record_check_error(builder, table, diagnostics, member, TypeCheckKind.declaration,
+                            "type.error-set-cycle", "an error set cannot contain itself");
+                    } else {
+                        append_set_errors(builder, table, diagnostics, inner, errors);
+                    }
+                }
+                .none { add_listed_error(errors, resolve_type(builder, table, diagnostics, member)); }
+            }
+        }
+        index = index + usize(1);
+    }
+    table.finish_error_set(record, errors);
+    return record;
+}
+
+// Adds the errors of an error set to a list.
+pub void append_set_errors(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, SymbolId set, &inout Vector(TypeResult, Memory) errors)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    usize record = expand_error_set(builder, table, diagnostics, set);
+    usize start = table.error_set(record).error_start();
+    usize count = table.error_set(record).error_count();
+    usize index = usize(0);
+    while (index < count) {
+        add_listed_error(errors, table.set_error(start + index));
+        index = index + usize(1);
+    }
+}
+
+// Adds what one listed name stands for: an error type, or a set's errors.
+pub void append_listed_errors(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, &inout Vector(TypeResult, Memory) errors)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    SymbolLink set = listed_error_set(builder.project(), node);
+    match (&in set) {
+        .present(symbol) { append_set_errors(builder, table, diagnostics, symbol, errors); }
+        .none { add_listed_error(errors, resolve_type(builder, table, diagnostics, node)); }
+    }
+}
+
+// What a handler lists: each item with the errors it stands for, and every
+// error it catches. A handler for a single error type has that type, which its
+// binding takes; a set cannot be bound.
+pub void collect_catch_record(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef clause, SourceSpan binding, ChildRange error_types)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    usize item_start = table.catch_item_count();
+    Memory allocator = table.memory();
+    Vector(TypeResult, Memory) caught(allocator, usize(0));
+    bool lists_set = false;
+    TypeResult single = TypeResult.deferred(TypeDeferred.dependent_expression);
+    usize index = usize(0);
+    while (index < error_types.len()) {
+        NodeRef listed = range_child(builder.project(), clause, error_types, index);
+        Memory item_allocator = table.memory();
+        Vector(TypeResult, Memory) item_errors(item_allocator, usize(0));
+        SymbolLink set = listed_error_set(builder.project(), listed);
+        match (&in set) {
+            .present(symbol) {
+                lists_set = true;
+                append_set_errors(builder, table, diagnostics, symbol, item_errors);
+            }
+            .none {
+                single = resolve_type(builder, table, diagnostics, listed);
+                item_errors.push(single);
+            }
+        }
+        table.add_catch_item(listed, set, item_errors);
+        usize error = usize(0);
+        while (error < item_errors.len()) {
+            add_listed_error(caught, item_errors.get(error)); error = error + usize(1);
+        }
+        index = index + usize(1);
+    }
+    usize error_start = table.catch_error_count();
+    index = usize(0);
+    while (index < caught.len()) { table.add_catch_error(caught.get(index)); index = index + usize(1); }
+    table.record_catch(CatchRecord {
+        clause = clause, item_start = item_start, item_count = error_types.len(),
+        error_start = error_start, error_count = caught.len(),
+    });
+    if (error_types.len() != usize(1)) { return; }
+    if (lists_set) {
+        if (binding.end_offset() == binding.start_offset()) { return; }
+        single = type_failure(builder, diagnostics, binding,
+            "type.invalid-catch-binding", "only a handler for a single error type can bind it");
+    }
+    table.record(clause, single, true, true);
+}
+
 pub bool implementation_target_uses_self(&in FrontendProject project, NodeRef node)
     raises ProjectReferenceError, FrontendReferenceError {
     SyntaxKind kind = project.frontend().node(node).kind();
@@ -731,18 +942,18 @@ pub void collect_signature(&inout ProjectBuilder builder, &inout TypeTables tabl
         }
         index = index + usize(1);
     }
-    usize error_start = table.error_count();
+    // The union of what the clause lists: an error set stands for its errors.
+    Memory error_allocator = table.memory();
+    Vector(TypeResult, Memory) errors(error_allocator, usize(0));
     index = usize(0);
     while (index < error_types.len()) {
-        NodeRef error_type;
-        {
-            &in ParsedFile file = builder.project().frontend().file(node.file_id());
-            error_type = builder.project().frontend().reference(
-                node.file_id(), file.child(error_types, index));
-        }
-        table.add_error(resolve_type(builder, table, diagnostics, error_type));
+        append_listed_errors(builder, table, diagnostics,
+            range_child(builder.project(), node, error_types, index), errors);
         index = index + usize(1);
     }
+    usize error_start = table.error_count();
+    index = usize(0);
+    while (index < errors.len()) { table.add_error(errors.get(index)); index = index + usize(1); }
     table.add_signature(SignatureRecord {
         symbol = symbol, parameter_start = parameter_start,
         parameter_length = table.parameter_count() - parameter_start,

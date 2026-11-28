@@ -23,6 +23,7 @@ pub union SyntaxKind {
     implementation_declaration;
     implementation_use;
     view_declaration;
+    error_set_declaration;
     view_field;
     extern_type_declaration;
     function_declaration;
@@ -224,6 +225,8 @@ pub union SyntaxData {
     implementation_declaration(NodeLink target, NodeLink interface_type, NodeLink body);
     implementation_use(SourceSpan name);
     view_declaration(SourceSpan name, DeclarationModifiers modifiers, NodeLink body);
+    // Members are error types and error sets (D22).
+    error_set_declaration(SourceSpan name, DeclarationModifiers modifiers, ChildRange members);
     view_field(SourceSpan name, SourceSpan mode, NodeLink declared_type);
     extern_type_declaration(SourceSpan name, DeclarationModifiers modifiers);
     function_declaration(SourceSpan name, DeclarationModifiers modifiers, NodeLink return_type, ChildRange parameters, ChildRange error_types, NodeLink body);
@@ -343,6 +346,7 @@ pub struct SyntaxNode {
             .implementation_declaration(_, _, _) => SyntaxKind.implementation_declaration,
             .implementation_use(_) => SyntaxKind.implementation_use,
             .view_declaration(_, _, _) => SyntaxKind.view_declaration,
+            .error_set_declaration(_, _, _) => SyntaxKind.error_set_declaration,
             .view_field(_, _, _) => SyntaxKind.view_field,
             .extern_type_declaration(_, _) => SyntaxKind.extern_type_declaration,
             .function_declaration(_, _, _, _, _, _) => SyntaxKind.function_declaration,
@@ -426,6 +430,7 @@ pub struct SyntaxNode {
             .implementation_declaration(_, _, _) => "implementation_declaration",
             .implementation_use(_) => "implementation_use",
             .view_declaration(_, _, _) => "view_declaration",
+            .error_set_declaration(_, _, _) => "error_set_declaration",
             .view_field(_, _, _) => "view_field",
             .extern_type_declaration(_, _) => "extern_type_declaration",
             .function_declaration(_, _, _, _, _, _) => "function_declaration",
@@ -679,6 +684,9 @@ pub usize child_count(&in SyntaxNode node) {
         }
         .view_declaration(name, modifiers, body) {
             match (body) { .absent { } .present(_) { count = count + usize(1); } }
+        }
+        .error_set_declaration(name, modifiers, members) {
+            count = count + members.len();
         }
         .view_field(name, mode, declared_type) {
             match (declared_type) { .absent { } .present(_) { count = count + usize(1); } }
@@ -1005,6 +1013,12 @@ pub ArenaHandle(SyntaxNode) syntax_child(
                     offset = offset + usize(1);
                 }
             }
+        }
+        .error_set_declaration(name, modifiers, members) {
+            if (requested >= offset && requested - offset < members.len()) {
+                return file.child(members, requested - offset);
+            }
+            offset = offset + members.len();
         }
         .view_field(name, mode, declared_type) {
             match (declared_type) {
@@ -1728,6 +1742,10 @@ pub str child_role(&in SyntaxNode node, usize requested) raises BoundsError {
                 }
             }
         }
+        .error_set_declaration(name, modifiers, members) {
+            if (requested >= offset && requested - offset < members.len()) { return "members"; }
+            offset = offset + members.len();
+        }
         .view_field(name, mode, declared_type) {
             match (declared_type) {
                 .absent { }
@@ -2407,6 +2425,7 @@ pub SyntaxNode materialize_node(
         .implementation_declaration => SyntaxData.implementation_declaration(draft_child(builder, children, usize(0)), draft_child(builder, children, usize(1)), draft_child(builder, children, usize(2))),
         .implementation_use => SyntaxData.implementation_use(text),
         .view_declaration => SyntaxData.view_declaration(text, modifiers, draft_child(builder, children, last)),
+        .error_set_declaration => SyntaxData.error_set_declaration(text, modifiers, children),
         .view_field => SyntaxData.view_field(text, extra, draft_child(builder, children, usize(0))),
         .extern_type_declaration => SyntaxData.extern_type_declaration(text, modifiers),
         .function_declaration => SyntaxData.function_declaration(text, modifiers, return_type, subrange(children, param_start, param_end), subrange(children, param_end, raises_end), body),
@@ -2498,6 +2517,7 @@ void compact_draft_links(&inout SyntaxBuilder builder, ChildRange draft, &inout 
     match (data) {
         .import_declaration(_, _, symbols) { compact_range(builder, symbols, write); }
         .struct_declaration(_, _, parameters, _) { compact_range(builder, parameters, write); }
+        .error_set_declaration(_, _, members) { compact_range(builder, members, write); }
         .union_declaration(_, _, parameters, _) { compact_range(builder, parameters, write); }
         .function_declaration(_, _, _, parameters, errors, _) {
             compact_range(builder, parameters, write);
@@ -2608,6 +2628,7 @@ bool category_matches(SyntaxKind kind, str category) {
             .implementation_declaration => true,
             .implementation_use => true,
             .view_declaration => true,
+            .error_set_declaration => true,
             .view_field => true,
             .extern_type_declaration => true,
             .function_declaration => true,
@@ -2759,6 +2780,10 @@ void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode
         .view_declaration(name, modifiers, body) {
             validate_text(sources, node, name);
             validate_link(file, node, body, "block", false);
+        }
+        .error_set_declaration(name, modifiers, members) {
+            validate_text(sources, node, name);
+            validate_range(file, node, members, "type");
         }
         .view_field(name, mode, declared_type) {
             validate_text(sources, node, name);

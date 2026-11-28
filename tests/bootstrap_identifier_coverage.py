@@ -28,6 +28,7 @@ FIELDS = {
     "implementation_declaration": {},
     "implementation_use": {"name": "reference"},
     "view_declaration": {"name": "declaration", "abi": "literal"},
+    "error_set_declaration": {"name": "declaration", "abi": "literal"},
     "view_field": {"name": "declaration", "mode": "syntax"},
     "extern_type_declaration": {"name": "declaration", "abi": "literal"},
     "function_declaration": {"name": "declaration", "abi": "literal"},

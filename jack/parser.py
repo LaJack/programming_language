@@ -11,6 +11,7 @@ try:
         CompositeExpression,
         UnaryExpression,
         EnumDeclaration,
+        ErrorSetDeclaration,
         EnumVariant,
         EnumVariantExpression,
         DereferenceExpression,
@@ -67,6 +68,7 @@ except ImportError:
         CompositeExpression,
         UnaryExpression,
         EnumDeclaration,
+        ErrorSetDeclaration,
         EnumVariant,
         EnumVariantExpression,
         DereferenceExpression,
@@ -586,6 +588,13 @@ class Parser:
                 )
             return UnsafeBlock(self._block())
 
+        if self._looks_like_error_set():
+            if is_const or is_comptime or is_unsafe or is_extern:
+                raise self._error(self._peek(), 'An error set can only be marked pub.')
+            declaration = self._error_set_declaration()
+            declaration.public = is_public
+            return declaration
+
         if self._match_keyword('interface'):
             if is_const or is_comptime or is_unsafe or is_extern:
                 raise self._error(self._previous(), 'interface cannot be comptime, unsafe, or extern.')
@@ -920,6 +929,28 @@ class Parser:
             unsafe=is_unsafe,
         )
         return self._with_span(self._method_declaration('Self', method), start)
+
+    def _looks_like_error_set(self) -> bool:
+        """`errors Name {`: `errors` is a keyword only here, so it stays a name
+        everywhere else."""
+        return (
+            self._check('IDENT') and self._peek().value == 'errors'
+            and self.current + 2 < len(self.tokens)
+            and self.tokens[self.current + 1].kind == 'IDENT'
+            and self.tokens[self.current + 2].kind == '{'
+        )
+
+    def _error_set_declaration(self) -> ErrorSetDeclaration:
+        self._advance()
+        name = self._identifier_value('Expected error set name.')
+        self._consume('{', 'Expected { after error set name.')
+        if self._check('}'):
+            raise self._error(self._peek(), 'An error set lists at least one error.')
+        members = [self._type_reference()]
+        while self._match(','):
+            members.append(self._type_reference())
+        self._consume('}', 'Expected } after error set members.')
+        return ErrorSetDeclaration(name, members)
 
     def _looks_like_implementation(self) -> bool:
         if not self._check('IDENT'):

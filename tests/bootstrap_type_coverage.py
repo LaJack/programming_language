@@ -35,6 +35,7 @@ GROUPS = {
         "module_declaration", "import_declaration", "import_path", "import_symbol",
         "struct_declaration", "union_declaration", "interface_declaration",
         "implementation_declaration", "implementation_use", "view_declaration",
+        "error_set_declaration",
         "extern_type_declaration", "comptime_type_declaration", "union_variant",
         "variant_pattern", "wildcard_pattern", "named_type", "generic_type",
         "array_type", "slice_type", "borrow_type", "raw_pointer_type",
@@ -81,8 +82,10 @@ def assert_type_coverage(path, syntax_dump, type_dump, *, namespace_names=()):
         span = (node.start, node.end)
         kind = node.kind
         counts[kind] += 1
-        # Only a handler for a single error type has that type (D22).
-        declares = kind != "catch_clause" or len(node.children.get("error_types", ())) == 1
+        # A handler declares only the binding it may have, which a handler for a
+        # single error type does (D22).
+        binding = node.fields.get("name", (0, 0))
+        declares = kind != "catch_clause" or binding[1] > binding[0]
         if kind in GROUPS["declaration"] and declares and span not in typed:
             missing.append((kind, span, "declared type"))
         if kind in GROUPS["signature"] and node.fields.get("name") not in signatures:

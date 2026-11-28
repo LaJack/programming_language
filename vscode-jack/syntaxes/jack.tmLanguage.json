@@ -299,6 +299,18 @@
           }
         },
         {
+          "name": "meta.error-set.declaration.jack",
+          "match": "\\b(errors)\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*(?=\\{)",
+          "captures": {
+            "1": {
+              "name": "storage.type.errors.jack"
+            },
+            "2": {
+              "name": "entity.name.type.errors.jack"
+            }
+          }
+        },
+        {
           "name": "meta.view.declaration.jack",
           "match": "\\b(view)\\s+([A-Z_][A-Za-z0-9_]*)",
           "captures": {

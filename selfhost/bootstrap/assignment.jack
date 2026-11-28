@@ -52,10 +52,12 @@ struct RaisedState {
     TypeResult error;
 }
 
-// A handler's error types among those of its `try`; none for a catch-all.
+// A range of errors: those a handler of a `try` catches, or those a
+// `rethrow` raises. `everything` marks a catch-all.
 struct CatchRange {
     usize start;
     usize count;
+    bool everything;
 }
 
 struct TryContext {
@@ -513,7 +515,7 @@ bool same_error(TypeResult caught, TypeResult raised) {
 // Whether a handler catches a known error; a catch-all catches every error.
 bool handler_receives(&in TryContext context, usize handler, TypeResult error) raises BoundsError {
     CatchRange range = context.handlers.get(handler);
-    if (range.count == usize(0)) { return true; }
+    if (range.everything) { return true; }
     usize index = usize(0);
     while (index < range.count) {
         if (same_error(context.caught.get(range.start + index), error)) { return true; }
@@ -594,37 +596,49 @@ void report_reach(&inout ProjectBuilder builder, &inout TypeTables table,
     }
 }
 
-// Every error a handler lists must reach it, and a catch-all must receive one
-// (D22). A type an earlier handler lists is the typing pass's duplicate.
+// Every item a handler lists must receive one of its errors, and a catch-all
+// must receive some error (D22). An item that earlier handlers already cover
+// is the typing pass's duplicate.
 void check_handler_reached(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, ChildRange catches, &in TryContext context,
     usize handler)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError {
     NodeRef clause = range_child(builder.project(), node, catches, handler);
-    CatchRange range = context.handlers.get(handler);
-    if (range.count == usize(0)) {
+    CatchRecord record = table.catch_record(clause);
+    if (record.catches_all()) {
         report_reach(builder, table, diagnostics, clause,
             handler_reach(context, handler, TypeResult.deferred(TypeDeferred.inferred_errors), true),
             "nothing in the try body raises an error that reaches this handler");
         return;
     }
-    ChildRange listed = catch_error_types(builder.project(), clause);
-    usize position = usize(0);
-    while (position < range.count) {
-        TypeResult error = context.caught.get(range.start + position);
-        match (&in error) {
-            .known(id) {
-                if (listed_earlier(builder.project(), table, node, catches, handler, position, id) == false) {
-                    report_reach(builder, table, diagnostics,
-                        range_child(builder.project(), clause, listed, position),
-                        handler_reach(context, handler, error, false),
-                        "nothing in the try body raises the error this handler catches");
+    usize item = usize(0);
+    while (item < record.items()) {
+        CatchItem listed = table.catch_item(record, item);
+        if (item_shadowed(builder.project(), table, node, catches, handler, item) == false) {
+            HandlerReach reach = HandlerReach.unreached;
+            usize error = usize(0);
+            while (error < listed.error_count()) {
+                TypeResult caught = table.catch_item_error(listed, error);
+                if (known_result(caught)) {
+                    HandlerReach own = handler_reach(context, handler, caught, false);
+                    match (&in own) {
+                        .reached { reach = HandlerReach.reached; }
+                        .waits(reason) {
+                            match (&in reach) { .unreached { reach = HandlerReach.waits(reason); } _ { } }
+                        }
+                        .unreached { }
+                    }
+                } else {
+                    // An error not known yet may reach it.
+                    match (&in reach) { .unreached { reach = HandlerReach.waits(TypeDeferred.inferred_errors); } _ { } }
                 }
+                error = error + usize(1);
             }
-            _ { }
+            report_reach(builder, table, diagnostics, listed.syntax_node(), reach,
+                "nothing in the try body raises an error this item stands for");
         }
-        position = position + usize(1);
+        item = item + usize(1);
     }
 }
 
@@ -1084,26 +1098,20 @@ void check_loop(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
     checker.state = join_two(checker.memory, outcome.when_false, checker.state, initial);
 }
 
-// What `rethrow` raises in a handler: one of the errors it lists, or for a
-// catch-all one of those it received.
+// What `rethrow` raises in a handler: one of the errors that reached it.
 void push_rethrown(&inout AssignmentChecker checker, &in TryContext context, usize handler)
     raises CapacityError, LayoutError, AllocationError, BoundsError {
     usize start = checker.rethrown_errors.len();
-    CatchRange range = context.handlers.get(handler);
     usize index = usize(0);
-    if (range.count == usize(0)) {
-        while (index < context.raised.len()) {
-            if (context.raised.get(index).handler == handler) {
-                checker.rethrown_errors.push(context.raised.get(index).error);
-            }
-            index = index + usize(1);
+    while (index < context.raised.len()) {
+        if (context.raised.get(index).handler == handler) {
+            checker.rethrown_errors.push(context.raised.get(index).error);
         }
-    }
-    while (index < range.count) {
-        checker.rethrown_errors.push(context.caught.get(range.start + index));
         index = index + usize(1);
     }
-    checker.rethrown.push(CatchRange { start = start, count = checker.rethrown_errors.len() - start });
+    checker.rethrown.push(CatchRange {
+        start = start, count = checker.rethrown_errors.len() - start, everything = false,
+    });
 }
 
 void check_try(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
@@ -1115,12 +1123,13 @@ void check_try(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
     Vector(CatchRange, Memory) handlers(checker.memory, catches.len());
     usize index = usize(0);
     while (index < catches.len()) {
-        NodeRef clause = range_child(builder.project(), node, catches, index);
-        ChildRange listed = catch_error_types(builder.project(), clause);
-        handlers.push(CatchRange { start = caught.len(), count = listed.len() });
+        CatchRecord record = table.catch_record(range_child(builder.project(), node, catches, index));
+        handlers.push(CatchRange {
+            start = caught.len(), count = record.errors(), everything = record.catches_all(),
+        });
         usize position = usize(0);
-        while (position < listed.len()) {
-            caught.push(table.result_for(range_child(builder.project(), clause, listed, position)));
+        while (position < record.errors()) {
+            caught.push(table.catch_error(record, position));
             position = position + usize(1);
         }
         index = index + usize(1);
@@ -1136,7 +1145,7 @@ void check_try(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
     bool after_catch_all = false;
     while (index < catches.len() && after_catch_all == false) {
         check_handler_reached(builder, table, diagnostics, node, catches, context, index);
-        after_catch_all = context.handlers.get(index).count == usize(0);
+        after_catch_all = context.handlers.get(index).everything;
         index = index + usize(1);
     }
     Vector(AssignmentState, Memory) outcomes(checker.memory, usize(0));

@@ -252,6 +252,17 @@ class ViewField(AstNode):
 
 
 @dataclass
+class ErrorSetDeclaration(Statement):
+    """`errors Name { A, B }` names a set of errors (D22). Members are error
+    types or other sets; `errors` holds the error types they stand for once
+    sets are expanded (jack/error_sets.py), each spelled through the member
+    that listed it."""
+    name: str
+    members: List[TypeReference]
+    errors: List[TypeReference] = field(default_factory=list)
+
+
+@dataclass
 class ViewDeclaration(Statement):
     name: str
     fields: List[ViewField]
@@ -318,14 +329,31 @@ class For(Statement):
     body: List[Statement] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class CaughtItem:
+    """An error type or error set a handler lists, with the error types it
+    stands for. Each item must receive one of them (D22)."""
+    name: str
+    errors: tuple[str, ...]
+    is_set: bool = False
+
+
 @dataclass
 class CatchClause(AstNode):
-    # The errors the handler catches; empty for `catch { }`, which catches every
-    # error the `try` body raises that an earlier handler does not. Only a
-    # handler for a single error can bind it to `name`.
+    # The errors the handler catches, with sets expanded; empty for `catch { }`,
+    # which catches every error the `try` body raises that an earlier handler
+    # does not. Only a handler for a single error type can bind it to `name`.
     error_types: List[TypeReference]
     name: str | None
     body: List[Statement]
+    # What the handler listed, when that differs from `error_types` because it
+    # named an error set.
+    items: List[CaughtItem] | None = None
+
+    def caught_items(self) -> List[CaughtItem]:
+        if self.items is not None:
+            return self.items
+        return [CaughtItem(error.name, (error.name,)) for error in self.error_types]
 
 
 @dataclass

@@ -132,38 +132,80 @@ pub NodeRef range_child(&in FrontendProject project, NodeRef owner,
     return project.frontend().reference(owner.file_id(), file.child(range, index));
 }
 
-// The error types a catch clause lists; none for `catch { }`.
-pub ChildRange catch_error_types(&in FrontendProject project, NodeRef clause)
-    raises FrontendReferenceError, ProjectReferenceError {
-    SyntaxData data = project.frontend().node(clause).payload();
-    match (&in data) {
-        .catch_clause(_, error_types, _) { return error_types; }
-        _ { }
+// Handlers (D22). A handler's catch record holds what it lists and the
+// errors it catches; see collect_catch_record.
+
+// Whether two listed items name the same set, or the same error type.
+pub bool same_listed_item(&in TypeTables table, CatchItem item, CatchItem other)
+    raises ProjectReferenceError {
+    SymbolLink set = item.error_set();
+    SymbolLink other_set = other.error_set();
+    match (&in set) {
+        .present(symbol) {
+            return match (&in other_set) { .present(value) => value.equals(symbol), .none => false, };
+        }
+        .none { }
     }
-    raise ProjectReferenceError { };
+    if (other.is_set() || item.error_count() != usize(1) || other.error_count() != usize(1)) {
+        return false;
+    }
+    TypeResult error = table.catch_item_error(item, usize(0));
+    TypeResult other_error = table.catch_item_error(other, usize(0));
+    match (&in error) {
+        .known(id) {
+            return match (&in other_error) { .known(value) => value.equals(id), _ => false, };
+        }
+        _ { return false; }
+    }
 }
 
-// Whether an earlier handler of a `try`, or an earlier type of the same
-// handler, lists the known error at `position` of handler `handler`: only the
-// first can receive it (D22).
-pub bool listed_earlier(&in FrontendProject project, &in TypeTables table, NodeRef try_node,
-    ChildRange catches, usize handler, usize position, TypeId error)
+// Whether an earlier handler of a `try` catches a known error.
+pub bool caught_earlier(&in FrontendProject project, &in TypeTables table, NodeRef try_node,
+    ChildRange catches, usize handler, TypeId error)
     raises FrontendReferenceError, ProjectReferenceError, BoundsError {
     usize earlier = usize(0);
-    while (earlier <= handler) {
-        NodeRef clause = range_child(project, try_node, catches, earlier);
-        ChildRange listed = catch_error_types(project, clause);
-        usize end = listed.len();
-        if (earlier == handler) { end = position; }
+    while (earlier < handler) {
+        CatchRecord record = table.catch_record(range_child(project, try_node, catches, earlier));
+        if (record.catches_all()) { return true; }
         usize index = usize(0);
-        while (index < end) {
-            TypeResult caught = table.result_for(range_child(project, clause, listed, index));
+        while (index < record.errors()) {
+            TypeResult caught = table.catch_error(record, index);
             match (&in caught) { .known(id) { if (id.equals(error)) { return true; } } _ { } }
             index = index + usize(1);
         }
         earlier = earlier + usize(1);
     }
     return false;
+}
+
+// Whether a listed item can never receive an error: its handler lists it
+// twice, or earlier handlers catch every error it stands for. The typing pass
+// reports it; the assignment pass then skips it.
+pub bool item_shadowed(&in FrontendProject project, &in TypeTables table, NodeRef try_node,
+    ChildRange catches, usize handler, usize item)
+    raises FrontendReferenceError, ProjectReferenceError, BoundsError {
+    CatchRecord record = table.catch_record(range_child(project, try_node, catches, handler));
+    CatchItem listed = table.catch_item(record, item);
+    usize earlier = usize(0);
+    while (earlier < item) {
+        if (same_listed_item(table, listed, table.catch_item(record, earlier))) { return true; }
+        earlier = earlier + usize(1);
+    }
+    if (listed.error_count() == usize(0)) { return false; }
+    usize index = usize(0);
+    while (index < listed.error_count()) {
+        TypeResult error = table.catch_item_error(listed, index);
+        match (&in error) {
+            .known(id) {
+                if (caught_earlier(project, table, try_node, catches, handler, id) == false) {
+                    return false;
+                }
+            }
+            _ { return false; }
+        }
+        index = index + usize(1);
+    }
+    return true;
 }
 
 pub void record_check_error(&inout ProjectBuilder builder, &inout TypeTables table,

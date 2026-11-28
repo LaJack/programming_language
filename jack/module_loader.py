@@ -11,6 +11,7 @@ try:
         CompositeExpression,
         DereferenceExpression,
         EnumDeclaration,
+        ErrorSetDeclaration,
         EnumVariantExpression,
         Expression,
         FormattedStringExpression,
@@ -57,6 +58,7 @@ except ImportError:
         CompositeExpression,
         DereferenceExpression,
         EnumDeclaration,
+        ErrorSetDeclaration,
         EnumVariantExpression,
         Expression,
         FormattedStringExpression,
@@ -587,6 +589,11 @@ class ModuleResolver:
                 self._rewrite_type_names(field.type, context, used_aliases)
             if top_level:
                 statement.name = self._top_level_internal_name(statement, context)
+        elif type(statement) is ErrorSetDeclaration:
+            for member in statement.members:
+                self._rewrite_type_names(member, context, used_aliases)
+            if top_level:
+                statement.name = self._top_level_internal_name(statement, context)
 
         statement.qualified_imports = self._alias_use_bindings(used_aliases)
         return used_aliases
@@ -800,6 +807,7 @@ class ModuleResolver:
             FunctionDeclaration,
             VariableDeclaration,
             ViewDeclaration,
+            ErrorSetDeclaration,
         }
 
     def _alias_use_bindings(self, used_aliases: set[tuple[str, str]]) -> list[ImportBinding]:

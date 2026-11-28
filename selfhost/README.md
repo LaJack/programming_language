@@ -250,7 +250,9 @@ other expression forms remain unfinished.
 Definite assignment runs after typing (`bootstrap.assignment`); from the same
 raise points it rejects a handler nothing in its `try` body can reach, and the
 typing pass rejects a second handler for the same error and a handler after a
-catch-all (D22). Comptime
+catch-all (D22). Named error sets expand during declarations: a signature holds
+the union of its `raises` list and each handler keeps a record of what it lists
+(`CatchRecord`). Comptime
 execution, specialization, and HIR lowering are later passes; borrows have no
 lifetime or alias validation (D16). Status 1 means diagnosed
 errors, and 2 means invalid invocation. `--diagnostic-format stable` is

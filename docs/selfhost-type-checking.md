@@ -513,8 +513,8 @@ Next, as of 2026-11-20, in the order proposed to the maintainer:
   that catches it: `TryContext` in stage 0 and the bootstrap keeps each
   handler's received states and errors, so reachability is checked per listed
   type, a catch-all must receive an error, a handler after it is rejected, and
-  `rethrow` in a catch-all raises the errors it received (the bootstrap's
-  typing pass computes them from the body's flow, `add_catch_all_errors`).
+  `rethrow` raises the errors the handler received (the bootstrap's typing
+  pass computes them from the body's flow, `add_received_errors`).
   Stage 0's `HandledErrors` and the bootstrap's `catches_all` let a catch-all
   handle undeclared errors; comptime inference and execution, the interpreter
   and LLVM dispatch (an `or` of tag tests, or an unconditional branch) follow
@@ -526,9 +526,29 @@ Next, as of 2026-11-20, in the order proposed to the maintainer:
   Found on the way and fixed in its own commit: a bare `comptime try` could
   not catch an error raised inside a function it calls, only one inside a
   `comptime { }` block could (`CompileTimeExecutor.propagates_errors`).
-  (E3) Named error sets (`errors Name { ... }`) in both parsers, with visibility
-  and expansion wherever errors are listed (`raises`, handlers, and later
-  `fatal`), the LSP and the bootstrap.
+  (E3) **Done.** Named error sets, `errors Name { ... }`, with the
+  maintainer's decisions recorded in D22. Stage 0: `jack/error_sets.py`
+  expands sets first in the compile-time pass, so later passes see error
+  types only; each expanded error is spelled through the set
+  (`SpelledName(kind='Error set')`), so visibility applies to the set where it
+  is used and to its members where it is declared; a handler keeps what it
+  listed as `CatchClause.items` (`CaughtItem`), and `_validate_try` requires
+  one error per item. The semantic pass checks a set's errors like any listed
+  error and reports a set used as a type; the LSP indexes sets (kind
+  `errors`), the emitter writes them, and VS Code highlights them. Bootstrap:
+  `error_set_declaration` syntax and `SymbolKind.error_set`;
+  `expand_error_set` and `collect_catch_record` in `type_resolution.jack` fill
+  new tables (`ErrorSetRecord`, `CatchRecord`, `CatchItem`) during
+  declarations; a signature holds the union of its `raises` list, and typing
+  and assignment read handlers from their catch records (`item_shadowed`,
+  `handler_catches`). Codes: `type.error-set-cycle`, `type.duplicate-error`,
+  `type.invalid-error-set-member`, `type.private-error-set-member`,
+  `type.invalid-catch-binding`, `parse.empty-error-set`. Found on the way:
+  `rethrow` must raise what reached its handler, not everything it lists, now
+  in both compilers; the syntax dump writes modifiers through one helper
+  instead of eleven copies. Tests: `tests/test_error_sets.py` (declarations,
+  uses, dispatch on every backend and at comptime, modules, the LSP) and the
+  differential `error_set_*` cases.
   (E5) The expression form `call() catch E => fallback`.
   (E6) Module-level `fatal`: the static rule, the inferred set of functions a
   fatal error can cross, propagation that runs deferred statements, and the
@@ -738,7 +758,8 @@ Separate stage-0 defects, deliberately kept out of these commits:
 | Unsafe contexts | Unsafe calls and raw memory operations require permission | Unsafe functions/blocks, dereference, pointer and storage operations | `test_unsafe_calls_and_pointer_reads_require_unsafe_context` |
 | Nullability | Nullable pointers require evidence before use | Contextual null; binding/projection-aware branch and short-circuit facts; mutation invalidates facts | `test_nullable_pointer_refinement_is_binding_and_branch_local`, `test_field_refinement_distinguishes_owners_and_mutating_calls` |
 | Explicit errors | Calls, raises and rethrows must be handled or propagated | Explicit sets and nested catch contexts; inferred sets remain pending | `test_explicit_errors_are_caught_or_propagated`, `test_generic_bodies_still_check_independent_explicit_error_contracts` |
-| Handlers (D22) | Each listed type is reached from a reachable raise point in its body, first handler first; a catch-all is last and receives an error | Raise points from definite assignment; duplicates by known type; inferred sets and comptime statements defer; catch-all rethrow from the body's flow | Differential `handler_*`, `second_handler_for_an_error`, `rethrow_reaches_the_outer_handler`, `catch_all_*`, `error_listed_*`; `tests/test_error_handlers.py` |
+| Error sets (D22) | A set stands for the union of its members wherever errors are listed; no cycles, repeats or private members of a public set | Lazy expansion with cycle detection; signatures hold the union; catch records keep each listed item | Differential `error_set_*`, `public_error_set_lists_private_error`, `empty_error_set`; `tests/test_error_sets.py` |
+| Handlers (D22) | Each listed type, and one error of each listed set, is reached from a reachable raise point in its body, first handler first; a catch-all is last and receives an error | Raise points from definite assignment; duplicates by known type; inferred sets and comptime statements defer; catch-all rethrow from the body's flow | Differential `handler_*`, `second_handler_for_an_error`, `rethrow_reaches_the_outer_handler`, `catch_all_*`, `error_listed_*`; `tests/test_error_handlers.py` |
 | Struct literals | Every field is initialized exactly once with a compatible value | Completeness, duplicates, contextual literal ranges and substituted field types | `test_struct_literal_fields_are_complete_and_contextually_checked`, `test_generic_struct_literals_check_substituted_field_types` |
 | Copies (D15) | Every value copies as bytes; there is no copyability check and no `move` | Plain parameters, assignments, union payloads and plain matches accept types declaring `deinit`; receivers must be typed borrows | `test_plain_parameters_and_copies_accept_types_declaring_deinit`, `test_substituted_parameters_accept_types_declaring_deinit`, `test_plain_match_on_an_owned_place_copies_it`, `test_receivers_must_be_typed_borrows`; stage-0 `tests/test_copies.py` |
 | Release calls | Nothing is destroyed implicitly; `deinit` is an ordinary method | Explicit calls, including under `defer`, check like any method call | `test_deinit_is_called_explicitly_like_any_method`; stage-0 `test_types_with_deinit_copy_and_release_only_explicitly` |

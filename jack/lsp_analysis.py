@@ -47,6 +47,7 @@ from .ast_nodes import (
     VariableExpression,
     ViewDeclaration,
     While,
+    ErrorSetDeclaration,
 )
 from .builtin_types import (
     BUILTIN_TYPE_SPECS,
@@ -439,6 +440,7 @@ class _GraphIndexBuilder:
                     TypeDeclaration, EnumDeclaration, ViewDeclaration, InterfaceDeclaration,
                     FunctionDeclaration,
                     VariableDeclaration,
+                    ErrorSetDeclaration,
                 }:
                     self._declare_top(module_name, statement)
         for module_name, module in sorted(self.graph.modules.items()):
@@ -631,6 +633,10 @@ class _GraphIndexBuilder:
         if isinstance(node, ViewDeclaration):
             for field in node.fields:
                 self._type_reference(field.type, env)
+            return
+        if isinstance(node, ErrorSetDeclaration):
+            for member in node.members:
+                self._type_reference(member, env)
             return
         if isinstance(node, FunctionDeclaration):
             self._function(node, module_name, env, owner_type)
@@ -1164,8 +1170,10 @@ class _GraphIndexBuilder:
             return
         symbol_id = (env or {}).get(type_ref.name) or self.top_by_internal.get(type_ref.name)
         symbol = self.model.symbols.get(symbol_id or '')
+        # An error set is named where error types are listed.
         if symbol is not None and (
-            symbol.kind in {'type', 'view', 'interface'} or symbol.resolved_type == 'type'
+            symbol.kind in {'type', 'view', 'interface', 'errors'}
+            or symbol.resolved_type == 'type'
         ):
             self._occurrence_for_symbol(type_ref.span, symbol, prefer_last=True)
         elif (
@@ -1328,6 +1336,8 @@ def _declaration_kind(node: Statement) -> str:
         return 'view'
     if isinstance(node, InterfaceDeclaration):
         return 'interface'
+    if isinstance(node, ErrorSetDeclaration):
+        return 'errors'
     if isinstance(node, FunctionDeclaration):
         return 'function'
     return 'global'
@@ -1338,7 +1348,10 @@ def _declaration_type_label(node: Statement) -> str | None:
         return _type_label(node.return_type)
     if isinstance(node, VariableDeclaration):
         return _type_label(node.type)
-    if isinstance(node, (TypeDeclaration, EnumDeclaration, ViewDeclaration, InterfaceDeclaration)):
+    if isinstance(node, (
+        TypeDeclaration, EnumDeclaration, ViewDeclaration, InterfaceDeclaration,
+        ErrorSetDeclaration,
+    )):
         return node.source_name or node.name
     return None
 
@@ -1352,6 +1365,9 @@ def _declaration_signature(node: Statement, name: str) -> str:
         return f'{'pub ' if node.public else ''}view {name}'
     if isinstance(node, InterfaceDeclaration):
         return f'{'pub ' if node.public else ''}interface {name}'
+    if isinstance(node, ErrorSetDeclaration):
+        members = ', '.join(_type_label(member) for member in node.members)
+        return f'{'pub ' if node.public else ''}errors {name} {{ {members} }}'
     if isinstance(node, FunctionDeclaration):
         return _function_signature(node, name)
     if isinstance(node, VariableDeclaration):

@@ -8,6 +8,49 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
+// A declaration's ABI span and the modifiers it carries.
+void append_modifiers(&inout StringBuilder(Memory) output, usize id, DeclarationModifiers modifiers)
+    raises CapacityError, LayoutError, AllocationError {
+    SourceSpan abi = modifiers.abi_span();
+    if (abi.end_offset() > abi.start_offset()) {
+        output.append("field\t"); output.append_usize(id);
+        output.append("\tabi\t"); output.append_usize(abi.start_offset());
+        output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
+    }
+    if (modifiers.public_flag()) {
+        output.append("value\t"); output.append_usize(id);
+        output.append("\tpublic\ttrue\n");
+    }
+    if (modifiers.comptime_flag()) {
+        output.append("value\t"); output.append_usize(id);
+        output.append("\tcomptime\ttrue\n");
+    }
+    if (modifiers.constant_flag()) {
+        output.append("value\t"); output.append_usize(id);
+        output.append("\tconstant\ttrue\n");
+    }
+    if (modifiers.unsafe_flag()) {
+        output.append("value\t"); output.append_usize(id);
+        output.append("\tunsafe\ttrue\n");
+    }
+    if (modifiers.extern_flag()) {
+        output.append("value\t"); output.append_usize(id);
+        output.append("\textern\ttrue\n");
+    }
+    if (modifiers.constructor_flag()) {
+        output.append("value\t"); output.append_usize(id);
+        output.append("\tconstructor\ttrue\n");
+    }
+    if (modifiers.comptime_initializer_flag()) {
+        output.append("value\t"); output.append_usize(id);
+        output.append("\tcomptime_initializer\ttrue\n");
+    }
+    if (modifiers.raises_inferred_flag()) {
+        output.append("value\t"); output.append_usize(id);
+        output.append("\traises_inferred\ttrue\n");
+    }
+}
+
 void append_node_record(
     &inout StringBuilder(Memory) output,
     usize id,
@@ -62,130 +105,19 @@ void append_node_record(
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
-            SourceSpan abi = modifiers.abi_span();
-            if (abi.end_offset() > abi.start_offset()) {
-                output.append("field\t"); output.append_usize(id);
-                output.append("\tabi\t"); output.append_usize(abi.start_offset());
-                output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
-            }
-            if (modifiers.public_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tpublic\ttrue\n");
-            }
-            if (modifiers.comptime_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime\ttrue\n");
-            }
-            if (modifiers.constant_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstant\ttrue\n");
-            }
-            if (modifiers.unsafe_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tunsafe\ttrue\n");
-            }
-            if (modifiers.extern_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\textern\ttrue\n");
-            }
-            if (modifiers.constructor_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstructor\ttrue\n");
-            }
-            if (modifiers.comptime_initializer_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime_initializer\ttrue\n");
-            }
-            if (modifiers.raises_inferred_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\traises_inferred\ttrue\n");
-            }
+            append_modifiers(output, id, modifiers);
         }
         .union_declaration(name, modifiers, parameters, body) {
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
-            SourceSpan abi = modifiers.abi_span();
-            if (abi.end_offset() > abi.start_offset()) {
-                output.append("field\t"); output.append_usize(id);
-                output.append("\tabi\t"); output.append_usize(abi.start_offset());
-                output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
-            }
-            if (modifiers.public_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tpublic\ttrue\n");
-            }
-            if (modifiers.comptime_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime\ttrue\n");
-            }
-            if (modifiers.constant_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstant\ttrue\n");
-            }
-            if (modifiers.unsafe_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tunsafe\ttrue\n");
-            }
-            if (modifiers.extern_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\textern\ttrue\n");
-            }
-            if (modifiers.constructor_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstructor\ttrue\n");
-            }
-            if (modifiers.comptime_initializer_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime_initializer\ttrue\n");
-            }
-            if (modifiers.raises_inferred_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\traises_inferred\ttrue\n");
-            }
+            append_modifiers(output, id, modifiers);
         }
         .interface_declaration(name, modifiers, body) {
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
-            SourceSpan abi = modifiers.abi_span();
-            if (abi.end_offset() > abi.start_offset()) {
-                output.append("field\t"); output.append_usize(id);
-                output.append("\tabi\t"); output.append_usize(abi.start_offset());
-                output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
-            }
-            if (modifiers.public_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tpublic\ttrue\n");
-            }
-            if (modifiers.comptime_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime\ttrue\n");
-            }
-            if (modifiers.constant_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstant\ttrue\n");
-            }
-            if (modifiers.unsafe_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tunsafe\ttrue\n");
-            }
-            if (modifiers.extern_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\textern\ttrue\n");
-            }
-            if (modifiers.constructor_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstructor\ttrue\n");
-            }
-            if (modifiers.comptime_initializer_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime_initializer\ttrue\n");
-            }
-            if (modifiers.raises_inferred_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\traises_inferred\ttrue\n");
-            }
+            append_modifiers(output, id, modifiers);
         }
         .implementation_declaration(target, interface_type, body) {
         }
@@ -198,44 +130,13 @@ void append_node_record(
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
-            SourceSpan abi = modifiers.abi_span();
-            if (abi.end_offset() > abi.start_offset()) {
-                output.append("field\t"); output.append_usize(id);
-                output.append("\tabi\t"); output.append_usize(abi.start_offset());
-                output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
-            }
-            if (modifiers.public_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tpublic\ttrue\n");
-            }
-            if (modifiers.comptime_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime\ttrue\n");
-            }
-            if (modifiers.constant_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstant\ttrue\n");
-            }
-            if (modifiers.unsafe_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tunsafe\ttrue\n");
-            }
-            if (modifiers.extern_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\textern\ttrue\n");
-            }
-            if (modifiers.constructor_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstructor\ttrue\n");
-            }
-            if (modifiers.comptime_initializer_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime_initializer\ttrue\n");
-            }
-            if (modifiers.raises_inferred_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\traises_inferred\ttrue\n");
-            }
+            append_modifiers(output, id, modifiers);
+        }
+        .error_set_declaration(name, modifiers, members) {
+            output.append("field\t"); output.append_usize(id);
+            output.append("\tname\t"); output.append_usize(name.start_offset());
+            output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
+            append_modifiers(output, id, modifiers);
         }
         .view_field(name, mode, declared_type) {
             output.append("field\t"); output.append_usize(id);
@@ -249,302 +150,43 @@ void append_node_record(
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
-            SourceSpan abi = modifiers.abi_span();
-            if (abi.end_offset() > abi.start_offset()) {
-                output.append("field\t"); output.append_usize(id);
-                output.append("\tabi\t"); output.append_usize(abi.start_offset());
-                output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
-            }
-            if (modifiers.public_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tpublic\ttrue\n");
-            }
-            if (modifiers.comptime_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime\ttrue\n");
-            }
-            if (modifiers.constant_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstant\ttrue\n");
-            }
-            if (modifiers.unsafe_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tunsafe\ttrue\n");
-            }
-            if (modifiers.extern_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\textern\ttrue\n");
-            }
-            if (modifiers.constructor_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstructor\ttrue\n");
-            }
-            if (modifiers.comptime_initializer_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime_initializer\ttrue\n");
-            }
-            if (modifiers.raises_inferred_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\traises_inferred\ttrue\n");
-            }
+            append_modifiers(output, id, modifiers);
         }
         .function_declaration(name, modifiers, return_type, parameters, error_types, body) {
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
-            SourceSpan abi = modifiers.abi_span();
-            if (abi.end_offset() > abi.start_offset()) {
-                output.append("field\t"); output.append_usize(id);
-                output.append("\tabi\t"); output.append_usize(abi.start_offset());
-                output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
-            }
-            if (modifiers.public_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tpublic\ttrue\n");
-            }
-            if (modifiers.comptime_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime\ttrue\n");
-            }
-            if (modifiers.constant_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstant\ttrue\n");
-            }
-            if (modifiers.unsafe_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tunsafe\ttrue\n");
-            }
-            if (modifiers.extern_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\textern\ttrue\n");
-            }
-            if (modifiers.constructor_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstructor\ttrue\n");
-            }
-            if (modifiers.comptime_initializer_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime_initializer\ttrue\n");
-            }
-            if (modifiers.raises_inferred_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\traises_inferred\ttrue\n");
-            }
+            append_modifiers(output, id, modifiers);
         }
         .parameter(name, modifiers, declared_type, constraints) {
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
-            SourceSpan abi = modifiers.abi_span();
-            if (abi.end_offset() > abi.start_offset()) {
-                output.append("field\t"); output.append_usize(id);
-                output.append("\tabi\t"); output.append_usize(abi.start_offset());
-                output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
-            }
-            if (modifiers.public_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tpublic\ttrue\n");
-            }
-            if (modifiers.comptime_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime\ttrue\n");
-            }
-            if (modifiers.constant_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstant\ttrue\n");
-            }
-            if (modifiers.unsafe_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tunsafe\ttrue\n");
-            }
-            if (modifiers.extern_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\textern\ttrue\n");
-            }
-            if (modifiers.constructor_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstructor\ttrue\n");
-            }
-            if (modifiers.comptime_initializer_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime_initializer\ttrue\n");
-            }
-            if (modifiers.raises_inferred_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\traises_inferred\ttrue\n");
-            }
+            append_modifiers(output, id, modifiers);
         }
         .field_declaration(name, modifiers, declared_type, initializer) {
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
-            SourceSpan abi = modifiers.abi_span();
-            if (abi.end_offset() > abi.start_offset()) {
-                output.append("field\t"); output.append_usize(id);
-                output.append("\tabi\t"); output.append_usize(abi.start_offset());
-                output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
-            }
-            if (modifiers.public_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tpublic\ttrue\n");
-            }
-            if (modifiers.comptime_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime\ttrue\n");
-            }
-            if (modifiers.constant_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstant\ttrue\n");
-            }
-            if (modifiers.unsafe_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tunsafe\ttrue\n");
-            }
-            if (modifiers.extern_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\textern\ttrue\n");
-            }
-            if (modifiers.constructor_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstructor\ttrue\n");
-            }
-            if (modifiers.comptime_initializer_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime_initializer\ttrue\n");
-            }
-            if (modifiers.raises_inferred_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\traises_inferred\ttrue\n");
-            }
+            append_modifiers(output, id, modifiers);
         }
         .variable_declaration(name, modifiers, declared_type, initializer, arguments) {
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
-            SourceSpan abi = modifiers.abi_span();
-            if (abi.end_offset() > abi.start_offset()) {
-                output.append("field\t"); output.append_usize(id);
-                output.append("\tabi\t"); output.append_usize(abi.start_offset());
-                output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
-            }
-            if (modifiers.public_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tpublic\ttrue\n");
-            }
-            if (modifiers.comptime_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime\ttrue\n");
-            }
-            if (modifiers.constant_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstant\ttrue\n");
-            }
-            if (modifiers.unsafe_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tunsafe\ttrue\n");
-            }
-            if (modifiers.extern_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\textern\ttrue\n");
-            }
-            if (modifiers.constructor_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstructor\ttrue\n");
-            }
-            if (modifiers.comptime_initializer_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime_initializer\ttrue\n");
-            }
-            if (modifiers.raises_inferred_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\traises_inferred\ttrue\n");
-            }
+            append_modifiers(output, id, modifiers);
         }
         .constant_declaration(name, modifiers, declared_type, initializer) {
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
-            SourceSpan abi = modifiers.abi_span();
-            if (abi.end_offset() > abi.start_offset()) {
-                output.append("field\t"); output.append_usize(id);
-                output.append("\tabi\t"); output.append_usize(abi.start_offset());
-                output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
-            }
-            if (modifiers.public_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tpublic\ttrue\n");
-            }
-            if (modifiers.comptime_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime\ttrue\n");
-            }
-            if (modifiers.constant_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstant\ttrue\n");
-            }
-            if (modifiers.unsafe_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tunsafe\ttrue\n");
-            }
-            if (modifiers.extern_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\textern\ttrue\n");
-            }
-            if (modifiers.constructor_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstructor\ttrue\n");
-            }
-            if (modifiers.comptime_initializer_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime_initializer\ttrue\n");
-            }
-            if (modifiers.raises_inferred_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\traises_inferred\ttrue\n");
-            }
+            append_modifiers(output, id, modifiers);
         }
         .comptime_type_declaration(name, modifiers, initializer) {
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
-            SourceSpan abi = modifiers.abi_span();
-            if (abi.end_offset() > abi.start_offset()) {
-                output.append("field\t"); output.append_usize(id);
-                output.append("\tabi\t"); output.append_usize(abi.start_offset());
-                output.append("\t"); output.append_usize(abi.end_offset()); output.append("\n");
-            }
-            if (modifiers.public_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tpublic\ttrue\n");
-            }
-            if (modifiers.comptime_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime\ttrue\n");
-            }
-            if (modifiers.constant_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstant\ttrue\n");
-            }
-            if (modifiers.unsafe_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tunsafe\ttrue\n");
-            }
-            if (modifiers.extern_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\textern\ttrue\n");
-            }
-            if (modifiers.constructor_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tconstructor\ttrue\n");
-            }
-            if (modifiers.comptime_initializer_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\tcomptime_initializer\ttrue\n");
-            }
-            if (modifiers.raises_inferred_flag()) {
-                output.append("value\t"); output.append_usize(id);
-                output.append("\traises_inferred\ttrue\n");
-            }
+            append_modifiers(output, id, modifiers);
         }
         .union_variant(name, parameters) {
             output.append("field\t"); output.append_usize(id);

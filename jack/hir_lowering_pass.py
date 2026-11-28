@@ -53,6 +53,7 @@ try:
         VariableDeclaration,
         VariableExpression,
         ViewDeclaration,
+        ErrorSetDeclaration,
         While,
     )
     from .hir_nodes import (
@@ -164,6 +165,7 @@ except ImportError:
         VariableDeclaration,
         VariableExpression,
         ViewDeclaration,
+        ErrorSetDeclaration,
         While,
     )
     from hir_nodes import (
@@ -274,7 +276,10 @@ class HIRLoweringPass(SemanticPass):
         self.entry_function = self._validate_entry_function(ast, entry_module)
         module_dependencies = self._module_dependencies(ast, entry_module)
         for statement in ast:
-            if type(statement).__name__ in {'InterfaceDeclaration', 'ImplementationDeclaration'}:
+            # Error sets are expanded where they are used (jack/error_sets.py).
+            if type(statement).__name__ in {
+                'InterfaceDeclaration', 'ImplementationDeclaration', 'ErrorSetDeclaration',
+            }:
                 continue
             if self._is_top_level_declaration(statement):
                 if type(statement) is VariableDeclaration:
@@ -412,6 +417,7 @@ class HIRLoweringPass(SemanticPass):
             TypeDeclaration,
             EnumDeclaration,
             ViewDeclaration,
+            ErrorSetDeclaration,
             FunctionDeclaration,
             VariableDeclaration,
         }

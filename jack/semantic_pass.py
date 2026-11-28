@@ -69,6 +69,7 @@ try:
         VariableDeclaration,
         VariableExpression,
         ViewDeclaration,
+        ErrorSetDeclaration,
         ViewField,
         While,
     )
@@ -140,6 +141,7 @@ except ImportError:
         VariableDeclaration,
         VariableExpression,
         ViewDeclaration,
+        ErrorSetDeclaration,
         ViewField,
         While,
     )
@@ -229,6 +231,7 @@ class SemanticPass:
         self.literal_types: dict[int, str] = {}
         self.current_raises: set[str] | None = None
         self.handled_errors = HandledErrors()
+        self.error_sets: dict[str, ErrorSetDeclaration] = {}
         # For each enclosing handler, innermost last, the errors `rethrow` raises.
         self.current_rethrow_errors: list[list[str]] = []
         # Nesting depth of deferred statements being validated.
@@ -244,6 +247,9 @@ class SemanticPass:
 
     def validate(self, ast: list[Statement]) -> None:
         runtime_ast = [node for node in ast if type(node) not in {ModuleDeclaration, ImportDeclaration}]
+        self.error_sets = {
+            node.name: node for node in runtime_ast if type(node) is ErrorSetDeclaration
+        }
         self._register_top_level_names(runtime_ast)
         self._validate_interface_declarations(runtime_ast)
         self._validate_implementation_declarations(runtime_ast)
@@ -251,6 +257,7 @@ class SemanticPass:
         self._validate_enum_declarations(runtime_ast)
         self._validate_finite_layouts(runtime_ast)
         self._validate_view_declarations(runtime_ast)
+        self._validate_error_set_declarations(runtime_ast)
         self._validate_top_level_statements(runtime_ast)
         self._validate_function_bodies(runtime_ast)
 
@@ -414,6 +421,37 @@ class SemanticPass:
         for declaration in ast:
             if type(declaration) in {TypeDeclaration, EnumDeclaration}:
                 visit(TypeReference(declaration.name), ())
+
+    def _unknown_type(self, name: str) -> SemanticError:
+        declaration = self.error_sets.get(name)
+        if declaration is not None:
+            return SemanticError(
+                f'Error set "{declaration.source_name or name}" is not a type; it can only '
+                'be listed where errors are.'
+            )
+        return SemanticError(f'Unknown type "{name}".')
+
+    def _validate_error_set_declarations(self, ast: list[Statement]) -> None:
+        """A set's errors follow the rules for any listed error (D22)."""
+        for node in ast:
+            if type(node) is not ErrorSetDeclaration:
+                continue
+            previous_module_name = self.current_module_name
+            previous_imports = self.current_imports
+            previous_qualified_imports = self.current_qualified_imports
+            self.current_module_name = node.module_name
+            self.current_imports = list(node.imports)
+            self.current_qualified_imports = list(node.qualified_imports)
+            try:
+                for error in node.errors:
+                    self._validate_error_type_reference(error)
+            except SemanticError as error:
+                error.span = error.span or node.span
+                raise
+            finally:
+                self.current_module_name = previous_module_name
+                self.current_imports = previous_imports
+                self.current_qualified_imports = previous_qualified_imports
 
     def _validate_view_declarations(self, ast: list[Statement]) -> None:
         for node in ast:
@@ -605,7 +643,7 @@ class SemanticPass:
         if type_ref.name in self.views:
             raise SemanticError(f'View "{view_name}" field "{field.name}" cannot use view type "{type_ref.name}".')
         if not self._is_known_base_type(type_ref.name):
-            raise SemanticError(f'Unknown type "{type_ref.name}".')
+            raise self._unknown_type(type_ref.name)
         self._require_type_visible(type_ref)
         if type_ref.array_size is not None:
             if type(type_ref.array_size) is not LiteralExpression:
@@ -617,7 +655,7 @@ class SemanticPass:
         for node in ast:
             if type(node) in {
                 TypeDeclaration, EnumDeclaration, FunctionDeclaration, ViewDeclaration,
-                InterfaceDeclaration, ImplementationDeclaration,
+                InterfaceDeclaration, ImplementationDeclaration, ErrorSetDeclaration,
             }:
                 continue
             previous_module_name = self.current_module_name
@@ -1075,6 +1113,8 @@ class SemanticPass:
                     self.unsafe_depth -= 1
             elif type(statement) in {TypeDeclaration, EnumDeclaration}:
                 raise SemanticError('Nested type declarations are not supported.')
+            elif type(statement) is ErrorSetDeclaration:
+                raise SemanticError('An error set is declared at module level.')
             elif type(statement) is ViewDeclaration:
                 raise SemanticError('Nested view declarations are not supported.')
             elif type(statement) is FunctionDeclaration:
@@ -1518,10 +1558,11 @@ class SemanticPass:
     def _validate_try(self, statement: Try, scope: SemanticScope, allow_return: bool) -> None:
         """Each error the body raises goes to the first handler that catches it.
         A handler starts from the states at the points that raise into it, and
-        every handler must be able to run (D22): each error it lists must reach
-        it from a reachable point in the body, and a catch-all must receive one."""
+        every handler must be able to run (D22): each error type it lists, and
+        one error of each error set, must reach it from a reachable point in the
+        body, and a catch-all must receive one."""
         handlers = [self._validate_catch_clause(catch) for catch in statement.catches]
-        self._reject_shadowed_handlers(statement.catches, handlers)
+        self._reject_shadowed_handlers(statement.catches)
         initial = self.assignment.snapshot()
         outcomes: list[AssignmentState] = []
 
@@ -1537,12 +1578,14 @@ class SemanticPass:
         finally:
             self.handled_errors = previous_handled_errors
             self.assignment.exit_try(context)
-        for catch, names, received in zip(statement.catches, handlers, context.received):
-            for error_name in names:
-                if error_name not in received:
+        for catch, received in zip(statement.catches, context.received):
+            for item in catch.caught_items():
+                if received.isdisjoint(item.errors):
                     raise SemanticError(
-                        f'The handler for "{error_name}" is unreachable: nothing in the '
-                        'try body raises it.', catch.span,
+                        f'The handler for "{item.name}" is unreachable: '
+                        + ('the try body raises none of its errors.' if item.is_set
+                           else 'nothing in the try body raises it.'),
+                        catch.span,
                     )
             if not catch.error_types and not received:
                 raise SemanticError(
@@ -1552,7 +1595,7 @@ class SemanticPass:
                     catch.span,
                 )
 
-        for index, (catch, names) in enumerate(zip(statement.catches, handlers)):
+        for index, catch in enumerate(statement.catches):
             self.assignment.restore(self.assignment.handler_state(context, index, initial))
             catch_scope = SemanticScope(scope)
             if catch.name is not None:
@@ -1563,9 +1606,9 @@ class SemanticPass:
                 )
                 catch_scope.declare(catch.name, info)
                 self.assignment.declare_assigned(info.ownership_key)
-            # `rethrow` raises the error the handler caught: one of those it
-            # lists, or for a catch-all one of those it received.
-            self.current_rethrow_errors.append(names or sorted(context.received[index]))
+            # `rethrow` raises the error the handler caught: one of those that
+            # reached it, which may be fewer than it lists.
+            self.current_rethrow_errors.append(sorted(context.received[index]))
             try:
                 self._validate_statements(catch.body, catch_scope, allow_return)
                 outcomes.append(self.assignment.snapshot())
@@ -1573,22 +1616,25 @@ class SemanticPass:
                 self.current_rethrow_errors.pop()
         self.assignment.restore(self.assignment.join(outcomes, initial))
 
-    def _reject_shadowed_handlers(
-        self, catches: list[CatchClause], handlers: list[list[str]]
-    ) -> None:
-        """An error an earlier handler catches never reaches a later one."""
+    def _reject_shadowed_handlers(self, catches: list[CatchClause]) -> None:
+        """An error an earlier handler catches never reaches a later one. A set
+        may overlap earlier handlers, but not only repeat them."""
         handled: set[str] = set()
-        for index, (catch, names) in enumerate(zip(catches, handlers)):
+        for index, catch in enumerate(catches):
             if any(not earlier.error_types for earlier in catches[:index]):
                 raise SemanticError('A handler after a catch-all handler can never run.', catch.span)
-            for position, error_name in enumerate(names):
-                if error_name in names[:position]:
-                    raise SemanticError(f'The handler lists "{error_name}" twice.', catch.span)
-                if error_name in handled:
+            items = catch.caught_items()
+            for position, item in enumerate(items):
+                if any(earlier.name == item.name for earlier in items[:position]):
+                    raise SemanticError(f'The handler lists "{item.name}" twice.', catch.span)
+                if handled.issuperset(item.errors):
                     raise SemanticError(
-                        f'A second handler for "{error_name}" can never run.', catch.span
+                        f'Every error in "{item.name}" is caught by an earlier handler.'
+                        if item.is_set else
+                        f'A second handler for "{item.name}" can never run.',
+                        catch.span,
                     )
-            handled.update(names)
+            handled.update(error.name for error in catch.error_types)
 
     def _validate_catch_clause(self, catch: CatchClause) -> list[str]:
         return [self._validate_error_type_reference(error) for error in catch.error_types]
@@ -2869,7 +2915,7 @@ class SemanticPass:
                 f'Bare slice type "{self._type_name(type_ref)}" is not allowed; use "&in {type_ref.name}[]" or "&inout {type_ref.name}[]".'
             )
         if not self._is_known_base_type(type_ref.name):
-            raise SemanticError(f'Unknown type "{type_ref.name}".')
+            raise self._unknown_type(type_ref.name)
         self._require_type_visible(type_ref)
         if type_ref.array_size is not None:
             # Array sizes may be runtime expressions for local arrays/VLAs, so only check
@@ -2895,15 +2941,16 @@ class SemanticPass:
 
     def _require_type_visible(self, type_ref: TypeReference) -> None:
         # Visibility applies to the names the source spelled (see SpelledName):
-        # an alias or type parameter stands for a type whose visibility was
-        # checked where the alias was declared or the generic instantiated.
+        # an alias, type parameter or error set stands for a type whose
+        # visibility was checked where the alias or set was declared or the
+        # generic instantiated.
         if type_ref.spelled is not None:
             for name in type_ref.spelled:
                 if not self._is_public_or_same_module(
                     name.module_name, name.public, name.source_name
                 ):
                     self._raise_visibility_error(
-                        'Type', name.source_name, name.module_name, name.public
+                        name.kind, name.source_name, name.module_name, name.public
                     )
             return
         declaration = self.types.get(type_ref.name)

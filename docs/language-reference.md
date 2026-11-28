@@ -861,6 +861,33 @@ execute (D14), and the rule does not apply to a `try` inside one.
 Error types are concrete (non-generic) structs or unions. Their payloads cannot
 contain borrows, slices, or `str`; whether they should is still open (D22).
 
+### Catch Expressions
+
+A call can handle its errors in place: `call catch arms` is the call's value,
+or the fallback of the arm that handles the error it raised.
+
+```jack
+i32 size = parse(text) catch ParseError => 0;
+u8 code = read(file) catch IoError error => u8(error.error_code()), _ => u8(255);
+&in Entry entry = entries.get(index) catch BoundsError => raise LookupError { };
+i32 value = lookup(key) catch MissingKey => return -1;
+```
+
+Only a call takes `catch`, and `catch` belongs to that call, so
+`1 + f() catch E => 0` is `1 + (f() catch E => 0)`. An arm lists error types
+and sets like a handler, `_ =>` handles every other error and comes last, and an
+arm for a single error type can bind it. A fallback is a full expression up to
+the next arm or the end; it converts to the call's type like an initializer,
+and a call with no value takes a fallback with none. An arm may also leave with
+`raise` or with `return` from the enclosing function, after its deferred
+statements run. The arms handle the errors raised while the call is evaluated,
+its arguments included, and follow the rules for handlers.
+
+After a comma, another arm follows only if an error name or `_` and then `=>`
+come next, so `g(f() catch E => 0, 2)` passes two arguments. Inside a
+match-expression arm a comma ends that arm, so a catch expression with several
+arms there is parenthesized.
+
 ### Error Sets
 
 An error set names a set of errors at module level, and can be used wherever

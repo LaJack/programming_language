@@ -733,6 +733,7 @@ void check_expression(&inout AssignmentChecker checker, &inout ProjectBuilder bu
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .parenthesized_expression(inner) { check_link(checker, builder, table, diagnostics, node, inner); }
+        .catch_expression(call, arms) { check_handled(checker, builder, table, diagnostics, node, call, arms); }
         .name_expression(_) { read_place(checker, builder, table, diagnostics, node); }
         .member_expression(_, _) { read_place(checker, builder, table, diagnostics, node); }
         .index_expression(_, _) { read_place(checker, builder, table, diagnostics, node); }
@@ -1114,7 +1115,10 @@ void push_rethrown(&inout AssignmentChecker checker, &in TryContext context, usi
     });
 }
 
-void check_try(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
+// A `try` statement or a catch expression (D22): the protected part runs with
+// its handlers active, and each handler starts from the states its errors were
+// raised from; with none it is unreachable and starts from the state before.
+void check_handled(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeLink body, ChildRange catches)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError {
@@ -1153,8 +1157,6 @@ void check_try(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
     index = usize(0);
     while (index < catches.len()) {
         NodeRef clause = range_child(builder.project(), node, catches, index);
-        // A handler starts from the states its error was raised from; with
-        // none it is unreachable and starts from the state before the `try`.
         Vector(AssignmentState, Memory) sources(checker.memory, usize(0));
         usize source = usize(0);
         while (source < context.raised.len()) {
@@ -1171,6 +1173,10 @@ void check_try(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
                 check_statement_link(checker, builder, table, diagnostics, clause, handler);
                 CatchRange rethrown = checker.rethrown.pop();
                 while (checker.rethrown_errors.len() > rethrown.start) { checker.rethrown_errors.pop(); }
+            }
+            // A fallback value, or the raise or return it leaves with.
+            .catch_arm(_, _, fallback) {
+                check_statement_link(checker, builder, table, diagnostics, clause, fallback);
             }
             _ { }
         }
@@ -1213,7 +1219,7 @@ void check_statement(&inout AssignmentChecker checker, &inout ProjectBuilder bui
             check_statement_link(checker, builder, table, diagnostics, node, initializer);
             check_loop(checker, builder, table, diagnostics, node, condition, update, body);
         }
-        .try_statement(body, catches) { check_try(checker, builder, table, diagnostics, node, body, catches); }
+        .try_statement(body, catches) { check_handled(checker, builder, table, diagnostics, node, body, catches); }
         .return_statement(value) {
             check_link(checker, builder, table, diagnostics, node, value);
             // The value is computed before the function returns, so it may

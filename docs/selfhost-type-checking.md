@@ -489,10 +489,11 @@ Next, as of 2026-11-20, in the order proposed to the maintainer:
   (E2) **Done.** A handler that no reachable point in its `try` body raises
   into, and a second handler for the same error, are rejected. Reachability
   comes from the raise points definite assignment already records: in stage 0
-  the errors each handler received in its `TryContext` (`_validate_try`), in the bootstrap
-  `check_handler_reached` in `assignment.jack` (`type.unreachable-handler`),
-  where a raised state now keeps its error; duplicates are
-  `report_duplicate_handlers` in `typing.jack` (`type.duplicate-handler`).
+  the errors each handler received in its `TryContext` (`_validate_try`), in
+  the bootstrap `check_handler_reached` in `assignment.jack`
+  (`type.unreachable-handler`), where a raised state now keeps its error;
+  duplicates are `report_shadowed_handlers` in `typing.jack`
+  (`type.duplicate-handler`).
   The bootstrap waits where stage 0 decides after comptime: a handler reached
   only by an inferred error set defers as `inferred_errors`, and a `try` body
   with a reachable comptime statement defers its unreached handlers as
@@ -549,7 +550,26 @@ Next, as of 2026-11-20, in the order proposed to the maintainer:
   instead of eleven copies. Tests: `tests/test_error_sets.py` (declarations,
   uses, dispatch on every backend and at comptime, modules, the LSP) and the
   differential `error_set_*` cases.
-  (E5) The expression form `call() catch E => fallback`.
+  (E5) **Done.** The expression form `call() catch E => fallback`, with the
+  decisions recorded in D22. Stage 0: `CatchExpression` and `CatchArm` (an arm
+  is a kind of `CatchClause`, so set expansion and the handler rules apply to
+  it) through the parser, loader, comptime pass (application, inference and
+  execution), semantic pass (`_catch_expression_type`, sharing
+  `_require_handlers_reached` with `try`), HIR (`HIRCatchExpression`, whose
+  call prelude stays inside so the arms handle its errors), cleanup lowering
+  (an arm's `return` runs the pending cleanups; its `raise` is the
+  statement's error, which the statement's guard cleans up after), the
+  interpreter, LLVM (a handler of its own around the call, with a result
+  slot), the emitter, `print` labels and the LSP. An arm's `return` leaves the
+  enclosing function from inside an expression as `ArmReturn` in the
+  interpreter and `ComptimeArmReturn` at comptime. Bootstrap: `catch_expression`
+  and `catch_arm` syntax, arm bindings in analysis, catch records for arms,
+  `handled_flow` shared by `try` and catch expressions, `check_catch_fallbacks`
+  (`type.incompatible-fallback`, `type.invalid-fallback`), and
+  `check_handled` in assignment.jack for both forms. Codes:
+  `parse.catch-without-call`. Tests: `tests/test_catch_expressions.py`
+  (parsing, rules, every backend, comptime, the LSP) and the differential
+  `catch_expression_*` and `catch_arm_*` cases.
   (E6) Module-level `fatal`: the static rule, the inferred set of functions a
   fatal error can cross, propagation that runs deferred statements, and the
   report at the top natively (a runtime hook that reports and aborts), in the
@@ -759,6 +779,7 @@ Separate stage-0 defects, deliberately kept out of these commits:
 | Nullability | Nullable pointers require evidence before use | Contextual null; binding/projection-aware branch and short-circuit facts; mutation invalidates facts | `test_nullable_pointer_refinement_is_binding_and_branch_local`, `test_field_refinement_distinguishes_owners_and_mutating_calls` |
 | Explicit errors | Calls, raises and rethrows must be handled or propagated | Explicit sets and nested catch contexts; inferred sets remain pending | `test_explicit_errors_are_caught_or_propagated`, `test_generic_bodies_still_check_independent_explicit_error_contracts` |
 | Error sets (D22) | A set stands for the union of its members wherever errors are listed; no cycles, repeats or private members of a public set | Lazy expansion with cycle detection; signatures hold the union; catch records keep each listed item | Differential `error_set_*`, `public_error_set_lists_private_error`, `empty_error_set`; `tests/test_error_sets.py` |
+| Catch expressions (D22) | A call's errors go to its arms like handlers; a fallback converts to the call's type; an arm may raise or return | Catch records for arms, `handled_flow`, `check_catch_fallbacks`, `check_handled` | Differential `catch_expression_*`, `catch_arm_*`, `catch_needs_a_call`; `tests/test_catch_expressions.py` |
 | Handlers (D22) | Each listed type, and one error of each listed set, is reached from a reachable raise point in its body, first handler first; a catch-all is last and receives an error | Raise points from definite assignment; duplicates by known type; inferred sets and comptime statements defer; catch-all rethrow from the body's flow | Differential `handler_*`, `second_handler_for_an_error`, `rethrow_reaches_the_outer_handler`, `catch_all_*`, `error_listed_*`; `tests/test_error_handlers.py` |
 | Struct literals | Every field is initialized exactly once with a compatible value | Completeness, duplicates, contextual literal ranges and substituted field types | `test_struct_literal_fields_are_complete_and_contextually_checked`, `test_generic_struct_literals_check_substituted_field_types` |
 | Copies (D15) | Every value copies as bytes; there is no copyability check and no `move` | Plain parameters, assignments, union payloads and plain matches accept types declaring `deinit`; receivers must be typed borrows | `test_plain_parameters_and_copies_accept_types_declaring_deinit`, `test_substituted_parameters_accept_types_declaring_deinit`, `test_plain_match_on_an_owned_place_copies_it`, `test_receivers_must_be_typed_borrows`; stage-0 `tests/test_copies.py` |

@@ -29,6 +29,10 @@ struct ParserState {
     usize nesting;
     usize maximum_nesting;
     usize scratch_peak;
+    // Where the innermost match-expression arm being parsed starts, if any: a
+    // comma at its bracket depth ends the arm, not a catch expression (D22).
+    bool in_match_arm;
+    usize match_arm_start;
 
     init(
         &out self,
@@ -47,6 +51,8 @@ struct ParserState {
         self.nesting = usize(0);
         self.maximum_nesting = usize(128);
         self.scratch_peak = usize(0);
+        self.in_match_arm = false;
+        self.match_arm_start = usize(0);
     }
 }
 
@@ -400,7 +406,13 @@ ArenaHandle(SyntaxNode) parse_match_construct(
                     "cannot mix statement and expression match arms");
             }
             form = u8(1);
+            bool enclosing_arm = parser.in_match_arm;
+            usize enclosing_start = parser.match_arm_start;
+            parser.in_match_arm = true;
+            parser.match_arm_start = parser.current;
             push_child(parser, arm, parse_expression(parser, context, diagnostics, u32(1)));
+            parser.in_match_arm = enclosing_arm;
+            parser.match_arm_start = enclosing_start;
             expect(parser, context, diagnostics, ",", "expected , after match arm");
         } else {
             if (form == u8(1)) {
@@ -559,6 +571,129 @@ bool type_query_callee(&in ParserState parser, &in SourceMap context,
     }
 }
 
+// `call catch E => fallback, F => other` (D22). Only a call takes `catch`, and
+// each fallback is a full expression; another arm follows a comma only if an
+// error name or `_` and then `=>` come next.
+ArenaHandle(SyntaxNode) parse_catch_expression(
+    &inout ParserState parser, &in SourceMap context, &inout DiagnosticBag diagnostics,
+    ArenaHandle(SyntaxNode) call
+) raises CapacityError, LayoutError, AllocationError, BoundsError,
+         SourceMapError, ArenaHandleError {
+    SourceSpan first = node_span(parser, call);
+    if (node_kind(parser, call) != SyntaxKind.call_expression) {
+        record_error(parser, diagnostics, "parse.catch-without-call", current_span(parser),
+            "only a call can take catch");
+    }
+    parser.current = parser.current + usize(1);
+    usize children = child_list(parser);
+    push_child(parser, children, call);
+    push_child(parser, children, parse_catch_arm(parser, context, diagnostics));
+    while (token_is(parser, context, ",") && comma_ends_match_arm(parser, context) == false
+        && looks_like_catch_arm(parser, context, parser.current + usize(1))) {
+        parser.current = parser.current + usize(1);
+        push_child(parser, children, parse_catch_arm(parser, context, diagnostics));
+    }
+    return insert_children_node(parser, SyntaxKind.catch_expression,
+        node_extent(parser, context, first), children);
+}
+
+// `_ => fallback`, or error types and sets, an optional binding, `=>` and a
+// fallback: an expression, or `raise` or `return` with what they take.
+ArenaHandle(SyntaxNode) parse_catch_arm(
+    &inout ParserState parser, &in SourceMap context, &inout DiagnosticBag diagnostics
+) raises CapacityError, LayoutError, AllocationError, BoundsError,
+         SourceMapError, ArenaHandleError {
+    SourceSpan first = current_span(parser);
+    usize children = child_list(parser);
+    SourceSpan name = byte_span(context, first.source_id(), first.start_offset(), first.start_offset());
+    if (token_is(parser, context, "_")) {
+        parser.current = parser.current + usize(1);
+    } else {
+        push_child(parser, children, parse_type_syntax(parser, context, diagnostics));
+        usize error_types = usize(1);
+        while (advance_if(parser, context, ",")) {
+            push_child(parser, children, parse_type_syntax(parser, context, diagnostics));
+            error_types = error_types + usize(1);
+        }
+        if (current_is_identifier(parser) && token_is(parser, context, "=>") == false) {
+            if (error_types > usize(1)) {
+                record_error(parser, diagnostics, "parse.invalid-catch-binding", current_span(parser),
+                    "only a handler for a single error type can bind it");
+            } else {
+                name = current_span(parser);
+            }
+            parser.current = parser.current + usize(1);
+        }
+    }
+    expect(parser, context, diagnostics, "=>", "expected => after catch arm errors");
+    SourceSpan fallback_start = current_span(parser);
+    if (advance_if(parser, context, "raise")) {
+        usize exit = child_list(parser);
+        push_child(parser, exit, parse_expression(parser, context, diagnostics, u32(1)));
+        push_child(parser, children, insert_children_node(parser, SyntaxKind.raise_statement,
+            node_extent(parser, context, fallback_start), exit));
+    } elif (advance_if(parser, context, "return")) {
+        usize exit = child_list(parser);
+        if (expression_boundary(parser, context) == false) {
+            push_child(parser, exit, parse_expression(parser, context, diagnostics, u32(1)));
+        }
+        push_child(parser, children, insert_children_node(parser, SyntaxKind.return_statement,
+            node_extent(parser, context, fallback_start), exit));
+    } else {
+        push_child(parser, children, parse_expression(parser, context, diagnostics, u32(1)));
+    }
+    return insert_text_children_node(parser, SyntaxKind.catch_arm,
+        node_extent(parser, context, first), name, u32(0), children);
+}
+
+// Whether the tokens from `index` start a catch arm: `_ =>`, or names (with
+// dots) separated by commas, an optional binding name, then `=>`.
+bool looks_like_catch_arm(&in ParserState parser, &in SourceMap context, usize index)
+    raises BoundsError, SourceMapError {
+    usize count = parser.file.token_count();
+    if (index >= count) { return false; }
+    if (context.text_equals(parser.file.token(index).source_location(), "_")) {
+        return index + usize(1) < count
+            && context.text_equals(parser.file.token(index + usize(1)).source_location(), "=>");
+    }
+    usize position = index;
+    while (position < count) {
+        if (parser.file.token(position).is_identifier() == false) { return false; }
+        position = position + usize(1);
+        while (position + usize(1) < count
+            && context.text_equals(parser.file.token(position).source_location(), ".")
+            && parser.file.token(position + usize(1)).is_identifier()) {
+            position = position + usize(2);
+        }
+        if (position >= count) { return false; }
+        if (context.text_equals(parser.file.token(position).source_location(), ",") == false) {
+            if (parser.file.token(position).is_identifier()) { position = position + usize(1); }
+            return position < count
+                && context.text_equals(parser.file.token(position).source_location(), "=>");
+        }
+        position = position + usize(1);
+    }
+    return false;
+}
+
+// Inside a match-expression arm, a comma at the arm's own bracket depth ends
+// the arm, so it does not separate catch arms there.
+bool comma_ends_match_arm(&in ParserState parser, &in SourceMap context)
+    raises BoundsError, SourceMapError {
+    if (parser.in_match_arm == false) { return false; }
+    usize depth = usize(0);
+    usize index = parser.match_arm_start;
+    while (index < parser.current) {
+        SourceSpan span = parser.file.token(index).source_location();
+        if (context.text_equals(span, "(") || context.text_equals(span, "[")
+            || context.text_equals(span, "{")) { depth = depth + usize(1); }
+        elif ((context.text_equals(span, ")") || context.text_equals(span, "]")
+            || context.text_equals(span, "}")) && depth > usize(0)) { depth = depth - usize(1); }
+        index = index + usize(1);
+    }
+    return depth == usize(0);
+}
+
 ArenaHandle(SyntaxNode) parse_expression_inner(
     &inout ParserState parser,
     &in SourceMap context,
@@ -587,6 +722,8 @@ ArenaHandle(SyntaxNode) parse_expression_inner(
                 parser, SyntaxKind.call_expression,
                 node_extent(parser, context, first), children
             );
+        } elif (token_is(parser, context, "catch")) {
+            left = parse_catch_expression(parser, context, diagnostics, left);
         } elif (advance_if(parser, context, ".")) {
             SourceSpan expression_start = node_span(parser, left);
             SourceSpan name = expect_identifier(parser, context, diagnostics, "expected member name");
@@ -913,6 +1050,7 @@ ArenaHandle(SyntaxNode) parse_statement(
     } else {
         SyntaxKind expression_kind = node_kind(parser, expression);
         if (expression_kind != SyntaxKind.call_expression
+            && expression_kind != SyntaxKind.catch_expression
             && expression_kind != SyntaxKind.invalid_expression) {
             record_error(parser, diagnostics, "parse.expected-statement", node_span(parser, expression),
                 "expected assignment or function call");
@@ -1013,8 +1151,10 @@ bool parenthesized_type_is_followed_by_name(
                         following = following + usize(1);
                     }
                 }
+                // `f() catch ...` is a call, not a declaration of type `f()`.
                 if (following < parser.file.token_count()) {
-                    result = token_at_is_identifier(parser, following);
+                    result = token_at_is_identifier(parser, following)
+                        && token_at_is(parser, context, following, "catch") == false;
                 }
             }
         }

@@ -149,6 +149,14 @@ def _python_node(value):
                  update=python_node(value.update), body=python_node(value.body))
     if isinstance(value, ast.Try):
         return n('try', body=python_node(value.body), catches=python_node(value.catches))
+    if isinstance(value, ast.CatchExpression):
+        return n('catch_expression', call=python_node(value.call), arms=python_node(value.arms))
+    # An arm is a kind of handler, so it comes first.
+    if isinstance(value, ast.CatchArm):
+        fallback = value.value if value.value is not None else value.body[0]
+        return n('catch_arm', name=value.name,
+                 error_types=[python_type(error) for error in value.error_types],
+                 fallback=python_node(fallback))
     if isinstance(value, ast.CatchClause):
         return n('catch', name=value.name, error_types=[python_type(error) for error in value.error_types],
                  body=python_node(value.body))
@@ -368,6 +376,11 @@ def bootstrap_nodes(source, output):
             return n('for', initializer=one('initializer'), condition=one('condition'), update=one('update'), body=one('body'))
         if kind == 'try_statement':
             return n('try', body=one('body'), catches=many('catches'))
+        if kind == 'catch_expression':
+            return n('catch_expression', call=one('call'), arms=many('arms'))
+        if kind == 'catch_arm':
+            return n('catch_arm', name=text('name') or None, error_types=many('error_types'),
+                     fallback=one('fallback'))
         if kind == 'catch_clause':
             return n('catch', name=text('name') or None, error_types=many('error_types'), body=one('body'))
         if kind in {'return_statement', 'raise_statement', 'print_statement'}:

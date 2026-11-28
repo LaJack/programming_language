@@ -47,6 +47,8 @@ pub union SyntaxKind {
     for_statement;
     try_statement;
     catch_clause;
+    catch_expression;
+    catch_arm;
     return_statement;
     raise_statement;
     rethrow_statement;
@@ -251,6 +253,11 @@ pub union SyntaxData {
     try_statement(NodeLink body, ChildRange catches);
     // No error types for a catch-all; a binding only with a single type.
     catch_clause(SourceSpan name, ChildRange error_types, NodeLink body);
+    // `call catch E => fallback, _ => other` (D22).
+    catch_expression(NodeLink call, ChildRange arms);
+    // No error types for `_`; the fallback is an expression, or a raise or
+    // return statement.
+    catch_arm(SourceSpan name, ChildRange error_types, NodeLink fallback);
     return_statement(NodeLink value);
     raise_statement(NodeLink error);
     rethrow_statement;
@@ -370,6 +377,8 @@ pub struct SyntaxNode {
             .for_statement(_, _, _, _) => SyntaxKind.for_statement,
             .try_statement(_, _) => SyntaxKind.try_statement,
             .catch_clause(_, _, _) => SyntaxKind.catch_clause,
+            .catch_expression(_, _) => SyntaxKind.catch_expression,
+            .catch_arm(_, _, _) => SyntaxKind.catch_arm,
             .return_statement(_) => SyntaxKind.return_statement,
             .raise_statement(_) => SyntaxKind.raise_statement,
             .rethrow_statement => SyntaxKind.rethrow_statement,
@@ -454,6 +463,8 @@ pub struct SyntaxNode {
             .for_statement(_, _, _, _) => "for_statement",
             .try_statement(_, _) => "try_statement",
             .catch_clause(_, _, _) => "catch_clause",
+            .catch_expression(_, _) => "catch_expression",
+            .catch_arm(_, _, _) => "catch_arm",
             .return_statement(_) => "return_statement",
             .raise_statement(_) => "raise_statement",
             .rethrow_statement => "rethrow_statement",
@@ -772,6 +783,14 @@ pub usize child_count(&in SyntaxNode node) {
         .catch_clause(name, error_types, body) {
             count = count + error_types.len();
             match (body) { .absent { } .present(_) { count = count + usize(1); } }
+        }
+        .catch_expression(call, arms) {
+            match (call) { .absent { } .present(_) { count = count + usize(1); } }
+            count = count + arms.len();
+        }
+        .catch_arm(name, error_types, fallback) {
+            count = count + error_types.len();
+            match (fallback) { .absent { } .present(_) { count = count + usize(1); } }
         }
         .return_statement(value) {
             match (value) { .absent { } .present(_) { count = count + usize(1); } }
@@ -1287,6 +1306,32 @@ pub ArenaHandle(SyntaxNode) syntax_child(
             }
             offset = offset + error_types.len();
             match (body) {
+                .absent { }
+                .present(handle) {
+                    if (requested == offset) { return handle; }
+                    offset = offset + usize(1);
+                }
+            }
+        }
+        .catch_expression(call, arms) {
+            match (call) {
+                .absent { }
+                .present(handle) {
+                    if (requested == offset) { return handle; }
+                    offset = offset + usize(1);
+                }
+            }
+            if (requested >= offset && requested - offset < arms.len()) {
+                return file.child(arms, requested - offset);
+            }
+            offset = offset + arms.len();
+        }
+        .catch_arm(name, error_types, fallback) {
+            if (requested >= offset && requested - offset < error_types.len()) {
+                return file.child(error_types, requested - offset);
+            }
+            offset = offset + error_types.len();
+            match (fallback) {
                 .absent { }
                 .present(handle) {
                     if (requested == offset) { return handle; }
@@ -2000,6 +2045,28 @@ pub str child_role(&in SyntaxNode node, usize requested) raises BoundsError {
                 }
             }
         }
+        .catch_expression(call, arms) {
+            match (call) {
+                .absent { }
+                .present(_) {
+                    if (requested == offset) { return "call"; }
+                    offset = offset + usize(1);
+                }
+            }
+            if (requested >= offset && requested - offset < arms.len()) { return "arms"; }
+            offset = offset + arms.len();
+        }
+        .catch_arm(name, error_types, fallback) {
+            if (requested >= offset && requested - offset < error_types.len()) { return "error_types"; }
+            offset = offset + error_types.len();
+            match (fallback) {
+                .absent { }
+                .present(_) {
+                    if (requested == offset) { return "fallback"; }
+                    offset = offset + usize(1);
+                }
+            }
+        }
         .return_statement(value) {
             match (value) {
                 .absent { }
@@ -2449,6 +2516,8 @@ pub SyntaxNode materialize_node(
         .for_statement => SyntaxData.for_statement(draft_child(builder, children, usize(0)), draft_child(builder, children, usize(1)), draft_child(builder, children, usize(2)), draft_child(builder, children, usize(3))),
         .try_statement => SyntaxData.try_statement(draft_child(builder, children, usize(0)), subrange(children, tail, children.len())),
         .catch_clause => SyntaxData.catch_clause(text, subrange(children, usize(0), last), draft_child(builder, children, last)),
+        .catch_expression => SyntaxData.catch_expression(draft_child(builder, children, usize(0)), subrange(children, tail, children.len())),
+        .catch_arm => SyntaxData.catch_arm(text, subrange(children, usize(0), last), draft_child(builder, children, last)),
         .return_statement => SyntaxData.return_statement(draft_child(builder, children, usize(0))),
         .raise_statement => SyntaxData.raise_statement(draft_child(builder, children, usize(0))),
         .rethrow_statement => SyntaxData.rethrow_statement,
@@ -2531,6 +2600,8 @@ void compact_draft_links(&inout SyntaxBuilder builder, ChildRange draft, &inout 
         .if_statement(branches) { compact_range(builder, branches, write); }
         .try_statement(_, catches) { compact_range(builder, catches, write); }
         .catch_clause(_, error_types, _) { compact_range(builder, error_types, write); }
+        .catch_expression(_, arms) { compact_range(builder, arms, write); }
+        .catch_arm(_, error_types, _) { compact_range(builder, error_types, write); }
         .match_statement(_, arms) { compact_range(builder, arms, write); }
         .match_expression(_, arms) { compact_range(builder, arms, write); }
         .variant_pattern(_, bindings) { compact_range(builder, bindings, write); }
@@ -2576,6 +2647,7 @@ bool kind_is_expression(SyntaxKind kind) {
         .borrow_expression => true,
         .dereference_expression => true,
         .call_expression => true,
+        .catch_expression => true,
         .member_expression => true,
         .index_expression => true,
         .slice_expression => true,
@@ -2613,6 +2685,11 @@ bool category_matches(SyntaxKind kind, str category) {
     if (category == "arm") { return kind == SyntaxKind.match_arm; }
     if (category == "branch") { return kind == SyntaxKind.if_branch || kind == SyntaxKind.else_branch; }
     if (category == "catch") { return kind == SyntaxKind.catch_clause; }
+    if (category == "catch_arm") { return kind == SyntaxKind.catch_arm; }
+    if (category == "fallback") {
+        return kind_is_expression(kind) || kind == SyntaxKind.raise_statement
+            || kind == SyntaxKind.return_statement;
+    }
     if (category == "import_symbol") { return kind == SyntaxKind.import_symbol; }
     if (category == "field_value") { return kind == SyntaxKind.struct_literal_field; }
     if (category == "formatted_part") { return kind == SyntaxKind.formatted_text || kind_is_expression(kind); }
@@ -2879,6 +2956,15 @@ void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode
             validate_text(sources, node, name);
             validate_range(file, node, error_types, "type");
             validate_link(file, node, body, "block", false);
+        }
+        .catch_expression(call, arms) {
+            validate_link(file, node, call, "expression", false);
+            validate_range(file, node, arms, "catch_arm");
+        }
+        .catch_arm(name, error_types, fallback) {
+            validate_text(sources, node, name);
+            validate_range(file, node, error_types, "type");
+            validate_link(file, node, fallback, "fallback", false);
         }
         .return_statement(value) {
             validate_link(file, node, value, "expression", true);

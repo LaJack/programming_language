@@ -72,6 +72,8 @@ try:
         ViewDeclaration,
         While,
         ErrorSetDeclaration,
+        CatchArm,
+        CatchExpression,
     )
     from .error_sets import expand_error_sets
     from .execution import ExecutionEngine
@@ -143,6 +145,8 @@ except ImportError:
         ViewDeclaration,
         While,
         ErrorSetDeclaration,
+        CatchArm,
+        CatchExpression,
     )
     from error_sets import expand_error_sets
     from execution import ExecutionEngine
@@ -165,6 +169,16 @@ class ComptimeRaisedError(Exception):
         super().__init__(type_name)
         self.type_name = type_name
         self.payload = payload
+
+
+class ComptimeArmReturn(CompileTimeError):
+    """A `return` in a catch expression arm: it leaves the function from inside
+    an expression, so it travels to the call as an exception. Outside a
+    function it is reported like any compile-time error."""
+
+    def __init__(self, value: LiteralExpression, span: SourceSpan | None = None) -> None:
+        super().__init__('A return in a catch expression arm needs an enclosing function.', span)
+        self.value = value
 
 
 @dataclass(frozen=True)
@@ -950,6 +964,12 @@ class CompileTimePass:
                 return []
             prelude, call = self._apply_function_call(node, scope)
             return [*prelude, call]
+        if type(node) is CatchExpression:
+            if node.comptime:
+                self._eval_comptime_statement(node, scope)
+                return []
+            prelude, expression = self._apply_catch_expression(node, scope)
+            return [*prelude, expression]
         if type(node) is Raise:
             if node.comptime:
                 returned = self._eval_comptime_statement(node, scope)
@@ -1741,6 +1761,33 @@ class CompileTimePass:
                 )
         return None
 
+    def _apply_catch_expression(
+        self, expression: CatchExpression, scope: CompileTimeScope
+    ) -> tuple[list[Statement], CatchExpression]:
+        """The call's prelude, which only materializes comptime receivers and
+        cannot raise, runs before it; an arm runs only on its error, so it
+        cannot have one."""
+        prelude, call = self._apply_expression(expression.call, scope)
+        arms: list[CatchArm] = []
+        for arm in expression.arms:
+            arm_scope = CompileTimeScope(scope)
+            value = None
+            if arm.value is not None:
+                value_prelude, value = self._apply_expression(arm.value, arm_scope)
+                if value_prelude:
+                    raise CompileTimeError(
+                        'A catch expression arm cannot require runtime preludes.', arm.span
+                    )
+            arms.append(CatchArm(
+                [self._apply_type_reference(error, scope) for error in arm.error_types],
+                arm.name,
+                self._apply_statements(arm.body, arm_scope),
+                items=arm.items,
+                value=value,
+                span=arm.span,
+            ))
+        return prelude, CatchExpression(call, arms, span=expression.span)
+
     def _apply_expression_inner(
         self, expression: Expression, scope: CompileTimeScope
     ) -> tuple[list[Statement], Expression]:
@@ -1788,6 +1835,8 @@ class CompileTimePass:
                 expression.variant_name,
                 None if expression.arguments is None else arguments,
             )
+        if type(expression) is CatchExpression:
+            return self._apply_catch_expression(expression, scope)
         if type(expression) is Match:
             lowered = self._apply_statement(expression, scope)
             if len(lowered) != 1 or type(lowered[0]) is not Match:
@@ -2692,7 +2741,10 @@ class CompileTimePass:
             function_scope.declare(parameter.name, value)
 
         return_type = self._apply_type_reference(declaration.return_type, function_scope)
-        returned = self._eval_comptime_statements(declaration.body, function_scope)
+        try:
+            returned = self._eval_comptime_statements(declaration.body, function_scope)
+        except ComptimeArmReturn as arm_return:
+            returned = arm_return.value
         self._require_out_parameters_assigned(declaration.parameters, function_scope)
         if returned is None:
             if self._is_void_type(return_type):
@@ -4252,6 +4304,8 @@ class CompileTimePass:
                 )
             elif type(statement) is FunctionCall:
                 self._infer_raises_from_call(statement, env, functions, types, errors)
+            elif type(statement) is CatchExpression:
+                self._infer_raises_from_expression(statement, env, functions, types, errors)
             elif type(statement) is Raise:
                 self._infer_raises_from_expression(
                     statement.expr, env, functions, types, errors
@@ -4335,18 +4389,7 @@ class CompileTimePass:
                 try_errors = self._infer_raises_from_statements(
                     statement.body, dict(env), functions, types, rethrow_errors
                 )
-                # Each handler receives the errors no earlier handler catches; a
-                # rethrow raises the ones it received.
-                remaining = list(try_errors)
-                received: list[list[TypeReference]] = []
-                for catch in statement.catches:
-                    names = {self._type_name(error) for error in catch.error_types}
-                    caught = [
-                        error for error in remaining
-                        if not catch.error_types or self._type_name(error) in names
-                    ]
-                    received.append([copy.deepcopy(error) for error in caught])
-                    remaining = [error for error in remaining if error not in caught]
+                remaining, received = self._distribute_errors(try_errors, statement.catches)
                 self._merge_inferred_errors(errors, remaining)
                 for catch, rethrown in zip(statement.catches, received):
                     catch_env = dict(env)
@@ -4369,6 +4412,8 @@ class CompileTimePass:
     ) -> TypeReference | None:
         if type(expression) is LiteralExpression:
             return TypeReference(expression.type)
+        if type(expression) is CatchExpression:
+            return self._infer_expression_type(expression.call, env, functions, types)
         if type(expression) is VariableExpression:
             return self._infer_name_type(expression.name, env, types)
         if isinstance(expression, MemberExpression):
@@ -4457,6 +4502,24 @@ class CompileTimePass:
             return expression.type_ref
         return None
 
+    def _distribute_errors(
+        self, raised: list[TypeReference], catches: list[CatchClause]
+    ) -> tuple[list[TypeReference], list[list[TypeReference]]]:
+        """Each error goes to the first handler that catches it: the errors no
+        handler catches, and those each handler receives, which its `rethrow`
+        raises."""
+        remaining = list(raised)
+        received: list[list[TypeReference]] = []
+        for catch in catches:
+            names = {self._type_name(error) for error in catch.error_types}
+            caught = [
+                error for error in remaining
+                if not catch.error_types or self._type_name(error) in names
+            ]
+            received.append([copy.deepcopy(error) for error in caught])
+            remaining = [error for error in remaining if error not in caught]
+        return remaining, received
+
     def _infer_raises_from_expression(
         self,
         expression: Expression,
@@ -4467,6 +4530,20 @@ class CompileTimePass:
     ) -> None:
         if type(expression) is FunctionCall:
             self._infer_raises_from_call(expression, env, functions, types, errors)
+        elif type(expression) is CatchExpression:
+            call_errors: list[TypeReference] = []
+            self._infer_raises_from_expression(expression.call, env, functions, types, call_errors)
+            remaining, _ = self._distribute_errors(call_errors, expression.arms)
+            self._merge_inferred_errors(errors, remaining)
+            for arm in expression.arms:
+                arm_env = dict(env)
+                if arm.name is not None:
+                    arm_env[arm.name] = arm.error_types[0]
+                if arm.value is not None:
+                    self._infer_raises_from_expression(arm.value, arm_env, functions, types, errors)
+                self._merge_inferred_errors(errors, self._infer_raises_from_statements(
+                    arm.body, arm_env, functions, types,
+                ))
         elif isinstance(expression, MemberExpression):
             self._infer_raises_from_expression(
                 expression.target, env, functions, types, errors
@@ -4880,7 +4957,7 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                 return self._execute_block(statement.body, scope, allow_return)
             finally:
                 self.lexical_depth -= 1
-        if type(statement) is FunctionCall:
+        if type(statement) in {FunctionCall, CatchExpression}:
             self._eval_expression(statement, scope)
             return None
         return super()._execute_statement(statement, scope, allow_return)
@@ -4916,6 +4993,8 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         return returned
 
     def _eval_expression(self, expression, scope):
+        if type(expression) is CatchExpression:
+            return self._eval_catch_expression(expression, scope)
         variant = self.compile_time_pass._generic_variant_expression(expression)
         if variant is not None:
             return self._eval_enum_variant(variant, scope)
@@ -5109,6 +5188,31 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                         return self._execute_statements(catch.body, catch_scope, allow_return)
                     finally:
                         self.caught_errors.pop()
+            if self.propagates_errors():
+                raise
+            raise CompileTimeError(f'Unhandled comptime error "{err.type_name}".') from err
+
+    def _eval_catch_expression(self, expression: CatchExpression, scope: CompileTimeScope):
+        """The call's value, or the fallback of the first arm for its error."""
+        try:
+            self.handler_depth += 1
+            try:
+                return self._eval_expression(expression.call, scope)
+            finally:
+                self.handler_depth -= 1
+        except ComptimeRaisedError as err:
+            for arm in expression.arms:
+                if not self._catch_matches_error(arm, err):
+                    continue
+                arm_scope = self._child_scope(scope)
+                if arm.name is not None:
+                    arm_scope.declare(arm.name, copy.deepcopy(err.payload))
+                if arm.value is not None:
+                    return self._eval_expression(arm.value, arm_scope)
+                returned = self._execute_owned_statements(arm.body, arm_scope, allow_return=True)
+                if returned is not None:
+                    raise ComptimeArmReturn(returned.value, arm.span) from None
+                raise CompileTimeError('A catch expression arm ended without a value.', arm.span)
             if self.propagates_errors():
                 raise
             raise CompileTimeError(f'Unhandled comptime error "{err.type_name}".') from err

@@ -62,6 +62,11 @@ HANDLER_ERRORS = ("struct A {} struct B {} void fa() raises A { raise A {}; } "
 ERROR_SETS = (HANDLER_ERRORS + "struct C {} errors S { A, B } errors T { S, C } ")
 
 
+CATCH_ERRORS = ("struct A { i32 code; } struct B {} "
+                "i32 fv(i32 v) raises A { if (v > 0) { raise A { code = v }; } return 5; } "
+                "i32 fab(i32 v) raises A, B { if (v > 5) { raise B { }; } return fv(v); } ")
+
+
 def nested_box(depth: int) -> str:
     text = "i32"
     for _ in range(depth):
@@ -1053,6 +1058,70 @@ CASES += (
     DifferentialCase("errors_is_still_a_name",
                      "struct errors { i32 count; } void f() { i32 errors = 1; print(errors); }",
                      None, Check()),
+    # Catch expressions (D22): `call catch E => fallback`; the arms follow the
+    # handler rules and may leave with raise or return.
+    DifferentialCase("catch_expression_fallback",
+                     CATCH_ERRORS + "i32 f(i32 v) { return fv(v) catch A => 0; }", None, Check()),
+    DifferentialCase("catch_expression_binding",
+                     CATCH_ERRORS + "i32 f(i32 v) { return fv(v) catch A error => error.code; }",
+                     None, Check()),
+    DifferentialCase("catch_expression_binds_to_the_call",
+                     CATCH_ERRORS + "i32 f(i32 v) { return 1 + fv(v) catch A => 2 + 3; }", None, Check()),
+    DifferentialCase("catch_expression_arms",
+                     CATCH_ERRORS + "i32 f(i32 v) { return fab(v) catch A => 0, B => 1; }", None, Check()),
+    DifferentialCase("catch_expression_catch_all",
+                     CATCH_ERRORS + "i32 f(i32 v) { return fab(v) catch A => 0, _ => 1; }", None, Check()),
+    DifferentialCase("catch_expression_error_set",
+                     CATCH_ERRORS + "errors S { A, B } i32 f(i32 v) { return fab(v) catch S => 0; }",
+                     None, Check()),
+    DifferentialCase("catch_expression_arm_raises",
+                     CATCH_ERRORS + "i32 f(i32 v) raises B { return fv(v) catch A => raise B { }; }",
+                     None, Check()),
+    DifferentialCase("catch_expression_arm_raise_needs_a_declared_error",
+                     CATCH_ERRORS + "i32 f(i32 v) { return fv(v) catch A => raise B { }; }",
+                     "does not declare it", Reject("type.unhandled-error")),
+    DifferentialCase("catch_expression_arm_returns",
+                     CATCH_ERRORS + "i32 f(i32 v) { i32 x = fv(v) catch A => return 9; return x; }",
+                     None, Check()),
+    DifferentialCase("catch_expression_uncaught_error",
+                     CATCH_ERRORS + "i32 f(i32 v) { return fab(v) catch A => 0; }",
+                     "does not declare it", Reject("type.unhandled-error")),
+    DifferentialCase("catch_expression_unreachable_arm",
+                     CATCH_ERRORS + "i32 f(i32 v) { return fv(v) catch A => 0, B => 1; }",
+                     "is unreachable", Reject("type.unreachable-handler")),
+    DifferentialCase("catch_expression_arm_after_catch_all",
+                     CATCH_ERRORS + "i32 f(i32 v) { return fab(v) catch _ => 0, A => 1; }",
+                     "after a catch-all", Reject("type.unreachable-handler")),
+    DifferentialCase("catch_expression_second_arm_for_an_error",
+                     CATCH_ERRORS + "i32 f(i32 v) { return fv(v) catch A => 0, A => 1; }",
+                     "can never run", Reject("type.duplicate-handler")),
+    DifferentialCase("catch_expression_fallback_type",
+                     CATCH_ERRORS + "i32 f(i32 v) { return fv(v) catch A => true; }",
+                     "catch fallback", Reject("type.incompatible-fallback")),
+    DifferentialCase("catch_expression_without_value",
+                     CATCH_ERRORS + "void quiet() { } void fail() raises A { raise A { code = 1 }; } "
+                     "void f() { fail() catch A => quiet(); }", None, Check()),
+    DifferentialCase("catch_expression_without_value_takes_no_value",
+                     CATCH_ERRORS + "void fail() raises A { raise A { code = 1 }; } "
+                     "void f() { fail() catch A => 1; }",
+                     "call with no value", Reject("type.invalid-fallback")),
+    DifferentialCase("catch_expression_arm_starts_at_the_call",
+                     CATCH_ERRORS + "i32 f(i32 v) { i32 x; i32 y = fv(v) catch A => x; return y; }",
+                     "because it is uninitialized", Reject("assignment.unassigned-read")),
+    DifferentialCase("catch_expression_arguments_are_part_of_the_call",
+                     CATCH_ERRORS + "i32 f(i32 v) { return fv(fv(v)) catch A => 0; }", None, Check()),
+    DifferentialCase("catch_expression_set_arm_cannot_bind",
+                     CATCH_ERRORS + "errors S { A } i32 f(i32 v) { return fv(v) catch S e => 0; }",
+                     "single error type can bind", Reject("type.invalid-catch-binding")),
+    DifferentialCase("catch_needs_a_call",
+                     CATCH_ERRORS + "struct P { i32 x; } i32 f(P p) { return p.x catch A => 0; }",
+                     "Only a call can take catch", Reject("parse.catch-without-call")),
+    DifferentialCase("catch_arm_comma_in_arguments",
+                     CATCH_ERRORS + "i32 add(i32 a, i32 b) { return a + b; } "
+                     "i32 f(i32 v) { return add(fv(v) catch A => 0, 2); }", None, Check()),
+    DifferentialCase("catch_arm_comma_ends_a_match_arm",
+                     CATCH_ERRORS + "union U { a; b; } i32 f(U u, i32 v) "
+                     "{ return match (u) { .a => fv(v) catch A => 0, _ => 1, }; }", None, Check()),
     DifferentialCase("global_without_initializer", "i32 g;",
                      'Global "g" needs an initializer', Reject("type.uninitialized-global")),
     DifferentialCase("global_array_without_initializer", "u8[4] g;",

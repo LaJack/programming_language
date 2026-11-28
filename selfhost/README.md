@@ -252,7 +252,8 @@ raise points it rejects a handler nothing in its `try` body can reach, and the
 typing pass rejects a second handler for the same error and a handler after a
 catch-all (D22). Named error sets expand during declarations: a signature holds
 the union of its `raises` list and each handler keeps a record of what it lists
-(`CatchRecord`). Comptime
+(`CatchRecord`). A catch expression is checked like a `try` around its call,
+and its fallbacks convert to the call's type. Comptime
 execution, specialization, and HIR lowering are later passes; borrows have no
 lifetime or alias validation (D16). Status 1 means diagnosed
 errors, and 2 means invalid invocation. `--diagnostic-format stable` is

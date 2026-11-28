@@ -67,7 +67,9 @@ try:
         HIRSliceExpression,
         HIRStatement,
         HIRTry,
+        HIRCatchArm,
         HIRCatchClause,
+        HIRCatchExpression,
         HIRDefer,
         HIRUnsafeBlock,
         HIRArrayLiteralExpression,
@@ -145,7 +147,9 @@ except ImportError:
         HIRSliceExpression,
         HIRStatement,
         HIRTry,
+        HIRCatchArm,
         HIRCatchClause,
+        HIRCatchExpression,
         HIRDefer,
         HIRUnsafeBlock,
         HIRArrayLiteralExpression,
@@ -195,6 +199,15 @@ class JackRaisedError(Exception):
     def __init__(self, value: JackErrorValue) -> None:
         super().__init__(str(value))
         self.value = value
+
+
+class ArmReturn(Exception):
+    """A `return` in a catch expression arm, carried out of the expression to
+    the function's body (D22). It is not an error, so `errdefer` does not run."""
+
+    def __init__(self, signal: ReturnSignal[object]) -> None:
+        super().__init__('return')
+        self.signal = signal
 
 
 @dataclass
@@ -800,9 +813,7 @@ class Interpreter:
         function_scope = SymbolTable(self.global_scope)
         function_scope.declare(declaration.parameters[0].name, arguments)
         try:
-            returned = self._execute_hir_statements(
-                declaration.body, function_scope, allow_return=True
-            )
+            returned = self._execute_hir_body(declaration, function_scope)
             if returned is None:
                 raise EvaluationError('Typed main returned without an i32 status.')
             return self._coerce_value(
@@ -1115,6 +1126,38 @@ class Interpreter:
                         self._run_deferred(catch_scope, raised=raised)
             raise
 
+    def _eval_hir_catch_expression(
+        self, expression: HIRCatchExpression, scope: SymbolTable
+    ) -> object:
+        """The call's value, or the fallback of the first arm for its error. An
+        arm that returns leaves the function from inside the expression."""
+        try:
+            call_scope = self._child_scope(scope)
+            self._execute_hir_statements(expression.call_prelude, call_scope, allow_return=False)
+            return self._eval_hir_expression(expression.call, call_scope)
+        except JackRaisedError as err:
+            for arm in expression.arms:
+                if not self._catch_matches_error(arm, err.value):
+                    continue
+                arm_scope = self._child_scope(scope)
+                if arm.name is not None:
+                    arm_scope.declare(arm.name, copy.deepcopy(err.value.payload))
+                returned = self._execute_hir_statements(arm.body, arm_scope, allow_return=True)
+                if returned is not None:
+                    raise ArmReturn(returned) from None
+                if arm.value is None:
+                    raise EvaluationError('A catch expression arm ended without a value.')
+                return self._eval_hir_expression(arm.value, arm_scope)
+            raise
+
+    def _execute_hir_body(
+        self, declaration: HIRFunctionDeclaration, scope: SymbolTable
+    ) -> ReturnSignal[object] | None:
+        try:
+            return self._execute_hir_statements(declaration.body, scope, allow_return=True)
+        except ArmReturn as arm_return:
+            return arm_return.signal
+
     def _catch_matches_error(self, catch: HIRCatchClause, value: JackErrorValue) -> bool:
         return not catch.error_types or any(
             error.name == value.type_name for error in catch.error_types
@@ -1166,6 +1209,8 @@ class Interpreter:
                 [self._eval_hir_expression_as_type(argument, argument.type_ref, scope)
                  for argument in expression.arguments],
             )
+        if isinstance(expression, HIRCatchExpression):
+            return self._eval_hir_catch_expression(expression, scope)
         if isinstance(expression, HIRMatch):
             returned = self._execute_hir_match(expression, scope, allow_return=False)
             if returned is None:
@@ -1508,11 +1553,7 @@ class Interpreter:
             function_scope.declare(parameter.name, value)
 
         try:
-            returned = self._execute_hir_statements(
-                declaration.body,
-                function_scope,
-                allow_return=True,
-            )
+            returned = self._execute_hir_body(declaration, function_scope)
             if returned is None:
                 return None
             return self._coerce_value(returned.value, declaration.return_type, scope)
@@ -1544,11 +1585,7 @@ class Interpreter:
             method_scope.declare(parameter.name, value)
 
         try:
-            returned = self._execute_hir_statements(
-                declaration.body,
-                method_scope,
-                allow_return=True,
-            )
+            returned = self._execute_hir_body(declaration, method_scope)
             if returned is None:
                 return None
             return self._coerce_value(returned.value, declaration.return_type, scope)

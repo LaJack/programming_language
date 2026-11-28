@@ -224,6 +224,13 @@ void append_node_record(
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
         }
+        .catch_expression(call, arms) {
+        }
+        .catch_arm(name, error_types, fallback) {
+            output.append("field\t"); output.append_usize(id);
+            output.append("\tname\t"); output.append_usize(name.start_offset());
+            output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
+        }
         .return_statement(value) {
         }
         .raise_statement(error) {

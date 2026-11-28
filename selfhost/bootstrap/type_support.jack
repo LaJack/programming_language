@@ -377,6 +377,7 @@ pub bool integer_fits(str spelling, u64 magnitude) {
 pub bool is_expression_syntax(SyntaxKind kind) {
     return kind == SyntaxKind.invalid_expression
         || kind == SyntaxKind.match_expression
+        || kind == SyntaxKind.catch_expression
         || kind == SyntaxKind.name_expression
         || kind == SyntaxKind.integer_literal
         || kind == SyntaxKind.floating_literal

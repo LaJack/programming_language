@@ -7,7 +7,9 @@ try:
         AstNode,
         MemberExpression,
         BorrowExpression,
+        CatchArm,
         CatchClause,
+        CatchExpression,
         CompositeExpression,
         UnaryExpression,
         EnumDeclaration,
@@ -64,7 +66,9 @@ except ImportError:
         AstNode,
         MemberExpression,
         BorrowExpression,
+        CatchArm,
         CatchClause,
+        CatchExpression,
         CompositeExpression,
         UnaryExpression,
         EnumDeclaration,
@@ -520,6 +524,8 @@ class Parser:
     def __init__(self, tokens: list[Token]) -> None:
         self.tokens = tokens
         self.current = 0
+        # Where the innermost match-expression arm being parsed starts.
+        self._match_arm_start: int | None = None
 
     def parse(self) -> list[Statement]:
         statements: list[Statement] = []
@@ -663,7 +669,8 @@ class Parser:
             except ParseError:
                 self.current = start
             else:
-                if self._check('IDENT'):
+                # `f() catch ...` is a call, not a declaration of type `f()`.
+                if self._check('IDENT') and not self._check_keyword('catch'):
                     name = self._identifier_value('Expected declaration name.')
 
                     if self._check('('):
@@ -1401,7 +1408,11 @@ class Parser:
                 if expression_form is False:
                     raise self._error(self._previous(), 'Cannot mix match expression and statement arms.')
                 expression_form = True
-                arm = MatchArm(variant_name, bindings, expr=self._expression())
+                enclosing_arm, self._match_arm_start = self._match_arm_start, self.current
+                try:
+                    arm = MatchArm(variant_name, bindings, expr=self._expression())
+                finally:
+                    self._match_arm_start = enclosing_arm
                 self._consume(',', 'Expected , after match expression arm.')
             else:
                 if expression_form is True:
@@ -1430,7 +1441,7 @@ class Parser:
             except ParseError:
                 self.current = start
             else:
-                if self._check('IDENT'):
+                if self._check('IDENT') and not self._check_keyword('catch'):
                     name = self._identifier_value('Expected declaration name.')
                     if self._check('('):
                         self._advance()
@@ -1457,7 +1468,7 @@ class Parser:
 
     def _simple_statement(self, consume_semicolon: bool) -> Statement:
         target = self._assignment_target()
-        if isinstance(target, FunctionCall):
+        if isinstance(target, (FunctionCall, CatchExpression)):
             if consume_semicolon:
                 self._consume(';', 'Expected ; after function call.')
             return target
@@ -1571,7 +1582,88 @@ class Parser:
 
     def _postfix(self) -> Expression:
         start = self._peek()
-        return self._postfix_from(self._with_span(self._primary(), start), start)
+        expr = self._postfix_from(self._with_span(self._primary(), start), start)
+        if self._check_keyword('catch'):
+            return self._catch_expression(expr, start)
+        return expr
+
+    def _catch_expression(self, call: Expression, start_token: Token) -> CatchExpression:
+        """`call catch E => fallback, F => other` (D22). Only a call takes `catch`;
+        a fallback is a full expression, and another arm follows a comma only if
+        an error name or `_` and then `=>` come next."""
+        if type(call) is not FunctionCall:
+            raise self._error(self._peek(), 'Only a call can take catch.')
+        self._advance()
+        arms = [self._catch_arm()]
+        while (
+            self._check(',') and not self._comma_ends_match_arm()
+            and self._looks_like_catch_arm(self.current + 1)
+        ):
+            self._advance()
+            arms.append(self._catch_arm())
+        return self._with_span(CatchExpression(call, arms), start_token)
+
+    def _catch_arm(self) -> CatchArm:
+        start = self._peek()
+        error_types: list[TypeReference] = []
+        name = None
+        if self._check('IDENT') and self._peek().value == '_':
+            self._advance()
+        else:
+            error_types.append(self._type_reference())
+            while self._match(','):
+                error_types.append(self._type_reference())
+            if not self._check('=>'):
+                if len(error_types) > 1:
+                    raise self._error(self._peek(), 'Only a handler for a single error type can bind it.')
+                name = self._identifier_value('Expected binding name or => after catch type.')
+        self._consume('=>', 'Expected => after catch arm errors.')
+        body: list[Statement] = []
+        value = None
+        exit_start = self._peek()
+        if self._match_keyword('raise'):
+            body.append(self._with_span(Raise(self._expression()), exit_start))
+        elif self._match_keyword('return'):
+            expr = None if self._check(',', ';', ')', ']', '}') else self._expression()
+            body.append(self._with_span(Return(expr), exit_start))
+        else:
+            value = self._expression()
+        return self._with_span(CatchArm(error_types, name, body, value=value), start)
+
+    def _looks_like_catch_arm(self, index: int) -> bool:
+        """Whether the tokens from `index` start a catch arm: `_ =>`, or error
+        names separated by commas, an optional binding, then `=>`."""
+        tokens = self.tokens
+        def at(position: int, kind: str) -> bool:
+            return position < len(tokens) and tokens[position].kind == kind
+        if at(index, 'IDENT') and tokens[index].value == '_':
+            return at(index + 1, '=>')
+        position = index
+        while True:
+            if not at(position, 'IDENT'):
+                return False
+            position += 1
+            while at(position, '.') and at(position + 1, 'IDENT'):
+                position += 2
+            if at(position, ','):
+                position += 1
+                continue
+            if at(position, 'IDENT'):
+                position += 1
+            return at(position, '=>')
+
+    def _comma_ends_match_arm(self) -> bool:
+        """Inside a match-expression arm, a comma at the arm's own bracket depth
+        ends the arm, so it is not a catch arm separator there."""
+        if self._match_arm_start is None:
+            return False
+        depth = 0
+        for token in self.tokens[self._match_arm_start:self.current]:
+            if token.kind in {'(', '[', '{'}:
+                depth += 1
+            elif token.kind in {')', ']', '}'}:
+                depth -= 1
+        return depth == 0
 
     def _postfix_from(self, expr: Expression, start_token: Token) -> Expression:
         while True:
@@ -1915,6 +2007,14 @@ class Parser:
         if type(expression) is FunctionCall:
             arguments = ', '.join(self._print_label(argument) for argument in expression.parameters)
             return f'{expression.function_name}({arguments})'
+        if type(expression) is CatchExpression:
+            arms = []
+            for arm in expression.arms:
+                head = ', '.join(self._type_name_label(error) for error in arm.error_types) or '_'
+                fallback = (self._print_label(arm.value) if arm.value is not None
+                            else type(arm.body[-1]).__name__.lower())
+                arms.append(f'{head} => {fallback}')
+            return f'{self._print_label(expression.call)} catch {", ".join(arms)}'
         if type(expression) is TypeExpression:
             return self._type_name_label(expression.type_ref)
         if type(expression) is StructLiteralExpression:

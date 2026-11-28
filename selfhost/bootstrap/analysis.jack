@@ -475,6 +475,7 @@ SourceSpan declaration_name(&in SyntaxData data) {
         .union_variant(name, _) => name,
         .view_field(name, _, _) => name,
         .catch_clause(name, _, _) => name,
+        .catch_arm(name, _, _) => name,
         .binding_pattern(name) => name,
         _ => empty_source_span(),
     };
@@ -696,7 +697,7 @@ void index_node(&inout ProjectBuilder builder, &inout AnalysisState state,
             declare_symbol(builder, state, diagnostics, node, declaration_name(data),
                 symbol_kind, scope, SymbolLink.none, node_modifiers(data), extent.end_offset());
         }
-    } elif (kind == SyntaxKind.catch_clause) {
+    } elif (kind == SyntaxKind.catch_clause || kind == SyntaxKind.catch_arm) {
         child_scope = builder.add_lexical_scope(scope, SymbolLink.none, node);
         SourceSpan name_span = declaration_name(data);
         if (name_span.end_offset() > name_span.start_offset()) {

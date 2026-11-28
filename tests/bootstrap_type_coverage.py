@@ -16,11 +16,12 @@ GROUPS = {
         "unary_expression", "binary_expression", "borrow_expression",
         "dereference_expression", "call_expression", "member_expression",
         "index_expression", "slice_expression", "array_literal", "array_repeat", "struct_literal",
+        "catch_expression",
         "union_variant_expression", "parenthesized_expression",
     },
     "declaration": {
         "parameter", "field_declaration", "view_field", "variable_declaration",
-        "constant_declaration", "catch_clause", "binding_pattern",
+        "constant_declaration", "catch_clause", "catch_arm", "binding_pattern",
     },
     "signature": {"function_declaration"},
     "flow": {
@@ -85,7 +86,7 @@ def assert_type_coverage(path, syntax_dump, type_dump, *, namespace_names=()):
         # A handler declares only the binding it may have, which a handler for a
         # single error type does (D22).
         binding = node.fields.get("name", (0, 0))
-        declares = kind != "catch_clause" or binding[1] > binding[0]
+        declares = kind not in {"catch_clause", "catch_arm"} or binding[1] > binding[0]
         if kind in GROUPS["declaration"] and declares and span not in typed:
             missing.append((kind, span, "declared type"))
         if kind in GROUPS["signature"] and node.fields.get("name") not in signatures:

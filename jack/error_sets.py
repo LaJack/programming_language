@@ -24,7 +24,6 @@ try:
         CaughtItem,
         EnumDeclaration,
         ErrorSetDeclaration,
-        Expression,
         FunctionDeclaration,
         Statement,
         TypeDeclaration,
@@ -38,7 +37,6 @@ except ImportError:
         CaughtItem,
         EnumDeclaration,
         ErrorSetDeclaration,
-        Expression,
         FunctionDeclaration,
         Statement,
         TypeDeclaration,
@@ -148,12 +146,12 @@ class ErrorSetExpansion:
             for item in node:
                 self._visit(item)
             return
-        # Expressions hold no statements, so no `raises` clause or handler.
-        if not isinstance(node, AstNode) or isinstance(node, Expression):
+        if not isinstance(node, AstNode):
             return
         if type(node) is FunctionDeclaration:
             node.raises = self._expand_raises(node)
-        elif type(node) is CatchClause:
+        elif isinstance(node, CatchClause):
+            # A handler, or an arm of a catch expression.
             self._expand_handler(node)
         for item in fields(node):
             if item.name != 'span':

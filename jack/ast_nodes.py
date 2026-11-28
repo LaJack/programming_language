@@ -357,6 +357,23 @@ class CatchClause(AstNode):
 
 
 @dataclass
+class CatchArm(CatchClause):
+    """An arm of a catch expression (D22). Like a handler it lists errors, with
+    none for `_`, and a single error type can be bound; it falls back to
+    `value`, or `body` holds the `raise` or `return` it leaves with."""
+    value: Expression | None = None
+
+
+@dataclass
+class CatchExpression(Statement, Expression):
+    """`call catch E => fallback, _ => other` (D22): the call's value, or the
+    fallback of the arm that handles an error raised while evaluating it. Like
+    a call, it can stand as a statement."""
+    call: Expression
+    arms: List[CatchArm]
+
+
+@dataclass
 class Try(Statement):
     body: List[Statement]
     catches: List[CatchClause]

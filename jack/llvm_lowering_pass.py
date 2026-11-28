@@ -14,6 +14,8 @@ from .hir_nodes import (
     HIRSequence,
     HIRBorrowExpression,
     HIRCallExpression,
+    HIRCatchArm,
+    HIRCatchExpression,
     HIRCompositeExpression,
     HIRUnaryExpression,
     HIRDereferenceExpression,
@@ -949,6 +951,82 @@ class LLVMLoweringPass:
         self._propagate_error(tag, payload)
         self._b.start(merge)
 
+    def _catch_expression(self, expression: HIRCatchExpression, env) -> LLVMValue:
+        """The call's value, or the fallback of the arm that handles its error;
+        an arm that raises or returns leaves instead (D22). The call's errors go
+        to a handler of its own, which dispatches on the tag like `try`."""
+        handler = self._b.label('catch.error')
+        merge = self._b.label('catch.end')
+        self._ensure_error_slots()
+        call_env = dict(env)
+        self._b.error_handlers.append(handler)
+        try:
+            self._statements(expression.call_prelude, call_env)
+            value = self._expression(expression.call, call_env)
+        finally:
+            self._b.error_handlers.pop()
+        slot = None
+        if value.type_name != 'void':
+            slot = self._b.alloca(value.type_name, 'catch.result')
+            self._b.emit(f'store {value.type_name} {value.operand}, ptr {slot}')
+        self._b.branch(merge)
+        self._b.start(handler)
+        tag, payload = self._load_error_slot()
+        for arm in expression.arms:
+            body_label = self._b.label('catch.arm')
+            next_label = None
+            if arm.error_types:
+                next_label = self._b.label('catch.next')
+                matches = None
+                for error_type in arm.error_types:
+                    test = self._b.temp('catch.match')
+                    self._b.emit(f'{test} = icmp eq i32 {tag}, {self.error_tags[error_type.name]}')
+                    if matches is not None:
+                        either = self._b.temp('catch.match')
+                        self._b.emit(f'{either} = or i1 {matches}, {test}')
+                        test = either
+                    matches = test
+                self._b.terminate(f'br i1 {matches}, label %{body_label}, label %{next_label}')
+            else:
+                self._b.branch(body_label)
+            self._b.start(body_label)
+            arm_env = dict(env)
+            previous_scope = self._b.push_scope(arm.span or expression.span)
+            try:
+                if arm.name is not None:
+                    error_type = arm.error_types[0]
+                    type_name = self._type(error_type)
+                    caught = self._b.alloca(type_name, 'caught')
+                    size, align = self._abi_size_align(error_type)
+                    error_value = self._convert_payload(
+                        payload, ErrorPayload('', type_name, size, align)
+                    )
+                    self._b.emit(f'store {type_name} {error_value.operand}, ptr {caught}')
+                    self._b.declare_debug_variable(
+                        arm.name, error_type, caught, arm.span or expression.span
+                    )
+                    arm_env[arm.name] = (caught, error_type)
+                self._statements(arm.body, arm_env)
+                if arm.value is not None and not self._b.terminated:
+                    fallback = self._expression(arm.value, arm_env)
+                    if slot is not None:
+                        fallback = self._coerce(fallback, value.type_ref)
+                        self._b.emit(f'store {value.type_name} {fallback.operand}, ptr {slot}')
+            finally:
+                self._b.pop_scope(previous_scope)
+            self._b.branch(merge)
+            if next_label is None:
+                break
+            self._b.start(next_label)
+        else:
+            self._propagate_error(tag, payload)
+        self._b.start(merge)
+        if slot is None:
+            return LLVMValue('void', '', expression.type_ref)
+        result = self._b.temp('catch.value')
+        self._b.emit(f'{result} = load {value.type_name}, ptr {slot}')
+        return LLVMValue(value.type_name, result, value.type_ref)
+
     def _try(self, statement: HIRTry, env) -> None:
         handler = self._b.label('try.error')
         merge = self._b.label('try.end')
@@ -1142,6 +1220,8 @@ class LLVMLoweringPass:
             return LLVMValue(value.type_name, result, expression.type_ref)
         if isinstance(expression, HIRCallExpression):
             return self._call(expression, env)
+        if isinstance(expression, HIRCatchExpression):
+            return self._catch_expression(expression, env)
         if isinstance(expression, HIRStructLiteralExpression):
             return self._struct_literal(expression, env)
         if isinstance(expression, (HIRArrayLiteralExpression, HIRArrayRepeatExpression)):
@@ -1961,6 +2041,8 @@ class LLVMLoweringPass:
                     names.update(
                         error.name for catch in value.catches for error in catch.error_types
                     )
+                elif isinstance(value, HIRCatchExpression):
+                    names.update(error.name for arm in value.arms for error in arm.error_types)
                 for item in fields(value):
                     if item.name != 'span':
                         visit(getattr(value, item.name))

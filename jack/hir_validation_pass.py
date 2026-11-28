@@ -5,6 +5,7 @@ from dataclasses import fields, is_dataclass
 from .builtin_types import BUILTIN_TYPE_SPECS
 from .hir_nodes import (
     HIRCallExpression,
+    HIRCatchArm,
     HIRCatchClause,
     HIREnumConstructExpression,
     HIRErrorCleanup,
@@ -89,7 +90,7 @@ class BackendHIRValidator:
             self._match(value)
         elif isinstance(value, HIRRaise):
             self._error_type(value.error_type, value.span)
-        elif isinstance(value, HIRCatchClause):
+        elif isinstance(value, (HIRCatchClause, HIRCatchArm)):
             for error_type in value.error_types:
                 self._error_type(error_type, value.span)
         elif isinstance(value, HIRErrorCleanup):

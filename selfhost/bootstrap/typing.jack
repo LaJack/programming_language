@@ -488,6 +488,11 @@ TypeResult infer_expression_inner(&inout ProjectBuilder builder, &inout TypeTabl
                 .invalid(cause) { return TypeResult.invalid(cause); }
             }
         }
+        .catch_expression(call, _) {
+            // The call's value; fallbacks convert to it (check_catch_fallbacks).
+            return infer_expression(builder, table, diagnostics,
+                linked_child(builder.project(), node, call));
+        }
         .match_expression(_, _) {
             return match_expression_result(builder, table, diagnostics, node);
         }
@@ -849,6 +854,9 @@ void collect_declaration(&inout ProjectBuilder builder, &inout TypeTables table,
                 true, false);
         }
         .catch_clause(binding, error_types, _) {
+            collect_catch_record(builder, table, diagnostics, node, binding, error_types);
+        }
+        .catch_arm(binding, error_types, _) {
             collect_catch_record(builder, table, diagnostics, node, binding, error_types);
         }
         .error_set_declaration(_, _, _) {
@@ -3460,19 +3468,8 @@ void validate_error_operations(&inout ProjectBuilder builder, &inout TypeTables 
             validate_error_payload(builder, table, diagnostics, node, result);
             require_error(builder, table, diagnostics, node, result, context);
         }
-        .catch_clause(_, _, _) {
-            // A set's errors are checked where the set is declared.
-            CatchRecord record = table.catch_record(node);
-            usize item = usize(0);
-            while (item < record.items()) {
-                CatchItem listed = table.catch_item(record, item);
-                if (listed.is_set() == false) {
-                    validate_error_payload(builder, table, diagnostics, listed.syntax_node(),
-                        table.catch_item_error(listed, usize(0)));
-                }
-                item = item + usize(1);
-            }
-        }
+        .catch_clause(_, _, _) { validate_listed_payloads(builder, table, diagnostics, node); }
+        .catch_arm(_, _, _) { validate_listed_payloads(builder, table, diagnostics, node); }
         .variable_declaration(_, _, _, _, _) {
             if (table.has_call(node)) {
                 TypeCall call = table.call_for(node);
@@ -4119,6 +4116,93 @@ void append_flow_errors(&in TypeTables table, &inout Vector(TypeId, Memory) erro
     }
 }
 
+// Where control and errors go after a protected body and its handlers: a
+// `try` statement, or a catch expression's call and its arms (D22). `errors`
+// receives the known errors that leave.
+struct HandledFlow {
+    bool falls;
+    bool returns;
+    bool can_raise;
+    bool dependent;
+    bool dependent_fallthrough;
+    TypeDeferred fallthrough_reason;
+    bool unknown_errors;
+}
+
+HandledFlow handled_flow(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef node,
+    TypeFlow protected_flow, ChildRange catches, &inout Vector(TypeId, Memory) errors)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    Memory allocator = table.memory();
+    usize index = usize(0);
+    bool falls = protected_flow.falls_through(); bool returns = protected_flow.may_return();
+    bool can_raise = protected_flow.may_raise(); bool dependent = protected_flow.is_dependent();
+    bool dependent_fallthrough = protected_flow.fallthrough_is_dependent();
+    TypeDeferred fallthrough_reason = protected_flow.fallthrough_dependency();
+    bool unknown_errors = false;
+    bool known_fallthrough = protected_flow.falls_through() && dependent_fallthrough == false;
+    errors.clear(); unknown_errors = protected_flow.has_unknown_errors();
+    // Each known error reaches the first handler that surely catches it,
+    // and may reach those before it that list types not known yet.
+    Vector(bool, Memory) reached(allocator, catches.len());
+    Vector(bool, Memory) known_reached(allocator, catches.len());
+    index = usize(0);
+    while (index < catches.len()) {
+        reached.push(protected_flow.has_unknown_errors()); known_reached.push(false);
+        index = index + usize(1);
+    }
+    usize error_index = usize(0);
+    while (error_index < protected_flow.error_count()) {
+        TypeId error = table.flow_error(protected_flow.error_start() + error_index);
+        bool caught = false;
+        bool uncertain = false;
+        index = usize(0);
+        while (index < catches.len() && caught == false) {
+            HandlerMatch match_result = handler_catches(table,
+                range_child(builder.project(), node, catches, index), error);
+            match (&in match_result) {
+                .catches {
+                    caught = true; reached.replace(index, true);
+                    if (uncertain == false) { known_reached.replace(index, true); }
+                }
+                .unknown { uncertain = true; reached.replace(index, true); }
+                .misses { }
+            }
+            index = index + usize(1);
+        }
+        if (caught == false) { append_unique_error(errors, error); }
+        error_index = error_index + usize(1);
+    }
+    if (protected_flow.may_raise()) {
+        index = usize(0);
+        while (index < catches.len()) {
+            NodeRef handler_node = range_child(builder.project(), node, catches, index);
+            bool reachable = reached.get(index);
+            bool known_reachable = known_reached.get(index);
+            if (reachable) {
+                TypeFlow handler = table.flow_for(handler_node);
+                falls = falls || handler.falls_through(); returns = returns || handler.may_return();
+                if (handler.falls_through()) {
+                    if (known_reachable && handler.fallthrough_is_dependent() == false) { known_fallthrough = true; }
+                    else {
+                        dependent_fallthrough = true; fallthrough_reason = TypeDeferred.inferred_errors;
+                        if (handler.fallthrough_is_dependent()) { fallthrough_reason = handler.fallthrough_dependency(); }
+                    }
+                }
+                dependent = dependent || handler.is_dependent();
+                append_flow_errors(table, errors, handler); unknown_errors = unknown_errors || handler.has_unknown_errors();
+            }
+            index = index + usize(1);
+        }
+    }
+    if (known_fallthrough) { dependent_fallthrough = false; }
+    return HandledFlow {
+        falls = falls, returns = returns, can_raise = can_raise, dependent = dependent,
+        dependent_fallthrough = dependent_fallthrough, fallthrough_reason = fallthrough_reason,
+        unknown_errors = unknown_errors,
+    };
+}
+
 void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef node, CheckingContext context)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError, SourceMapError {
@@ -4268,67 +4352,18 @@ void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, No
             if (known_fallthrough) { dependent_fallthrough = false; }
         }
         .try_statement(body, catches) {
-            TypeFlow protected_flow = table.flow_for(linked_child(builder.project(), node, body));
-            falls = protected_flow.falls_through(); returns = protected_flow.may_return();
-            can_raise = protected_flow.may_raise(); dependent = protected_flow.is_dependent();
-            dependent_fallthrough = protected_flow.fallthrough_is_dependent();
-            fallthrough_reason = protected_flow.fallthrough_dependency();
-            bool known_fallthrough = protected_flow.falls_through() && dependent_fallthrough == false;
-            errors.clear(); unknown_errors = protected_flow.has_unknown_errors();
-            // Each known error reaches the first handler that surely catches it,
-            // and may reach those before it that list types not known yet.
-            Vector(bool, Memory) reached(allocator, catches.len());
-            Vector(bool, Memory) known_reached(allocator, catches.len());
-            index = usize(0);
-            while (index < catches.len()) {
-                reached.push(protected_flow.has_unknown_errors()); known_reached.push(false);
-                index = index + usize(1);
-            }
-            usize error_index = usize(0);
-            while (error_index < protected_flow.error_count()) {
-                TypeId error = table.flow_error(protected_flow.error_start() + error_index);
-                bool caught = false;
-                bool uncertain = false;
-                index = usize(0);
-                while (index < catches.len() && caught == false) {
-                    HandlerMatch match_result = handler_catches(table,
-                        range_child(builder.project(), node, catches, index), error);
-                    match (&in match_result) {
-                        .catches {
-                            caught = true; reached.replace(index, true);
-                            if (uncertain == false) { known_reached.replace(index, true); }
-                        }
-                        .unknown { uncertain = true; reached.replace(index, true); }
-                        .misses { }
-                    }
-                    index = index + usize(1);
-                }
-                if (caught == false) { append_unique_error(errors, error); }
-                error_index = error_index + usize(1);
-            }
-            if (protected_flow.may_raise()) {
-                index = usize(0);
-                while (index < catches.len()) {
-                    NodeRef handler_node = range_child(builder.project(), node, catches, index);
-                    bool reachable = reached.get(index);
-                    bool known_reachable = known_reached.get(index);
-                    if (reachable) {
-                        TypeFlow handler = table.flow_for(handler_node);
-                        falls = falls || handler.falls_through(); returns = returns || handler.may_return();
-                        if (handler.falls_through()) {
-                            if (known_reachable && handler.fallthrough_is_dependent() == false) { known_fallthrough = true; }
-                            else {
-                                dependent_fallthrough = true; fallthrough_reason = TypeDeferred.inferred_errors;
-                                if (handler.fallthrough_is_dependent()) { fallthrough_reason = handler.fallthrough_dependency(); }
-                            }
-                        }
-                        dependent = dependent || handler.is_dependent();
-                        append_flow_errors(table, errors, handler); unknown_errors = unknown_errors || handler.has_unknown_errors();
-                    }
-                    index = index + usize(1);
-                }
-            }
-            if (known_fallthrough) { dependent_fallthrough = false; }
+            HandledFlow flow = handled_flow(builder, table, node,
+                table.flow_for(linked_child(builder.project(), node, body)), catches, errors);
+            falls = flow.falls; returns = flow.returns; can_raise = flow.can_raise;
+            dependent = flow.dependent; dependent_fallthrough = flow.dependent_fallthrough;
+            fallthrough_reason = flow.fallthrough_reason; unknown_errors = flow.unknown_errors;
+        }
+        .catch_expression(call, arms) {
+            HandledFlow flow = handled_flow(builder, table, node,
+                table.flow_for(linked_child(builder.project(), node, call)), arms, errors);
+            falls = flow.falls; returns = flow.returns; can_raise = flow.can_raise;
+            dependent = flow.dependent; dependent_fallthrough = flow.dependent_fallthrough;
+            fallthrough_reason = flow.fallthrough_reason; unknown_errors = flow.unknown_errors;
         }
         .call_expression(_, _) {
             SymbolLink target = table.target_for(node);
@@ -4367,6 +4402,71 @@ void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, No
         errors_start = error_start, errors_length = errors.len(), unknown_errors = unknown_errors });
 }
 
+// The error types a handler or catch arm lists follow the rules for errors; a
+// set's errors are checked where the set is declared.
+void validate_listed_payloads(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    CatchRecord record = table.catch_record(node);
+    usize item = usize(0);
+    while (item < record.items()) {
+        CatchItem listed = table.catch_item(record, item);
+        if (listed.is_set() == false) {
+            validate_error_payload(builder, table, diagnostics, listed.syntax_node(),
+                table.catch_item_error(listed, usize(0)));
+        }
+        item = item + usize(1);
+    }
+}
+
+// A fallback converts to the call's value like an initializer, and a call with
+// no value takes a fallback with none; an arm that raises or returns has none
+// (D22).
+void check_catch_fallbacks(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, ChildRange arms)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
+        NameReferenceError {
+    TypeResult expected = table.result_for(node);
+    bool void_call = match (&in expected) {
+        .known(id) => is_primitive_type(builder, table, id, "void"),
+        _ => false,
+    };
+    usize index = usize(0);
+    while (index < arms.len()) {
+        NodeRef arm = range_child(builder.project(), node, arms, index);
+        SyntaxData data = builder.project().frontend().node(arm).payload();
+        match (&in data) {
+            .catch_arm(_, _, fallback) {
+                NodeRef value = linked_child(builder.project(), arm, fallback);
+                SyntaxKind kind = builder.project().frontend().node(value).kind();
+                if (kind != SyntaxKind.raise_statement && kind != SyntaxKind.return_statement) {
+                    TypeResult actual = table.result_for(value);
+                    if (void_call) {
+                        match (&in actual) {
+                            .known(id) {
+                                if (is_primitive_type(builder, table, id, "void") == false) {
+                                    record_check_error(builder, table, diagnostics, value,
+                                        TypeCheckKind.initializer, "type.invalid-fallback",
+                                        "the fallback for a call with no value must have none");
+                                }
+                            }
+                            _ { }
+                        }
+                    } else {
+                        check_value_compatibility(builder, table, diagnostics, value, expected,
+                            TypeCheckKind.initializer, "type.incompatible-fallback",
+                            "the fallback is incompatible with the call's value");
+                    }
+                }
+            }
+            _ { raise ProjectReferenceError { }; }
+        }
+        index = index + usize(1);
+    }
+}
+
 // An error an earlier handler catches never reaches a later one, and no handler
 // follows a catch-all (D22). A set may overlap earlier handlers, but not only
 // repeat them.
@@ -4383,8 +4483,9 @@ void report_shadowed_handlers(&inout ProjectBuilder builder, &inout TypeTables t
             record_check_error(builder, table, diagnostics, handler, TypeCheckKind.flow,
                 "type.unreachable-handler", "a handler after a catch-all handler can never run");
         }
-        if (record.catches_all()) { after_catch_all = true; }
         usize item = usize(0);
+        if (after_catch_all) { item = record.items(); }
+        if (record.catches_all()) { after_catch_all = true; }
         while (item < record.items()) {
             if (item_shadowed(builder.project(), table, node, catches, index, item)) {
                 record_check_error(builder, table, diagnostics,
@@ -4555,6 +4656,50 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
                 record_node_flow(builder, table, node, context);
                 return;
             }
+        }
+        .catch_expression(call, arms) {
+            // The arms handle errors raised while the call is evaluated, like
+            // handlers around it; each arm is checked in the enclosing context.
+            report_shadowed_handlers(builder, table, diagnostics, node, arms);
+            Memory allocator = table.memory();
+            Vector(TypeResult, Memory) errors(allocator, usize(0));
+            usize index = usize(0);
+            while (index < context.caught_count) {
+                errors.push(table.error_at(context.caught_start + index));
+                index = index + usize(1);
+            }
+            index = usize(0);
+            while (index < arms.len()) {
+                CatchRecord record = table.catch_record(range_child(builder.project(), node, arms, index));
+                if (record.catches_all()) { child_context.catches_all = true; }
+                usize position = usize(0);
+                while (position < record.errors()) {
+                    errors.push(table.catch_error(record, position));
+                    position = position + usize(1);
+                }
+                index = index + usize(1);
+            }
+            child_context.caught_start = table.error_count();
+            child_context.caught_count = errors.len();
+            index = usize(0);
+            while (index < errors.len()) { table.add_error(errors.get(index)); index = index + usize(1); }
+            check_body(builder, table, diagnostics, linked_child(builder.project(), node, call), child_context);
+            index = usize(0);
+            while (index < arms.len()) {
+                CheckingContext arm_context = context;
+                arm_context.in_catch = false;
+                check_body(builder, table, diagnostics, range_child(builder.project(), node, arms, index),
+                    arm_context);
+                index = index + usize(1);
+            }
+            infer_expression_tree(builder, table, diagnostics, node);
+            if (table.has_result(node)) {
+                table.record_access(node, readable_projection(builder.project(), table, node),
+                    writable_projection(builder, table, diagnostics, node));
+            }
+            check_catch_fallbacks(builder, table, diagnostics, node, arms);
+            record_node_flow(builder, table, node, context);
+            return;
         }
         .try_statement(body, catches) {
             report_shadowed_handlers(builder, table, diagnostics, node, catches);

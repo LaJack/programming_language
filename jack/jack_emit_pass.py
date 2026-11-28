@@ -6,6 +6,7 @@ try:
         Assignment,
         BorrowExpression,
         CatchClause,
+        CatchExpression,
         CompositeExpression,
         UnaryExpression,
         DereferenceExpression,
@@ -52,6 +53,7 @@ except ImportError:
         Assignment,
         BorrowExpression,
         CatchClause,
+        CatchExpression,
         CompositeExpression,
         UnaryExpression,
         DereferenceExpression,
@@ -137,6 +139,8 @@ class JackEmitPass:
             return self._line(level, f'{self._assignment_target(statement.name)} = {self._expression(statement.expr)};')
         if type(statement) is FunctionCall:
             return self._line(level, f'{self._function_call(statement)};')
+        if type(statement) is CatchExpression:
+            return self._line(level, f'{self._catch_expression(statement)};')
         if type(statement) is Return:
             if statement.expr is None:
                 return self._line(level, 'return;')
@@ -479,6 +483,9 @@ class JackEmitPass:
             source = f'{self._expression(expression.target, precedence)}.{expression.member}'
         elif type(expression) is FunctionCall:
             source = self._function_call(expression)
+        elif type(expression) is CatchExpression:
+            # Its fallback runs to the end, so nested it is parenthesized.
+            source = f'({self._catch_expression(expression)})'
         elif type(expression) is CompositeExpression:
             source = (
                 f'{self._expression(expression.left, precedence)} '
@@ -585,6 +592,23 @@ class JackEmitPass:
             else:
                 escaped.append(char)
         return ''.join(escaped)
+
+    def _catch_expression(self, expression: CatchExpression) -> str:
+        arms = []
+        for arm in expression.arms:
+            head = ', '.join(self._type_reference(error) for error in arm.error_types) or '_'
+            if arm.name is not None:
+                head += f' {arm.name}'
+            if arm.value is not None:
+                fallback = self._expression(arm.value)
+            else:
+                exit_statement = arm.body[-1]
+                keyword = 'raise' if type(exit_statement) is Raise else 'return'
+                fallback = keyword if exit_statement.expr is None else (
+                    f'{keyword} {self._expression(exit_statement.expr)}'
+                )
+            arms.append(f'{head} => {fallback}')
+        return f'{self._expression(expression.call, 11)} catch ' + ', '.join(arms)
 
     def _precedence(self, expression: Expression) -> int:
         if type(expression) is CompositeExpression:

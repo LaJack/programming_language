@@ -52,6 +52,8 @@ FIELDS = {
     "for_statement": {},
     "try_statement": {},
     "catch_clause": {"name": "declaration"},
+    "catch_expression": {},
+    "catch_arm": {"name": "declaration"},
     "return_statement": {},
     "raise_statement": {},
     "rethrow_statement": {},

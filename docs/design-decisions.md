@@ -293,6 +293,20 @@ Additions:
 - **Expression form.** `T v = call() catch E => fallback;` handles errors of one
   call; several arms are separated by commas, and a fallback may also `raise`
   or `return`.
+  Decided 2026-11-28 (E5): only a call (function, method or constructor) takes
+  `catch`, and it binds to that call, so `1 + f() catch E => 0` is
+  `1 + (f() catch E => 0)`; each fallback is a full expression up to the next
+  arm or the end. An arm lists error types and sets like a handler, `_ =>` is
+  the catch-all arm and comes last, and a single-type arm can bind the error
+  (`f() catch IoError error => error.error_code()`). After a comma, another arm
+  follows only if an error name or `_` and then `=>` come next, so
+  `g(f() catch E => 0, 2)` passes two arguments; inside a match-expression arm
+  a comma ends that arm, so a catch expression with several arms there is
+  parenthesized. The arms handle the errors raised while the call is
+  evaluated, its arguments included, as a `try` around it would, and follow
+  the handler rules. Implemented 2026-11-28; that arguments are included was
+  chosen while implementing it, as the reading that matches implicit
+  propagation, and is open to revision.
 - **Fatal errors, per module.** `fatal BoundsError, StorageError;` in a module
   means that an error a function of that module does not list in its `raises`
   clause is fatal instead of a compile error. Listing it still propagates it

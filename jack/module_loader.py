@@ -8,6 +8,7 @@ try:
         Assignment,
         BorrowExpression,
         CatchClause,
+        CatchExpression,
         CompositeExpression,
         DereferenceExpression,
         EnumDeclaration,
@@ -55,6 +56,7 @@ except ImportError:
         Assignment,
         BorrowExpression,
         CatchClause,
+        CatchExpression,
         CompositeExpression,
         DereferenceExpression,
         EnumDeclaration,
@@ -455,7 +457,7 @@ class ModuleResolver:
             else:
                 self._rewrite_expression_names(statement.name, context, scope, used_aliases)
             self._rewrite_expression_names(statement.expr, context, scope, used_aliases)
-        elif type(statement) is FunctionCall:
+        elif type(statement) in {FunctionCall, CatchExpression}:
             self._rewrite_expression_names(statement, context, scope, used_aliases)
         elif type(statement) is Raise:
             self._rewrite_expression_names(statement.expr, context, scope, used_aliases)
@@ -687,6 +689,17 @@ class ModuleResolver:
                 self._rewrite_expression_names(expression.callee, context, scope, used_aliases)
             for argument in expression.parameters:
                 self._rewrite_expression_names(argument, context, scope, used_aliases)
+        elif type(expression) is CatchExpression:
+            self._rewrite_expression_names(expression.call, context, scope, used_aliases)
+            for arm in expression.arms:
+                for error_type in arm.error_types:
+                    self._rewrite_type_names(error_type, context, used_aliases)
+                arm_scope = NameRewriteScope(scope)
+                if arm.name is not None:
+                    arm_scope.declare(arm.name)
+                if arm.value is not None:
+                    self._rewrite_expression_names(arm.value, context, arm_scope, used_aliases)
+                used_aliases.update(self._rewrite_statement_list_names(arm.body, context, arm_scope))
         elif type(expression) is TypeExpression:
             self._rewrite_type_names(expression.type_ref, context, used_aliases)
         elif type(expression) is StructLiteralExpression:

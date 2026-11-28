@@ -48,6 +48,7 @@ from .ast_nodes import (
     ViewDeclaration,
     While,
     ErrorSetDeclaration,
+    CatchExpression,
 )
 from .builtin_types import (
     BUILTIN_TYPE_SPECS,
@@ -419,6 +420,7 @@ class _GraphIndexBuilder:
         self.functions: dict[str, FunctionDeclaration] = {}
         self.tokens: dict[Path, list[Token]] = {}
         self.diagnostics: list[AnalysisDiagnostic] = []
+        self.statement_context: tuple[str, SemanticScopeRecord, str | None] | None = None
         self.type_parameters: set[str] = set()
         # Initializers of comptime type bindings, expanded lazily into aliases.
         self.type_binding_initializers: dict[str, Expression] = {}
@@ -567,6 +569,22 @@ class _GraphIndexBuilder:
         scope: SemanticScopeRecord,
         owner_type: str | None = None,
     ) -> None:
+        # A catch expression in the statement declares its bindings here.
+        enclosing = self.statement_context
+        self.statement_context = (module_name, scope, owner_type)
+        try:
+            self._statement_inner(node, module_name, env, scope, owner_type)
+        finally:
+            self.statement_context = enclosing
+
+    def _statement_inner(
+        self,
+        node: Statement,
+        module_name: str,
+        env: dict[str, str],
+        scope: SemanticScopeRecord,
+        owner_type: str | None = None,
+    ) -> None:
         if isinstance(node, ModuleDeclaration):
             return
         if isinstance(node, ImportDeclaration):
@@ -674,6 +692,9 @@ class _GraphIndexBuilder:
             return
         if isinstance(node, FunctionCall):
             self._call(node, env)
+            return
+        if isinstance(node, CatchExpression):
+            self._expression(node, env)
             return
         if isinstance(node, Print):
             if node.name and node.expr is None:
@@ -908,6 +929,23 @@ class _GraphIndexBuilder:
             return None
         if isinstance(node, FunctionCall):
             return self._call(node, env)
+        if isinstance(node, CatchExpression):
+            result = self._expression(node.call, env)
+            for arm in node.arms:
+                arm_env = dict(env)
+                for error_type in arm.error_types:
+                    self._type_reference(error_type, arm_env)
+                if self.statement_context is None:
+                    continue
+                module_name, scope, owner_type = self.statement_context
+                arm_scope = self._child_scope(arm.span or node.span, scope)
+                if arm.name is not None:
+                    arm_env[arm.name] = self._declare_catch(arm, module_name, arm_scope).id
+                if arm.value is not None:
+                    self._expression(arm.value, arm_env)
+                for statement in arm.body:
+                    self._statement(statement, module_name, arm_env, arm_scope, owner_type)
+            return result
         if isinstance(node, EnumVariantExpression):
             self._type_reference(node.type_ref, env)
             owner_id = self._type_symbol_id(node.type_ref.name)

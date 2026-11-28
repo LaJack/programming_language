@@ -426,6 +426,26 @@ class HIRCatchClause(HIRNode):
 
 
 @dataclass(frozen=True, kw_only=True)
+class HIRCatchArm(HIRNode):
+    # Empty catches every error an earlier arm does not.
+    error_types: list[TypeReference]
+    name: str | None
+    # Statements run before `value`, or the ones that leave with `raise` or
+    # `return` when there is no value.
+    body: list[HIRStatement]
+    value: HIRExpression | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class HIRCatchExpression(HIRExpression):
+    """The call's value, or the fallback of the arm that handles an error
+    raised while `call_prelude` and `call` are evaluated (D22)."""
+    call_prelude: list[HIRStatement]
+    call: HIRExpression
+    arms: list[HIRCatchArm]
+
+
+@dataclass(frozen=True, kw_only=True)
 class HIRTry(HIRStatement):
     body: list[HIRStatement]
     catches: list[HIRCatchClause]

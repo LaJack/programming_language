@@ -3,7 +3,7 @@ import copy
 
 try:
     from .ast_nodes import MemberExpression
-    from .definite_assignment import AssignmentState, DefiniteAssignment, Obligation
+    from .definite_assignment import AssignmentState, DefiniteAssignment, Obligation, TryContext
     from .borrow_modes import (
         BORROW_MODES,
         borrow_assigns_referent,
@@ -29,7 +29,9 @@ try:
     from .ast_nodes import (
         Assignment,
         BorrowExpression,
+        CatchArm,
         CatchClause,
+        CatchExpression,
         CompositeExpression,
         UnaryExpression,
         DereferenceExpression,
@@ -75,7 +77,7 @@ try:
     )
 except ImportError:
     from ast_nodes import MemberExpression
-    from definite_assignment import AssignmentState, DefiniteAssignment, Obligation
+    from definite_assignment import AssignmentState, DefiniteAssignment, Obligation, TryContext
     from borrow_modes import (
         BORROW_MODES,
         borrow_assigns_referent,
@@ -101,7 +103,9 @@ except ImportError:
     from ast_nodes import (
         Assignment,
         BorrowExpression,
+        CatchArm,
         CatchClause,
+        CatchExpression,
         CompositeExpression,
         UnaryExpression,
         DereferenceExpression,
@@ -232,6 +236,7 @@ class SemanticPass:
         self.current_raises: set[str] | None = None
         self.handled_errors = HandledErrors()
         self.error_sets: dict[str, ErrorSetDeclaration] = {}
+        self.statement_allows_return = False
         # For each enclosing handler, innermost last, the errors `rethrow` raises.
         self.current_rethrow_errors: list[list[str]] = []
         # Nesting depth of deferred statements being validated.
@@ -1068,6 +1073,16 @@ class SemanticPass:
     def _validate_statement(
         self, statement: Statement, scope: SemanticScope, allow_return: bool
     ) -> None:
+        # A catch expression arm may return where its statement could.
+        enclosing_allow_return, self.statement_allows_return = self.statement_allows_return, allow_return
+        try:
+            self._validate_statement_inner(statement, scope, allow_return)
+        finally:
+            self.statement_allows_return = enclosing_allow_return
+
+    def _validate_statement_inner(
+        self, statement: Statement, scope: SemanticScope, allow_return: bool
+    ) -> None:
         try:
             if getattr(statement, 'comptime', False):
                 raise SemanticError(
@@ -1079,7 +1094,7 @@ class SemanticPass:
                 self._validate_variable_declaration(statement, scope)
             elif type(statement) is Assignment:
                 self._validate_assignment(statement, scope)
-            elif type(statement) is FunctionCall:
+            elif type(statement) in {FunctionCall, CatchExpression}:
                 self._expression_type(statement, scope)
             elif type(statement) is Raise:
                 self._validate_raise(statement, scope)
@@ -1578,22 +1593,7 @@ class SemanticPass:
         finally:
             self.handled_errors = previous_handled_errors
             self.assignment.exit_try(context)
-        for catch, received in zip(statement.catches, context.received):
-            for item in catch.caught_items():
-                if received.isdisjoint(item.errors):
-                    raise SemanticError(
-                        f'The handler for "{item.name}" is unreachable: '
-                        + ('the try body raises none of its errors.' if item.is_set
-                           else 'nothing in the try body raises it.'),
-                        catch.span,
-                    )
-            if not catch.error_types and not received:
-                raise SemanticError(
-                    'The catch-all handler is unreachable: every error the try body '
-                    'raises is caught before it.' if any(handlers) else
-                    'The catch-all handler is unreachable: nothing in the try body raises.',
-                    catch.span,
-                )
+        self._require_handlers_reached(statement.catches, context, 'the try body')
 
         for index, catch in enumerate(statement.catches):
             self.assignment.restore(self.assignment.handler_state(context, index, initial))
@@ -1615,6 +1615,81 @@ class SemanticPass:
             finally:
                 self.current_rethrow_errors.pop()
         self.assignment.restore(self.assignment.join(outcomes, initial))
+
+    def _require_handlers_reached(
+        self, catches: list[CatchClause], context: TryContext, source: str
+    ) -> None:
+        """Each item a handler lists must receive one of its errors, and a
+        catch-all must receive some error (D22)."""
+        for catch, received in zip(catches, context.received):
+            for item in catch.caught_items():
+                if received.isdisjoint(item.errors):
+                    raise SemanticError(
+                        f'The handler for "{item.name}" is unreachable: '
+                        + (f'{source} raises none of its errors.' if item.is_set
+                           else f'nothing in {source} raises it.'),
+                        catch.span,
+                    )
+            if not catch.error_types and not received:
+                raise SemanticError(
+                    f'The catch-all handler is unreachable: every error {source} '
+                    'raises is caught before it.' if any(other.error_types for other in catches) else
+                    f'The catch-all handler is unreachable: nothing in {source} raises.',
+                    catch.span,
+                )
+
+    def _catch_expression_type(
+        self, expression: CatchExpression, scope: SemanticScope
+    ) -> TypeReference:
+        """The call's value or an arm's fallback, which converts to the call's
+        type like an initializer. The arms handle errors raised while the call
+        is evaluated, arguments included, with the rules for handlers (D22); an
+        arm that leaves with `raise` or `return` produces no value."""
+        arms = expression.arms
+        if type(expression.call) is not FunctionCall:
+            raise SemanticError('Only a call can take catch.', expression.span)
+        handlers = [self._validate_catch_clause(arm) for arm in arms]
+        self._reject_shadowed_handlers(arms)
+        initial = self.assignment.snapshot()
+        previous_handled_errors = self.handled_errors
+        context = self.assignment.enter_try([
+            frozenset(names) if arm.error_types else None
+            for arm, names in zip(arms, handlers)
+        ])
+        try:
+            self.handled_errors = previous_handled_errors.with_handlers(handlers)
+            result_type = self._expression_type(expression.call, scope)
+        finally:
+            self.handled_errors = previous_handled_errors
+            self.assignment.exit_try(context)
+        self._require_handlers_reached(arms, context, 'the call')
+        outcomes = [self.assignment.snapshot()]
+        for index, arm in enumerate(arms):
+            self.assignment.restore(self.assignment.handler_state(context, index, initial))
+            arm_scope = SemanticScope(scope)
+            if arm.name is not None:
+                info = SymbolInfo(
+                    'variable', arm.error_types[0],
+                    module_name=self.current_module_name, owned_local=True,
+                )
+                arm_scope.declare(arm.name, info)
+                self.assignment.declare_assigned(info.ownership_key)
+            if arm.value is not None:
+                if self._is_void_type(result_type):
+                    value_type = self._expression_type(arm.value, arm_scope)
+                    if not self._is_void_type(value_type):
+                        raise SemanticError(
+                            'The fallback for a call with no value must be a call with none.',
+                            arm.span,
+                        )
+                else:
+                    value_type = self._expression_type_for_target(arm.value, result_type, arm_scope)
+                    self._expect_assignable(result_type, value_type, arm.value, 'catch fallback')
+            else:
+                self._validate_statements(arm.body, arm_scope, self.statement_allows_return)
+            outcomes.append(self.assignment.snapshot())
+        self.assignment.restore(self.assignment.join(outcomes, initial))
+        return result_type
 
     def _reject_shadowed_handlers(self, catches: list[CatchClause]) -> None:
         """An error an earlier handler catches never reaches a later one. A set
@@ -1734,7 +1809,8 @@ class SemanticPass:
     def _expression_type(
         self, expression: Expression, scope: SemanticScope, check_reads: bool = True
     ) -> TypeReference:
-        if not check_reads and isinstance(expression, FunctionCall) and id(expression) in self.expression_types:
+        if not check_reads and isinstance(expression, (FunctionCall, CatchExpression)) \
+                and id(expression) in self.expression_types:
             return self.expression_types[id(expression)][1]
         result = self._expression_type_inner(expression, scope, check_reads)
         self.expression_types[id(expression)] = (expression, result)
@@ -1796,6 +1872,8 @@ class SemanticPass:
             return TypeReference(pointer_type.name, copy.deepcopy(pointer_type.arguments))
         if type(expression) is FunctionCall:
             return self._function_call_type(expression, scope)
+        if type(expression) is CatchExpression:
+            return self._catch_expression_type(expression, scope)
         if type(expression) is TypeExpression:
             raise SemanticError('Type expression reached semantic validation; sizeof and alignof must be folded by the compile-time pass.')
         if type(expression) is FormattedStringExpression:
@@ -2531,7 +2609,7 @@ class SemanticPass:
             if self._is_reference_type(base_type) or base_type.pointer_mode is not None:
                 return False
             expression = expression.target
-        if isinstance(expression, FunctionCall):
+        if isinstance(expression, (FunctionCall, CatchExpression)):
             result_type = self._expression_type(expression, scope, check_reads=False)
             return not (self._is_reference_type(result_type) or result_type.pointer_mode is not None)
         return False
@@ -2540,7 +2618,9 @@ class SemanticPass:
         """Places and call results have storage a borrow can point to."""
         while isinstance(expression, (MemberExpression, IndexExpression, SliceExpression)):
             expression = expression.target
-        return type(expression) in {VariableExpression, DereferenceExpression, FunctionCall}
+        return type(expression) in {
+            VariableExpression, DereferenceExpression, FunctionCall, CatchExpression,
+        }
 
     def _require_place_access(
         self, place: str | Expression, mode: str, scope: SemanticScope

@@ -14,7 +14,9 @@ try:
         HIRBorrowExpression,
         HIRCallExpression,
         HIRCallTarget,
+        HIRCatchArm,
         HIRCatchClause,
+        HIRCatchExpression,
         HIRCompositeExpression,
         HIRDeclaration,
         HIRDereferenceExpression,
@@ -47,6 +49,7 @@ try:
         HIRRethrow,
         HIRReturn,
         HIRSliceExpression,
+        HIRNode,
         HIRStatement,
         HIRArrayLiteralExpression,
         HIRArrayRepeatExpression,
@@ -71,7 +74,9 @@ except ImportError:
         HIRBorrowExpression,
         HIRCallExpression,
         HIRCallTarget,
+        HIRCatchArm,
         HIRCatchClause,
+        HIRCatchExpression,
         HIRCompositeExpression,
         HIRDeclaration,
         HIRDereferenceExpression,
@@ -104,6 +109,7 @@ except ImportError:
         HIRRethrow,
         HIRReturn,
         HIRSliceExpression,
+        HIRNode,
         HIRStatement,
         HIRArrayLiteralExpression,
         HIRArrayRepeatExpression,
@@ -295,6 +301,14 @@ class HIRStaticCleanupLoweringPass:
         errors: list[RaisedError] = []
         if isinstance(expression, HIRCallExpression):
             self._merge_errors(errors, self._hir_call_raised_errors(expression))
+        elif isinstance(expression, HIRCatchExpression):
+            raised = self._hir_statement_list_raised_errors(expression.call_prelude, {})
+            self._merge_errors(raised, self._hir_expression_raised_errors(expression.call))
+            self._merge_errors(errors, self._uncaught_errors(raised, expression.arms))
+            for arm in expression.arms:
+                env = {arm.name: arm.error_types[0]} if arm.name is not None else {}
+                self._merge_errors(errors, self._hir_statement_list_raised_errors(arm.body, env))
+                self._merge_errors(errors, self._hir_expression_raised_errors(arm.value))
         elif isinstance(expression, HIRCompositeExpression):
             self._merge_errors(
                 errors, self._hir_expression_raised_errors(expression.left)
@@ -422,6 +436,45 @@ class HIRStaticCleanupLoweringPass:
         self, raises: Iterable[TypeReference]
     ) -> list[RaisedError]:
         return [self._type_name(error) for error in raises]
+
+    def _lower_arm_exits(
+        self, value, env: dict[str, TypeReference], exit_actions: list[DeferredCleanup],
+        return_type: TypeReference | None, *, top: bool = False,
+    ):
+        """Lower the arms of the catch expressions in a statement (D22). A
+        `return` in an arm leaves the enclosing scopes, so it runs their
+        cleanups; anything an arm raises is an error of the statement, which
+        its guard already cleans up after. Only the statement's expressions are
+        visited: the statements nested in it are lowered in their own scopes."""
+        if isinstance(value, list):
+            lowered = [
+                self._lower_arm_exits(item, env, exit_actions, return_type) for item in value
+            ]
+            return lowered if any(new is not old for new, old in zip(lowered, value)) else value
+        if not isinstance(value, HIRNode):
+            return value
+        if isinstance(value, HIRStatement) and not isinstance(value, HIRExpression) and not top:
+            return value
+        changes = {}
+        for item in fields(value):
+            if item.name == 'span':
+                continue
+            old = getattr(value, item.name)
+            new = self._lower_arm_exits(old, env, exit_actions, return_type)
+            if new is not old:
+                changes[item.name] = new
+        if isinstance(value, HIRCatchArm):
+            arm_env = {**env, value.name: value.error_types[0]} if value.name is not None else env
+            changes['body'] = [
+                lowered
+                for statement in value.body
+                for lowered in self._lower_hir_statement(
+                    statement, dict(arm_env),
+                    exit_actions if isinstance(statement, HIRReturn) else [],
+                    return_type,
+                )
+            ]
+        return replace(value, **changes) if changes else value
 
     def _uncaught_errors(
         self, errors: Iterable[RaisedError], catches: Iterable[HIRCatchClause]
@@ -574,6 +627,7 @@ class HIRStaticCleanupLoweringPass:
         exit_actions: list[DeferredCleanup],
         return_type: TypeReference | None,
     ) -> list[HIRStatement]:
+        statement = self._lower_arm_exits(statement, env, exit_actions, return_type, top=True)
         if isinstance(statement, HIRVariableDeclaration):
             errors = self._hir_expression_raised_errors(statement.initializer)
             if statement.constructor_call is not None:

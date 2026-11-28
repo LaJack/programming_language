@@ -444,6 +444,19 @@ class StageZeroBindings:
             self._record(source, node.member_span or node.span, node.member,
                          "member", reason=reason)
             return None
+        if isinstance(node, ast.CatchExpression):
+            self._visit(source, node.call, scope, aliases)
+            for arm in node.arms:
+                for error_type in arm.error_types:
+                    self._type(source, error_type, scope, aliases)
+                arm_scope = Scope(scope)
+                if arm.name:
+                    arm_scope.bind(self._declare(
+                        source, arm, arm.name, "catch_binding",
+                        after=arm.error_types[0].span.end_offset))
+                self._visit(source, arm.value, arm_scope, aliases)
+                self._visit(source, arm.body, arm_scope, aliases)
+            return
         if isinstance(node, ast.FunctionCall):
             self._visit(source, node.callee, scope, aliases, "call")
             type_query = (node.function_name in {"sizeof", "alignof"}

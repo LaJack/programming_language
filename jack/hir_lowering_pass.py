@@ -13,7 +13,9 @@ try:
     from .ast_nodes import (
         Assignment,
         BorrowExpression,
+        CatchArm,
         CatchClause,
+        CatchExpression,
         CompositeExpression,
         UnaryExpression,
         DereferenceExpression,
@@ -61,7 +63,9 @@ try:
         HIRBorrowExpression,
         HIRCallExpression,
         HIRCallTarget,
+        HIRCatchArm,
         HIRCatchClause,
+        HIRCatchExpression,
         HIRCompositeExpression,
         HIRUnaryExpression,
         HIRDereferenceExpression,
@@ -125,7 +129,9 @@ except ImportError:
     from ast_nodes import (
         Assignment,
         BorrowExpression,
+        CatchArm,
         CatchClause,
+        CatchExpression,
         CompositeExpression,
         UnaryExpression,
         DereferenceExpression,
@@ -173,7 +179,9 @@ except ImportError:
         HIRBorrowExpression,
         HIRCallExpression,
         HIRCallTarget,
+        HIRCatchArm,
         HIRCatchClause,
+        HIRCatchExpression,
         HIRCompositeExpression,
         HIRUnaryExpression,
         HIRDereferenceExpression,
@@ -683,7 +691,7 @@ class HIRLoweringPass(SemanticPass):
             return self._variable_declaration(statement, scope, top_level=False)
         if type(statement) is Assignment:
             return self._assignment(statement, scope)
-        if type(statement) is FunctionCall:
+        if type(statement) in {FunctionCall, CatchExpression}:
             value = self._expression(statement, scope)
             declaration = self.types.get(self._type_name(value.type_ref))
             if (not self._is_reference_type(value.type_ref)
@@ -969,6 +977,37 @@ class HIRLoweringPass(SemanticPass):
             name=name, type_ref=condition_type, read_type=condition_type,
             span=expression.span,
         ), setup
+
+    def _catch_expression(
+        self, expression: CatchExpression, scope: SemanticScope
+    ) -> HIRCatchExpression:
+        """The call's prelude stays inside, so the arms handle its errors too;
+        an arm's prelude runs only on its error."""
+        call, call_prelude = self._expression_with_isolated_prelude(expression.call, scope)
+        arms: list[HIRCatchArm] = []
+        for arm in expression.arms:
+            arm_scope = SemanticScope(scope)
+            name = None
+            if arm.name is not None:
+                name = self._local_hir_name(arm.name, arm_scope)
+                arm_scope.declare(arm.name, SymbolInfo(
+                    'variable', arm.error_types[0],
+                    module_name=self.current_module_name, hir_name=name,
+                ))
+            value = None
+            if arm.value is not None:
+                value, body = self._expression_with_isolated_prelude(arm.value, arm_scope)
+            else:
+                body = self._block(arm.body, arm_scope)
+            arms.append(HIRCatchArm(
+                error_types=[self._copy_type(error) for error in arm.error_types],
+                name=name, body=body, value=value, span=arm.span,
+            ))
+        return HIRCatchExpression(
+            call_prelude=call_prelude, call=call, arms=arms,
+            type_ref=self._copy_type(call.type_ref), read_type=call.read_type,
+            span=expression.span,
+        )
 
     def _match(self, statement: Match, scope: SemanticScope) -> HIRExpression:
         scrutinee = self._expression(statement.scrutinee, scope)
@@ -1358,6 +1397,8 @@ class HIRLoweringPass(SemanticPass):
             )
         if type(expression) is Match:
             return self._record_expression(expression, self._match(expression, scope))
+        if type(expression) is CatchExpression:
+            return self._record_expression(expression, self._catch_expression(expression, scope))
         if type(expression) is UnaryExpression:
             inner = self._expression(expression.expr, scope)
             type_ref = self._copy_type(inner.read_type or inner.type_ref)

@@ -109,6 +109,11 @@ class InlineFrame:
     return_slot: str | None
 
 
+# Marks a fatal error's tag (D22): no handler's tag matches it, and catch-alls
+# in the source let it pass.
+FATAL_TAG = 1 << 30
+
+
 @dataclass(frozen=True)
 class ErrorPayload:
     """The payload of an error in flight: an SSA value of `type_name`, which is
@@ -240,6 +245,9 @@ class LLVMLoweringPass:
         self.builder: FunctionBuilder | None = None
 
     def lower(self, program: HIRProgram) -> LLVMModule:
+        self.fatal_crossings = program.fatal_crossings
+        self.program_body_fatal = program.body_fatal
+        self.fatal_runtime = False
         self.types = {
             declaration.name: declaration
             for declaration in program.declarations
@@ -647,9 +655,28 @@ class LLVMLoweringPass:
             arguments = builder.temp('arguments')
             builder.emit(f'{arguments} = call {{ ptr, i64 }} @jack_process_arguments()')
             entry_status = builder.temp('entry.status')
-            builder.emit(
-                f'{entry_status} = call i32 @{quoted(program.entry_function_name)}({{ ptr, i64 }} {arguments})'
-            )
+            if program.entry_function_name in self.fatal_crossings:
+                # A fatal error can leave main: report it and abort (D22).
+                result_type = self._function_return_type(self.functions[program.entry_function_name])
+                result = builder.temp('entry.result')
+                builder.emit(
+                    f'{result} = call {result_type} @{quoted(program.entry_function_name)}({{ ptr, i64 }} {arguments})'
+                )
+                ok = builder.temp('entry.ok')
+                builder.emit(f'{ok} = extractvalue {result_type} {result}, 0')
+                success = builder.label('entry.success')
+                failure = builder.label('entry.fatal')
+                builder.terminate(f'br i1 {ok}, label %{success}, label %{failure}')
+                builder.start(failure)
+                tag = builder.temp('entry.tag')
+                builder.emit(f'{tag} = extractvalue {result_type} {result}, 1')
+                self._report_fatal(tag)
+                builder.start(success)
+                builder.emit(f'{entry_status} = extractvalue {result_type} {result}, 3')
+            else:
+                builder.emit(
+                    f'{entry_status} = call i32 @{quoted(program.entry_function_name)}({{ ptr, i64 }} {arguments})'
+                )
         if not builder.terminated:
             if typed:
                 builder.emit('call void @jack_process_dispose_args()')
@@ -758,7 +785,10 @@ class LLVMLoweringPass:
             value = self._expression(statement.expr, env)
             value = self._coerce(value, statement.error_type)
             payload = self._error_value_payload(value, statement.error_type.name)
-            self._propagate_error(str(self.error_tags[statement.error_type.name]), payload)
+            tag = str(self.error_tags[statement.error_type.name])
+            if statement.fatal_site is not None:
+                tag = self._mark_fatal(tag, statement.fatal_site)
+            self._propagate_error(tag, payload)
             return
         if isinstance(statement, HIRRethrow):
             if not self._b.caught_errors:
@@ -766,7 +796,9 @@ class LLVMLoweringPass:
                     'rethrow reached LLVM lowering outside a catch.', statement.span
                 )
             tag, payload = self._b.caught_errors[-1]
-            self._propagate_error(tag, payload)
+            self._propagate_error(
+                tag, payload, fatal_errors=statement.fatal_errors, fatal_site=statement.fatal_site,
+            )
             return
         if isinstance(statement, HIRBlock):
             self._scoped_statements(statement.body, dict(env), statement.span)
@@ -951,6 +983,17 @@ class LLVMLoweringPass:
         self._propagate_error(tag, payload)
         self._b.start(merge)
 
+    def _catch_all_passes_fatal(self, tag: str, body_label: str) -> str:
+        """A catch-all in the source runs for every error but a fatal one, which
+        goes on to the next handler (D22)."""
+        next_label = self._b.label('catch.next')
+        marked = self._b.temp('fatal.bit')
+        self._b.emit(f'{marked} = and i32 {tag}, {FATAL_TAG}')
+        fatal = self._b.temp('fatal')
+        self._b.emit(f'{fatal} = icmp ne i32 {marked}, 0')
+        self._b.terminate(f'br i1 {fatal}, label %{next_label}, label %{body_label}')
+        return next_label
+
     def _catch_expression(self, expression: HIRCatchExpression, env) -> LLVMValue:
         """The call's value, or the fallback of the arm that handles its error;
         an arm that raises or returns leaves instead (D22). The call's errors go
@@ -988,7 +1031,7 @@ class LLVMLoweringPass:
                     matches = test
                 self._b.terminate(f'br i1 {matches}, label %{body_label}, label %{next_label}')
             else:
-                self._b.branch(body_label)
+                next_label = self._catch_all_passes_fatal(tag, body_label)
             self._b.start(body_label)
             arm_env = dict(env)
             previous_scope = self._b.push_scope(arm.span or expression.span)
@@ -1053,8 +1096,10 @@ class LLVMLoweringPass:
                         test = either
                     matches = test
                 self._b.terminate(f'br i1 {matches}, label %{body_label}, label %{next_label}')
-            else:
+            elif catch.cleanup:
                 self._b.branch(body_label)
+            else:
+                next_label = self._catch_all_passes_fatal(tag, body_label)
             self._b.start(body_label)
             catch_env = dict(env)
             previous_scope = self._b.push_scope(catch.span or statement.span)
@@ -1481,7 +1526,7 @@ class LLVMLoweringPass:
             return LLVMValue('void', '', call.type_ref)
         result = self._b.temp('call')
         self._b.emit(f'{result} = call {return_type} @{quoted(name)}({args})')
-        if call.target.raises:
+        if self._returns_errors(call.target.name, call.target.raises):
             value = self._unwrap_call(call, result, return_type)
             return self._read_call_borrow(call, value) if read_borrow else value
         value = LLVMValue(self._type(call.type_ref), result, call.type_ref)
@@ -1588,7 +1633,8 @@ class LLVMLoweringPass:
         self._b.emit(f'{payload} = extractvalue {result_type} {result}, 2')
         layout = self._payload_type(error.name for error in call.target.raises)
         self._propagate_error(
-            tag, ErrorPayload(payload, layout.type_name, layout.size, layout.align)
+            tag, ErrorPayload(payload, layout.type_name, layout.size, layout.align),
+            fatal_errors=call.fatal_errors, fatal_site=call.fatal_site,
         )
         self._b.start(success)
         value_type = self._type(call.type_ref)
@@ -1948,7 +1994,76 @@ class LLVMLoweringPass:
         self._b.emit(f'{payload} = load {slot.type_name}, ptr %jack.error.payload.slot')
         return tag, ErrorPayload(payload, slot.type_name, slot.size, slot.align)
 
-    def _propagate_error(self, tag: str, payload: ErrorPayload) -> None:
+    def _propagate_error(
+        self, tag: str, payload: ErrorPayload, *,
+        fatal_errors: tuple[str, ...] = (), fatal_site: str | None = None,
+    ) -> None:
+        """Send an error to the innermost handler, or out of the function. One
+        of `fatal_errors` becomes fatal here (D22): the site is recorded and the
+        tag marked, so no handler matches it and it reaches the top."""
+        if fatal_errors:
+            is_fatal = None
+            for name in fatal_errors:
+                test = self._b.temp('fatal.match')
+                self._b.emit(f'{test} = icmp eq i32 {tag}, {self.error_tags[name]}')
+                if is_fatal is not None:
+                    either = self._b.temp('fatal.match')
+                    self._b.emit(f'{either} = or i1 {is_fatal}, {test}')
+                    test = either
+                is_fatal = test
+            fatal_label = self._b.label('fatal')
+            normal_label = self._b.label('error.propagate')
+            self._b.terminate(f'br i1 {is_fatal}, label %{fatal_label}, label %{normal_label}')
+            self._b.start(fatal_label)
+            self._propagate_error(self._mark_fatal(tag, fatal_site), payload)
+            self._b.start(normal_label)
+        self._propagate_error_now(tag, payload)
+
+    def _mark_fatal(self, tag: str, site: str | None) -> str:
+        self._declare_fatal_runtime()
+        site_pointer = self._string((site or '<unknown>').encode())
+        self._b.emit(f'store ptr {site_pointer}, ptr @jack.fatal.site')
+        marked = self._b.temp('fatal.tag')
+        self._b.emit(f'{marked} = or i32 {tag}, {FATAL_TAG}')
+        return marked
+
+    def _declare_fatal_runtime(self) -> None:
+        """The site of the last error that became fatal, the error names by tag,
+        and the runtime hook that reports one and aborts."""
+        if self.fatal_runtime:
+            return
+        self.fatal_runtime = True
+        self.module.declarations.append('declare void @jack_fatal(ptr, ptr) noreturn')
+        self.module.globals.append('@jack.fatal.site = internal global ptr null')
+        names = ['ptr null']
+        for name, _ in sorted(self.error_tags.items(), key=lambda item: item[1]):
+            names.append(f'ptr {self._string(name.rsplit("$", 1)[-1].encode())}')
+        self.module.globals.append(
+            f'@jack.error.names = private unnamed_addr constant [{len(names)} x ptr] '
+            f'[{", ".join(names)}]'
+        )
+
+    def _report_fatal(self, tag: str) -> None:
+        """At the top, a fatal error is reported with where it became fatal, and
+        the program aborts (D22)."""
+        self._declare_fatal_runtime()
+        index = self._b.temp('fatal.index')
+        self._b.emit(f'{index} = and i32 {tag}, {FATAL_TAG - 1}')
+        wide = self._b.temp('fatal.index')
+        self._b.emit(f'{wide} = zext i32 {index} to i64')
+        slot = self._b.temp('fatal.name')
+        count = len(self.error_tags) + 1
+        self._b.emit(
+            f'{slot} = getelementptr [{count} x ptr], ptr @jack.error.names, i64 0, i64 {wide}'
+        )
+        name = self._b.temp('fatal.name')
+        self._b.emit(f'{name} = load ptr, ptr {slot}')
+        site = self._b.temp('fatal.site')
+        self._b.emit(f'{site} = load ptr, ptr @jack.fatal.site')
+        self._b.emit(f'call void @jack_fatal(ptr {name}, ptr {site})')
+        self._b.terminate('unreachable')
+
+    def _propagate_error_now(self, tag: str, payload: ErrorPayload) -> None:
         if self._b.error_handlers:
             self._ensure_error_slots()
             stored = self._convert_payload(payload, self.slot_payload)
@@ -1959,7 +2074,10 @@ class LLVMLoweringPass:
             self._b.terminate(f'br label %{self._b.error_handlers[-1]}')
             return
         declaration = self._b.declaration
-        if declaration is None or not declaration.raises:
+        if declaration is None and self.program_body_fatal:
+            self._report_fatal(tag)
+            return
+        if declaration is None or not self._returns_errors(declaration.name, declaration.raises):
             self._b.emit('call void @abort()')
             self._b.terminate('unreachable')
             return
@@ -1997,7 +2115,7 @@ class LLVMLoweringPass:
         if declaration is None:
             self._b.terminate('ret i32 0')
             return
-        if not declaration.raises:
+        if not self._returns_errors(declaration.name, declaration.raises):
             if self._type(declaration.return_type) == 'void':
                 self._b.terminate('ret void')
             else:
@@ -2119,9 +2237,14 @@ class LLVMLoweringPass:
             return self._b.inline_frames[-1].declaration
         return self._b.declaration
 
+    def _returns_errors(self, name: str, raises) -> bool:
+        """Whether a function returns the error envelope: it raises, or a fatal
+        error can leave it (D22)."""
+        return bool(raises) or name in self.fatal_crossings
+
     def _function_return_type(self, declaration: HIRFunctionDeclaration) -> str:
         value_type = self._type(declaration.return_type)
-        if not declaration.raises:
+        if not self._returns_errors(declaration.name, declaration.raises):
             return value_type
         payload = self._payload_type(error.name for error in declaration.raises)
         key = (value_type, payload.type_name)

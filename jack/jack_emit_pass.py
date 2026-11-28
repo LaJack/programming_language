@@ -45,6 +45,7 @@ try:
         VariableExpression,
         ViewDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         While,
     )
 except ImportError:
@@ -92,6 +93,7 @@ except ImportError:
         VariableExpression,
         ViewDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         While,
     )
 
@@ -127,6 +129,9 @@ class JackEmitPass:
             return self._implementation_declaration(statement, level)
         if type(statement) is ViewDeclaration:
             return self._view_declaration(statement, level)
+        if type(statement) is FatalDeclaration:
+            members = ', '.join(self._type_reference(member) for member in statement.members)
+            return self._line(level, f'fatal {members};')
         if type(statement) is ErrorSetDeclaration:
             prefix = self._declaration_prefix(statement, allow_extern=False)
             members = ', '.join(self._type_reference(member) for member in statement.members)

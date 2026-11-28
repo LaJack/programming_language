@@ -25,6 +25,11 @@ class HIRProgram(HIRNode):
     entry_module: str | None = None
     entry_function_name: str | None = None
     module_dependencies: dict[str | None, list[str]] = field(default_factory=dict)
+    # The functions a fatal error can leave (D22): those where an error
+    # becomes fatal and their callers. They keep the error return convention.
+    fatal_crossings: frozenset[str] = frozenset()
+    # Whether a fatal error can leave the top-level code.
+    body_fatal: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -323,6 +328,9 @@ class HIRCallExpression(HIRExpression):
     arguments: list[HIRExpression]
     receiver: HIRExpression | None = None
     implicit_self_argument: HIRBorrowExpression | None = None
+    # The errors that become fatal if the call raises them, and where (D22).
+    fatal_errors: tuple[str, ...] = ()
+    fatal_site: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -354,11 +362,15 @@ class HIRReturn(HIRStatement):
 class HIRRaise(HIRStatement):
     expr: HIRExpression
     error_type: TypeReference
+    # Set where the raised error becomes fatal (D22).
+    fatal_site: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
 class HIRRethrow(HIRStatement):
-    pass
+    # The errors that become fatal if rethrown, and where (D22).
+    fatal_errors: tuple[str, ...] = ()
+    fatal_site: str | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -423,6 +435,9 @@ class HIRCatchClause(HIRNode):
     error_types: list[TypeReference]
     name: str | None
     body: list[HIRStatement]
+    # A catch-all that cleanup lowering adds to run cleanups and rethrow; it
+    # also receives fatal errors, which no handler in the source catches.
+    cleanup: bool = False
 
 
 @dataclass(frozen=True, kw_only=True)

@@ -36,7 +36,7 @@ GROUPS = {
         "module_declaration", "import_declaration", "import_path", "import_symbol",
         "struct_declaration", "union_declaration", "interface_declaration",
         "implementation_declaration", "implementation_use", "view_declaration",
-        "error_set_declaration",
+        "error_set_declaration", "fatal_declaration",
         "extern_type_declaration", "comptime_type_declaration", "union_variant",
         "variant_pattern", "wildcard_pattern", "named_type", "generic_type",
         "array_type", "slice_type", "borrow_type", "raw_pointer_type",

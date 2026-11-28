@@ -888,6 +888,34 @@ come next, so `g(f() catch E => 0, 2)` passes two arguments. Inside a
 match-expression arm a comma ends that arm, so a catch expression with several
 arms there is parenthesized.
 
+### Fatal Errors
+
+A module can declare errors fatal. In that module, an error of those types that
+no handler catches and that the function's `raises` clause does not list is
+fatal instead of a compile error, also in deferred statements and top-level
+code:
+
+```jack
+module bootstrap.typing;
+
+fatal ProjectReferenceError, StorageError;
+
+TypeId lookup(&in Table table, usize index) {
+    return table.get(index);   // a ProjectReferenceError here is fatal
+}
+```
+
+A fatal error leaves each frame like any error, running `defer` and
+`errdefer`, but no handler catches it, not even a catch-all; at the top the
+program reports the error and where it became fatal, the call or `raise` and
+its function, and aborts. A function that lists the error still propagates it
+normally, and a handler in the function can still catch it before it becomes
+fatal. An inferred `raises` clause in the module never includes a fatal
+error. The functions a fatal error can leave keep the error return convention
+without listing it. The interpreter reports a fatal error as a run-time error;
+at comptime it is a compile error. `fatal` is a keyword only in this
+declaration, and the list may name error sets.
+
 ### Error Sets
 
 An error set names a set of errors at module level, and can be used wherever

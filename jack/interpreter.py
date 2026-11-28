@@ -201,6 +201,17 @@ class JackRaisedError(Exception):
         self.value = value
 
 
+class JackFatalError(Exception):
+    """An error that became fatal (D22). No handler catches it; deferred
+    statements and errdefers run as it leaves each frame, and the program
+    reports it and stops."""
+
+    def __init__(self, type_name: str, site: str) -> None:
+        super().__init__(f'Fatal error "{type_name.rsplit("$", 1)[-1]}" at {site}.')
+        self.type_name = type_name
+        self.site = site
+
+
 class ArmReturn(Exception):
     """A `return` in a catch expression arm, carried out of the expression to
     the function's body (D22). It is not an error, so `errdefer` does not run."""
@@ -805,6 +816,8 @@ class Interpreter:
                 self._run_deferred(self.global_scope, raised=self._raising())
         except JackRaisedError as err:
             raise EvaluationError(f'Unhandled error "{err.value}".') from err
+        except JackFatalError as err:
+            raise EvaluationError(str(err)) from err
         return int(status)
 
     def _eval_hir_entry_function(
@@ -878,7 +891,7 @@ class Interpreter:
         elif isinstance(statement, HIRRaise):
             self._execute_hir_raise(statement, scope)
         elif isinstance(statement, HIRRethrow):
-            self._execute_hir_rethrow()
+            self._execute_hir_rethrow(statement)
         elif isinstance(statement, HIRReturn):
             if not allow_return:
                 self._return_outside_function()
@@ -992,15 +1005,20 @@ class Interpreter:
 
     def _execute_hir_raise(self, statement: HIRRaise, scope: SymbolTable) -> None:
         payload = self._read_value(self._eval_hir_expression(statement.expr, scope))
+        if statement.fatal_site is not None:
+            raise JackFatalError(statement.error_type.name, statement.fatal_site)
         # The checked error type, not the value's Python class: a union value is
         # a JackEnumValue whatever its Jack type.
         raise JackRaisedError(JackErrorValue(statement.error_type.name, copy.deepcopy(payload)))
 
-    def _execute_hir_rethrow(self) -> None:
+    def _execute_hir_rethrow(self, statement: HIRRethrow) -> None:
         if not self.caught_errors:
             raise EvaluationError('rethrow used outside of a catch block.')
+        value = self.caught_errors[-1].value
+        if value.type_name in statement.fatal_errors:
+            raise JackFatalError(value.type_name, statement.fatal_site)
         # A new propagation of the same error; see _raising.
-        raise JackRaisedError(self.caught_errors[-1].value)
+        raise JackRaisedError(value)
 
     def _eval_hir_return(self, statement: HIRReturn, scope: SymbolTable) -> object:
         if statement.expr is None:
@@ -1362,6 +1380,18 @@ class Interpreter:
         return ''.join(parts)
 
     def _eval_hir_function_call(
+        self, hir_call: HIRCallExpression, scope: SymbolTable
+    ) -> object:
+        if not hir_call.fatal_errors:
+            return self._eval_hir_function_call_inner(hir_call, scope)
+        try:
+            return self._eval_hir_function_call_inner(hir_call, scope)
+        except JackRaisedError as err:
+            if err.value.type_name in hir_call.fatal_errors:
+                raise JackFatalError(err.value.type_name, hir_call.fatal_site) from None
+            raise
+
+    def _eval_hir_function_call_inner(
         self, hir_call: HIRCallExpression, scope: SymbolTable
     ) -> object:
         target = hir_call.target
@@ -1982,6 +2012,9 @@ class Interpreter:
         an error is only leaving when it is not one of the caught ones.
         """
         error = sys.exc_info()[1]
+        # A fatal error leaves like any error, so errdefers run.
+        if isinstance(error, JackFatalError):
+            return True
         return isinstance(error, JackRaisedError) and not any(
             error is caught for caught in self.caught_errors
         )

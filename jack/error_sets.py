@@ -24,6 +24,7 @@ try:
         CaughtItem,
         EnumDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         FunctionDeclaration,
         Statement,
         TypeDeclaration,
@@ -37,6 +38,7 @@ except ImportError:
         CaughtItem,
         EnumDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         FunctionDeclaration,
         Statement,
         TypeDeclaration,
@@ -48,11 +50,12 @@ from dataclasses import fields
 
 
 def expand_error_sets(ast: list[Statement]) -> list[Statement]:
-    """Replace every error set in `raises` clauses and handlers in place."""
+    """Replace every error set in `raises` clauses, handlers and `fatal`
+    declarations in place."""
     sets = {node.name: node for node in ast if type(node) is ErrorSetDeclaration}
-    if not sets:
-        return ast
-    ErrorSetExpansion(ast, sets).expand(ast)
+    fatal = [node for node in ast if type(node) is FatalDeclaration]
+    if sets or fatal:
+        ErrorSetExpansion(ast, sets).expand(ast, fatal)
     return ast
 
 
@@ -85,10 +88,27 @@ class ErrorSetExpansion:
         }
         self.expanded: set[str] = set()
 
-    def expand(self, ast: list[Statement]) -> None:
+    def expand(self, ast: list[Statement], fatal: list[FatalDeclaration]) -> None:
         for declaration in self.sets.values():
             self._set_errors(declaration, ())
-        self._visit(ast)
+        for declaration in fatal:
+            declaration.errors = self._expand_fatal(declaration)
+        if self.sets:
+            self._visit(ast)
+
+    def _expand_fatal(self, declaration: FatalDeclaration) -> list[TypeReference]:
+        errors: list[TypeReference] = []
+        listed: set[str] = set()
+        for member in declaration.members:
+            if member.name in listed:
+                raise SemanticError(
+                    f'The fatal declaration lists "{self._name(member.name)}" twice.',
+                    member.span or declaration.span,
+                )
+            listed.add(member.name)
+            nested = self.sets.get(member.name)
+            _merge(errors, _spelled(nested, member.span) if nested is not None else [member])
+        return errors
 
     # Declarations.
 

@@ -72,6 +72,7 @@ try:
         VariableExpression,
         ViewDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         ViewField,
         While,
     )
@@ -146,6 +147,7 @@ except ImportError:
         VariableExpression,
         ViewDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         ViewField,
         While,
     )
@@ -236,6 +238,12 @@ class SemanticPass:
         self.current_raises: set[str] | None = None
         self.handled_errors = HandledErrors()
         self.error_sets: dict[str, ErrorSetDeclaration] = {}
+        # The fatal errors each module declares (D22), and where an error
+        # becomes fatal: the call, `raise` or `rethrow` node, the errors, and
+        # the location the report gives.
+        self.fatal_errors: dict[str | None, set[str]] = {}
+        self.fatal_sites: dict[int, tuple[set[str], str]] = {}
+        self.raise_site: Statement | Expression | None = None
         self.statement_allows_return = False
         # For each enclosing handler, innermost last, the errors `rethrow` raises.
         self.current_rethrow_errors: list[list[str]] = []
@@ -255,6 +263,11 @@ class SemanticPass:
         self.error_sets = {
             node.name: node for node in runtime_ast if type(node) is ErrorSetDeclaration
         }
+        for node in runtime_ast:
+            if type(node) is FatalDeclaration:
+                self.fatal_errors.setdefault(node.module_name, set()).update(
+                    error.name for error in node.errors
+                )
         self._register_top_level_names(runtime_ast)
         self._validate_interface_declarations(runtime_ast)
         self._validate_implementation_declarations(runtime_ast)
@@ -437,9 +450,10 @@ class SemanticPass:
         return SemanticError(f'Unknown type "{name}".')
 
     def _validate_error_set_declarations(self, ast: list[Statement]) -> None:
-        """A set's errors follow the rules for any listed error (D22)."""
+        """The errors of a set or a fatal declaration follow the rules for any
+        listed error (D22)."""
         for node in ast:
-            if type(node) is not ErrorSetDeclaration:
+            if type(node) not in {ErrorSetDeclaration, FatalDeclaration}:
                 continue
             previous_module_name = self.current_module_name
             previous_imports = self.current_imports
@@ -661,6 +675,7 @@ class SemanticPass:
             if type(node) in {
                 TypeDeclaration, EnumDeclaration, FunctionDeclaration, ViewDeclaration,
                 InterfaceDeclaration, ImplementationDeclaration, ErrorSetDeclaration,
+                FatalDeclaration,
             }:
                 continue
             previous_module_name = self.current_module_name
@@ -1099,6 +1114,7 @@ class SemanticPass:
             elif type(statement) is Raise:
                 self._validate_raise(statement, scope)
             elif type(statement) is Rethrow:
+                self.raise_site = statement
                 self._validate_rethrow()
             elif type(statement) is Print:
                 self._validate_print(statement, scope)
@@ -1130,6 +1146,8 @@ class SemanticPass:
                 raise SemanticError('Nested type declarations are not supported.')
             elif type(statement) is ErrorSetDeclaration:
                 raise SemanticError('An error set is declared at module level.')
+            elif type(statement) is FatalDeclaration:
+                raise SemanticError('A fatal declaration is at module level.')
             elif type(statement) is ViewDeclaration:
                 raise SemanticError('Nested view declarations are not supported.')
             elif type(statement) is FunctionDeclaration:
@@ -1221,9 +1239,13 @@ class SemanticPass:
             ):
                 raise SemanticError(f'Global "{declaration.name}" needs an initializer.')
         if declaration.constructor_args is not None:
-            self._validate_method_call(
-                FunctionCall(f'{declaration.name}.init', declaration.constructor_args), scope
-            )
+            enclosing_site, self.raise_site = self.raise_site, declaration
+            try:
+                self._validate_method_call(
+                    FunctionCall(f'{declaration.name}.init', declaration.constructor_args), scope
+                )
+            finally:
+                self.raise_site = enclosing_site
 
     def _validate_assignment(self, assignment: Assignment, scope: SemanticScope) -> None:
         self._validate_assignment_inner(assignment, scope)
@@ -1366,6 +1388,7 @@ class SemanticPass:
     def _validate_raise(self, statement: Raise, scope: SemanticScope) -> None:
         error_type = self._expression_value_type(statement.expr, scope)
         error_name = self._validate_error_type_reference(error_type)
+        self.raise_site = statement
         self._require_error_declared(error_name, f'raise {error_name}')
         self.assignment.record_raise([error_name])
         self.assignment.terminate()
@@ -1387,12 +1410,31 @@ class SemanticPass:
         self.assignment.record_raise(error_names)
         self.assignment.terminate()
 
+    def _record_fatal_site(self, error_name: str) -> None:
+        site = self.raise_site
+        if site is None:
+            raise SemanticError(f'Fatal error "{error_name}" has no raise site.')
+        span = site.span
+        where = (
+            f'{span.source_path or "<source>"}:{span.start_line}:{span.start_column}'
+            if span is not None else '<source>'
+        )
+        function = self.current_function_name
+        owner = f'function "{function.rsplit("$", 1)[-1]}"' if function else 'top-level code'
+        errors, _ = self.fatal_sites.setdefault(id(site), (set(), f'{where} in {owner}'))
+        errors.add(error_name)
+
     def _require_error_declared(
         self, error_name: str, context: str
     ) -> None:
         if self.current_raises is not None and error_name in self.current_raises:
             return
         if self.handled_errors.handles(error_name):
+            return
+        # In a module that declares the error fatal, it becomes fatal where it
+        # would otherwise be an error to let it escape (D22).
+        if error_name in self.fatal_errors.get(self.current_module_name, ()):
+            self._record_fatal_site(error_name)
             return
         if self.defer_depth:
             raise SemanticError(
@@ -2247,9 +2289,11 @@ class SemanticPass:
         )
 
     def _function_call_type(self, call: FunctionCall, scope: SemanticScope) -> TypeReference:
+        enclosing_site, self.raise_site = self.raise_site, call
         try:
             return self._function_call_type_inner(call, scope)
         finally:
+            self.raise_site = enclosing_site
             self._end_global_refinements(scope)
 
     def _function_call_type_inner(self, call: FunctionCall, scope: SemanticScope) -> TypeReference:

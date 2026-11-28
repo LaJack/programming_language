@@ -263,6 +263,16 @@ class ErrorSetDeclaration(Statement):
 
 
 @dataclass
+class FatalDeclaration(Statement):
+    """`fatal BoundsError, StorageError;` (D22): in this module, an error that no
+    handler catches and that a function's `raises` clause does not list is
+    fatal instead of a compile error. `errors` holds the error types the
+    members stand for once sets are expanded."""
+    members: List[TypeReference]
+    errors: List[TypeReference] = field(default_factory=list)
+
+
+@dataclass
 class ViewDeclaration(Statement):
     name: str
     fields: List[ViewField]

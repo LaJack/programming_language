@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import copy
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import fields, replace
 from typing import Callable, Iterator
 
 try:
@@ -56,6 +56,7 @@ try:
         VariableExpression,
         ViewDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         While,
     )
     from .hir_nodes import (
@@ -98,6 +99,7 @@ try:
         HIRPrint,
         HIRProgram,
         HIRRawAddressExpression,
+        HIRNode,
         HIRRaise,
         HIRRethrow,
         HIRReturn,
@@ -172,6 +174,7 @@ except ImportError:
         VariableExpression,
         ViewDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         While,
     )
     from hir_nodes import (
@@ -214,6 +217,7 @@ except ImportError:
         HIRPrint,
         HIRProgram,
         HIRRawAddressExpression,
+        HIRNode,
         HIRRaise,
         HIRRethrow,
         HIRReturn,
@@ -265,6 +269,56 @@ def compile_to_hir(
     return lower_to_hir(runtime_ast)
 
 
+def fatal_crossings(
+    declarations: list[HIRDeclaration], body: list[HIRStatement]
+) -> tuple[frozenset[str], bool]:
+    """The functions a fatal error can leave, and whether one can leave the
+    top-level code (D22): where an error becomes fatal, and every caller of a
+    function it can leave, since no handler catches it. Calls are static, so
+    the call graph is exact."""
+    def scan(value, callees: set[str]) -> bool:
+        found = False
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                found = scan(item, callees) or found
+            return found
+        if not isinstance(value, HIRNode):
+            return False
+        if isinstance(value, HIRCallExpression):
+            callees.add(value.target.name)
+            found = bool(value.fatal_errors)
+        elif isinstance(value, (HIRRaise, HIRRethrow)):
+            found = value.fatal_site is not None
+        for item in fields(value):
+            if item.name != 'span':
+                found = scan(getattr(value, item.name), callees) or found
+        return found
+
+    functions: list[HIRFunctionDeclaration] = []
+    for declaration in declarations:
+        if isinstance(declaration, HIRFunctionDeclaration):
+            functions.append(declaration)
+        elif isinstance(declaration, (HIRTypeDeclaration, HIREnumDeclaration)):
+            functions.extend(declaration.methods)
+    calls: dict[str, set[str]] = {}
+    crossing: set[str] = set()
+    for function in functions:
+        callees: set[str] = set()
+        if scan(function.body, callees):
+            crossing.add(function.name)
+        calls[function.name] = callees
+    changed = True
+    while changed:
+        changed = False
+        for name, callees in calls.items():
+            if name not in crossing and not crossing.isdisjoint(callees):
+                crossing.add(name)
+                changed = True
+    body_callees: set[str] = set()
+    body_fatal = scan(body, body_callees) or not crossing.isdisjoint(body_callees)
+    return frozenset(crossing), body_fatal
+
+
 class HIRLoweringPass(SemanticPass):
     def __init__(self) -> None:
         super().__init__()
@@ -287,6 +341,7 @@ class HIRLoweringPass(SemanticPass):
             # Error sets are expanded where they are used (jack/error_sets.py).
             if type(statement).__name__ in {
                 'InterfaceDeclaration', 'ImplementationDeclaration', 'ErrorSetDeclaration',
+                'FatalDeclaration',
             }:
                 continue
             if self._is_top_level_declaration(statement):
@@ -313,6 +368,7 @@ class HIRLoweringPass(SemanticPass):
                 )
                 body.append(lowered)
                 top_level.append(lowered)
+        crossings, body_fatal = fatal_crossings(declarations, body)
         return HIRProgram(
             declarations=declarations,
             body=body,
@@ -322,6 +378,8 @@ class HIRLoweringPass(SemanticPass):
                 '$jack$user$main' if self.entry_function is not None else None
             ),
             module_dependencies=module_dependencies,
+            fatal_crossings=crossings,
+            body_fatal=body_fatal,
         )
 
     def _global_variable_declaration(
@@ -426,6 +484,7 @@ class HIRLoweringPass(SemanticPass):
             EnumDeclaration,
             ViewDeclaration,
             ErrorSetDeclaration,
+            FatalDeclaration,
             FunctionDeclaration,
             VariableDeclaration,
         }
@@ -717,13 +776,20 @@ class HIRLoweringPass(SemanticPass):
             )
         if type(statement) is Raise:
             expr = self._expression(statement.expr, scope)
+            site = self.fatal_sites.get(id(statement))
             return HIRRaise(
                 expr=expr,
                 error_type=self._copy_type(expr.read_type or expr.type_ref),
+                fatal_site=site[1] if site is not None else None,
                 span=statement.span,
             )
         if type(statement) is Rethrow:
-            return HIRRethrow(span=statement.span)
+            site = self.fatal_sites.get(id(statement))
+            if site is None:
+                return HIRRethrow(span=statement.span)
+            return HIRRethrow(
+                fatal_errors=tuple(sorted(site[0])), fatal_site=site[1], span=statement.span,
+            )
         if type(statement) is Print:
             if statement.expr is None:
                 expr = self._name_expression(statement.name, scope, statement.span)
@@ -819,6 +885,7 @@ class HIRLoweringPass(SemanticPass):
                 ),
                 scope,
                 record_source=False,
+                fatal_source=declaration,
             )
         return HIRVariableDeclaration(
             symbol=symbol,
@@ -1727,7 +1794,8 @@ class HIRLoweringPass(SemanticPass):
         )
 
     def _call_expression(
-        self, call: FunctionCall, scope: SemanticScope, *, record_source: bool = True
+        self, call: FunctionCall, scope: SemanticScope, *, record_source: bool = True,
+        fatal_source: Statement | None = None,
     ) -> HIRCallExpression:
         target, receiver, implicit_self = self._call_target(call, scope)
         arguments = []
@@ -1771,6 +1839,9 @@ class HIRLoweringPass(SemanticPass):
             read_type=self._read_type(target.return_type),
             span=call.span,
         )
+        site = self.fatal_sites.get(id(fatal_source if fatal_source is not None else call))
+        if site is not None:
+            expression = replace(expression, fatal_errors=tuple(sorted(site[0])), fatal_site=site[1])
         if record_source:
             return self._record_expression(call, expression)
         return expression

@@ -859,6 +859,28 @@ void collect_declaration(&inout ProjectBuilder builder, &inout TypeTables table,
         .catch_arm(binding, error_types, _) {
             collect_catch_record(builder, table, diagnostics, node, binding, error_types);
         }
+        .fatal_declaration(errors) {
+            // The errors and sets a module declares fatal (D22).
+            usize index = usize(0);
+            while (index < errors.len()) {
+                NodeRef member = range_child(builder.project(), node, errors, index);
+                if (listed_before(builder.project(), node, errors, index)) {
+                    record_check_error(builder, table, diagnostics, member, TypeCheckKind.declaration,
+                        "type.duplicate-error", "the fatal declaration lists this error twice");
+                } else {
+                    Memory allocator = table.memory();
+                    Vector(TypeResult, Memory) listed(allocator, usize(0));
+                    append_listed_errors(builder, table, diagnostics, member, listed);
+                    usize error = usize(0);
+                    while (error < listed.len()) {
+                        TypeResult result = listed.get(error);
+                        match (&in result) { .known(id) { table.add_fatal_error(node, id); } _ { } }
+                        error = error + usize(1);
+                    }
+                }
+                index = index + usize(1);
+            }
+        }
         .error_set_declaration(_, _, _) {
             // A set declared in a body has no symbol; the analysis reports it.
             SymbolLink set = SymbolLink.none;
@@ -3419,6 +3441,9 @@ void require_error(&inout ProjectBuilder builder, &inout TypeTables table,
                 }
                 index = index + usize(1);
             }
+            // An error its module declares fatal needs no handler there, in
+            // deferred statements and top-level code too (D22).
+            if (table.is_fatal(node, id)) { return; }
             // Only a catch inside the deferred statement can handle its errors.
             if (context.in_defer) {
                 record_check_error(builder, table, diagnostics, node, TypeCheckKind.call,
@@ -3469,6 +3494,20 @@ void validate_error_operations(&inout ProjectBuilder builder, &inout TypeTables 
             require_error(builder, table, diagnostics, node, result, context);
         }
         .catch_clause(_, _, _) { validate_listed_payloads(builder, table, diagnostics, node); }
+        .fatal_declaration(errors) {
+            // A set's errors are checked where the set is declared.
+            usize index = usize(0);
+            while (index < errors.len()) {
+                NodeRef member = range_child(builder.project(), node, errors, index);
+                SymbolLink set = listed_error_set(builder.project(), member);
+                bool type_member = match (&in set) { .none => true, .present(_) => false, };
+                if (type_member && table.has_result(member)
+                    && listed_before(builder.project(), node, errors, index) == false) {
+                    validate_error_payload(builder, table, diagnostics, member, table.result_for(member));
+                }
+                index = index + usize(1);
+            }
+        }
         .catch_arm(_, _, _) { validate_listed_payloads(builder, table, diagnostics, node); }
         .variable_declaration(_, _, _, _, _) {
             if (table.has_call(node)) {

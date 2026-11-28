@@ -100,6 +100,20 @@ bool current_is_identifier(&in ParserState parser) raises BoundsError {
     return token.is_identifier();
 }
 
+// `fatal Name` followed by `,`, `;` or `.` declares fatal errors; `fatal` stays
+// a name everywhere else (D22).
+bool looks_like_fatal(&in ParserState parser, &in SourceMap context)
+    raises BoundsError, SourceMapError {
+    if (current_is_identifier(parser) == false || token_is(parser, context, "fatal") == false
+        || parser.current + usize(2) >= parser.file.token_count()) {
+        return false;
+    }
+    &in Token name = parser.file.token(parser.current + usize(1));
+    SourceSpan next = parser.file.token(parser.current + usize(2)).source_location();
+    return name.is_identifier() && (context.text_equals(next, ",")
+        || context.text_equals(next, ";") || context.text_equals(next, "."));
+}
+
 // `errors Name {` declares an error set, so `errors` stays a name everywhere
 // else (D22).
 bool looks_like_error_set(&in ParserState parser, &in SourceMap context)
@@ -1643,6 +1657,21 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
             node_extent(parser, context, first),
             SyntaxData.import_declaration(path, alias, range)
         ));
+    }
+    if (looks_like_fatal(parser, context)) {
+        if (flags != u32(0)) {
+            record_error(parser, diagnostics, "parse.invalid-modifier", first,
+                "a fatal declaration cannot have modifiers");
+        }
+        parser.current = parser.current + usize(1);
+        usize errors = child_list(parser);
+        push_child(parser, errors, parse_type_syntax(parser, context, diagnostics));
+        while (advance_if(parser, context, ",")) {
+            push_child(parser, errors, parse_type_syntax(parser, context, diagnostics));
+        }
+        expect(parser, context, diagnostics, ";", "expected ; after fatal errors");
+        return insert_children_node(parser, SyntaxKind.fatal_declaration,
+            node_extent(parser, context, first), errors);
     }
     if (looks_like_error_set(parser, context)) {
         if ((flags & ~u32(1)) != u32(0)) {

@@ -402,6 +402,7 @@ bool module_level_only(&in SyntaxData data) {
         .implementation_declaration(_, _, _) => true,
         .view_declaration(_, _, _) => true,
         .error_set_declaration(_, _, _) => true,
+        .fatal_declaration(_) => true,
         .extern_type_declaration(_, _) => true,
         .constant_declaration(_, _, _, _) => true,
         .comptime_type_declaration(_, _, _) => true,

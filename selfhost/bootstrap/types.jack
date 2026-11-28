@@ -307,6 +307,12 @@ pub struct CatchRecord {
     usize errors(&in self) { return self.error_count; }
 }
 
+// An error a module declares fatal (D22), by the module's file.
+pub struct FatalError {
+    usize file;
+    TypeId error;
+}
+
 pub struct TypeFileIndex {
     // The catch record of each catch clause, plus one; zero before it is collected.
     Vector(usize, Memory) catches;
@@ -347,6 +353,7 @@ pub struct TypeTables {
     Vector(CatchItem, Memory) catch_items;
     Vector(TypeResult, Memory) catch_item_errors;
     Vector(TypeResult, Memory) catch_errors;
+    Vector(FatalError, Memory) fatal_errors;
     HashMap(PendingKey, usize, Memory) pending_index;
     Vector(TypeFileIndex, Memory) files;
     Vector(usize, Memory) signature_index;
@@ -893,6 +900,24 @@ pub struct TypeTables {
         catch BoundsError { raise ProjectReferenceError { }; }
     }
 
+    // Fatal errors (D22): an unlisted one needs no handler in its module.
+    void add_fatal_error(&inout self, NodeRef declaration, TypeId error)
+        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+        if (self.phase != TypePhase.declarations) { raise ProjectReferenceError { }; }
+        self.fatal_errors.push(FatalError { file = declaration.file_ordinal(), error = error });
+    }
+    bool is_fatal(&in self, NodeRef node, TypeId error) raises ProjectReferenceError {
+        usize index = usize(0);
+        try {
+            while (index < self.fatal_errors.len()) {
+                &in FatalError fatal = self.fatal_errors.get(index);
+                if (fatal.file == node.file_ordinal() && fatal.error.equals(error)) { return true; }
+                index = index + usize(1);
+            }
+        } catch BoundsError { raise ProjectReferenceError { }; }
+        return false;
+    }
+
     // Catch records (D22), collected with declarations: every catch clause has one.
     usize catch_item_count(&in self) { return self.catch_items.len(); }
     usize catch_error_count(&in self) { return self.catch_errors.len(); }
@@ -1104,6 +1129,8 @@ pub TypeTables type_tables(usize identity, Memory memory)
     Vector(TypeResult, Memory) catch_item_errors(catch_item_error_allocator, usize(0));
     Memory catch_error_allocator = memory;
     Vector(TypeResult, Memory) catch_errors(catch_error_allocator, usize(0));
+    Memory fatal_allocator = memory;
+    Vector(FatalError, Memory) fatal_errors(fatal_allocator, usize(0));
     Memory pending_index_allocator = memory;
     HashMap(PendingKey, usize, Memory) pending_index(pending_index_allocator, usize(0));
     Memory files_allocator = memory;
@@ -1122,7 +1149,7 @@ pub TypeTables type_tables(usize identity, Memory memory)
         calls = calls, call_types = call_types,
         error_sets = error_sets, set_errors = set_errors, catch_records = catch_records,
         catch_items = catch_items, catch_item_errors = catch_item_errors,
-        catch_errors = catch_errors,
+        catch_errors = catch_errors, fatal_errors = fatal_errors,
         pending_index = pending_index,
         files = files, signature_index = signature_index,
         expression_checks = usize(0), expression_requests = usize(0), phase = TypePhase.unprepared,

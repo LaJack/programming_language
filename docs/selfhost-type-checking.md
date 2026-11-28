@@ -570,10 +570,25 @@ Next, as of 2026-11-20, in the order proposed to the maintainer:
   `parse.catch-without-call`. Tests: `tests/test_catch_expressions.py`
   (parsing, rules, every backend, comptime, the LSP) and the differential
   `catch_expression_*` and `catch_arm_*` cases.
-  (E6) Module-level `fatal`: the static rule, the inferred set of functions a
-  fatal error can cross, propagation that runs deferred statements, and the
-  report at the top natively (a runtime hook that reports and aborts), in the
-  interpreter and at comptime.
+  (E6) **Done.** Module-level `fatal`, with the decisions recorded in D22.
+  Stage 0: `FatalDeclaration` (contextual `fatal`, sets expanded by
+  `jack/error_sets.py`); the semantic pass accepts an unlisted, unhandled
+  fatal error of the current module and records where it becomes fatal
+  (`fatal_sites`, from the call, constructor, `raise` or `rethrow` being
+  checked); inferred sets leave fatal errors out (`_without_fatal`), and at
+  comptime a fatal error is a compile error no handler catches. HIR calls,
+  raises and rethrows carry `fatal_errors`/`fatal_site`, and
+  `fatal_crossings` (a fixed point over the static call graph) gives the
+  functions a fatal error can leave, which keep the error return convention;
+  cleanup lowering counts them as raising (`FATAL_ERROR`) and marks its own
+  catch-alls (`HIRCatchClause.cleanup`). The interpreter raises
+  `JackFatalError`, which handlers do not catch but which runs errdefers; LLVM
+  marks the tag (`FATAL_TAG`), lets source catch-alls and `_` arms pass it, and
+  reports it at the top through `jack_fatal`, also from a `main` it can leave.
+  Bootstrap: `fatal_declaration` syntax, the module's fatal errors by file
+  (`FatalError`, `is_fatal`), and the rule in `require_error`. Tests:
+  `tests/test_fatal_errors.py` (rules, propagation and the report on every
+  backend, comptime, modules) and the differential `fatal_*` cases.
   (E7) Migrate the bootstrap and benchmarks to named sets and `fatal`, then
   measure `raises` clauses and IR size.
 - `MaybeUninit`, deferred until after 3c: decide whether it stays a language
@@ -778,6 +793,7 @@ Separate stage-0 defects, deliberately kept out of these commits:
 | Unsafe contexts | Unsafe calls and raw memory operations require permission | Unsafe functions/blocks, dereference, pointer and storage operations | `test_unsafe_calls_and_pointer_reads_require_unsafe_context` |
 | Nullability | Nullable pointers require evidence before use | Contextual null; binding/projection-aware branch and short-circuit facts; mutation invalidates facts | `test_nullable_pointer_refinement_is_binding_and_branch_local`, `test_field_refinement_distinguishes_owners_and_mutating_calls` |
 | Explicit errors | Calls, raises and rethrows must be handled or propagated | Explicit sets and nested catch contexts; inferred sets remain pending | `test_explicit_errors_are_caught_or_propagated`, `test_generic_bodies_still_check_independent_explicit_error_contracts` |
+| Fatal errors (D22) | In a module declaring X fatal, an unhandled, unlisted X needs no handler; it reaches no handler elsewhere | Fatal errors by module file; `require_error` accepts them | Differential `fatal_*`, `listed_fatal_error_propagates`, `other_errors_stay_checked`; `tests/test_fatal_errors.py` |
 | Error sets (D22) | A set stands for the union of its members wherever errors are listed; no cycles, repeats or private members of a public set | Lazy expansion with cycle detection; signatures hold the union; catch records keep each listed item | Differential `error_set_*`, `public_error_set_lists_private_error`, `empty_error_set`; `tests/test_error_sets.py` |
 | Catch expressions (D22) | A call's errors go to its arms like handlers; a fallback converts to the call's type; an arm may raise or return | Catch records for arms, `handled_flow`, `check_catch_fallbacks`, `check_handled` | Differential `catch_expression_*`, `catch_arm_*`, `catch_needs_a_call`; `tests/test_catch_expressions.py` |
 | Handlers (D22) | Each listed type, and one error of each listed set, is reached from a reachable raise point in its body, first handler first; a catch-all is last and receives an error | Raise points from definite assignment; duplicates by known type; inferred sets and comptime statements defer; catch-all rethrow from the body's flow | Differential `handler_*`, `second_handler_for_an_error`, `rethrow_reaches_the_outer_handler`, `catch_all_*`, `error_listed_*`; `tests/test_error_handlers.py` |

@@ -98,6 +98,8 @@ def _python_node(value):
                  methods=python_node(value.methods), uses=[item.name for item in value.uses])
     if isinstance(value, ast.ViewDeclaration):
         return n('view', name=value.name, fields=python_node(value.fields), modifiers=modifiers(value))
+    if isinstance(value, ast.FatalDeclaration):
+        return n('fatal', errors=[python_type(member) for member in value.members])
     if isinstance(value, ast.ErrorSetDeclaration):
         return n('errors', name=value.name, members=[python_type(member) for member in value.members],
                  modifiers=modifiers(value))
@@ -298,6 +300,8 @@ def bootstrap_nodes(source, output):
             if kind == 'union_declaration':
                 result['variants'] = [item for item in body if item['kind'] == 'variant']
             return result
+        if kind == 'fatal_declaration':
+            return n('fatal', errors=many('errors'))
         if kind == 'error_set_declaration':
             return n('errors', name=text('name'), members=many('members'), modifiers=mods)
         if kind == 'extern_type_declaration':

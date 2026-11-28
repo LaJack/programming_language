@@ -35,6 +35,9 @@ int32_t jack_process_init_args(int argc, char **argv);
 jack_in_slice_str jack_process_arguments(void);
 void jack_process_dispose_args(void);
 
+/* Reports an error that became fatal (D22) and where, then aborts. */
+_Noreturn void jack_fatal(const char *type, const char *site);
+
 FILE *jack_std_io_open_read(jack_str path);
 
 FILE *jack_io_open(jack_str path, uint8_t mode);

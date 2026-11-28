@@ -77,6 +77,14 @@ void jack_process_dispose_args(void) {
     jack_process_args = (jack_in_slice_str){NULL, 0};
 }
 
+void jack_fatal(const char *type, const char *site) {
+    /* What the program printed before the error stays visible. */
+    fflush(stdout);
+    fprintf(stderr, "fatal error: %s at %s\n", type, site != NULL ? site : "<unknown>");
+    fflush(stderr);
+    abort();
+}
+
 static char *jack_io_path(jack_str path) {
     char *buffer = (char *)malloc(path.len + 1);
     if (buffer == NULL) {

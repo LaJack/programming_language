@@ -72,6 +72,7 @@ try:
         ViewDeclaration,
         While,
         ErrorSetDeclaration,
+        FatalDeclaration,
         CatchArm,
         CatchExpression,
     )
@@ -145,6 +146,7 @@ except ImportError:
         ViewDeclaration,
         While,
         ErrorSetDeclaration,
+        FatalDeclaration,
         CatchArm,
         CatchExpression,
     )
@@ -562,6 +564,8 @@ class CompileTimePass:
         self.executor = CompileTimeExecutor(self)
         self.functions: dict[str, FunctionDeclaration] = {}
         self.types: dict[str, TypeDeclaration] = {}
+        # The errors each module declares fatal (D22).
+        self.fatal_errors: dict[str | None, set[str]] = {}
         self.interfaces: dict[str, InterfaceDeclaration] = {}
         self.implementations: list[ImplementationDeclaration] = []
         self.variant_names: dict[tuple[str, tuple[tuple[str, object, str], ...]], str] = {}
@@ -579,6 +583,11 @@ class CompileTimePass:
 
     def apply(self, ast: list[Statement]) -> list[Statement]:
         expand_error_sets(ast)
+        for node in ast:
+            if type(node) is FatalDeclaration:
+                self.fatal_errors.setdefault(node.module_name, set()).update(
+                    error.name for error in node.errors
+                )
         self._register_declarations(ast)
         self._validate_interface_contracts(allow_prospective=True)
         self._validate_generic_copy_contracts(ast)
@@ -879,7 +888,7 @@ class CompileTimePass:
             return [copy.deepcopy(node)]
         if type(node) is ImplementationDeclaration:
             return [] if node.parameters else [copy.deepcopy(node)]
-        if type(node) in {ViewDeclaration, ErrorSetDeclaration}:
+        if type(node) in {ViewDeclaration, ErrorSetDeclaration, FatalDeclaration}:
             return [copy.deepcopy(node)]
         if type(node) is EnumDeclaration:
             if node.parameters:
@@ -1005,6 +1014,7 @@ class CompileTimePass:
                 ModuleDeclaration, ImportDeclaration, FunctionDeclaration,
                 TypeDeclaration, EnumDeclaration, InterfaceDeclaration,
                 ImplementationDeclaration, ViewDeclaration, ErrorSetDeclaration,
+                FatalDeclaration,
             )) or statement.public or getattr(statement, 'extern', False):
                 raise CompileTimeError('Module-level declarations are not allowed in lexical blocks.', statement.span)
             if isinstance(statement, VariableDeclaration) and (
@@ -2745,6 +2755,19 @@ class CompileTimePass:
             returned = self._eval_comptime_statements(declaration.body, function_scope)
         except ComptimeArmReturn as arm_return:
             returned = arm_return.value
+        except ComptimeRaisedError as err:
+            # An error the function does not list, fatal in its module, cannot
+            # be caught further up (D22): at comptime it is a compile error.
+            listed = {self._type_name(error) for error in declaration.raises}
+            if err.type_name not in listed and err.type_name in self.fatal_errors.get(
+                declaration.module_name, ()
+            ):
+                raise CompileTimeError(
+                    f'Fatal error "{err.type_name.rsplit("$", 1)[-1]}" in function '
+                    f'"{(declaration.source_name or declaration.name).rsplit("$", 1)[-1]}".',
+                    call.span,
+                ) from err
+            raise
         self._require_out_parameters_assigned(declaration.parameters, function_scope)
         if returned is None:
             if self._is_void_type(return_type):
@@ -4237,9 +4260,9 @@ class CompileTimePass:
                 if not declaration.raises_inferred:
                     continue
                 env = {parameter.name: parameter.type for parameter in declaration.parameters}
-                inferred = self._infer_raises_from_statements(
+                inferred = self._without_fatal(declaration, self._infer_raises_from_statements(
                     declaration.body, env, functions, types
-                )
+                ))
                 if self._raise_names(declaration.raises) != self._raise_names(inferred):
                     declaration.raises = inferred
                     changed = True
@@ -4249,9 +4272,9 @@ class CompileTimePass:
                     continue
                 env = {'self': self._method_self_type(type_decl, method)}
                 env.update({parameter.name: parameter.type for parameter in method.parameters})
-                inferred = self._infer_raises_from_statements(
+                inferred = self._without_fatal(type_decl, self._infer_raises_from_statements(
                     method.body, env, functions, types
-                )
+                ))
                 if self._raise_names(method.raises) != self._raise_names(inferred):
                     method.raises = inferred
                     changed = True
@@ -4259,6 +4282,14 @@ class CompileTimePass:
         for declaration in [*functions.values(), *(method for _, method in methods)]:
             if declaration.raises_inferred:
                 declaration.raises_inferred = False
+
+    def _without_fatal(
+        self, owner: Statement, inferred: list[TypeReference]
+    ) -> list[TypeReference]:
+        """An inferred set never includes an error its module declares fatal,
+        which becomes fatal in the function instead (D22)."""
+        fatal = self.fatal_errors.get(owner.module_name, ())
+        return [error for error in inferred if self._type_name(error) not in fatal]
 
     def _method_self_type(
         self, type_decl: TypeDeclaration, method: FunctionDeclaration

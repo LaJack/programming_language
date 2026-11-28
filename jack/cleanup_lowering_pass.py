@@ -143,6 +143,10 @@ class CleanupLoweringError(Exception):
     pass
 
 
+# A fatal error from a callee, among the errors a statement can raise (D22).
+FATAL_ERROR = '$fatal'
+
+
 def lower_hir_static_cleanups(program: HIRProgram) -> HIRProgram:
     return HIRStaticCleanupLoweringPass().lower(program)
 
@@ -157,6 +161,8 @@ class HIRStaticCleanupLoweringPass:
     """
     def __init__(self) -> None:
         self.used_names: set[str] = set()
+        # The functions a fatal error can leave (D22).
+        self.fatal_crossings: frozenset[str] = frozenset()
 
     def _hir_statement_raised_errors(
         self, statement: HIRStatement, env: dict[str, TypeReference]
@@ -430,6 +436,10 @@ class HIRStaticCleanupLoweringPass:
                 errors, self._hir_expression_raised_errors(argument)
             )
         self._merge_errors(errors, self._declared_raised_errors(call.target.raises))
+        # A fatal error the callee can let out leaves the caller too, past its
+        # handlers but through its cleanups.
+        if call.target.name in self.fatal_crossings:
+            self._add_error(errors, FATAL_ERROR)
         return errors
 
     def _declared_raised_errors(
@@ -483,7 +493,11 @@ class HIRStaticCleanupLoweringPass:
         remaining = list(errors)
         for catch in catches:
             if not catch.error_types:
-                return []
+                # Only a cleanup catch-all receives a fatal error.
+                remaining = [] if getattr(catch, 'cleanup', False) else [
+                    error for error in remaining if error == FATAL_ERROR
+                ]
+                continue
             caught = {self._type_name(error) for error in catch.error_types}
             remaining = [error for error in remaining if error not in caught]
         return remaining
@@ -512,6 +526,7 @@ class HIRStaticCleanupLoweringPass:
 
     def lower(self, program: HIRProgram) -> HIRProgram:
         self.used_names = self._collect_hir_names(program)
+        self.fatal_crossings = program.fatal_crossings
 
         declaration_replacements: dict[int, HIRDeclaration] = {}
         declarations: list[HIRDeclaration] = []
@@ -550,6 +565,8 @@ class HIRStaticCleanupLoweringPass:
                 module: list(dependencies)
                 for module, dependencies in program.module_dependencies.items()
             },
+            fatal_crossings=program.fatal_crossings,
+            body_fatal=program.body_fatal,
             span=program.span,
         )
 
@@ -938,6 +955,7 @@ class HIRStaticCleanupLoweringPass:
                             *self._hir_exit_cleanup(exit_actions, statement.span, error_path=True),
                             HIRRethrow(span=statement.span),
                         ],
+                        cleanup=True,
                         span=statement.span,
                     )
                 )

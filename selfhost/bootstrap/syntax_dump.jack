@@ -132,6 +132,8 @@ void append_node_record(
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");
             append_modifiers(output, id, modifiers);
         }
+        .fatal_declaration(errors) {
+        }
         .error_set_declaration(name, modifiers, members) {
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());

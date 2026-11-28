@@ -14,6 +14,7 @@ try:
         UnaryExpression,
         EnumDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         EnumVariant,
         EnumVariantExpression,
         DereferenceExpression,
@@ -73,6 +74,7 @@ except ImportError:
         UnaryExpression,
         EnumDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         EnumVariant,
         EnumVariantExpression,
         DereferenceExpression,
@@ -594,6 +596,11 @@ class Parser:
                 )
             return UnsafeBlock(self._block())
 
+        if self._looks_like_fatal():
+            if is_public or is_const or is_comptime or is_unsafe or is_extern:
+                raise self._error(self._peek(), 'A fatal declaration cannot have modifiers.')
+            return self._fatal_declaration()
+
         if self._looks_like_error_set():
             if is_const or is_comptime or is_unsafe or is_extern:
                 raise self._error(self._peek(), 'An error set can only be marked pub.')
@@ -946,6 +953,24 @@ class Parser:
             and self.tokens[self.current + 1].kind == 'IDENT'
             and self.tokens[self.current + 2].kind == '{'
         )
+
+    def _looks_like_fatal(self) -> bool:
+        """`fatal Name` followed by `,`, `;` or `.`: `fatal` is a keyword only in
+        this module-level declaration, which no other declaration spells."""
+        return (
+            self._check('IDENT') and self._peek().value == 'fatal'
+            and self.current + 2 < len(self.tokens)
+            and self.tokens[self.current + 1].kind == 'IDENT'
+            and self.tokens[self.current + 2].kind in {',', ';', '.'}
+        )
+
+    def _fatal_declaration(self) -> FatalDeclaration:
+        self._advance()
+        members = [self._type_reference()]
+        while self._match(','):
+            members.append(self._type_reference())
+        self._consume(';', 'Expected ; after fatal errors.')
+        return FatalDeclaration(members)
 
     def _error_set_declaration(self) -> ErrorSetDeclaration:
         self._advance()

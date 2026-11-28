@@ -332,7 +332,7 @@ class StageZeroBindings:
             return
         if isinstance(node, (ast.ModuleDeclaration, ast.ImportDeclaration)):
             return
-        if isinstance(node, ast.ErrorSetDeclaration):
+        if isinstance(node, (ast.ErrorSetDeclaration, ast.FatalDeclaration)):
             for member in node.members:
                 self._type(source, member, scope, aliases)
             return

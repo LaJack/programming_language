@@ -13,6 +13,7 @@ try:
         DereferenceExpression,
         EnumDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         EnumVariantExpression,
         Expression,
         FormattedStringExpression,
@@ -61,6 +62,7 @@ except ImportError:
         DereferenceExpression,
         EnumDeclaration,
         ErrorSetDeclaration,
+        FatalDeclaration,
         EnumVariantExpression,
         Expression,
         FormattedStringExpression,
@@ -591,6 +593,9 @@ class ModuleResolver:
                 self._rewrite_type_names(field.type, context, used_aliases)
             if top_level:
                 statement.name = self._top_level_internal_name(statement, context)
+        elif type(statement) is FatalDeclaration:
+            for member in statement.members:
+                self._rewrite_type_names(member, context, used_aliases)
         elif type(statement) is ErrorSetDeclaration:
             for member in statement.members:
                 self._rewrite_type_names(member, context, used_aliases)

@@ -317,6 +317,17 @@ Additions:
   The interpreter reports it as a run-time error and comptime as a compile
   error. Which functions a fatal error can cross is inferred, so they keep the
   error return convention without listing it.
+  Decided 2026-11-28 (E6): `fatal` is a keyword only in `fatal Name, ...;` at
+  module level; the report gives where the error became fatal, the call or
+  `raise` in the function (or top-level code) whose clause does not list it,
+  with that function's name, which costs nothing on other paths; an inferred
+  `raises` set in the module never includes a fatal error, so the error
+  becomes fatal there; and an unhandled fatal error may also leave the
+  module's deferred statements and top-level code, which otherwise cannot let
+  an error escape. Implemented 2026-11-28: natively a fatal error is its tag
+  with bit 30 set, which no handler's tag matches and which a catch-all in the
+  source lets pass, while the catch-alls cleanup lowering adds still run;
+  `jack_fatal` in the C runtime prints the report and aborts.
 
 Fixed before the additions, decided the same day: errors travel as a tagged
 union sized to each function's own error set instead of one payload covering

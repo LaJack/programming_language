@@ -48,6 +48,7 @@ from .ast_nodes import (
     ViewDeclaration,
     While,
     ErrorSetDeclaration,
+    FatalDeclaration,
     CatchExpression,
 )
 from .builtin_types import (
@@ -652,7 +653,7 @@ class _GraphIndexBuilder:
             for field in node.fields:
                 self._type_reference(field.type, env)
             return
-        if isinstance(node, ErrorSetDeclaration):
+        if isinstance(node, (ErrorSetDeclaration, FatalDeclaration)):
             for member in node.members:
                 self._type_reference(member, env)
             return

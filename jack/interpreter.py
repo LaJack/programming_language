@@ -67,6 +67,7 @@ try:
         HIRSliceExpression,
         HIRStatement,
         HIRTry,
+        HIRCatchClause,
         HIRDefer,
         HIRUnsafeBlock,
         HIRArrayLiteralExpression,
@@ -144,6 +145,7 @@ except ImportError:
         HIRSliceExpression,
         HIRStatement,
         HIRTry,
+        HIRCatchClause,
         HIRDefer,
         HIRUnsafeBlock,
         HIRArrayLiteralExpression,
@@ -1100,7 +1102,7 @@ class Interpreter:
             return self._execute_hir_block(statement.body, scope, allow_return)
         except JackRaisedError as err:
             for catch in statement.catches:
-                if self._catch_matches_error(catch.error_type.name, err.value):
+                if self._catch_matches_error(catch, err.value):
                     catch_scope = self._child_scope(scope)
                     if catch.name is not None:
                         catch_scope.declare(catch.name, copy.deepcopy(err.value.payload))
@@ -1113,17 +1115,10 @@ class Interpreter:
                         self._run_deferred(catch_scope, raised=raised)
             raise
 
-
-
-
-
-
-
-
-    def _catch_matches_error(
-        self, error_name: str, value: JackErrorValue
-    ) -> bool:
-        return error_name == value.type_name
+    def _catch_matches_error(self, catch: HIRCatchClause, value: JackErrorValue) -> bool:
+        return not catch.error_types or any(
+            error.name == value.type_name for error in catch.error_types
+        )
 
     # Expressions
     def _eval_hir_expression(self, expression: HIRExpression, scope: SymbolTable) -> object:

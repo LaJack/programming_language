@@ -961,37 +961,54 @@ class LLVMLoweringPass:
         tag, payload = self._load_error_slot()
         for catch in statement.catches:
             body_label = self._b.label('catch.body')
-            next_label = self._b.label('catch.next')
-            matches = self._b.temp('catch.match')
-            self._b.emit(f'{matches} = icmp eq i32 {tag}, {self.error_tags[catch.error_type.name]}')
-            self._b.terminate(f'br i1 {matches}, label %{body_label}, label %{next_label}')
+            next_label = None
+            if catch.error_types:
+                # The handler runs when the tag is any of the errors it lists.
+                next_label = self._b.label('catch.next')
+                matches = None
+                for error_type in catch.error_types:
+                    test = self._b.temp('catch.match')
+                    self._b.emit(f'{test} = icmp eq i32 {tag}, {self.error_tags[error_type.name]}')
+                    if matches is not None:
+                        either = self._b.temp('catch.match')
+                        self._b.emit(f'{either} = or i1 {matches}, {test}')
+                        test = either
+                    matches = test
+                self._b.terminate(f'br i1 {matches}, label %{body_label}, label %{next_label}')
+            else:
+                self._b.branch(body_label)
             self._b.start(body_label)
             catch_env = dict(env)
             previous_scope = self._b.push_scope(catch.span or statement.span)
             try:
                 if catch.name is not None:
-                    type_name = self._type(catch.error_type)
+                    error_type = catch.error_types[0]
+                    type_name = self._type(error_type)
                     slot = self._b.alloca(type_name, 'caught')
-                    size, align = self._abi_size_align(catch.error_type)
+                    size, align = self._abi_size_align(error_type)
                     value = self._convert_payload(
                         payload, ErrorPayload('', type_name, size, align)
                     )
                     self._b.emit(f'store {type_name} {value.operand}, ptr {slot}')
                     self._b.declare_debug_variable(
                         catch.name,
-                        catch.error_type,
+                        error_type,
                         slot,
                         catch.span or statement.span,
                     )
-                    catch_env[catch.name] = (slot, catch.error_type)
+                    catch_env[catch.name] = (slot, error_type)
                 self._b.caught_errors.append((tag, payload))
                 self._statements(catch.body, catch_env)
                 self._b.caught_errors.pop()
             finally:
                 self._b.pop_scope(previous_scope)
             self._b.branch(merge)
+            if next_label is None:
+                # A catch-all is last and receives every remaining error.
+                break
             self._b.start(next_label)
-        self._propagate_error(tag, payload)
+        else:
+            self._propagate_error(tag, payload)
         self._b.start(merge)
 
     def _expression(self, expression: HIRExpression, env) -> LLVMValue:
@@ -1941,7 +1958,9 @@ class LLVMLoweringPass:
                 if isinstance(value, HIRRaise):
                     names.add(value.error_type.name)
                 elif isinstance(value, HIRTry):
-                    names.update(catch.error_type.name for catch in value.catches)
+                    names.update(
+                        error.name for catch in value.catches for error in catch.error_types
+                    )
                 for item in fields(value):
                     if item.name != 'span':
                         visit(getattr(value, item.name))

@@ -90,7 +90,8 @@ class BackendHIRValidator:
         elif isinstance(value, HIRRaise):
             self._error_type(value.error_type, value.span)
         elif isinstance(value, HIRCatchClause):
-            self._error_type(value.error_type, value.span)
+            for error_type in value.error_types:
+                self._error_type(error_type, value.span)
         elif isinstance(value, HIRErrorCleanup):
             self._error_cleanup(value)
         elif isinstance(value, HIRFunctionDeclaration):

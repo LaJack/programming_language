@@ -246,7 +246,8 @@ pub union SyntaxData {
     while_statement(NodeLink condition, NodeLink body);
     for_statement(NodeLink initializer, NodeLink condition, NodeLink update, NodeLink body);
     try_statement(NodeLink body, ChildRange catches);
-    catch_clause(SourceSpan name, NodeLink error_type, NodeLink body);
+    // No error types for `catch { }`; a binding only with a single type.
+    catch_clause(SourceSpan name, ChildRange error_types, NodeLink body);
     return_statement(NodeLink value);
     raise_statement(NodeLink error);
     rethrow_statement;
@@ -760,8 +761,8 @@ pub usize child_count(&in SyntaxNode node) {
             match (body) { .absent { } .present(_) { count = count + usize(1); } }
             count = count + catches.len();
         }
-        .catch_clause(name, error_type, body) {
-            match (error_type) { .absent { } .present(_) { count = count + usize(1); } }
+        .catch_clause(name, error_types, body) {
+            count = count + error_types.len();
             match (body) { .absent { } .present(_) { count = count + usize(1); } }
         }
         .return_statement(value) {
@@ -1266,14 +1267,11 @@ pub ArenaHandle(SyntaxNode) syntax_child(
             }
             offset = offset + catches.len();
         }
-        .catch_clause(name, error_type, body) {
-            match (error_type) {
-                .absent { }
-                .present(handle) {
-                    if (requested == offset) { return handle; }
-                    offset = offset + usize(1);
-                }
+        .catch_clause(name, error_types, body) {
+            if (requested >= offset && requested - offset < error_types.len()) {
+                return file.child(error_types, requested - offset);
             }
+            offset = offset + error_types.len();
             match (body) {
                 .absent { }
                 .present(handle) {
@@ -1973,14 +1971,9 @@ pub str child_role(&in SyntaxNode node, usize requested) raises BoundsError {
             if (requested >= offset && requested - offset < catches.len()) { return "catches"; }
             offset = offset + catches.len();
         }
-        .catch_clause(name, error_type, body) {
-            match (error_type) {
-                .absent { }
-                .present(_) {
-                    if (requested == offset) { return "error_type"; }
-                    offset = offset + usize(1);
-                }
-            }
+        .catch_clause(name, error_types, body) {
+            if (requested >= offset && requested - offset < error_types.len()) { return "error_types"; }
+            offset = offset + error_types.len();
             match (body) {
                 .absent { }
                 .present(_) {
@@ -2436,7 +2429,7 @@ pub SyntaxNode materialize_node(
         .while_statement => SyntaxData.while_statement(draft_child(builder, children, usize(0)), draft_child(builder, children, usize(1))),
         .for_statement => SyntaxData.for_statement(draft_child(builder, children, usize(0)), draft_child(builder, children, usize(1)), draft_child(builder, children, usize(2)), draft_child(builder, children, usize(3))),
         .try_statement => SyntaxData.try_statement(draft_child(builder, children, usize(0)), subrange(children, tail, children.len())),
-        .catch_clause => SyntaxData.catch_clause(text, draft_child(builder, children, usize(0)), draft_child(builder, children, usize(1))),
+        .catch_clause => SyntaxData.catch_clause(text, subrange(children, usize(0), last), draft_child(builder, children, last)),
         .return_statement => SyntaxData.return_statement(draft_child(builder, children, usize(0))),
         .raise_statement => SyntaxData.raise_statement(draft_child(builder, children, usize(0))),
         .rethrow_statement => SyntaxData.rethrow_statement,
@@ -2517,6 +2510,7 @@ void compact_draft_links(&inout SyntaxBuilder builder, ChildRange draft, &inout 
         .unsafe_block(body) { compact_range(builder, body, write); }
         .if_statement(branches) { compact_range(builder, branches, write); }
         .try_statement(_, catches) { compact_range(builder, catches, write); }
+        .catch_clause(_, error_types, _) { compact_range(builder, error_types, write); }
         .match_statement(_, arms) { compact_range(builder, arms, write); }
         .match_expression(_, arms) { compact_range(builder, arms, write); }
         .variant_pattern(_, bindings) { compact_range(builder, bindings, write); }
@@ -2856,9 +2850,9 @@ void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode
             validate_link(file, node, body, "block", false);
             validate_range(file, node, catches, "catch");
         }
-        .catch_clause(name, error_type, body) {
+        .catch_clause(name, error_types, body) {
             validate_text(sources, node, name);
-            validate_link(file, node, error_type, "type", false);
+            validate_range(file, node, error_types, "type");
             validate_link(file, node, body, "block", false);
         }
         .return_statement(value) {

@@ -320,7 +320,10 @@ class For(Statement):
 
 @dataclass
 class CatchClause(AstNode):
-    error_type: TypeReference
+    # The errors the handler catches; empty for `catch { }`, which catches every
+    # error the `try` body raises that an earlier handler does not. Only a
+    # handler for a single error can bind it to `name`.
+    error_types: List[TypeReference]
     name: str | None
     body: List[Statement]
 

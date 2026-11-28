@@ -489,7 +489,7 @@ Next, as of 2026-11-20, in the order proposed to the maintainer:
   (E2) **Done.** A handler that no reachable point in its `try` body raises
   into, and a second handler for the same error, are rejected. Reachability
   comes from the raise points definite assignment already records: in stage 0
-  `TryContext.reaches` after the body (`_validate_try`), in the bootstrap
+  the errors each handler received in its `TryContext` (`_validate_try`), in the bootstrap
   `check_handler_reached` in `assignment.jack` (`type.unreachable-handler`),
   where a raised state now keeps its error; duplicates are
   `report_duplicate_handlers` in `typing.jack` (`type.duplicate-handler`).
@@ -504,9 +504,31 @@ Next, as of 2026-11-20, in the order proposed to the maintainer:
   benchmarks had none. Tests: `HandlerReachabilityTests` in
   `tests/test_error_effects.py` and the differential `handler_*`,
   `second_handler_for_an_error` and `rethrow_reaches_the_outer_handler` cases.
+  (E4, done before E3: a named set in a `catch` is a handler for several
+  types, so the sets build on it) **Done.** `catch A, B { }` and `catch { }`.
+  A catch clause holds a list of error types, empty for the catch-all, in both
+  trees (`CatchClause.error_types`, `HIRCatchClause.error_types`, the
+  bootstrap's `catch_clause(name, error_types, body)`); only a single type can
+  bind (`parse.invalid-catch-binding`). Each error goes to the first handler
+  that catches it: `TryContext` in stage 0 and the bootstrap keeps each
+  handler's received states and errors, so reachability is checked per listed
+  type, a catch-all must receive an error, a handler after it is rejected, and
+  `rethrow` in a catch-all raises the errors it received (the bootstrap's
+  typing pass computes them from the body's flow, `add_catch_all_errors`).
+  Stage 0's `HandledErrors` and the bootstrap's `catches_all` let a catch-all
+  handle undeclared errors; comptime inference and execution, the interpreter
+  and LLVM dispatch (an `or` of tag tests, or an unconditional branch) follow
+  the same order. Cleanup lowering now ends a `try` that lets errors escape
+  past pending cleanups with one catch-all instead of one handler per error.
+  Tests: `tests/test_error_handlers.py` (static rules; dispatch on the
+  interpreter, natively at -O0 and -O2, and at comptime) and the differential
+  `*catch_all*`, `handler_for_several_errors` and `error_listed_*` cases.
+  Found on the way, fixed separately: a bare `comptime try` cannot catch an
+  error raised inside a function it calls, only one inside a `comptime { }`
+  block can.
   (E3) Named error sets (`errors Name { ... }`) in both parsers, with visibility
-  and expansion wherever errors are listed, the LSP and the bootstrap.
-  (E4) Handlers for several types and the catch-all `catch { }`.
+  and expansion wherever errors are listed (`raises`, handlers, and later
+  `fatal`), the LSP and the bootstrap.
   (E5) The expression form `call() catch E => fallback`.
   (E6) Module-level `fatal`: the static rule, the inferred set of functions a
   fatal error can cross, propagation that runs deferred statements, and the
@@ -716,7 +738,7 @@ Separate stage-0 defects, deliberately kept out of these commits:
 | Unsafe contexts | Unsafe calls and raw memory operations require permission | Unsafe functions/blocks, dereference, pointer and storage operations | `test_unsafe_calls_and_pointer_reads_require_unsafe_context` |
 | Nullability | Nullable pointers require evidence before use | Contextual null; binding/projection-aware branch and short-circuit facts; mutation invalidates facts | `test_nullable_pointer_refinement_is_binding_and_branch_local`, `test_field_refinement_distinguishes_owners_and_mutating_calls` |
 | Explicit errors | Calls, raises and rethrows must be handled or propagated | Explicit sets and nested catch contexts; inferred sets remain pending | `test_explicit_errors_are_caught_or_propagated`, `test_generic_bodies_still_check_independent_explicit_error_contracts` |
-| Handlers (D22) | Each handler is reached from a reachable raise point in its body; one handler per error | Raise points from definite assignment; duplicates by known type; inferred sets and comptime statements defer | Differential `handler_*`, `second_handler_for_an_error`, `rethrow_reaches_the_outer_handler` |
+| Handlers (D22) | Each listed type is reached from a reachable raise point in its body, first handler first; a catch-all is last and receives an error | Raise points from definite assignment; duplicates by known type; inferred sets and comptime statements defer; catch-all rethrow from the body's flow | Differential `handler_*`, `second_handler_for_an_error`, `rethrow_reaches_the_outer_handler`, `catch_all_*`, `error_listed_*`; `tests/test_error_handlers.py` |
 | Struct literals | Every field is initialized exactly once with a compatible value | Completeness, duplicates, contextual literal ranges and substituted field types | `test_struct_literal_fields_are_complete_and_contextually_checked`, `test_generic_struct_literals_check_substituted_field_types` |
 | Copies (D15) | Every value copies as bytes; there is no copyability check and no `move` | Plain parameters, assignments, union payloads and plain matches accept types declaring `deinit`; receivers must be typed borrows | `test_plain_parameters_and_copies_accept_types_declaring_deinit`, `test_substituted_parameters_accept_types_declaring_deinit`, `test_plain_match_on_an_owned_place_copies_it`, `test_receivers_must_be_typed_borrows`; stage-0 `tests/test_copies.py` |
 | Release calls | Nothing is destroyed implicitly; `deinit` is an ordinary method | Explicit calls, including under `defer`, check like any method call | `test_deinit_is_called_explicitly_like_any_method`; stage-0 `test_types_with_deinit_copy_and_release_only_explicitly` |

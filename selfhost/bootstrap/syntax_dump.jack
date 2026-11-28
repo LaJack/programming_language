@@ -577,7 +577,7 @@ void append_node_record(
         }
         .try_statement(body, catches) {
         }
-        .catch_clause(name, error_type, body) {
+        .catch_clause(name, error_types, body) {
             output.append("field\t"); output.append_usize(id);
             output.append("\tname\t"); output.append_usize(name.start_offset());
             output.append("\t"); output.append_usize(name.end_offset()); output.append("\n");

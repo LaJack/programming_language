@@ -777,7 +777,8 @@ class _GraphIndexBuilder:
             for catch in node.catches:
                 catch_scope = self._child_scope(catch.span or node.span, scope)
                 catch_env = dict(env)
-                self._type_reference(catch.error_type, catch_env)
+                for error_type in catch.error_types:
+                    self._type_reference(error_type, catch_env)
                 if catch.name is not None:
                     symbol = self._declare_catch(catch, module_name, catch_scope)
                     catch_env[catch.name] = symbol.id
@@ -841,14 +842,15 @@ class _GraphIndexBuilder:
         self, node: CatchClause, module_name: str, scope: SemanticScopeRecord
     ) -> SemanticSymbol:
         assert node.name is not None
+        error_type = node.error_types[0]
         source_span = node.span or scope.span
         selection = self._identifier_span(source_span, node.name) or source_span
         symbol_id = f'local::{source_span.source_path}::{selection.start_offset}::catch::{node.name}'
         symbol = SemanticSymbol(
-            symbol_id, node.name, 'catch', _type_label(node.error_type),
-            f'catch {_type_label(node.error_type)} {node.name}', source_span,
+            symbol_id, node.name, 'catch', _type_label(error_type),
+            f'catch {_type_label(error_type)} {node.name}', source_span,
             selection, module_name, declaration_offset=selection.start_offset,
-            resolved_type=self._resolved_name(node.error_type),
+            resolved_type=self._resolved_name(error_type),
         )
         self._add_symbol(symbol)
         scope.symbols.append(symbol_id)

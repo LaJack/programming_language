@@ -1124,14 +1124,14 @@ class HIRLoweringPass(SemanticPass):
                     catch.name,
                     SymbolInfo(
                         'variable',
-                        catch.error_type,
+                        catch.error_types[0],
                         module_name=self.current_module_name,
                         hir_name=catch_name,
                     ),
                 )
             catches.append(
                 HIRCatchClause(
-                    error_type=self._copy_type(catch.error_type),
+                    error_types=[self._copy_type(error) for error in catch.error_types],
                     name=catch_name,
                     body=self._block(catch.body, catch_scope),
                     span=catch.span,

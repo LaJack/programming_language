@@ -419,7 +419,8 @@ class HIRFor(HIRStatement):
 
 @dataclass(frozen=True, kw_only=True)
 class HIRCatchClause(HIRNode):
-    error_type: TypeReference
+    # Empty catches every error an earlier handler of the `try` does not.
+    error_types: list[TypeReference]
     name: str | None
     body: list[HIRStatement]
 

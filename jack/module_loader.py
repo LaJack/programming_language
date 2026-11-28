@@ -523,7 +523,8 @@ class ModuleResolver:
                 self._rewrite_statement_list_names(statement.body, context, NameRewriteScope(scope))
             )
             for catch in statement.catches:
-                self._rewrite_type_names(catch.error_type, context, used_aliases)
+                for error_type in catch.error_types:
+                    self._rewrite_type_names(error_type, context, used_aliases)
                 catch_scope = NameRewriteScope(scope)
                 if catch.name is not None:
                     catch_scope.declare(catch.name)

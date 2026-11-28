@@ -132,6 +132,40 @@ pub NodeRef range_child(&in FrontendProject project, NodeRef owner,
     return project.frontend().reference(owner.file_id(), file.child(range, index));
 }
 
+// The error types a catch clause lists; none for `catch { }`.
+pub ChildRange catch_error_types(&in FrontendProject project, NodeRef clause)
+    raises FrontendReferenceError, ProjectReferenceError {
+    SyntaxData data = project.frontend().node(clause).payload();
+    match (&in data) {
+        .catch_clause(_, error_types, _) { return error_types; }
+        _ { }
+    }
+    raise ProjectReferenceError { };
+}
+
+// Whether an earlier handler of a `try`, or an earlier type of the same
+// handler, lists the known error at `position` of handler `handler`: only the
+// first can receive it (D22).
+pub bool listed_earlier(&in FrontendProject project, &in TypeTables table, NodeRef try_node,
+    ChildRange catches, usize handler, usize position, TypeId error)
+    raises FrontendReferenceError, ProjectReferenceError, BoundsError {
+    usize earlier = usize(0);
+    while (earlier <= handler) {
+        NodeRef clause = range_child(project, try_node, catches, earlier);
+        ChildRange listed = catch_error_types(project, clause);
+        usize end = listed.len();
+        if (earlier == handler) { end = position; }
+        usize index = usize(0);
+        while (index < end) {
+            TypeResult caught = table.result_for(range_child(project, clause, listed, index));
+            match (&in caught) { .known(id) { if (id.equals(error)) { return true; } } _ { } }
+            index = index + usize(1);
+        }
+        earlier = earlier + usize(1);
+    }
+    return false;
+}
+
 pub void record_check_error(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, TypeCheckKind kind,
     str code, str message)

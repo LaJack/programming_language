@@ -1314,12 +1314,22 @@ class Parser:
         catches: list[CatchClause] = []
         while self._match_keyword('catch'):
             start_token = self._previous()
-            error_type = self._type_reference()
+            error_types: list[TypeReference] = []
             binding_name = None
             if not self._check('{'):
-                binding_name = self._identifier_value('Expected catch binding name or { after catch type.')
+                error_types.append(self._type_reference())
+                while self._match(','):
+                    error_types.append(self._type_reference())
+                if not self._check('{'):
+                    if len(error_types) > 1:
+                        raise self._error(
+                            self._peek(), 'Only a handler for a single error type can bind it.'
+                        )
+                    binding_name = self._identifier_value(
+                        'Expected catch binding name or { after catch type.'
+                    )
             catches.append(self._with_span(
-                CatchClause(error_type, binding_name, self._block()), start_token
+                CatchClause(error_types, binding_name, self._block()), start_token
             ))
 
         if not catches:

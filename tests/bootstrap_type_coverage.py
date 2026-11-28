@@ -81,7 +81,9 @@ def assert_type_coverage(path, syntax_dump, type_dump, *, namespace_names=()):
         span = (node.start, node.end)
         kind = node.kind
         counts[kind] += 1
-        if kind in GROUPS["declaration"] and span not in typed:
+        # Only a handler for a single error type has that type (D22).
+        declares = kind != "catch_clause" or len(node.children.get("error_types", ())) == 1
+        if kind in GROUPS["declaration"] and declares and span not in typed:
             missing.append((kind, span, "declared type"))
         if kind in GROUPS["signature"] and node.fields.get("name") not in signatures:
             missing.append((kind, span, "signature"))

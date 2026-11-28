@@ -188,6 +188,24 @@ class SemanticScope:
 RUNTIME_SCALAR_TYPES = {'str', 'c_char', 'c_void', *BUILTIN_TYPE_SPECS.keys()}
 
 
+@dataclass(frozen=True)
+class HandledErrors:
+    """The errors the handlers around the current point catch."""
+    names: frozenset[str] = frozenset()
+    # Whether one of them is a catch-all handler.
+    everything: bool = False
+
+    def handles(self, error_name: str) -> bool:
+        return self.everything or error_name in self.names
+
+    def with_handlers(self, handlers: list[list[str]]) -> 'HandledErrors':
+        """Add a `try`'s handlers; an empty list is a catch-all."""
+        return HandledErrors(
+            self.names.union(*handlers),
+            self.everything or any(not names for names in handlers),
+        )
+
+
 def validate_runtime_ast(ast: list[Statement]) -> list[Statement]:
     SemanticPass().validate(ast)
     return ast
@@ -210,8 +228,9 @@ class SemanticPass:
         # Numeric literal operands that took the other operand's type, by node id.
         self.literal_types: dict[int, str] = {}
         self.current_raises: set[str] | None = None
-        self.current_caught_errors: set[str] = set()
-        self.current_rethrow_errors: list[str] = []
+        self.handled_errors = HandledErrors()
+        # For each enclosing handler, innermost last, the errors `rethrow` raises.
+        self.current_rethrow_errors: list[list[str]] = []
         # Nesting depth of deferred statements being validated.
         self.defer_depth = 0
         self.assignment = DefiniteAssignment(SemanticError)
@@ -915,7 +934,7 @@ class SemanticPass:
         previous_return_type = self.current_return_type
         previous_function_name = self.current_function_name
         previous_raises = self.current_raises
-        previous_caught_errors = self.current_caught_errors
+        previous_handled_errors = self.handled_errors
         previous_rethrow_errors = self.current_rethrow_errors
         self.current_module_name = declaration.module_name
         self.current_imports = list(declaration.imports)
@@ -923,7 +942,7 @@ class SemanticPass:
         self.current_return_type = declaration.return_type
         self.current_function_name = declaration.name
         self.current_raises = set(self._type_name(error) for error in declaration.raises)
-        self.current_caught_errors = set()
+        self.handled_errors = HandledErrors()
         self.current_rethrow_errors = []
         previous_unsafe_depth = self.unsafe_depth
         self.unsafe_depth = 1 if declaration.unsafe else 0
@@ -939,7 +958,7 @@ class SemanticPass:
             self.current_return_type = previous_return_type
             self.current_function_name = previous_function_name
             self.current_raises = previous_raises
-            self.current_caught_errors = previous_caught_errors
+            self.handled_errors = previous_handled_errors
             self.current_rethrow_errors = previous_rethrow_errors
             self.unsafe_depth = previous_unsafe_depth
 
@@ -974,7 +993,7 @@ class SemanticPass:
         previous_return_type = self.current_return_type
         previous_function_name = self.current_function_name
         previous_raises = self.current_raises
-        previous_caught_errors = self.current_caught_errors
+        previous_handled_errors = self.handled_errors
         previous_rethrow_errors = self.current_rethrow_errors
         self.current_module_name = type_decl.module_name
         self.current_imports = list(type_decl.imports)
@@ -982,7 +1001,7 @@ class SemanticPass:
         self.current_return_type = method.return_type
         self.current_function_name = f'{type_decl.name}.{method.name}'
         self.current_raises = set(self._type_name(error) for error in method.raises)
-        self.current_caught_errors = set()
+        self.handled_errors = HandledErrors()
         self.current_rethrow_errors = []
         previous_unsafe_depth = self.unsafe_depth
         self.unsafe_depth = 1 if method.unsafe else 0
@@ -998,7 +1017,7 @@ class SemanticPass:
             self.current_return_type = previous_return_type
             self.current_function_name = previous_function_name
             self.current_raises = previous_raises
-            self.current_caught_errors = previous_caught_errors
+            self.handled_errors = previous_handled_errors
             self.current_rethrow_errors = previous_rethrow_errors
             self.unsafe_depth = previous_unsafe_depth
 
@@ -1307,9 +1326,10 @@ class SemanticPass:
     def _validate_rethrow(self) -> None:
         if not self.current_rethrow_errors:
             raise SemanticError('rethrow outside of a catch block.')
-        error_name = self.current_rethrow_errors[-1]
-        self._require_error_declared(error_name, 'rethrow')
-        self.assignment.record_raise([error_name])
+        error_names = self.current_rethrow_errors[-1]
+        for error_name in error_names:
+            self._require_error_declared(error_name, 'rethrow')
+        self.assignment.record_raise(error_names)
         self.assignment.terminate()
 
     def _require_error_declared(
@@ -1317,7 +1337,7 @@ class SemanticPass:
     ) -> None:
         if self.current_raises is not None and error_name in self.current_raises:
             return
-        if error_name in self.current_caught_errors:
+        if self.handled_errors.handles(error_name):
             return
         if self.defer_depth:
             raise SemanticError(
@@ -1478,16 +1498,16 @@ class SemanticPass:
         assigned.
         """
         before = self.assignment.snapshot()
-        saved = (self.current_raises, self.current_caught_errors, self.current_rethrow_errors)
+        saved = (self.current_raises, self.handled_errors, self.current_rethrow_errors)
         self.current_raises = set()
-        self.current_caught_errors = set()
+        self.handled_errors = HandledErrors()
         self.current_rethrow_errors = []
         self.defer_depth += 1
         try:
             self._validate_statements(statement.body, SemanticScope(scope), allow_return=False)
         finally:
             self.defer_depth -= 1
-            self.current_raises, self.current_caught_errors, self.current_rethrow_errors = saved
+            self.current_raises, self.handled_errors, self.current_rethrow_errors = saved
         if not self.assignment.unchanged_since(before):
             raise SemanticError(
                 'A deferred statement cannot assign a variable declared outside it '
@@ -1496,46 +1516,56 @@ class SemanticPass:
         self.assignment.restore(before)
 
     def _validate_try(self, statement: Try, scope: SemanticScope, allow_return: bool) -> None:
-        """A handler starts from the states at the points in the body that can
-        raise the error it catches. A second handler for an error, and a handler
-        that no reachable point in the body raises into, are rejected (D22)."""
-        catch_error_names = [self._validate_catch_clause(catch) for catch in statement.catches]
-        for index, (catch, error_name) in enumerate(zip(statement.catches, catch_error_names)):
-            if error_name in catch_error_names[:index]:
-                raise SemanticError(
-                    f'A second handler for "{error_name}" can never run.', catch.span
-                )
+        """Each error the body raises goes to the first handler that catches it.
+        A handler starts from the states at the points that raise into it, and
+        every handler must be able to run (D22): each error it lists must reach
+        it from a reachable point in the body, and a catch-all must receive one."""
+        handlers = [self._validate_catch_clause(catch) for catch in statement.catches]
+        self._reject_shadowed_handlers(statement.catches, handlers)
         initial = self.assignment.snapshot()
         outcomes: list[AssignmentState] = []
 
-        previous_caught_errors = set(self.current_caught_errors)
-        context = self.assignment.enter_try(catch_error_names)
+        previous_handled_errors = self.handled_errors
+        context = self.assignment.enter_try([
+            frozenset(names) if catch.error_types else None
+            for catch, names in zip(statement.catches, handlers)
+        ])
         try:
-            self.current_caught_errors = previous_caught_errors | set(catch_error_names)
+            self.handled_errors = previous_handled_errors.with_handlers(handlers)
             self._validate_statements(statement.body, SemanticScope(scope), allow_return)
             outcomes.append(self.assignment.snapshot())
         finally:
-            self.current_caught_errors = previous_caught_errors
+            self.handled_errors = previous_handled_errors
             self.assignment.exit_try(context)
-        for catch, error_name in zip(statement.catches, catch_error_names):
-            if not context.reaches(error_name):
+        for catch, names, received in zip(statement.catches, handlers, context.received):
+            for error_name in names:
+                if error_name not in received:
+                    raise SemanticError(
+                        f'The handler for "{error_name}" is unreachable: nothing in the '
+                        'try body raises it.', catch.span,
+                    )
+            if not catch.error_types and not received:
                 raise SemanticError(
-                    f'The handler for "{error_name}" is unreachable: nothing in the '
-                    'try body raises it.', catch.span,
+                    'The catch-all handler is unreachable: every error the try body '
+                    'raises is caught before it.' if any(handlers) else
+                    'The catch-all handler is unreachable: nothing in the try body raises.',
+                    catch.span,
                 )
 
-        for catch, error_name in zip(statement.catches, catch_error_names):
-            self.assignment.restore(self.assignment.handler_state(context, error_name, initial))
+        for index, (catch, names) in enumerate(zip(statement.catches, handlers)):
+            self.assignment.restore(self.assignment.handler_state(context, index, initial))
             catch_scope = SemanticScope(scope)
             if catch.name is not None:
                 info = SymbolInfo(
-                    'variable', catch.error_type,
+                    'variable', catch.error_types[0],
                     module_name=self.current_module_name,
                     owned_local=True,
                 )
                 catch_scope.declare(catch.name, info)
                 self.assignment.declare_assigned(info.ownership_key)
-            self.current_rethrow_errors.append(error_name)
+            # `rethrow` raises the error the handler caught: one of those it
+            # lists, or for a catch-all one of those it received.
+            self.current_rethrow_errors.append(names or sorted(context.received[index]))
             try:
                 self._validate_statements(catch.body, catch_scope, allow_return)
                 outcomes.append(self.assignment.snapshot())
@@ -1543,8 +1573,25 @@ class SemanticPass:
                 self.current_rethrow_errors.pop()
         self.assignment.restore(self.assignment.join(outcomes, initial))
 
-    def _validate_catch_clause(self, catch: CatchClause) -> str:
-        return self._validate_error_type_reference(catch.error_type)
+    def _reject_shadowed_handlers(
+        self, catches: list[CatchClause], handlers: list[list[str]]
+    ) -> None:
+        """An error an earlier handler catches never reaches a later one."""
+        handled: set[str] = set()
+        for index, (catch, names) in enumerate(zip(catches, handlers)):
+            if any(not earlier.error_types for earlier in catches[:index]):
+                raise SemanticError('A handler after a catch-all handler can never run.', catch.span)
+            for position, error_name in enumerate(names):
+                if error_name in names[:position]:
+                    raise SemanticError(f'The handler lists "{error_name}" twice.', catch.span)
+                if error_name in handled:
+                    raise SemanticError(
+                        f'A second handler for "{error_name}" can never run.', catch.span
+                    )
+            handled.update(names)
+
+    def _validate_catch_clause(self, catch: CatchClause) -> list[str]:
+        return [self._validate_error_type_reference(error) for error in catch.error_types]
 
     def _validate_condition(
         self, expression: Expression, scope: SemanticScope, context: str

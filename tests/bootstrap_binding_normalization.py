@@ -510,12 +510,13 @@ class StageZeroBindings:
         if isinstance(node, ast.Try):
             self._visit(source, node.body, Scope(scope), aliases)
             for clause in node.catches:
-                self._type(source, clause.error_type, scope, aliases)
+                for error_type in clause.error_types:
+                    self._type(source, error_type, scope, aliases)
                 catch_scope = Scope(scope)
                 if clause.name:
                     catch_scope.bind(self._declare(
                         source, clause, clause.name, "catch_binding",
-                        after=clause.error_type.span.end_offset))
+                        after=clause.error_types[0].span.end_offset))
                 self._visit(source, clause.body, catch_scope, aliases)
             return
         if isinstance(node, ast.Match):

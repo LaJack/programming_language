@@ -55,6 +55,10 @@ FWRITE = ('extern "c" type FILE; extern "c" &inout FILE stdout; '
           '&inout FILE stream); ')
 
 
+HANDLER_ERRORS = ("struct A {} struct B {} void fa() raises A { raise A {}; } "
+                  "void fb() raises B { raise B {}; } ")
+
+
 def nested_box(depth: int) -> str:
     text = "i32"
     for _ in range(depth):
@@ -949,6 +953,47 @@ CASES += (
                      "struct F {} void fail() raises F { raise F {}; } "
                      "void f() { try { comptime if (false) { fail(); } } catch F { } }",
                      "is unreachable", Check(("comptime_value",))),
+    # Wider handlers (D22): `catch A, B { }` and the catch-all `catch { }`.
+    DifferentialCase("handler_for_several_errors",
+                     HANDLER_ERRORS + "void f() { try { fa(); fb(); } catch A, B { } }",
+                     None, Check()),
+    DifferentialCase("handler_lists_an_error_nothing_raises",
+                     HANDLER_ERRORS + "void f() { try { fa(); } catch A, B { } }",
+                     "is unreachable", Reject("type.unreachable-handler")),
+    DifferentialCase("error_listed_twice_in_a_handler",
+                     HANDLER_ERRORS + "void f() { try { fa(); } catch A, A { } }",
+                     'lists "A" twice', Reject("type.duplicate-handler")),
+    DifferentialCase("error_listed_by_an_earlier_handler",
+                     HANDLER_ERRORS + "void f() { try { fa(); fb(); } catch A { } catch B, A { } }",
+                     "can never run", Reject("type.duplicate-handler")),
+    DifferentialCase("binding_a_handler_for_several_errors",
+                     HANDLER_ERRORS + "void f() { try { fa(); fb(); } catch A, B e { } }",
+                     "single error type can bind", Reject("parse.invalid-catch-binding")),
+    DifferentialCase("catch_all_catches_undeclared_errors",
+                     HANDLER_ERRORS + "void f() { try { fa(); fb(); } catch { } }",
+                     None, Check()),
+    DifferentialCase("catch_all_nothing_raises",
+                     HANDLER_ERRORS + "void f() { try { print(1); } catch { } }",
+                     "catch-all handler is unreachable", Reject("type.unreachable-handler")),
+    DifferentialCase("catch_all_after_every_error_is_caught",
+                     HANDLER_ERRORS + "void f() { try { fa(); } catch A { } catch { } }",
+                     "caught before it", Reject("type.unreachable-handler")),
+    DifferentialCase("handler_after_catch_all",
+                     HANDLER_ERRORS + "void f() { try { fa(); fb(); } catch { } catch A { } }",
+                     "after a catch-all", Reject("type.unreachable-handler")),
+    DifferentialCase("catch_all_rethrows_what_it_received",
+                     HANDLER_ERRORS + "void f() raises B { try { fa(); fb(); } catch A { } catch { rethrow; } }",
+                     None, Check()),
+    DifferentialCase("catch_all_rethrow_needs_a_declared_error",
+                     HANDLER_ERRORS + "void f() raises A { try { fa(); fb(); } catch { rethrow; } }",
+                     "does not declare it", Reject("type.unhandled-error")),
+    DifferentialCase("catch_all_starts_from_its_raise_points",
+                     HANDLER_ERRORS + "void f() { i32 x; try { fa(); x = 1; fb(); } "
+                     "catch A { } catch { x = 3; } i32 y = x; }",
+                     "possibly uninitialized", Reject("assignment.unassigned-read")),
+    DifferentialCase("catch_all_reached_through_inferred_errors",
+                     HANDLER_ERRORS + "void fi() raises { raise A {}; } void f() { try { fi(); } catch { } }",
+                     None, Check(("inferred_errors",))),
     DifferentialCase("global_without_initializer", "i32 g;",
                      'Global "g" needs an initializer', Reject("type.uninitialized-global")),
     DifferentialCase("global_array_without_initializer", "u8[4] g;",

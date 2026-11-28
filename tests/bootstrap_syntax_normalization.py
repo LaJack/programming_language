@@ -147,7 +147,8 @@ def _python_node(value):
     if isinstance(value, ast.Try):
         return n('try', body=python_node(value.body), catches=python_node(value.catches))
     if isinstance(value, ast.CatchClause):
-        return n('catch', name=value.name, error_type=python_type(value.error_type), body=python_node(value.body))
+        return n('catch', name=value.name, error_types=[python_type(error) for error in value.error_types],
+                 body=python_node(value.body))
     if isinstance(value, ast.Defer):
         return n('defer', on_error=value.on_error, body=python_node(value.body))
     if isinstance(value, ast.Block):
@@ -363,7 +364,7 @@ def bootstrap_nodes(source, output):
         if kind == 'try_statement':
             return n('try', body=one('body'), catches=many('catches'))
         if kind == 'catch_clause':
-            return n('catch', name=text('name') or None, error_type=one('error_type'), body=one('body'))
+            return n('catch', name=text('name') or None, error_types=many('error_types'), body=one('body'))
         if kind in {'return_statement', 'raise_statement', 'print_statement'}:
             role = 'error' if kind == 'raise_statement' else 'value'
             return n(kind.removesuffix('_statement'), **{role: one(role)})

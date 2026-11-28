@@ -395,7 +395,7 @@ class JackEmitPass:
         lines.extend(self._block_lines(statement.body, level + 1))
         lines.append(self._line(level, '}'))
         for catch in statement.catches:
-            lines[-1] += f' catch {self._catch_name(catch)} {{'
+            lines[-1] += f' catch {self._catch_name(catch)}{{'
             lines.extend(self._block_lines(catch.body, level + 1))
             lines.append(self._line(level, '}'))
         return '\n'.join(lines)
@@ -410,10 +410,11 @@ class JackEmitPass:
         raise JackEmitError(f'Unsupported for clause statement "{type(statement).__name__}".')
 
     def _catch_name(self, catch: CatchClause) -> str:
-        name = self._type_reference(catch.error_type)
+        """The handler's head after `catch`, with its trailing space."""
+        name = ', '.join(self._type_reference(error) for error in catch.error_types)
         if catch.name is not None:
             name += f' {catch.name}'
-        return name
+        return f'{name} ' if name else ''
 
     def _block_lines(self, statements: list[Statement], level: int) -> list[str]:
         return [self._statement(statement, level) for statement in statements]

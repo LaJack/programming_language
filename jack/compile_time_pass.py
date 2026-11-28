@@ -1521,7 +1521,7 @@ class CompileTimePass:
         body = self._apply_statements(statement.body, CompileTimeScope(scope))
         catches = [
             CatchClause(
-                self._apply_type_reference(catch.error_type, scope),
+                [self._apply_type_reference(error, scope) for error in catch.error_types],
                 catch.name,
                 self._apply_statements(catch.body, CompileTimeScope(scope)),
                 span=catch.span,
@@ -4329,28 +4329,29 @@ class CompileTimePass:
                 try_errors = self._infer_raises_from_statements(
                     statement.body, dict(env), functions, types, rethrow_errors
                 )
-                caught_error_names = {
-                    self._type_name(catch.error_type) for catch in statement.catches
-                }
-                self._merge_inferred_errors(
-                    errors,
-                    [
-                        error for error in try_errors
-                        if self._type_name(error) not in caught_error_names
-                    ],
-                )
+                # Each handler receives the errors no earlier handler catches; a
+                # rethrow raises the ones it received.
+                remaining = list(try_errors)
+                received: list[list[TypeReference]] = []
                 for catch in statement.catches:
+                    if catch.error_types:
+                        names = {self._type_name(error) for error in catch.error_types}
+                        received.append([copy.deepcopy(error) for error in catch.error_types])
+                        remaining = [
+                            error for error in remaining if self._type_name(error) not in names
+                        ]
+                    else:
+                        received.append([copy.deepcopy(error) for error in remaining])
+                        remaining = []
+                self._merge_inferred_errors(errors, remaining)
+                for catch, rethrown in zip(statement.catches, received):
                     catch_env = dict(env)
                     if catch.name is not None:
-                        catch_env[catch.name] = catch.error_type
+                        catch_env[catch.name] = catch.error_types[0]
                     self._merge_inferred_errors(
                         errors,
                         self._infer_raises_from_statements(
-                            catch.body,
-                            catch_env,
-                            functions,
-                            types,
-                            [copy.deepcopy(catch.error_type)],
+                            catch.body, catch_env, functions, types, rethrown,
                         ),
                     )
         return errors
@@ -5081,7 +5082,7 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
             return self._execute_block(statement.body, scope, allow_return)
         except ComptimeRaisedError as err:
             for catch in statement.catches:
-                if self._catch_matches_error(catch.error_type.name, err):
+                if self._catch_matches_error(catch, err):
                     catch_scope = self._child_scope(scope)
                     if catch.name is not None:
                         catch_scope.declare(catch.name, copy.deepcopy(err.payload))
@@ -5096,10 +5097,10 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                 raise
             raise CompileTimeError(f'Unhandled comptime error "{err.type_name}".') from err
 
-    def _catch_matches_error(
-        self, error_name: str, err: ComptimeRaisedError
-    ) -> bool:
-        return error_name == err.type_name
+    def _catch_matches_error(self, catch: CatchClause, err: ComptimeRaisedError) -> bool:
+        return not catch.error_types or any(
+            error.name == err.type_name for error in catch.error_types
+        )
 
     def _eval_literal(
         self, literal: LiteralExpression, scope: CompileTimeScope

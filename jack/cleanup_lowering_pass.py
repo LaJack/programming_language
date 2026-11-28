@@ -269,16 +269,11 @@ class HIRStaticCleanupLoweringPass:
             try_errors = self._hir_statement_list_raised_errors(
                 statement.body, dict(env)
             )
-            caught = {
-                self._type_name(catch.error_type) for catch in statement.catches
-            }
-            self._merge_errors(
-                errors, [error for error in try_errors if error not in caught]
-            )
+            self._merge_errors(errors, self._uncaught_errors(try_errors, statement.catches))
             for catch in statement.catches:
                 catch_env = dict(env)
                 if catch.name is not None:
-                    catch_env[catch.name] = catch.error_type
+                    catch_env[catch.name] = catch.error_types[0]
                 self._merge_errors(
                     errors,
                     self._hir_statement_list_raised_errors(
@@ -427,6 +422,18 @@ class HIRStaticCleanupLoweringPass:
         self, raises: Iterable[TypeReference]
     ) -> list[RaisedError]:
         return [self._type_name(error) for error in raises]
+
+    def _uncaught_errors(
+        self, errors: Iterable[RaisedError], catches: Iterable[HIRCatchClause]
+    ) -> list[RaisedError]:
+        """The errors that no handler of a `try` catches."""
+        remaining = list(errors)
+        for catch in catches:
+            if not catch.error_types:
+                return []
+            caught = {self._type_name(error) for error in catch.error_types}
+            remaining = [error for error in remaining if error not in caught]
+        return remaining
 
     def _merge_errors(
         self, target: list[RaisedError], source: Iterable[RaisedError]
@@ -855,7 +862,7 @@ class HIRStaticCleanupLoweringPass:
                         {
                             **env,
                             **(
-                                {catch.name: catch.error_type}
+                                {catch.name: catch.error_types[0]}
                                 if catch.name is not None
                                 else {}
                             ),
@@ -866,24 +873,20 @@ class HIRStaticCleanupLoweringPass:
                 )
                 for catch in statement.catches
             ]
-            if exit_actions:
-                caught = {self._type_name(catch.error_type) for catch in catches}
-                for error_name in try_errors:
-                    if error_name in caught:
-                        continue
-                    catches.append(
-                        HIRCatchClause(
-                            error_type=TypeReference(error_name),
-                            name=None,
-                            body=[
-                                *self._hir_exit_cleanup(exit_actions, statement.span, error_path=True
-                                ),
-                                HIRRethrow(span=statement.span),
-                            ],
-                            span=statement.span,
-                        )
+            # An error no handler catches leaves the enclosing scopes, so a last
+            # catch-all runs their cleanups and raises it again.
+            if exit_actions and self._uncaught_errors(try_errors, catches):
+                catches.append(
+                    HIRCatchClause(
+                        error_types=[],
+                        name=None,
+                        body=[
+                            *self._hir_exit_cleanup(exit_actions, statement.span, error_path=True),
+                            HIRRethrow(span=statement.span),
+                        ],
+                        span=statement.span,
                     )
-                    caught.add(error_name)
+                )
             return [replace(statement, body=body, catches=catches)]
 
         if isinstance(statement, (HIRBlock, HIRUnsafeBlock)):

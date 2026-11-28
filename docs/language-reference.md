@@ -821,19 +821,36 @@ catch AccessError err {
 }
 ```
 
-Inside a catch block, `rethrow;` raises the caught error again. A handler's
-body, including a `rethrow`, raises to the handlers around its `try`, not to the
-other handlers of the same `try`.
+A handler can list several error types, and `catch { }` handles every error
+that no earlier handler catches. Only a handler for a single type can bind the
+error:
 
-Every handler must be able to run (D22). A point in the `try` body that can run
-must raise the handler's error, and no inner handler may catch it first, so
-these are compile errors:
+```jack
+try {
+    run();
+}
+catch AccessError err { print(err.code); }
+catch ParseError, FormatError { print(1); }
+catch { print(2); }
+```
+
+Each error goes to the first handler that catches it, so a catch-all comes
+last. Inside a catch block, `rethrow;` raises the caught error again: one of
+the types the handler lists or, in a catch-all, one of the errors that reached
+it. A handler's body, including a `rethrow`, raises to the handlers around its
+`try`, not to the other handlers of the same `try`.
+
+Every handler must be able to run (D22). Each type a handler lists must be
+raised by a point in the `try` body that can run, and neither an inner handler
+nor an earlier handler of the same `try` may catch it first; a catch-all must
+receive some error. These are compile errors:
 
 ```jack
 try { print(1); } catch AccessError { }                  // nothing raises it
 try { try { write(); } catch AccessError { } }
 catch AccessError { }                                    // the inner one catches it
 try { write(); } catch AccessError { } catch AccessError { }  // a second handler
+try { write(); } catch AccessError { } catch { }         // nothing is left for it
 ```
 
 Code after a `return`, `raise` or `rethrow` reaches no handler, as for definite

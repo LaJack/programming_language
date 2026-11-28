@@ -823,11 +823,26 @@ ArenaHandle(SyntaxNode) parse_statement(
         while (advance_if(parser, context, "catch")) {
             SourceSpan catch_start = previous_span(parser);
             usize catch_children = child_list(parser);
-            push_child(parser, catch_children, parse_type_syntax(parser, context, diagnostics));
+            // `catch { }` lists no types; a binding follows a single type.
+            usize error_types = usize(0);
+            if (token_is(parser, context, "{") == false) {
+                push_child(parser, catch_children, parse_type_syntax(parser, context, diagnostics));
+                error_types = usize(1);
+                while (advance_if(parser, context, ",")) {
+                    push_child(parser, catch_children, parse_type_syntax(parser, context, diagnostics));
+                    error_types = error_types + usize(1);
+                }
+            }
             SourceSpan name = byte_span(context, catch_start.source_id(), catch_start.end_offset(),
                 catch_start.end_offset());
             if (current_is_identifier(parser) && token_is(parser, context, "{") == false) {
-                name = current_span(parser); parser.current = parser.current + usize(1);
+                if (error_types > usize(1)) {
+                    record_error(parser, diagnostics, "parse.invalid-catch-binding", current_span(parser),
+                        "only a handler for a single error type can bind it");
+                } else {
+                    name = current_span(parser);
+                }
+                parser.current = parser.current + usize(1);
             }
             push_child(parser, catch_children, parse_block(parser, context, diagnostics, SyntaxKind.block_statement));
             push_child(parser, children, insert_text_children_node(

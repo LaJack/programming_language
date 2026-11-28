@@ -36,14 +36,20 @@ class AssignmentState:
 
 
 class TryContext:
-    """The states a `try` body raises from, by the error each handler catches."""
+    """What a `try` body raises into each of its handlers: the states it raises
+    from and the errors, from reachable points only."""
 
-    def __init__(self, caught: Iterable[str]) -> None:
-        self.raised: dict[str, list[AssignmentState]] = {name: [] for name in caught}
+    def __init__(self, handlers: list[frozenset[str] | None]) -> None:
+        # Each handler's errors; None catches every error an earlier one does not.
+        self.handlers = handlers
+        self.raised: list[list[AssignmentState]] = [[] for _ in handlers]
+        self.received: list[set[str]] = [set() for _ in handlers]
 
-    def reaches(self, error: str) -> bool:
-        """Whether a reachable point in the body raises `error` into its handler."""
-        return bool(self.raised[error])
+    def handler_for(self, error: str) -> int | None:
+        for index, errors in enumerate(self.handlers):
+            if errors is None or error in errors:
+                return index
+        return None
 
 
 @dataclass
@@ -199,8 +205,8 @@ class DefiniteAssignment:
 
     # Raised errors.
 
-    def enter_try(self, caught: Iterable[str]) -> TryContext:
-        context = TryContext(caught)
+    def enter_try(self, handlers: list[frozenset[str] | None]) -> TryContext:
+        context = TryContext(handlers)
         self.tries.append(context)
         return context
 
@@ -210,19 +216,21 @@ class DefiniteAssignment:
             raise RuntimeError('Unbalanced try contexts in definite assignment.')
 
     def record_raise(self, errors: Iterable[str]) -> None:
-        """A point that may raise `errors`: each reaches the innermost enclosing
-        handler that catches it, with the current state."""
+        """A point that may raise `errors`: each reaches the first handler that
+        catches it in the innermost `try` with one, with the current state."""
         if not self.state.reachable:
             return
         for error in errors:
             for context in reversed(self.tries):
-                if error in context.raised:
-                    context.raised[error].append(self.snapshot())
+                handler = context.handler_for(error)
+                if handler is not None:
+                    context.raised[handler].append(self.snapshot())
+                    context.received[handler].add(error)
                     break
 
-    def handler_state(self, context: TryContext, error: str, base: AssignmentState) -> AssignmentState:
-        """Where a handler starts: the join of the states its error was raised from."""
-        return self.join(context.raised.get(error, []), base)
+    def handler_state(self, context: TryContext, handler: int, base: AssignmentState) -> AssignmentState:
+        """Where a handler starts: the join of the states its errors were raised from."""
+        return self.join(context.raised[handler], base)
 
 
 def place_label(root: str, projections: tuple[str, ...]) -> str:

@@ -279,7 +279,11 @@ Additions:
   is listed: `raises`, `catch` and `fatal`.
 - **Wider handlers.** `catch CapacityError, LayoutError { }` handles several
   types and `catch { }` handles every error the `try` body can raise. Only a
-  handler for a single type can bind the value.
+  handler for a single type can bind the value. Implemented 2026-11-28 (E4):
+  each error goes to the first handler that catches it, so a catch-all is last;
+  every type a handler lists must reach it and a catch-all must receive some
+  error, as for any handler; `rethrow` raises one of the listed types or, in a
+  catch-all, one of the errors that reached it.
 - **Expression form.** `T v = call() catch E => fallback;` handles errors of one
   call; several arms are separated by commas, and a fallback may also `raise`
   or `return`.

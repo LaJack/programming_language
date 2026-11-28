@@ -821,10 +821,28 @@ catch AccessError err {
 }
 ```
 
-Inside a catch block, `rethrow;` raises the caught error again.
+Inside a catch block, `rethrow;` raises the caught error again. A handler's
+body, including a `rethrow`, raises to the handlers around its `try`, not to the
+other handlers of the same `try`.
 
-Error payloads are currently restricted to concrete struct types without
-borrows, slices, or `str`.
+Every handler must be able to run (D22). A point in the `try` body that can run
+must raise the handler's error, and no inner handler may catch it first, so
+these are compile errors:
+
+```jack
+try { print(1); } catch AccessError { }                  // nothing raises it
+try { try { write(); } catch AccessError { } }
+catch AccessError { }                                    // the inner one catches it
+try { write(); } catch AccessError { } catch AccessError { }  // a second handler
+```
+
+Code after a `return`, `raise` or `rethrow` reaches no handler, as for definite
+assignment. A comptime branch that is not selected raises nothing, so a handler
+for an error raised only there is rejected. Comptime blocks are checked as they
+execute (D14), and the rule does not apply to a `try` inside one.
+
+Error types are concrete (non-generic) structs or unions. Their payloads cannot
+contain borrows, slices, or `str`; whether they should is still open (D22).
 
 ### Deferred Statements
 

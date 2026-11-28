@@ -19,7 +19,10 @@ invalid invocation, and 3 for required work that remains pending without errors.
 4. `validate_typed_tables` verifies identities, source references, direct indexes,
    signature ranges, pending-check indexes, conversions, and issue causes.
 5. `check_definite_assignment` (`assignment.jack`) checks definite assignment over
-   the typed bodies; it reads the tables and adds only diagnostics.
+   the typed bodies, and from the same raise points whether each handler can
+   run. It reads the tables and adds diagnostics, plus pending obligations for
+   handlers that wait on comptime code or inferred errors; `finish_typed_project`
+   validates the tables after it.
 
 The tables enforce declaration/body/check completion order and belong to one
 project. A required result missing from a supported production is an invariant
@@ -483,9 +486,24 @@ Next, as of 2026-11-20, in the order proposed to the maintainer:
   handler caught it. Tests: `tests/test_error_abi.py` (every conversion, on the
   interpreter and natively at -O0 and -O2), plus the LLVM emission and
   validation tests.
-  (E2) Reject a handler for an error its `try` body cannot raise and a second
-  handler for the same error, in stage 0 and the bootstrap (where the body's set
-  is pending, the check is pending too); fix the code that has either.
+  (E2) **Done.** A handler that no reachable point in its `try` body raises
+  into, and a second handler for the same error, are rejected. Reachability
+  comes from the raise points definite assignment already records: in stage 0
+  `TryContext.reaches` after the body (`_validate_try`), in the bootstrap
+  `check_handler_reached` in `assignment.jack` (`type.unreachable-handler`),
+  where a raised state now keeps its error; duplicates are
+  `report_duplicate_handlers` in `typing.jack` (`type.duplicate-handler`).
+  The bootstrap waits where stage 0 decides after comptime: a handler reached
+  only by an inferred error set defers as `inferred_errors`, and a `try` body
+  with a reachable comptime statement defers its unreached handlers as
+  `comptime_value`. Catch clauses now carry their own spans, so stage 0 reports
+  at the handler. Comptime blocks are checked as they execute (D14), so the
+  rule does not reach a `try` inside one. Code fixed: one dead handler in
+  `bootstrap/types.jack` (`FrontendProject.name` raises
+  `ProjectReferenceError`, not `NameReferenceError`); std, the examples and the
+  benchmarks had none. Tests: `HandlerReachabilityTests` in
+  `tests/test_error_effects.py` and the differential `handler_*`,
+  `second_handler_for_an_error` and `rethrow_reaches_the_outer_handler` cases.
   (E3) Named error sets (`errors Name { ... }`) in both parsers, with visibility
   and expansion wherever errors are listed, the LSP and the bootstrap.
   (E4) Handlers for several types and the catch-all `catch { }`.
@@ -698,6 +716,7 @@ Separate stage-0 defects, deliberately kept out of these commits:
 | Unsafe contexts | Unsafe calls and raw memory operations require permission | Unsafe functions/blocks, dereference, pointer and storage operations | `test_unsafe_calls_and_pointer_reads_require_unsafe_context` |
 | Nullability | Nullable pointers require evidence before use | Contextual null; binding/projection-aware branch and short-circuit facts; mutation invalidates facts | `test_nullable_pointer_refinement_is_binding_and_branch_local`, `test_field_refinement_distinguishes_owners_and_mutating_calls` |
 | Explicit errors | Calls, raises and rethrows must be handled or propagated | Explicit sets and nested catch contexts; inferred sets remain pending | `test_explicit_errors_are_caught_or_propagated`, `test_generic_bodies_still_check_independent_explicit_error_contracts` |
+| Handlers (D22) | Each handler is reached from a reachable raise point in its body; one handler per error | Raise points from definite assignment; duplicates by known type; inferred sets and comptime statements defer | Differential `handler_*`, `second_handler_for_an_error`, `rethrow_reaches_the_outer_handler` |
 | Struct literals | Every field is initialized exactly once with a compatible value | Completeness, duplicates, contextual literal ranges and substituted field types | `test_struct_literal_fields_are_complete_and_contextually_checked`, `test_generic_struct_literals_check_substituted_field_types` |
 | Copies (D15) | Every value copies as bytes; there is no copyability check and no `move` | Plain parameters, assignments, union payloads and plain matches accept types declaring `deinit`; receivers must be typed borrows | `test_plain_parameters_and_copies_accept_types_declaring_deinit`, `test_substituted_parameters_accept_types_declaring_deinit`, `test_plain_match_on_an_owned_place_copies_it`, `test_receivers_must_be_typed_borrows`; stage-0 `tests/test_copies.py` |
 | Release calls | Nothing is destroyed implicitly; `deinit` is an ordinary method | Explicit calls, including under `defer`, check like any method call | `test_deinit_is_called_explicitly_like_any_method`; stage-0 `test_types_with_deinit_copy_and_release_only_explicitly` |

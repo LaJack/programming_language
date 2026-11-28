@@ -247,7 +247,9 @@ Stored types, error payloads and implementation targets require complete generic
 applications, including nested arguments and borrowed or pointer-qualified types.
 Remaining declaration rules, interface coherence, dependent match checking and
 other expression forms remain unfinished.
-Definite assignment runs after typing (`bootstrap.assignment`). Comptime
+Definite assignment runs after typing (`bootstrap.assignment`); from the same
+raise points it rejects a handler nothing in its `try` body can reach, and the
+typing pass rejects a second handler for the same error (D22). Comptime
 execution, specialization, and HIR lowering are later passes; borrows have no
 lifetime or alias validation (D16). Status 1 means diagnosed
 errors, and 2 means invalid invocation. `--diagnostic-format stable` is

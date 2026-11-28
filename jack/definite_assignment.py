@@ -41,6 +41,10 @@ class TryContext:
     def __init__(self, caught: Iterable[str]) -> None:
         self.raised: dict[str, list[AssignmentState]] = {name: [] for name in caught}
 
+    def reaches(self, error: str) -> bool:
+        """Whether a reachable point in the body raises `error` into its handler."""
+        return bool(self.raised[error])
+
 
 @dataclass
 class Obligation:

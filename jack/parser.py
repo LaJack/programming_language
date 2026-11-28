@@ -1313,11 +1313,14 @@ class Parser:
         body = self._block()
         catches: list[CatchClause] = []
         while self._match_keyword('catch'):
+            start_token = self._previous()
             error_type = self._type_reference()
             binding_name = None
             if not self._check('{'):
                 binding_name = self._identifier_value('Expected catch binding name or { after catch type.')
-            catches.append(CatchClause(error_type, binding_name, self._block()))
+            catches.append(self._with_span(
+                CatchClause(error_type, binding_name, self._block()), start_token
+            ))
 
         if not catches:
             raise self._error(self._previous(), 'Expected catch after try block.')

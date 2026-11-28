@@ -7,6 +7,11 @@ module bootstrap.assignment;
 // joins drop unreachable paths, `&&` and `||` keep the states where they are
 // true and false, and a handler starts from the states at the operations that
 // raise the error it catches. Comptime code is not checked here (D14).
+//
+// The same raise points decide which handlers can run: a handler that no
+// reachable point in its `try` body raises into is an error (D22), like stage 0's
+// `_validate_try`. A handler reached only by errors not known yet, or a body
+// with a comptime statement, which may expand to code that raises, waits.
 
 import bootstrap.memory;
 import bootstrap.diagnostics;
@@ -39,15 +44,19 @@ struct AssignmentState {
 // The place a place expression denotes, as far as this analysis tracks it.
 union TrackedPlace { none; place(SymbolId root, SymbolLink field); }
 
-// A state raised into a handler of the enclosing `try`.
+// A state raised into a handler of the enclosing `try`, and the error raised
+// (not known when the raising operation's errors are not known yet).
 struct RaisedState {
     usize handler;
     AssignmentState state;
+    TypeResult error;
 }
 
 struct TryContext {
     Vector(TypeResult, Memory) caught;
     Vector(RaisedState, Memory) raised;
+    // Whether a reachable comptime statement in the body may raise into it.
+    bool comptime_code;
 }
 
 // A sized `&out` parameter, which every normal return must leave assigned.
@@ -505,13 +514,51 @@ void record_raise(&inout AssignmentChecker checker, TypeResult error)
         while (handler < checker.tries.get(depth).caught.len()) {
             if (known == false || same_error(checker.tries.get(depth).caught.get(handler), error)) {
                 AssignmentState snapshot = copy_state(checker.memory, checker.state);
-                checker.tries.get_mut(depth).raised.push(RaisedState { handler = handler, state = snapshot });
+                checker.tries.get_mut(depth).raised.push(
+                    RaisedState { handler = handler, state = snapshot, error = error });
                 caught = true;
             }
             handler = handler + usize(1);
         }
         if (caught && known) { return; }
     }
+}
+
+// A comptime statement may expand to runtime code that raises anything, into
+// any enclosing handler; that is known once comptime code runs (D14).
+void record_comptime_raise(&inout AssignmentChecker checker) raises BoundsError {
+    if (checker.state.reachable == false) { return; }
+    usize depth = usize(0);
+    while (depth < checker.tries.len()) {
+        checker.tries.get_mut(depth).comptime_code = true;
+        depth = depth + usize(1);
+    }
+}
+
+// A handler nothing in its `try` body raises into can never run (D22).
+void check_handler_reached(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef clause, &in TryContext context, usize handler)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    if (known_result(context.caught.get(handler)) == false) { return; }
+    bool waits = context.comptime_code;
+    TypeDeferred reason = TypeDeferred.comptime_value;
+    usize index = usize(0);
+    while (index < context.raised.len()) {
+        &in RaisedState raised = context.raised.get(index);
+        if (raised.handler == handler) {
+            match (&in raised.error) {
+                .known(_) { return; }
+                .deferred(cause) { waits = true; reason = cause; }
+                // The raising operation is already an error.
+                .invalid(_) { return; }
+            }
+        }
+        index = index + usize(1);
+    }
+    if (waits) { table.add_pending(clause, reason); return; }
+    report(builder, diagnostics, clause, "type.unreachable-handler",
+        "nothing in the try body raises the error this handler catches");
 }
 
 void require_obligations(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
@@ -994,9 +1041,15 @@ void check_try(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
         index = index + usize(1);
     }
     Vector(RaisedState, Memory) raised(checker.memory, usize(0));
-    checker.tries.push(TryContext { caught = caught, raised = raised });
+    checker.tries.push(TryContext { caught = caught, raised = raised, comptime_code = false });
     check_statement_link(checker, builder, table, diagnostics, node, body);
     TryContext context = checker.tries.pop();
+    index = usize(0);
+    while (index < catches.len()) {
+        check_handler_reached(builder, table, diagnostics,
+            range_child(builder.project(), node, catches, index), context, index);
+        index = index + usize(1);
+    }
     Vector(AssignmentState, Memory) outcomes(checker.memory, usize(0));
     outcomes.push(copy_state(checker.memory, checker.state));
     index = usize(0);
@@ -1032,12 +1085,17 @@ void check_statement(&inout AssignmentChecker checker, &inout ProjectBuilder bui
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
         ProjectReferenceError, FrontendReferenceError {
-    if (table.in_comptime_region(node)) { return; }
+    // A comptime statement opens its own region.
+    if (table.in_comptime_region(node)) {
+        if (builder.project().frontend().node(node).kind() == SyntaxKind.comptime_statement) {
+            record_comptime_raise(checker);
+        }
+        return;
+    }
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .block_statement(statements) { check_statements(checker, builder, table, diagnostics, node, statements); }
         .unsafe_block(body) { check_statements(checker, builder, table, diagnostics, node, body); }
-        .comptime_statement(_) { }
         .defer_statement(statement) { check_deferred(checker, builder, table, diagnostics, node, statement); }
         .errdefer_statement(statement) { check_deferred(checker, builder, table, diagnostics, node, statement); }
         .expression_statement(expression) { check_link(checker, builder, table, diagnostics, node, expression); }

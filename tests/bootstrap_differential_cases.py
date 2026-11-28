@@ -887,7 +887,8 @@ CASES += (
                      "possibly uninitialized", Reject("assignment.unassigned-read")),
     DifferentialCase("handler_reached_from_uncaught_inner_error",
                      "struct F {} struct G {} void fail() raises F { raise F {}; } "
-                     "void f() raises F { i32 x; try { try { fail(); } catch G { } x = 1; fail(); } "
+                     "void other() raises G { raise G {}; } "
+                     "void f() raises F { i32 x; try { try { other(); fail(); } catch G { } x = 1; fail(); } "
                      "catch F { i32 y = x; } }",
                      "possibly uninitialized", Reject("assignment.unassigned-read")),
     DifferentialCase("rethrow_after_assignment_reaches_outer_handler",
@@ -906,6 +907,48 @@ CASES += (
                      "bool check(&out i32 v) { v = 1; return true; } "
                      "void f(bool c) { i32 x; if (c && check(x)) { i32 y = x; } }",
                      None, Check()),
+    # Handlers (D22): a handler that no reachable point in its `try` body raises
+    # into, or a second handler for the same error, can never run. The
+    # bootstrap waits where comptime code or an inferred error set decides.
+    DifferentialCase("handler_nothing_raises",
+                     "struct F {} void f() { try { i32 x = 1; } catch F { } }",
+                     "is unreachable", Reject("type.unreachable-handler")),
+    DifferentialCase("handler_for_error_an_inner_handler_catches",
+                     "struct F {} void fail() raises F { raise F {}; } "
+                     "void f() { try { try { fail(); } catch F { } } catch F { } }",
+                     "is unreachable", Reject("type.unreachable-handler")),
+    DifferentialCase("handler_after_return",
+                     "struct F {} void fail() raises F { raise F {}; } "
+                     "void f() { try { return; fail(); } catch F { } }",
+                     "is unreachable", Reject("type.unreachable-handler")),
+    DifferentialCase("second_handler_for_an_error",
+                     "struct F {} void fail() raises F { raise F {}; } "
+                     "void f() { try { fail(); } catch F { } catch F { } }",
+                     "can never run", Reject("type.duplicate-handler")),
+    DifferentialCase("handler_before_the_function_propagates",
+                     "struct F {} void fail() raises F { raise F {}; } "
+                     "void f() raises F { try { fail(); } catch F { } }",
+                     None, Check()),
+    DifferentialCase("rethrow_reaches_the_outer_handler",
+                     "struct F {} void fail() raises F { raise F {}; } "
+                     "void f() { try { try { fail(); } catch F { rethrow; } } catch F { } }",
+                     None, Check()),
+    DifferentialCase("handler_reached_through_inferred_errors",
+                     "struct F {} void fail() raises { raise F {}; } "
+                     "void f() { try { fail(); } catch F { } }",
+                     None, Check(("inferred_errors",))),
+    DifferentialCase("handler_unreached_through_inferred_errors",
+                     "struct F {} struct G {} void fail() raises { raise F {}; } "
+                     "void f() { try { fail(); } catch F { } catch G { } }",
+                     "is unreachable", Check(("inferred_errors",))),
+    DifferentialCase("handler_reached_from_selected_comptime_branch",
+                     "struct F {} void fail() raises F { raise F {}; } "
+                     "void f() { try { comptime if (true) { fail(); } } catch F { } }",
+                     None, Check(("comptime_value",))),
+    DifferentialCase("handler_unreached_from_discarded_comptime_branch",
+                     "struct F {} void fail() raises F { raise F {}; } "
+                     "void f() { try { comptime if (false) { fail(); } } catch F { } }",
+                     "is unreachable", Check(("comptime_value",))),
     DifferentialCase("global_without_initializer", "i32 g;",
                      'Global "g" needs an initializer', Reject("type.uninitialized-global")),
     DifferentialCase("global_array_without_initializer", "u8[4] g;",

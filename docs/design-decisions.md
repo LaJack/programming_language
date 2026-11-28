@@ -268,10 +268,11 @@ aliases exist. Raw pointer aliases are left out until a use needs them.
 
 ### D22. Typed errors with named sets, wider handlers and fatal errors
 
-Accepted, not implemented, 2026-11-28. Resolves OPEN-3 with option A, plus fatal
-errors proposed by the maintainer. Errors stay typed values: a struct or union
-raised with `raise`, declared in `raises`, handled with `try`/`catch`, and
-carried in the return value without unwinding. Additions:
+Accepted, 2026-11-28; the additions are not implemented yet. Resolves OPEN-3
+with option A, plus fatal errors proposed by the maintainer. Errors stay typed
+values: a struct or union raised with `raise`, declared in `raises`, handled
+with `try`/`catch`, and carried in the return value without unwinding.
+Additions:
 
 - **Named error sets.** `errors StorageError { CapacityError, LayoutError,
   AllocationError }` names a set once; a set can appear wherever an error type
@@ -297,7 +298,13 @@ Fixed before the additions, decided the same day: errors travel as a tagged
 union sized to each function's own error set instead of one payload covering
 every error type in the program (implemented 2026-11-28, E1), and the checker
 rejects a handler for an error the `try` body cannot raise and a second handler
-for the same error.
+for the same error (implemented 2026-11-28, E2). A handler is reachable when a
+point in the body that can run raises its error and no inner handler catches it
+first; the points are the ones definite assignment (D17) tracks, so code after
+`return`, `raise` or `rethrow` reaches nothing. Comptime selection decides, so a
+handler for an error raised only in a discarded comptime branch is rejected.
+Comptime blocks are checked as they execute (D14), so the rule does not reach a
+`try` inside one.
 
 Rationale: in the bootstrap, six invariant errors (`ProjectReferenceError` and
 its kind) are 38% of all `raises` entries; with them, `BoundsError` and the

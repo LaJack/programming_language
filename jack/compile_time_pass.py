@@ -1524,6 +1524,7 @@ class CompileTimePass:
                 self._apply_type_reference(catch.error_type, scope),
                 catch.name,
                 self._apply_statements(catch.body, CompileTimeScope(scope)),
+                span=catch.span,
             )
             for catch in statement.catches
         ]

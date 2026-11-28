@@ -1122,10 +1122,7 @@ void validate_type_result(&in FrontendProject project, &in TypeTables tables,
 void validate_type_shape(&in FrontendProject project, &in TypeTables tables,
     TypeShape shape) raises ProjectReferenceError, FrontendReferenceError, BoundsError {
     match (&in shape) {
-        .primitive(name) {
-            try { project.name(name); }
-            catch NameReferenceError { raise ProjectReferenceError { }; }
-        }
+        .primitive(name) { project.name(name); }
         .nominal(owner, start, length) {
             SymbolKind kind = project.symbol(owner).symbol_kind();
             if (kind != SymbolKind.structure && kind != SymbolKind.sum_type

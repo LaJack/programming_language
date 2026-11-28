@@ -1497,8 +1497,14 @@ class SemanticPass:
 
     def _validate_try(self, statement: Try, scope: SemanticScope, allow_return: bool) -> None:
         """A handler starts from the states at the points in the body that can
-        raise the error it catches; with none it is unreachable."""
+        raise the error it catches. A second handler for an error, and a handler
+        that no reachable point in the body raises into, are rejected (D22)."""
         catch_error_names = [self._validate_catch_clause(catch) for catch in statement.catches]
+        for index, (catch, error_name) in enumerate(zip(statement.catches, catch_error_names)):
+            if error_name in catch_error_names[:index]:
+                raise SemanticError(
+                    f'A second handler for "{error_name}" can never run.', catch.span
+                )
         initial = self.assignment.snapshot()
         outcomes: list[AssignmentState] = []
 
@@ -1511,6 +1517,12 @@ class SemanticPass:
         finally:
             self.current_caught_errors = previous_caught_errors
             self.assignment.exit_try(context)
+        for catch, error_name in zip(statement.catches, catch_error_names):
+            if not context.reaches(error_name):
+                raise SemanticError(
+                    f'The handler for "{error_name}" is unreachable: nothing in the '
+                    'try body raises it.', catch.span,
+                )
 
         for catch, error_name in zip(statement.catches, catch_error_names):
             self.assignment.restore(self.assignment.handler_state(context, error_name, initial))

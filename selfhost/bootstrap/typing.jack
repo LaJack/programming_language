@@ -4302,6 +4302,33 @@ void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, No
         errors_start = error_start, errors_length = errors.len(), unknown_errors = unknown_errors });
 }
 
+// A second handler for an error can never run: the first one catches it (D22).
+void report_duplicate_handlers(&inout ProjectBuilder builder, &inout TypeTables table,
+    &inout DiagnosticBag diagnostics, NodeRef node, ChildRange catches)
+    raises CapacityError, LayoutError, AllocationError, BoundsError,
+        ProjectReferenceError, FrontendReferenceError {
+    usize index = usize(1);
+    while (index < catches.len()) {
+        NodeRef handler = range_child(builder.project(), node, catches, index);
+        TypeResult caught = table.result_for(handler);
+        bool duplicate = false;
+        usize earlier = usize(0);
+        while (earlier < index) {
+            TypeResult previous = table.result_for(range_child(builder.project(), node, catches, earlier));
+            match (&in caught) {
+                .known(id) { match (&in previous) { .known(other) { if (id.equals(other)) { duplicate = true; } } _ { } } }
+                _ { }
+            }
+            earlier = earlier + usize(1);
+        }
+        if (duplicate) {
+            record_check_error(builder, table, diagnostics, handler, TypeCheckKind.flow,
+                "type.duplicate-handler", "a second handler for the same error can never run");
+        }
+        index = index + usize(1);
+    }
+}
+
 void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, CheckingContext context)
     raises CapacityError, LayoutError, AllocationError, BoundsError,
@@ -4407,6 +4434,7 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
             }
         }
         .try_statement(body, catches) {
+            report_duplicate_handlers(builder, table, diagnostics, node, catches);
             Memory allocator = table.memory();
             Vector(TypeResult, Memory) errors(allocator, usize(0));
             usize index = usize(0);

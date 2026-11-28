@@ -2,7 +2,7 @@ import std.collections.vector;
 import std.memory;
 
 void run() raises CapacityError, LayoutError, AllocationError {
-    SystemAllocator allocator;
+    SystemAllocator allocator();
     Vector(i32, SystemAllocator) values(allocator, 0);
     usize index = usize(0);
     while (index < usize(20000000)) {

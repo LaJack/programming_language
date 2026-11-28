@@ -246,7 +246,7 @@ pub union SyntaxData {
     while_statement(NodeLink condition, NodeLink body);
     for_statement(NodeLink initializer, NodeLink condition, NodeLink update, NodeLink body);
     try_statement(NodeLink body, ChildRange catches);
-    // No error types for `catch { }`; a binding only with a single type.
+    // No error types for a catch-all; a binding only with a single type.
     catch_clause(SourceSpan name, ChildRange error_types, NodeLink body);
     return_statement(NodeLink value);
     raise_statement(NodeLink error);

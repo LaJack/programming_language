@@ -3358,7 +3358,7 @@ class CompileTimePass:
             else:
                 returned = self.executor._execute_statements(statements, scope, allow_return=True)
         except ComptimeRaisedError as err:
-            if self.executor.lexical_depth:
+            if self.executor.propagates_errors():
                 raise
             raise CompileTimeError(
                 f'Unhandled comptime error "{err.type_name}".'
@@ -4857,8 +4857,16 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         self.compile_time_pass = compile_time_pass
         self.caught_errors: list[ComptimeRaisedError] = []
         self.lexical_depth = 0
+        # The enclosing `try` bodies being executed.
+        self.handler_depth = 0
         # Set while binding a sized `&out` argument, which need not hold a value.
         self.assigning_borrow = False
+
+    def propagates_errors(self) -> bool:
+        """Whether an error leaving the current code can still be caught: by a
+        `try` around it or within the enclosing comptime block, whose entry
+        reports it otherwise. Outside both, it is reported where it escapes."""
+        return bool(self.lexical_depth or self.handler_depth)
 
     def _execute_statement(self, statement, scope, allow_return):
         if isinstance(statement, Block):
@@ -5079,7 +5087,11 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
         self, statement: Try, scope: CompileTimeScope, allow_return: bool
     ):
         try:
-            return self._execute_block(statement.body, scope, allow_return)
+            self.handler_depth += 1
+            try:
+                return self._execute_block(statement.body, scope, allow_return)
+            finally:
+                self.handler_depth -= 1
         except ComptimeRaisedError as err:
             for catch in statement.catches:
                 if self._catch_matches_error(catch, err):
@@ -5093,7 +5105,7 @@ class CompileTimeExecutor(ExecutionEngine[LiteralExpression, CompileTimeScope]):
                         return self._execute_statements(catch.body, catch_scope, allow_return)
                     finally:
                         self.caught_errors.pop()
-            if self.lexical_depth:
+            if self.propagates_errors():
                 raise
             raise CompileTimeError(f'Unhandled comptime error "{err.type_name}".') from err
 

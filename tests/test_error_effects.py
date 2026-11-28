@@ -17,7 +17,7 @@ from jack.cleanup_lowering_pass import (
     HIRStaticCleanupLoweringPass,
     lower_hir_static_cleanups,
 )
-from jack.compile_time_pass import apply_compile_time_pass
+from jack.compile_time_pass import CompileTimeError, apply_compile_time_pass
 from jack.hir_lowering_pass import lower_to_hir
 from jack.hir_nodes import (
     HIRPrint,
@@ -540,6 +540,23 @@ class ErrorEffectsTests(unittest.TestCase):
         '''), print_handler=messages.append)
 
         self.assertEqual(['err.code = 11'], messages)
+
+    def test_compile_time_try_catches_errors_raised_in_called_functions(self):
+        # Not only inside a `comptime { }` block: a bare `comptime try` used to
+        # report the error where it left the called function.
+        source = access_error_source() + fail_source(13) + '''
+            void relay() raises AccessError { fail(); }
+        '''
+        messages: list[str] = []
+        apply_compile_time_pass(parse(source + '''
+            comptime try { relay(); } catch AccessError err { print(err.code); }
+            comptime try {
+                try { relay(); } catch AccessError { rethrow; }
+            } catch AccessError err { print(err.code); }
+        '''), print_handler=messages.append)
+        self.assertEqual(['err.code = 13', 'err.code = 13'], messages)
+        with self.assertRaisesRegex(CompileTimeError, 'Unhandled comptime error'):
+            apply_compile_time_pass(parse(source + 'comptime { relay(); }'), print_handler=None)
 
     def test_compile_time_try_catch_can_bind_struct_literal_payload(self):
         messages: list[str] = []

@@ -523,9 +523,9 @@ Next, as of 2026-11-20, in the order proposed to the maintainer:
   Tests: `tests/test_error_handlers.py` (static rules; dispatch on the
   interpreter, natively at -O0 and -O2, and at comptime) and the differential
   `*catch_all*`, `handler_for_several_errors` and `error_listed_*` cases.
-  Found on the way, fixed separately: a bare `comptime try` cannot catch an
-  error raised inside a function it calls, only one inside a `comptime { }`
-  block can.
+  Found on the way and fixed in its own commit: a bare `comptime try` could
+  not catch an error raised inside a function it calls, only one inside a
+  `comptime { }` block could (`CompileTimeExecutor.propagates_errors`).
   (E3) Named error sets (`errors Name { ... }`) in both parsers, with visibility
   and expansion wherever errors are listed (`raises`, handlers, and later
   `fatal`), the LSP and the bootstrap.

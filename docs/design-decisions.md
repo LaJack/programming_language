@@ -328,6 +328,17 @@ Additions:
   with bit 30 set, which no handler's tag matches and which a catch-all in the
   source lets pass, while the catch-alls cleanup lowering adds still run;
   `jack_fatal` in the C runtime prints the report and aborts.
+  Decided 2026-11-29 while measuring E7: the report names the file by its
+  module's path under the module root (`bootstrap/source.jack`, or `main.jack`
+  for an entry file named after its stem) instead of its absolute path, which
+  every native program then contained, so a binary no longer depends on or
+  reveals the directory it was built in, and the site strings are half as
+  long. Open to revision, like Swift's choice of `#fileID` for the same
+  reasons. Found by the same measurement: a call whose errors all become fatal
+  now marks the tag without testing which error it carries, or tests only the
+  mark when the callee can return one already fatal. Testing each error, with
+  a path for errors that cannot occur, made small accessors too large for LLVM
+  to inline and the bootstrap's self-check 18% slower.
 
 Fixed before the additions, decided the same day: errors travel as a tagged
 union sized to each function's own error set instead of one payload covering

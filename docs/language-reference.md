@@ -908,13 +908,21 @@ TypeId lookup(&in Table table, usize index) {
 A fatal error leaves each frame like any error, running `defer` and
 `errdefer`, but no handler catches it, not even a catch-all; at the top the
 program reports the error and where it became fatal, the call or `raise` and
-its function, and aborts. A function that lists the error still propagates it
-normally, and a handler in the function can still catch it before it becomes
-fatal. An inferred `raises` clause in the module never includes a fatal
-error. The functions a fatal error can leave keep the error return convention
-without listing it. The interpreter reports a fatal error as a run-time error;
-at comptime it is a compile error. `fatal` is a keyword only in this
-declaration, and the list may name error sets.
+its function, and aborts:
+
+```text
+fatal error: ProjectReferenceError at bootstrap/typing.jack:6:12 in function "lookup"
+```
+
+The file is named by its module's path under the module root, or by its own
+name for an entry file without a module declaration, so a program does not
+carry the directory it was built in. A function that lists the error still
+propagates it normally, and a handler in the function can still catch it
+before it becomes fatal. An inferred `raises` clause in the module never
+includes a fatal error. The functions a fatal error can leave keep the error
+return convention without listing it. The interpreter reports a fatal error as
+a run-time error; at comptime it is a compile error. `fatal` is a keyword only
+in this declaration, and the list may name error sets.
 
 ### Error Sets
 

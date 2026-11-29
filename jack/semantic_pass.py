@@ -1,5 +1,6 @@
 from dataclasses import dataclass, field, replace
 import copy
+from pathlib import PurePosixPath
 
 try:
     from .ast_nodes import MemberExpression
@@ -194,6 +195,17 @@ class SemanticScope:
 
 
 RUNTIME_SCALAR_TYPES = {'str', 'c_char', 'c_void', *BUILTIN_TYPE_SPECS.keys()}
+
+
+def _module_file(module_name: str | None, source_path: str | None) -> str:
+    """A source file as a fatal-error report names it: its module's path
+    under the module root (`bootstrap/source.jack`), or `main.jack` for an
+    entry file named after its stem, so a binary does not carry the directory
+    it was built in."""
+    if module_name is None:
+        return PurePosixPath(source_path).name if source_path else '<source>'
+    suffix = PurePosixPath(source_path).suffix if source_path else '.jack'
+    return str(PurePosixPath(*module_name.split('.'))) + (suffix or '.jack')
 
 
 def _source_function_name(name: str) -> str:
@@ -1424,10 +1436,8 @@ class SemanticPass:
         if site is None:
             raise SemanticError(f'Fatal error "{error_name}" has no raise site.')
         span = site.span
-        where = (
-            f'{span.source_path or "<source>"}:{span.start_line}:{span.start_column}'
-            if span is not None else '<source>'
-        )
+        file = _module_file(self.current_module_name, span.source_path if span else None)
+        where = f'{file}:{span.start_line}:{span.start_column}' if span is not None else file
         function = self.current_function_name
         owner = f'function "{_source_function_name(function)}"' if function else 'top-level code'
         errors, _ = self.fatal_sites.setdefault(id(site), (set(), f'{where} in {owner}'))

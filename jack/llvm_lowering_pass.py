@@ -1635,6 +1635,8 @@ class LLVMLoweringPass:
         self._propagate_error(
             tag, ErrorPayload(payload, layout.type_name, layout.size, layout.align),
             fatal_errors=call.fatal_errors, fatal_site=call.fatal_site,
+            raised=tuple(error.name for error in call.target.raises),
+            crossed=call.target.name in self.fatal_crossings,
         )
         self._b.start(success)
         value_type = self._type(call.type_ref)
@@ -1997,20 +1999,37 @@ class LLVMLoweringPass:
     def _propagate_error(
         self, tag: str, payload: ErrorPayload, *,
         fatal_errors: tuple[str, ...] = (), fatal_site: str | None = None,
+        raised: tuple[str, ...] | None = None, crossed: bool = True,
     ) -> None:
         """Send an error to the innermost handler, or out of the function. One
         of `fatal_errors` becomes fatal here (D22): the site is recorded and the
-        tag marked, so no handler matches it and it reaches the top."""
+        tag marked, so no handler matches it and it reaches the top.
+
+        `raised` lists the errors the tag can carry, when known, and `crossed`
+        whether it can also carry one already fatal. When every error it can
+        carry becomes fatal here, the tag is marked without testing which it
+        is, or after testing only the mark, so the path stays as small as the
+        one that propagates."""
         if fatal_errors:
-            is_fatal = None
-            for name in fatal_errors:
-                test = self._b.temp('fatal.match')
-                self._b.emit(f'{test} = icmp eq i32 {tag}, {self.error_tags[name]}')
-                if is_fatal is not None:
-                    either = self._b.temp('fatal.match')
-                    self._b.emit(f'{either} = or i1 {is_fatal}, {test}')
-                    test = either
-                is_fatal = test
+            every_error = raised is not None and set(raised) <= set(fatal_errors)
+            if every_error and not crossed:
+                self._propagate_error(self._mark_fatal(tag, fatal_site), payload)
+                return
+            if every_error:
+                mark = self._b.temp('fatal.mark')
+                self._b.emit(f'{mark} = and i32 {tag}, {FATAL_TAG}')
+                is_fatal = self._b.temp('fatal.match')
+                self._b.emit(f'{is_fatal} = icmp eq i32 {mark}, 0')
+            else:
+                is_fatal = None
+                for name in fatal_errors:
+                    test = self._b.temp('fatal.match')
+                    self._b.emit(f'{test} = icmp eq i32 {tag}, {self.error_tags[name]}')
+                    if is_fatal is not None:
+                        either = self._b.temp('fatal.match')
+                        self._b.emit(f'{either} = or i1 {is_fatal}, {test}')
+                        test = either
+                    is_fatal = test
             fatal_label = self._b.label('fatal')
             normal_label = self._b.label('error.propagate')
             self._b.terminate(f'br i1 {is_fatal}, label %{fatal_label}, label %{normal_label}')

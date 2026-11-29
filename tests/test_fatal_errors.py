@@ -58,7 +58,7 @@ def fatal_run(test, source: str, roots: dict[str, str] | None = None):
             with redirect_stdout(output):
                 Interpreter().eval_hir_program(deepcopy(frontend.program), ['program'])
         printed = [line.split(' = ')[-1] for line in output.getvalue().splitlines()]
-        report = str(raised.exception).replace(str(root) + '/', '')
+        report = str(raised.exception)
         for optimization in (0, 2):
             with test.subTest(optimization=optimization):
                 executable = root / f'program-{optimization}'
@@ -69,7 +69,9 @@ def fatal_run(test, source: str, roots: dict[str, str] | None = None):
                 result = subprocess.run([executable], capture_output=True, text=True, timeout=10)
                 test.assertEqual(-signal.SIGABRT, result.returncode, result.stderr)
                 test.assertEqual(output.getvalue(), result.stdout)
-                native = result.stderr.strip().replace(str(root) + '/', '')
+                # Files are named by module path, not where they were built.
+                test.assertNotIn(str(root).encode(), executable.read_bytes())
+                native = result.stderr.strip()
                 test.assertEqual(report, f'Fatal error "{native.split(" ")[2]}" at '
                                  f'{native.split(" at ", 1)[1]}.')
     return printed, report
@@ -215,6 +217,19 @@ class FatalPropagationTests(unittest.TestCase):
         self.assertEqual(['42', '4'], printed)
         self.assertIn('in function "Box.get"', report)
 
+    def test_an_error_already_fatal_keeps_its_site(self):
+        # `g` lets A become fatal and lists B. At the call in `h`, B becomes
+        # fatal as well, while an A already fatal keeps the site in `g`.
+        for first, error, where in ((True, 'A', 'g'), (False, 'B', 'h')):
+            with self.subTest(first=first):
+                _, report = fatal_run(self, ERRORS + f'''
+                    fatal A, B;
+                    void g(bool first) raises B {{ if (first) {{ fa(); }} fb(true); }}
+                    void h() {{ g({str(first).lower()}); }}
+                    i32 main(&in str[] arguments) {{ h(); return 0; }}
+                ''')
+                self.assertRegex(report, rf'^Fatal error "{error}" at .* in function "{where}"\.$')
+
     def test_top_level_code(self):
         printed, report = fatal_run(self, ERRORS + 'fatal A;\nprint(1);\nfa();\nprint(2);\n')
         self.assertEqual(['1'], printed)
@@ -238,7 +253,7 @@ class FatalPropagationTests(unittest.TestCase):
             pub void work() { defer print(1); fa(); }
         '''})
         self.assertEqual(['1'], printed)
-        self.assertIn('app/lib.jack', report)
+        self.assertRegex(report, r' at app/lib\.jack:\d+:\d+ in function "work"\.$')
 
 
 if __name__ == '__main__':

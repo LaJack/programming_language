@@ -4,6 +4,9 @@ pub struct LayoutError { }
 pub struct CapacityError { }
 pub struct AllocationError { }
 
+// The errors of allocating storage (D22), as std's signatures list them.
+pub errors StorageError { CapacityError, LayoutError, AllocationError }
+
 pub struct Layout {
     usize byte_size;
     usize byte_alignment;

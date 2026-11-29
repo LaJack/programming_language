@@ -9,11 +9,14 @@ from pathlib import Path
 from jack.compiler_driver import CompilationOptions, CompilerDriver
 from jack.interpreter import Interpreter
 from jack.runtime_externs import default_runtime_externs, malloc
+from tests.fatal_probes import interpreted_fatal_error, native_fatal_error
 
 
 ROOT = Path(__file__).resolve().parents[1]
 SELFHOST = ROOT / 'selfhost'
 
+# The harness treats storage and bounds failures as the bootstrap does (D22,
+# E7): they end the program, so only recoverable errors are listed.
 PRELUDE = '''
 import bootstrap.frontend;
 import bootstrap.source;
@@ -27,83 +30,78 @@ import std.memory;
 import bootstrap.memory;
 import std.string;
 
-SourceId add_text(&inout FrontendContext context, str text)
-    raises CapacityError, LayoutError, AllocationError, SourceMapError {
+fatal StorageError, BoundsError;
+
+SourceId add_text(&inout FrontendContext context, str text) {
     Memory allocator = context.memory();
     String(Memory) source(allocator, text);
     return context.add_source("fixture.jack", source);
 }
-Vector(Token, Memory) tokenize(&in FrontendContext context, SourceId source)
-    raises CapacityError, LayoutError, AllocationError, SourceMapError {
+Vector(Token, Memory) tokenize(&in FrontendContext context, SourceId source) {
     &in SourceMap sources = context.source_map();
     &in u8[] bytes = sources.bytes(source);
     Memory allocator = context.memory();
     return lex(Memory, source, bytes, allocator);
 }
 ParsedFileId parse_source(&inout FrontendContext context, SourceId source,
-    &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, SourceMapError,
-        BoundsError, ArenaHandleError, SyntaxValidationError, ParseFailed {
+    &inout DiagnosticBag diagnostics) raises ParseFailed {
     Vector(Token, Memory) tokens = tokenize(context, source);
     return parse_strict(context, source, tokens, diagnostics);
 }
-bool is_variable(&in FrontendContext context, NodeRef reference)
-    raises FrontendReferenceError {
+bool is_variable(&in FrontendContext context, NodeRef reference) {
     &in SyntaxNode node = context.node(reference);
     return node.kind() == SyntaxKind.variable_declaration;
 }
 '''
 
+# A probe named by the first argument runs where the program checks that
+# rejection and must end it with a fatal error; the code it returns otherwise
+# says which check failed.
 MAIN = '''
 i32 main(&in str[] arguments) {
-    try { return run(); }
-    catch CapacityError { return 10; }
-    catch LayoutError { return 11; }
-    catch AllocationError { return 12; }
-    catch SourceMapError { return 13; }
-    catch BoundsError { return 14; }
-    catch ArenaHandleError { return 15; }
-    catch SyntaxValidationError { return 16; }
+    str probe = "";
+    if (len(arguments) > usize(1)) { probe = arguments[1]; }
+    try { return run(probe); }
     catch ParseFailed { return 17; }
-    catch FrontendReferenceError { return 18; }
 }
 '''
 
 IDENTITIES = '''
-bool rejects_invalid_tree(&in FrontendContext context, SourceId source,
-    Vector(Token, Memory) tokens, usize mode)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+// Builds the tree a probe names, which the builder accepts but validation must
+// reject; false when the probe names no tree.
+bool validate_invalid_tree(&in FrontendContext context, SourceId source, str probe) {
+    Vector(Token, Memory) tokens = tokenize(context, source);
     SyntaxBuilder builder(context.memory(), source, tokens);
     SourceSpan span = source_span(source, usize(0), usize(1), usize(1), usize(1));
     ArenaHandle(SyntaxNode) root;
-    if (mode == usize(0)) {
+    if (probe == "tree-missing-child") {
         root = builder.insert(make_syntax_node(span, SyntaxData.print_statement(NodeLink.absent)));
-    } elif (mode == usize(1)) {
+    } elif (probe == "tree-wrong-child-kind") {
         ArenaHandle(SyntaxNode) child = builder.insert(make_syntax_node(span, SyntaxData.module_declaration(span)));
         root = builder.insert(make_syntax_node(span, SyntaxData.print_statement(NodeLink.present(child))));
-    } elif (mode == usize(2)) {
+    } elif (probe == "tree-shared-child") {
         ArenaHandle(SyntaxNode) child = builder.insert(make_syntax_node(span, SyntaxData.name_expression(span)));
         ArenaHandle(SyntaxNode) binary = builder.insert(make_syntax_node(span,
             SyntaxData.binary_expression(span, SyntaxOperator.add,
                 NodeLink.present(child), NodeLink.present(child))));
         root = builder.insert(make_syntax_node(span, SyntaxData.print_statement(NodeLink.present(binary))));
-    } elif (mode == usize(3)) {
+    } elif (probe == "tree-span-outside-source") {
         SourceSpan outside = source_span(source, usize(1), usize(2), usize(1), usize(2));
         ArenaHandle(SyntaxNode) child = builder.insert(make_syntax_node(outside, SyntaxData.name_expression(outside)));
         root = builder.insert(make_syntax_node(span, SyntaxData.print_statement(NodeLink.present(child))));
-    } else {
+    } elif (probe == "tree-invalid-node") {
         root = builder.insert(make_syntax_node(span, SyntaxData.invalid_statement));
+    } else {
+        return false;
     }
     builder.append_root(root);
     ParsedFile file(builder);
     &in SourceMap sources = context.source_map();
-    try { validate_syntax(sources, file); }
-    catch SyntaxValidationError { return true; }
-    return false;
+    validate_syntax(sources, file);
+    return true;
 }
 
-i32 run() raises CapacityError, LayoutError, AllocationError, SourceMapError,
-    BoundsError, ArenaHandleError, SyntaxValidationError, ParseFailed, FrontendReferenceError {
+i32 run(str probe) raises ParseFailed {
     ArenaAllocator arena(usize(4096));
     defer arena.deinit();
     Memory memory(arena);
@@ -113,31 +111,21 @@ i32 run() raises CapacityError, LayoutError, AllocationError, SourceMapError,
     SourceId other = add_text(second, "i32 other = 2;");
     if (source.equals(other)) { return 22; }
     DiagnosticBag diagnostics(memory, usize(1));
-    usize invalid_case = usize(0);
-    while (invalid_case < usize(5)) {
-        Vector(Token, Memory) invalid_tokens = tokenize(first, source);
-        if (rejects_invalid_tree(first, source, invalid_tokens, invalid_case) == false) { return 24; }
-        invalid_case = invalid_case + usize(1);
-    }
+    if (validate_invalid_tree(first, source, probe)) { return 24; }
     Vector(Token, Memory) missing_eof = tokenize(first, source);
     missing_eof.pop();
-    try { parse_strict(first, source, missing_eof, diagnostics); return 23; }
-    catch SourceMapError { }
+    if (probe == "missing-eof") { parse_strict(first, source, missing_eof, diagnostics); return 23; }
     ParsedFileId original = parse_source(first, source, diagnostics);
     NodeRef reference = first.root(original, usize(0));
     ParsedFileId reparse = parse_source(first, source, diagnostics);
     if (original.equals(reparse)) { return 1; }
     ParsedFileId other_file = parse_source(second, other, diagnostics);
-    try { second.file(original); return 2; }
-    catch FrontendReferenceError { }
-    try { second.node(reference); return 3; }
-    catch FrontendReferenceError { }
-    try { tokenize(first, other); return 4; }
-    catch SourceMapError { }
+    if (probe == "foreign-file") { second.file(original); return 2; }
+    if (probe == "foreign-node") { second.node(reference); return 3; }
+    if (probe == "foreign-source") { tokenize(first, other); return 4; }
     FrontendContext moved = first;
     if (is_variable(moved, reference) == false) { return 5; }
-    try { moved.root(original, usize(1)); return 6; }
-    catch FrontendReferenceError { }
+    if (probe == "missing-root") { moved.root(original, usize(1)); return 6; }
     Diagnostic existing = locationless_diagnostic(memory, DiagnosticSeverity.error, "test.existing", "existing");
     diagnostics.add(existing);
     parse_source(moved, source, diagnostics);
@@ -160,10 +148,23 @@ i32 run() raises CapacityError, LayoutError, AllocationError, SourceMapError,
 }
 '''
 
+# What each probe is rejected with, and where it becomes fatal.
+REJECTIONS = {
+    'tree-missing-child': ('SyntaxValidationError', 'validate_link'),
+    'tree-wrong-child-kind': ('SyntaxValidationError', 'validate_edge'),
+    'tree-shared-child': ('SyntaxValidationError', 'validate_syntax'),
+    'tree-span-outside-source': ('SyntaxValidationError', 'validate_edge'),
+    'tree-invalid-node': ('SyntaxValidationError', 'validate_payload'),
+    'missing-eof': ('SourceMapError', 'build_recovering_with_options'),
+    'foreign-source': ('SourceMapError', 'SourceMap.bytes'),
+    'foreign-file': ('FrontendReferenceError', 'FrontendContext.file'),
+    'foreign-node': ('FrontendReferenceError', 'FrontendContext.file'),
+    'missing-root': ('BoundsError', 'SyntaxBuilder.root'),
+}
+
 ALLOCATION_FAILURE = '''
 extern "c" void arm_failure();
-i32 run() raises CapacityError, LayoutError, AllocationError, SourceMapError,
-    BoundsError, ArenaHandleError, SyntaxValidationError, ParseFailed, FrontendReferenceError {
+i32 run(str probe) raises ParseFailed {
     ArenaAllocator arena(usize(4096));
     defer arena.deinit();
     Memory memory(arena);
@@ -172,11 +173,7 @@ i32 run() raises CapacityError, LayoutError, AllocationError, SourceMapError,
     DiagnosticBag diagnostics(memory, usize(4));
     Vector(Token, Memory) tokens = tokenize(context, source);
     arm_failure();
-    try { parse_strict(context, source, tokens, diagnostics); }
-    catch AllocationError {
-        if (context.file_count() != usize(0)) { return 2; }
-        return 12;
-    }
+    parse_strict(context, source, tokens, diagnostics);
     return 0;
 }
 '''
@@ -202,10 +199,15 @@ class BootstrapFrontendTests(unittest.TestCase):
         cls.temporary.cleanup()
 
     def test_context_identity_movement_reparse_and_strict_diagnostics(self):
+        program = deepcopy(self.frontend.program)
         with redirect_stdout(io.StringIO()):
             status = Interpreter(externs=default_runtime_externs()).eval_hir_program(
-                deepcopy(self.frontend.program), ['fixture'])
+                program, ['fixture'])
         self.assertEqual(0, status)
+        for name, error in REJECTIONS.items():
+            with self.subTest(probe=name):
+                self.assertEqual(
+                    error, interpreted_fatal_error(self, program, ['fixture', name]))
         for backend, optimization in [('llvm', 0), ('llvm', 2)]:
             with self.subTest(backend=backend, optimization=optimization):
                 executable = self.root / f'identity-{backend}-{optimization}'
@@ -215,8 +217,13 @@ class BootstrapFrontendTests(unittest.TestCase):
                                        output=executable, module_roots=(SELFHOST,)))
                 result = subprocess.run([executable], capture_output=True, text=True, timeout=20)
                 self.assertEqual((0, '', ''), (result.returncode, result.stdout, result.stderr))
+                for name, error in REJECTIONS.items():
+                    with self.subTest(probe=name):
+                        self.assertEqual(error, native_fatal_error(self, executable, [name]))
 
-    def test_parser_allocation_failures_release_every_allocation(self):
+    def test_parser_allocation_failures_are_fatal_and_release_every_allocation(self):
+        # Allocation failures are fatal in the bootstrap (D22, E7); the
+        # deferred statements they leave through still free every chunk.
         failures = [None]
         for fail_at in failures:
             with self.subTest(fail_at=fail_at):
@@ -239,10 +246,20 @@ class BootstrapFrontendTests(unittest.TestCase):
                     return pointer
 
                 externs = {**default_runtime_externs(), 'malloc': allocate, 'arm_failure': arm}
-                with redirect_stdout(io.StringIO()):
-                    status = Interpreter(externs=externs).eval_hir_program(self.failure_program, ['failure'])
-                self.assertEqual(0 if fail_at is None else 12, status)
+                if fail_at is None:
+                    with redirect_stdout(io.StringIO()):
+                        status = Interpreter(externs=externs).eval_hir_program(
+                            self.failure_program, ['failure'])
+                    self.assertEqual(0, status)
+                    failures.extend(range(1, count + 1))
+                else:
+                    error, _ = interpreted_fatal_error(
+                        self, self.failure_program, ['failure'], externs)
+                    self.assertEqual('AllocationError', error)
                 self.assertTrue(pointers)
                 self.assertTrue(all(not pointer.allocation.live for pointer in pointers))
-                if fail_at is None:
-                    failures.extend(range(1, count + 1))
+        self.assertGreater(len(failures), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

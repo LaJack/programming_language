@@ -10,6 +10,7 @@ import unittest
 
 from jack.compiler_driver import CompilationOptions, CompilerDriver
 from tests.bootstrap_interpreter_runner import run_hir_isolated
+from tests.fatal_probes import isolated_fatal_error, native_fatal_error
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,10 +33,12 @@ import std.memory;
 import bootstrap.memory;
 import std.string;
 
+// The harness treats storage failures and broken invariants as the bootstrap
+// does (D22, E7): they end the program.
+fatal StorageError, ProjectReferenceError;
+
 SymbolId declare_parameter(&inout ProjectBuilder builder, ParsedFileId file, ChildRange parameters,
-    ScopeId scope, usize index, str spelling)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError,
-        FrontendReferenceError, NameReferenceError {
+    ScopeId scope, usize index, str spelling) {
     NodeRef node = builder.project().frontend().reference(file, builder.project().frontend().file(file).child(parameters, index));
     SyntaxData parameter = builder.project().frontend().node(node).payload();
     match (&in parameter) {
@@ -47,9 +50,10 @@ SymbolId declare_parameter(&inout ProjectBuilder builder, ParsedFileId file, Chi
     }
 }
 
-i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
-    ProjectReferenceError, FrontendReferenceError, SourceMapError,
-    SyntaxValidationError, ArenaHandleError, NameReferenceError, Utf8Error {
+// A probe named by the first argument runs where the program checks that
+// rejection and must end it with a fatal error; the code it returns otherwise
+// says which check failed.
+i32 run(str probe) {
     ArenaAllocator arena(usize(4096));
     defer arena.deinit();
     Memory memory(arena);
@@ -161,20 +165,20 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     TypeId fixed = apply_type(project, tables, direct_array, literal, usize(0));
     TypeShape fixed_shape = tables.shape(fixed);
     match (&in fixed_shape) { .array(element, count) { if (element.equals(byte_type) == false || count != usize(4)) { return 12; } } _ { return 13; } }
-    bool rejected = false;
     Memory invalid_allocator = memory;
     Vector(SubstitutionBinding, Memory) invalid_bindings(invalid_allocator, usize(2));
     invalid_bindings.push(SubstitutionBinding { parameter = n, argument = TypeArgument.type_value(byte_type) });
-    try { tables.terms_mut().intern_substitution(project, invalid_bindings.as_slice()); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 19; }
+    if (probe == "substitution-binds-type-to-value") {
+        tables.terms_mut().intern_substitution(project, invalid_bindings.as_slice());
+        return 19;
+    }
     invalid_bindings.clear();
     invalid_bindings.push(SubstitutionBinding { parameter = n, argument = TypeArgument.value(one) });
     invalid_bindings.push(SubstitutionBinding { parameter = n, argument = TypeArgument.value(three) });
-    rejected = false;
-    try { tables.terms_mut().intern_substitution(project, invalid_bindings.as_slice()); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 20; }
+    if (probe == "substitution-binds-twice") {
+        tables.terms_mut().intern_substitution(project, invalid_bindings.as_slice());
+        return 20;
+    }
     tables.terms_mut().add_origin(project, one, root, empty);
     usize origins_before = tables.terms().origin_count();
     tables.terms_mut().add_origin(project, one, root, empty);
@@ -184,39 +188,37 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     SymbolicTables foreign_terms = symbolic_tables(foreign.identity_value(), memory);
     foreign_terms.begin(foreign.identity_value());
     TermId foreign_term = foreign_terms.intern(foreign, TermShape.integer(usize(1), int_type));
-    rejected = false;
-    try { tables.terms().term(foreign_term); } catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 15; }
-    rejected = false;
-    try { apply_term(project, tables, one, foreign_terms.substitution_at(usize(0)), usize(0)); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 21; }
+    if (probe == "foreign-term") { tables.terms().term(foreign_term); return 15; }
+    if (probe == "foreign-substitution") {
+        apply_term(project, tables, one, foreign_terms.substitution_at(usize(0)), usize(0));
+        return 21;
+    }
     tables.enter_bodies(project.identity_value());
     TypeTables moved = tables;
     TermShape retained = moved.terms().term(one).term_shape();
     match (&in retained) { .integer(value, _) { if (value != usize(1)) { return 17; } } _ { return 18; } }
     moved.finish_bodies(project.identity_value());
     validate_typed_tables(project, moved);
-    rejected = false;
-    try { moved.terms_mut(); } catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 16; }
+    if (probe == "terms-after-bodies") { moved.terms_mut(); return 16; }
     return 0;
 }
 i32 main(&in str[] arguments) {
-    try { return run(); }
-    catch CapacityError { return 40; }
-    catch LayoutError { return 41; }
-    catch AllocationError { return 42; }
-    catch BoundsError { return 43; }
-    catch ProjectReferenceError { return 44; }
-    catch FrontendReferenceError { return 45; }
-    catch SourceMapError { return 46; }
-    catch SyntaxValidationError { return 47; }
-    catch ArenaHandleError { return 48; }
-    catch NameReferenceError { return 49; }
-    catch Utf8Error { return 50; }
+    str probe = "";
+    if (len(arguments) > usize(1)) { probe = arguments[1]; }
+    return run(probe);
 }
 '''
+
+
+# What each probe is rejected with, and where it becomes fatal (D22, E7).
+REJECTIONS = {
+    'substitution-binds-type-to-value':
+        ('ProjectReferenceError', 'SymbolicTables.intern_substitution'),
+    'substitution-binds-twice': ('ProjectReferenceError', 'SymbolicTables.intern_substitution'),
+    'foreign-term': ('ProjectReferenceError', 'SymbolicTables.term'),
+    'foreign-substitution': ('ProjectReferenceError', 'SymbolicTables.substitution'),
+    'terms-after-bodies': ('ProjectReferenceError', 'TypeTables.terms_mut'),
+}
 
 
 class SymbolicTypesTests(unittest.TestCase):
@@ -227,9 +229,14 @@ class SymbolicTypesTests(unittest.TestCase):
             driver = CompilerDriver(print_handler=None)
             # One frontend serves the interpreter and every native build.
             frontend = driver.compile_frontend(entry, CompilationOptions(module_roots=ROOTS))
-            expected = run_hir_isolated(deepcopy(frontend.program), ["symbolic"], timeout=180,
+            program = deepcopy(frontend.program)
+            expected = run_hir_isolated(program, ["symbolic"], timeout=180,
                                         label="symbolic storage and substitution")
             self.assertEqual((0, "", ""), expected)
+            for name, rejection in REJECTIONS.items():
+                with self.subTest(probe=name):
+                    self.assertEqual(rejection, isolated_fatal_error(
+                        self, program, ["symbolic", name], timeout=180, label=name))
             for backend in ("llvm",):
                 for optimization in (0, 2):
                     with self.subTest(backend=backend, optimization=optimization):
@@ -243,6 +250,10 @@ class SymbolicTypesTests(unittest.TestCase):
                         result = subprocess.run([executable], capture_output=True,
                                                 text=True, timeout=30)
                         self.assertEqual(expected, (result.returncode, result.stdout, result.stderr))
+                        for name, rejection in REJECTIONS.items():
+                            with self.subTest(probe=name):
+                                self.assertEqual(rejection, native_fatal_error(
+                                    self, executable, [name]))
                         print(f"symbolic {backend} -O{optimization}: "
                               f"{time.perf_counter() - started:.2f}s", file=sys.stderr, flush=True)
 

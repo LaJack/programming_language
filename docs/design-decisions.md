@@ -268,8 +268,9 @@ aliases exist. Raw pointer aliases are left out until a use needs them.
 
 ### D22. Typed errors with named sets, wider handlers and fatal errors
 
-Accepted, 2026-11-28; the additions are not implemented yet. Resolves OPEN-3
-with option A, plus fatal errors proposed by the maintainer. Errors stay typed
+Accepted, 2026-11-28, and implemented in steps E1 to E7 by 2026-11-29 (see
+`docs/selfhost-type-checking.md`). Resolves OPEN-3 with option A, plus fatal
+errors proposed by the maintainer. Errors stay typed
 values: a struct or union raised with `raise`, declared in `raises`, handled
 with `try`/`catch`, and carried in the return value without unwinding.
 Additions:
@@ -339,6 +340,25 @@ Additions:
   mark when the callee can return one already fatal. Testing each error, with
   a path for errors that cannot occur, made small accessors too large for LLVM
   to inline and the bootstrap's self-check 18% slower.
+
+For the bootstrap, decided 2026-11-28 (E7): its modules declare fatal the
+invariant errors (`ProjectReferenceError`, `FrontendReferenceError`,
+`NameReferenceError`, `SourceMapError`, `SyntaxValidationError`,
+`ArenaHandleError`), `BoundsError` and the allocation errors, which `std.memory`
+names `pub errors StorageError { CapacityError, LayoutError, AllocationError }`
+for std's own signatures too. Input errors (`IoError`, `Utf8Error`, the lexer
+specification errors) stay recoverable, and an internal failure prints the
+fatal report and aborts instead of a diagnostic. Implemented 2026-11-29: the
+bootstrap's 758 `raises` clauses became 123 and their 2,905 entries 136, and
+107 of the 111 handlers that only translated an error disappeared. The four
+left turn a `KeyNotFoundError` from `HashMap.get`, recoverable in `std`, into
+an invariant failure where a missing key means one. Tests that checked a
+rejection by catching an invariant error now run it as a probe that must end
+the program with the expected fatal error, and allocation failures must be
+fatal and still release every allocation. Removing clauses removed no code:
+the O2 bootstrap grew 3.5%, mostly its 1,498 fatal sites with their report
+strings, and its self-check became 7% slower through register spills in a
+quadratic member scan that predates E7 (`docs/selfhost-type-checking.md`).
 
 Fixed before the additions, decided the same day: errors travel as a tagged
 union sized to each function's own error set instead of one payload covering

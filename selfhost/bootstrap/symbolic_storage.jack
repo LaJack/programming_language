@@ -10,6 +10,8 @@ import std.collections.vector;
 import std.collections.hash_map;
 import std.memory;
 
+fatal ProjectReferenceError, FrontendReferenceError, BoundsError, StorageError;
+
 pub struct SymbolicHash {
     u64 bits;
 }
@@ -61,8 +63,7 @@ pub struct SymbolicTables {
     usize hits;
     Memory memory;
 
-    void begin(&inout self, usize identity)
-        raises ProjectReferenceError, CapacityError, LayoutError, AllocationError {
+    void begin(&inout self, usize identity) {
         if (identity == usize(0) || identity != self.identity || self.active || self.substitutions.len() != usize(0)) {
             raise ProjectReferenceError {};
         }
@@ -70,11 +71,11 @@ pub struct SymbolicTables {
         self.substitutions.push(SubstitutionRecord { start = usize(0), length = usize(0), hash = u64(17), next = usize(0) });
         self.substitution_index.insert(SymbolicHash { bits = u64(17) }, usize(1));
     }
-    void freeze(&inout self) raises ProjectReferenceError {
+    void freeze(&inout self) {
         if (self.active == false) { raise ProjectReferenceError {}; }
         self.active = false;
     }
-    void require_active(&in self) raises ProjectReferenceError {
+    void require_active(&in self) {
         if (self.active == false) { raise ProjectReferenceError {}; }
     }
     usize term_count(&in self) { return self.terms.len(); }
@@ -83,12 +84,10 @@ pub struct SymbolicTables {
     usize operand_count(&in self) { return self.operands.len(); }
     usize intern_hits(&in self) { return self.hits; }
     usize application_count(&in self) { return self.applications.len(); }
-    TermApplication application(&in self, usize index) raises ProjectReferenceError {
-        try { return self.applications.get(index); }
-        catch BoundsError { raise ProjectReferenceError {}; }
+    TermApplication application(&in self, usize index) {
+        return self.applications.get(index);
     }
-    TermLink applied(&in self, TermId input, SubstitutionId environment)
-        raises ProjectReferenceError {
+    TermLink applied(&in self, TermId input, SubstitutionId environment) {
         self.term(input); self.substitution(environment);
         SymbolicHash key = SymbolicHash { bits = application_hash(input, environment) };
         usize cursor = usize(0);
@@ -102,8 +101,7 @@ pub struct SymbolicTables {
         }
         return TermLink.absent;
     }
-    void record_application(&inout self, TermId input, SubstitutionId environment, TermId output)
-        raises ProjectReferenceError, CapacityError, LayoutError, AllocationError {
+    void record_application(&inout self, TermId input, SubstitutionId environment, TermId output) {
         self.require_active(); self.term(output);
         TermLink existing = self.applied(input, environment);
         match (&in existing) {
@@ -121,44 +119,38 @@ pub struct SymbolicTables {
         self.application_index.insert(key, self.applications.len() + usize(1));
         self.applications.push(TermApplication { input = input, environment = environment, output = output, next = head });
     }
-    TermId term_at(&in self, usize index) raises ProjectReferenceError {
+    TermId term_at(&in self, usize index) {
         if (index >= self.terms.len()) { raise ProjectReferenceError {}; }
         return TermId { project = self.identity, index = index };
     }
-    SubstitutionId substitution_at(&in self, usize index) raises ProjectReferenceError {
+    SubstitutionId substitution_at(&in self, usize index) {
         if (index >= self.substitutions.len()) { raise ProjectReferenceError {}; }
         return SubstitutionId { project = self.identity, index = index };
     }
-    TermRecord term(&in self, TermId id) raises ProjectReferenceError {
+    TermRecord term(&in self, TermId id) {
         if (id.project_identity() != self.identity || id.term_index() >= self.terms.len()) {
             raise ProjectReferenceError {};
         }
-        try { return self.terms.get(id.term_index()); }
-        catch BoundsError { raise ProjectReferenceError {}; }
+        return self.terms.get(id.term_index());
     }
-    SubstitutionRecord substitution(&in self, SubstitutionId id) raises ProjectReferenceError {
+    SubstitutionRecord substitution(&in self, SubstitutionId id) {
         if (id.project_identity() != self.identity || id.substitution_index() >= self.substitutions.len()) {
             raise ProjectReferenceError {};
         }
-        try { return self.substitutions.get(id.substitution_index()); }
-        catch BoundsError { raise ProjectReferenceError {}; }
+        return self.substitutions.get(id.substitution_index());
     }
-    TermId operand(&in self, usize index) raises ProjectReferenceError {
-        try { return self.operands.get(index); }
-        catch BoundsError { raise ProjectReferenceError {}; }
+    TermId operand(&in self, usize index) {
+        return self.operands.get(index);
     }
-    SubstitutionBinding binding(&in self, SubstitutionId id, usize index) raises ProjectReferenceError {
+    SubstitutionBinding binding(&in self, SubstitutionId id, usize index) {
         SubstitutionRecord record = self.substitution(id);
         if (index >= record.binding_count()) { raise ProjectReferenceError {}; }
-        try { return self.bindings.get(record.binding_start() + index); }
-        catch BoundsError { raise ProjectReferenceError {}; }
+        return self.bindings.get(record.binding_start() + index);
     }
-    TermOrigin origin(&in self, usize index) raises ProjectReferenceError {
-        try { return self.origins.get(index); }
-        catch BoundsError { raise ProjectReferenceError {}; }
+    TermOrigin origin(&in self, usize index) {
+        return self.origins.get(index);
     }
-    usize add_operand(&inout self, TermId id)
-        raises ProjectReferenceError, CapacityError, LayoutError, AllocationError {
+    usize add_operand(&inout self, TermId id) {
         self.require_active();
         self.term(id);
         usize index = self.operands.len();
@@ -166,8 +158,7 @@ pub struct SymbolicTables {
         return index;
     }
     void add_origin(&inout self, &in FrontendProject project, TermId term,
-        NodeRef node, SubstitutionId environment)
-        raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+        NodeRef node, SubstitutionId environment) {
         self.require_active();
         self.term(term);
         self.substitution(environment);
@@ -181,10 +172,20 @@ pub struct SymbolicTables {
         }
         self.origins.push(TermOrigin { term = term, node = node, environment = environment });
     }
-    NodeRef source_for(&in self, TermId id) raises ProjectReferenceError, BoundsError {
+    NodeRef source_for(&in self, TermId id) {
         return application_source(self, id, self.application_count(), usize(0));
     }
-    NodeRef original_source(&in self, TermId id) raises ProjectReferenceError, BoundsError {
+    // Whether a term records the syntax it was built from.
+    bool has_original_source(&in self, TermId id) {
+        self.term(id);
+        usize index = usize(0);
+        while (index < self.origins.len()) {
+            if (self.origins.get(index).value().equals(id)) { return true; }
+            index = index + usize(1);
+        }
+        return false;
+    }
+    NodeRef original_source(&in self, TermId id) {
         self.term(id);
         usize index = usize(0);
         while (index < self.origins.len()) {
@@ -194,8 +195,7 @@ pub struct SymbolicTables {
         }
         raise ProjectReferenceError {};
     }
-    TermId intern(&inout self, &in FrontendProject project, TermShape shape)
-        raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    TermId intern(&inout self, &in FrontendProject project, TermShape shape) {
         self.require_active();
         if (project.identity_value() != self.identity) { raise ProjectReferenceError {}; }
         u64 hash = term_fingerprint(project, self, shape);
@@ -220,8 +220,7 @@ pub struct SymbolicTables {
         return self.term_at(index);
     }
     SubstitutionId intern_substitution(&inout self, &in FrontendProject project,
-        &in SubstitutionBinding[] supplied)
-        raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+        &in SubstitutionBinding[] supplied) {
         self.require_active();
         if (project.identity_value() != self.identity) { raise ProjectReferenceError {}; }
         Memory allocator = self.memory;
@@ -314,11 +313,9 @@ pub struct SymbolicTables {
     }
 }
 
-NodeRef application_source(&in SymbolicTables tables, TermId id, usize before, usize depth)
-    raises ProjectReferenceError, BoundsError {
+NodeRef application_source(&in SymbolicTables tables, TermId id, usize before, usize depth) {
     if (depth >= usize(128)) { raise ProjectReferenceError {}; }
-    try { return tables.original_source(id); }
-    catch ProjectReferenceError { }
+    if (tables.has_original_source(id)) { return tables.original_source(id); }
     usize index = usize(0);
     while (index < before) {
         TermApplication application = tables.application(index);
@@ -337,22 +334,19 @@ pub bool equal_argument(TypeArgument a, TypeArgument b) {
     };
 }
 
-void validate_prior(&in SymbolicTables tables, TermId value, usize parent)
-    raises ProjectReferenceError {
+void validate_prior(&in SymbolicTables tables, TermId value, usize parent) {
     tables.term(value);
     if (value.term_index() >= parent) { raise ProjectReferenceError {}; }
 }
 
-void validate_prior_link(&in SymbolicTables tables, TermLink link, usize parent)
-    raises ProjectReferenceError {
+void validate_prior_link(&in SymbolicTables tables, TermLink link, usize parent) {
     match (&in link) {
         .absent { }
         .present(value) { validate_prior(tables, value, parent); }
     }
 }
 
-pub void validate_symbolic_tables(&in FrontendProject project, &in SymbolicTables tables)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+pub void validate_symbolic_tables(&in FrontendProject project, &in SymbolicTables tables) {
     if (tables.identity != project.identity_value() || tables.active
         || tables.substitutions.len() == usize(0)) { raise ProjectReferenceError {}; }
     usize index = usize(0);
@@ -453,7 +447,7 @@ pub void validate_symbolic_tables(&in FrontendProject project, &in SymbolicTable
     }
 }
 
-void validate_argument(&in SymbolicTables tables, TypeArgument argument) raises ProjectReferenceError {
+void validate_argument(&in SymbolicTables tables, TypeArgument argument) {
     match (&in argument) {
         .type_value(value) {
             if (value.project_identity() != tables.identity) { raise ProjectReferenceError {}; }
@@ -468,24 +462,23 @@ u64 application_hash(TermId input, SubstitutionId environment) {
     return mix_hash(u64(input.term_index()), u64(environment.substitution_index()));
 }
 
-u64 term_hash(&in SymbolicTables tables, TermId id) raises ProjectReferenceError {
+u64 term_hash(&in SymbolicTables tables, TermId id) {
     tables.term(id);
     return u64(id.term_index());
 }
 
-u64 link_hash(&in SymbolicTables tables, TermLink link) raises ProjectReferenceError {
+u64 link_hash(&in SymbolicTables tables, TermLink link) {
     return match (&in link) { .absent => u64(0), .present(value) => term_hash(tables, value) + u64(1), };
 }
 
-u64 range_hash(&in SymbolicTables tables, u64 hash, usize start, usize length) raises ProjectReferenceError {
+u64 range_hash(&in SymbolicTables tables, u64 hash, usize start, usize length) {
     if (start > tables.operand_count() || length > tables.operand_count() - start) { raise ProjectReferenceError {}; }
     usize index = usize(0);
     while (index < length) { hash = mix_hash(hash, term_hash(tables, tables.operand(start + index))); index = index + usize(1); }
     return mix_hash(hash, u64(length));
 }
 
-u64 term_fingerprint(&in FrontendProject project, &in SymbolicTables tables, TermShape shape)
-    raises ProjectReferenceError, FrontendReferenceError {
+u64 term_fingerprint(&in FrontendProject project, &in SymbolicTables tables, TermShape shape) {
     match (&in shape) {
         .integer(value, value_type) { return mix_hash(mix_hash(u64(1), u64(value)), u64(value_type.type_index())); }
         .boolean(value) { if (value) { return u64(65); } return u64(64); }
@@ -516,8 +509,7 @@ u64 term_fingerprint(&in FrontendProject project, &in SymbolicTables tables, Ter
     }
 }
 
-bool same_range(&in SymbolicTables tables, usize a, usize count, usize b, usize other)
-    raises ProjectReferenceError {
+bool same_range(&in SymbolicTables tables, usize a, usize count, usize b, usize other) {
     if (count != other) { return false; }
     usize index = usize(0);
     while (index < count) {
@@ -532,7 +524,7 @@ bool equal_link(TermLink a, TermLink b) {
         .present(value) => match (&in b) { .present(other) => value.equals(other), _ => false, }, };
 }
 
-bool same_term_shape(&in SymbolicTables tables, TermShape a, TermShape b) raises ProjectReferenceError {
+bool same_term_shape(&in SymbolicTables tables, TermShape a, TermShape b) {
     return match (&in a) {
         .integer(value, value_type) => match (&in b) { .integer(other, other_type) => value == other && value_type.equals(other_type), _ => false, },
         .boolean(value) => match (&in b) { .boolean(other) => value == other, _ => false, },
@@ -552,10 +544,10 @@ bool same_term_shape(&in SymbolicTables tables, TermShape a, TermShape b) raises
     };
 }
 
-bool stable_link(&in SymbolicTables tables, TermLink link) raises ProjectReferenceError {
+bool stable_link(&in SymbolicTables tables, TermLink link) {
     return match (&in link) { .absent => true, .present(value) => tables.term(value).is_stable(), };
 }
-bool stable_shape(&in FrontendProject project, &in SymbolicTables tables, TermShape shape) raises ProjectReferenceError {
+bool stable_shape(&in FrontendProject project, &in SymbolicTables tables, TermShape shape) {
     match (&in shape) {
         .binding(symbol) {
             SymbolKind kind = project.symbol(symbol).symbol_kind();
@@ -597,18 +589,18 @@ u64 unary_hash(TermUnary operation) {
         .plus => u64(1), .negate => u64(2), .logical_not => u64(3), .bit_not => u64(4),
     };
 }
-u64 kind_hash(SyntaxKind kind) raises ProjectReferenceError {
+u64 kind_hash(SyntaxKind kind) {
     return match (&in kind) {
         .struct_literal => u64(1), .struct_literal_field => u64(2),
         .union_variant_expression => u64(3), .formatted_string => u64(4),
         _ => invalid_aggregate_kind(),
     };
 }
-u64 invalid_aggregate_kind() raises ProjectReferenceError {
+u64 invalid_aggregate_kind() {
     raise ProjectReferenceError {};
 }
 
-pub SymbolicTables symbolic_tables(usize identity, Memory memory) raises CapacityError, LayoutError, AllocationError {
+pub SymbolicTables symbolic_tables(usize identity, Memory memory) {
     Memory a = memory; Vector(TermRecord, Memory) terms(a, usize(0));
     Memory b = memory; Vector(TermId, Memory) operands(b, usize(0));
     Memory c = memory; Vector(SubstitutionRecord, Memory) substitutions(c, usize(0));

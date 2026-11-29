@@ -10,7 +10,7 @@ import sys
 import time
 import traceback
 
-from jack.interpreter import Interpreter
+from jack.interpreter import EvaluationError, Interpreter, JackFatalError
 from jack.runtime_externs import default_runtime_externs
 
 
@@ -22,6 +22,13 @@ def _run_child(connection, program, arguments, externs):
                 externs=default_runtime_externs() if externs is None else externs
             ).eval_hir_program(program, arguments)
         connection.send(("ok", status, stdout.getvalue(), stderr.getvalue()))
+    except EvaluationError as error:
+        if isinstance(error.__cause__, JackFatalError):
+            # A fatal error ends the program with its report (D22): no status,
+            # and the report where a native program writes it.
+            connection.send(("ok", None, stdout.getvalue(), str(error)))
+        else:
+            connection.send(("error", traceback.format_exc()))
     except BaseException:
         connection.send(("error", traceback.format_exc()))
     finally:

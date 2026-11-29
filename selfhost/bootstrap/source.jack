@@ -5,12 +5,13 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
+fatal SourceMapError, BoundsError, StorageError;
+
 pub struct SourceMapError { }
 
 usize next_source_map_identity = usize(1);
 
-pub SourceMap source_map(Memory memory)
-    raises CapacityError, LayoutError, AllocationError, SourceMapError {
+pub SourceMap source_map(Memory memory) {
     SourceMap result;
     result.init(memory);
     return result;
@@ -34,9 +35,7 @@ pub struct SourceMap {
     usize identity;
     Memory memory;
 
-    init(&out self, Memory memory)
-        raises CapacityError, LayoutError, AllocationError, SourceMapError
-    {
+    init(&out self, Memory memory) {
         self.memory = memory;
         if (next_source_map_identity == usize(18446744073709551615)) {
             raise SourceMapError { };
@@ -54,7 +53,7 @@ pub struct SourceMap {
         &inout self,
         str path,
         String(Memory) text
-    ) raises CapacityError, LayoutError, AllocationError, SourceMapError {
+    ) {
         if (self.identity == usize(0)) { raise SourceMapError { }; }
         Memory path_allocator = self.memory;
         String(Memory) owned_path(path_allocator, path);
@@ -83,148 +82,106 @@ pub struct SourceMap {
         return self.identity != usize(0) && id.owner == self.identity && id.value < self.files.len();
     }
 
-    str path(&in self, SourceId id) raises SourceMapError {
+    str path(&in self, SourceId id) {
         if (self.contains(id) == false) { raise SourceMapError { }; }
-        try {
-            &in SourceFile file = self.files.get(id.value);
-            return file.path.as_str();
-        } catch BoundsError {
-            raise SourceMapError { };
-        }
+        &in SourceFile file = self.files.get(id.value);
+        return file.path.as_str();
     }
 
-    &in u8[] bytes(&in self, SourceId id) raises SourceMapError {
+    &in u8[] bytes(&in self, SourceId id) {
         if (self.contains(id) == false) { raise SourceMapError { }; }
-        try {
-            &in SourceFile file = self.files.get(id.value);
-            return file.text.bytes();
-        } catch BoundsError {
-            raise SourceMapError { };
-        }
+        &in SourceFile file = self.files.get(id.value);
+        return file.text.bytes();
     }
 
-    usize line_count(&in self, SourceId id) raises SourceMapError {
+    usize line_count(&in self, SourceId id) {
         if (self.contains(id) == false) { raise SourceMapError { }; }
-        try {
-            &in SourceFile file = self.files.get(id.value);
-            return file.line_starts.len();
-        } catch BoundsError {
-            raise SourceMapError { };
-        }
+        &in SourceFile file = self.files.get(id.value);
+        return file.line_starts.len();
     }
 
-    usize source_len(&in self, SourceId id) raises SourceMapError {
+    usize source_len(&in self, SourceId id) {
         if (self.contains(id) == false) { raise SourceMapError { }; }
-        try {
-            &in SourceFile file = self.files.get(id.value);
-            return file.text.len();
-        } catch BoundsError {
-            raise SourceMapError { };
-        }
+        &in SourceFile file = self.files.get(id.value);
+        return file.text.len();
     }
 
-    u8 byte_at(&in self, SourceId id, usize offset) raises SourceMapError {
+    u8 byte_at(&in self, SourceId id, usize offset) {
         if (self.contains(id) == false) { raise SourceMapError { }; }
-        try {
-            &in SourceFile file = self.files.get(id.value);
-            if (offset >= file.text.len()) { raise SourceMapError { }; }
-            return file.text.bytes()[offset];
-        } catch BoundsError {
-            raise SourceMapError { };
-        }
+        &in SourceFile file = self.files.get(id.value);
+        if (offset >= file.text.len()) { raise SourceMapError { }; }
+        return file.text.bytes()[offset];
     }
 
-    usize line_for_offset(&in self, SourceId id, usize offset)
-        raises SourceMapError
-    {
+    usize line_for_offset(&in self, SourceId id, usize offset) {
         if (self.contains(id) == false) { raise SourceMapError { }; }
-        try {
-            &in SourceFile file = self.files.get(id.value);
-            if (offset > file.text.len()) { raise SourceMapError { }; }
-            usize line = usize(1);
-            bool scanning = true;
-            while (line < file.line_starts.len() && scanning) {
-                if (file.line_starts.get(line) > offset) { scanning = false; }
-                else { line = line + usize(1); }
-            }
-            return line;
-        } catch BoundsError {
-            raise SourceMapError { };
+        &in SourceFile file = self.files.get(id.value);
+        if (offset > file.text.len()) { raise SourceMapError { }; }
+        usize line = usize(1);
+        bool scanning = true;
+        while (line < file.line_starts.len() && scanning) {
+            if (file.line_starts.get(line) > offset) { scanning = false; }
+            else { line = line + usize(1); }
         }
+        return line;
     }
 
-    usize line_start(&in self, SourceId id, usize line) raises SourceMapError {
+    usize line_start(&in self, SourceId id, usize line) {
         if (line == usize(0)) { raise SourceMapError { }; }
         if (self.contains(id) == false) { raise SourceMapError { }; }
-        try {
-            &in SourceFile file = self.files.get(id.value);
-            return file.line_starts.get(line - usize(1));
-        } catch BoundsError {
-            raise SourceMapError { };
-        }
+        &in SourceFile file = self.files.get(id.value);
+        return file.line_starts.get(line - usize(1));
     }
 
-    usize line_end(&in self, SourceId id, usize line) raises SourceMapError {
+    usize line_end(&in self, SourceId id, usize line) {
         if (line == usize(0)) { raise SourceMapError { }; }
         if (self.contains(id) == false) { raise SourceMapError { }; }
-        try {
-            &in SourceFile file = self.files.get(id.value);
-            usize start = file.line_starts.get(line - usize(1));
-            usize end = file.text.len();
-            if (line < file.line_starts.len()) {
-                end = file.line_starts.get(line) - usize(1);
-            }
-            &in u8[] bytes = file.text.bytes();
-            if (end > start && bytes[end - usize(1)] == u8(13)) {
-                end = end - usize(1);
-            }
-            return end;
-        } catch BoundsError {
-            raise SourceMapError { };
+        &in SourceFile file = self.files.get(id.value);
+        usize start = file.line_starts.get(line - usize(1));
+        usize end = file.text.len();
+        if (line < file.line_starts.len()) {
+            end = file.line_starts.get(line) - usize(1);
         }
+        &in u8[] bytes = file.text.bytes();
+        if (end > start && bytes[end - usize(1)] == u8(13)) {
+            end = end - usize(1);
+        }
+        return end;
     }
 
-    void validate(&in self, &in SourceSpan span) raises SourceMapError {
+    void validate(&in self, &in SourceSpan span) {
         if (self.contains(span.source) == false) { raise SourceMapError { }; }
-        try {
-            &in SourceFile file = self.files.get(span.source.value);
-            if (span.start > span.end || span.end > file.text.len()) {
-                raise SourceMapError { };
-            }
-            if (span.line == usize(0) || span.line > file.line_starts.len()) {
-                raise SourceMapError { };
-            }
-            usize expected_start = file.line_starts.get(span.line - usize(1));
-            usize expected_end = file.text.len();
-            if (span.line < file.line_starts.len()) {
-                expected_end = file.line_starts.get(span.line);
-            }
-            if (span.start < expected_start) {
-                raise SourceMapError { };
-            }
-            if (
-                span.line < file.line_starts.len()
-                && span.start >= expected_end
-            ) {
-                raise SourceMapError { };
-            }
-            if (span.column != span.start - expected_start + usize(1)) {
-                raise SourceMapError { };
-            }
-        } catch BoundsError {
+        &in SourceFile file = self.files.get(span.source.value);
+        if (span.start > span.end || span.end > file.text.len()) {
+            raise SourceMapError { };
+        }
+        if (span.line == usize(0) || span.line > file.line_starts.len()) {
+            raise SourceMapError { };
+        }
+        usize expected_start = file.line_starts.get(span.line - usize(1));
+        usize expected_end = file.text.len();
+        if (span.line < file.line_starts.len()) {
+            expected_end = file.line_starts.get(span.line);
+        }
+        if (span.start < expected_start) {
+            raise SourceMapError { };
+        }
+        if (
+            span.line < file.line_starts.len()
+            && span.start >= expected_end
+        ) {
+            raise SourceMapError { };
+        }
+        if (span.column != span.start - expected_start + usize(1)) {
             raise SourceMapError { };
         }
     }
 
-    bool text_equals(&in self, &in SourceSpan span, str expected)
-        raises SourceMapError
-    {
+    bool text_equals(&in self, &in SourceSpan span, str expected) {
         return self.span_equals(span, expected);
     }
 
-    bool span_equals(&in self, &in SourceSpan span, str expected)
-        raises SourceMapError
-    {
+    bool span_equals(&in self, &in SourceSpan span, str expected) {
         self.validate(span);
         if (span.end - span.start != len(expected)) { return false; }
         usize index = usize(0);

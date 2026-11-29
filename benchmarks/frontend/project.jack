@@ -12,6 +12,9 @@ import std.collections.vector;
 import std.string;
 import std.memory;
 
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError,
+    SyntaxValidationError, ArenaHandleError, BoundsError, StorageError;
+
 extern "c" i64 clock();
 
 void measure(Memory memory, str entry) raises {
@@ -93,15 +96,5 @@ i32 main(&in str[] arguments) {
     defer arena.deinit();
     Memory memory(arena);
     try { measure(memory, arguments[1]); return 0; }
-    catch CapacityError { return 1; }
-    catch LayoutError { return 1; }
-    catch AllocationError { return 1; }
-    catch BoundsError { return 1; }
-    catch SourceMapError { return 1; }
-    catch ArenaHandleError { return 1; }
-    catch SyntaxValidationError { return 1; }
-    catch FrontendReferenceError { return 1; }
-    catch ProjectReferenceError { return 1; }
-    catch NameReferenceError { return 1; }
     catch Utf8Error { return 1; }
 }

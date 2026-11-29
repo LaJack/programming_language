@@ -14,10 +14,11 @@ import std.string;
 import std.collections.vector;
 import std.memory;
 
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, BoundsError,
+    StorageError;
+
 pub TypeId declared_owner_type(&in FrontendProject project,
-    &inout TypeTables table, SymbolId owner)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError,
-        LayoutError, AllocationError, BoundsError {
+    &inout TypeTables table, SymbolId owner) {
     SymbolOrigin origin = project.symbol(owner).declaration_origin();
     usize start = table.argument_count();
     usize length = usize(0);
@@ -60,9 +61,7 @@ pub TypeId declared_owner_type(&in FrontendProject project,
 }
 
 pub TypeId receiver_owner_type(&in FrontendProject project,
-    &inout TypeTables table, SymbolId owner)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError,
-        LayoutError, AllocationError, BoundsError {
+    &inout TypeTables table, SymbolId owner) {
     SymbolKind kind = project.symbol(owner).symbol_kind();
     if (kind == SymbolKind.structure || kind == SymbolKind.sum_type) {
         return declared_owner_type(project, table, owner);
@@ -84,8 +83,7 @@ pub TypeId receiver_owner_type(&in FrontendProject project,
     raise ProjectReferenceError { };
 }
 
-pub TypeDependency type_dependency(&in TypeTables table, TypeId id)
-    raises ProjectReferenceError {
+pub TypeDependency type_dependency(&in TypeTables table, TypeId id) {
     TypeShape shape = table.shape(id);
     match (&in shape) {
         .parameter(_) { return TypeDependency.pending(TypeDeferred.generic_body, PendingDependency.type_value(id)); }
@@ -124,8 +122,7 @@ pub TypeDependency type_dependency(&in TypeTables table, TypeId id)
 
 // The first term a type depends on that requires evaluation, matching
 // type_requires_evaluation; unlinked when there is none.
-pub PendingDependency evaluation_dependency(&in TypeTables table, TypeId id)
-    raises ProjectReferenceError {
+pub PendingDependency evaluation_dependency(&in TypeTables table, TypeId id) {
     TypeShape shape = table.shape(id);
     match (&in shape) {
         .symbolic_array(element, extent) {
@@ -158,8 +155,7 @@ pub PendingDependency evaluation_dependency(&in TypeTables table, TypeId id)
 // A sized `&out` becomes readable once assigned, which definite assignment
 // checks; it cannot track the elements of a slice, so an `&out` slice is
 // write-only (D16).
-pub bool borrow_permits_read(&in TypeTables table, TypeId element, TypeAccess access)
-    raises ProjectReferenceError {
+pub bool borrow_permits_read(&in TypeTables table, TypeId element, TypeAccess access) {
     if (access != TypeAccess.write) { return true; }
     TypeShape shape = table.shape(element);
     match (&in shape) {
@@ -168,8 +164,7 @@ pub bool borrow_permits_read(&in TypeTables table, TypeId element, TypeAccess ac
     }
 }
 
-pub bool type_requires_evaluation(&in TypeTables table, TypeId id)
-    raises ProjectReferenceError {
+pub bool type_requires_evaluation(&in TypeTables table, TypeId id) {
     TypeShape shape = table.shape(id);
     match (&in shape) {
         .symbolic_array(element, extent) {
@@ -195,8 +190,7 @@ pub bool type_requires_evaluation(&in TypeTables table, TypeId id)
     return false;
 }
 
-pub TypeId unborrowed_type(&in TypeTables table, TypeId id)
-    raises ProjectReferenceError {
+pub TypeId unborrowed_type(&in TypeTables table, TypeId id) {
     TypeShape shape = table.shape(id);
     return match (&in shape) {
         .borrow(element, _) => unborrowed_type(table, element),
@@ -204,8 +198,7 @@ pub TypeId unborrowed_type(&in TypeTables table, TypeId id)
     };
 }
 
-pub TypeId read_value_type(&in TypeTables table, TypeId id)
-    raises ProjectReferenceError {
+pub TypeId read_value_type(&in TypeTables table, TypeId id) {
     TypeShape shape = table.shape(id);
     match (&in shape) {
         .borrow(element, _) {
@@ -222,8 +215,7 @@ pub TypeId read_value_type(&in TypeTables table, TypeId id)
 
 // Substitute only the supplied owner arguments; no body execution or folding.
 pub SubstitutionId owner_substitution(&in FrontendProject project,
-    &inout TypeTables table, TypeId owner_type, SymbolId owner, usize start, usize length)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    &inout TypeTables table, TypeId owner_type, SymbolId owner, usize start, usize length) {
     SubstitutionLink cached = table.cached_owner_environment(owner_type);
     match (&in cached) { .present(value) { return value; } .absent { } }
     Memory allocator = table.memory();
@@ -270,9 +262,7 @@ pub SubstitutionId owner_substitution(&in FrontendProject project,
 }
 
 pub TypeId substitute_member_type(&in FrontendProject project,
-    &inout TypeTables table, TypeId value, TypeId receiver)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError,
-        LayoutError, AllocationError, BoundsError {
+    &inout TypeTables table, TypeId value, TypeId receiver) {
     TypeDependency dependency = type_dependency(table, value);
     match (&in dependency) { .concrete { return value; } .pending(_, _) { } }
     TypeId owner_type = unborrowed_type(table, receiver);
@@ -293,9 +283,7 @@ pub TypeId substitute_member_type(&in FrontendProject project,
 
 
 pub u32 primitive_family(&inout ProjectBuilder builder, &inout TypeTables table,
-    TypeId id)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, NameReferenceError {
+    TypeId id) {
     TypeShape shape = table.shape(id);
     match (&in shape) {
         .primitive(name) {
@@ -314,9 +302,7 @@ pub u32 primitive_family(&inout ProjectBuilder builder, &inout TypeTables table,
 }
 
 pub bool view_accepts_type(&in FrontendProject project, &inout TypeTables table,
-    TypeId expected, TypeId actual)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    TypeId expected, TypeId actual) {
     TypeShape expected_shape = table.shape(expected);
     TypeShape actual_shape = table.shape(actual);
     SymbolId view_owner;
@@ -385,9 +371,7 @@ pub bool view_accepts_type(&in FrontendProject project, &inout TypeTables table,
 }
 
 pub bool type_compatible(&inout ProjectBuilder builder, &inout TypeTables table,
-    TypeId expected, TypeId actual)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, NameReferenceError, FrontendReferenceError {
+    TypeId expected, TypeId actual) {
     if (expected.equals(actual)) { return true; }
     TypeShape expected_shape = table.shape(expected);
     TypeShape actual_shape = table.shape(actual);
@@ -440,9 +424,7 @@ pub bool type_compatible(&inout ProjectBuilder builder, &inout TypeTables table,
 // Explicit conversions: between numeric types, from integers to raw bytes, and
 // bool to bool. Integer conversions truncate (D18 in docs/design-decisions.md).
 pub bool primitive_convertible(&inout ProjectBuilder builder, &inout TypeTables table,
-    TypeId expected, TypeId actual)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, NameReferenceError {
+    TypeId expected, TypeId actual) {
     u32 target_family = primitive_family(builder, table, expected);
     u32 source_family = primitive_family(builder, table, actual);
     if (target_family == u32(1) || source_family == u32(1)) {
@@ -462,8 +444,7 @@ pub bool primitive_convertible(&inout ProjectBuilder builder, &inout TypeTables 
     return false;
 }
 
-str primitive_spelling(&in FrontendProject project, &in TypeTables table, TypeId id)
-    raises ProjectReferenceError, NameReferenceError {
+str primitive_spelling(&in FrontendProject project, &in TypeTables table, TypeId id) {
     TypeShape shape = table.shape(id);
     match (&in shape) {
         .primitive(name) { return project.name(name); }
@@ -476,8 +457,7 @@ str primitive_spelling(&in FrontendProject project, &in TypeTables table, TypeId
 // integer to float when every value is exact. usize and isize are 32 to 64 bits
 // wide. Endian-explicit and raw byte types never convert implicitly.
 pub bool primitive_widens(&inout ProjectBuilder builder, &inout TypeTables table,
-    TypeId target, TypeId source)
-    raises ProjectReferenceError, NameReferenceError {
+    TypeId target, TypeId source) {
     str to = primitive_spelling(builder.project(), table, target);
     str from = primitive_spelling(builder.project(), table, source);
     if (to == "" || from == "") { return false; }
@@ -498,16 +478,12 @@ pub bool primitive_widens(&inout ProjectBuilder builder, &inout TypeTables table
 }
 
 pub bool is_unsigned_type(&inout ProjectBuilder builder, &inout TypeTables table,
-    TypeId id)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, NameReferenceError {
+    TypeId id) {
     return primitive_family(builder, table, id) == u32(5);
 }
 
 pub TypeCompatibility legal_storage(&in FrontendProject project, &inout TypeTables table,
-    TypeId id, bool indirect, bool allow_void, bool comptime_value, usize depth)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    TypeId id, bool indirect, bool allow_void, bool comptime_value, usize depth) {
     if (depth >= usize(128)) { return TypeCompatibility.compatible; }
     TypeShape shape = table.shape(id);
     match (&in shape) {
@@ -601,8 +577,7 @@ pub TypeCompatibility legal_storage(&in FrontendProject project, &inout TypeTabl
 }
 
 pub bool complete_type_application(&in FrontendProject project, &in TypeTables table,
-    TypeId id, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    TypeId id, usize depth) {
     if (depth >= usize(128)) { raise ProjectReferenceError { }; }
     TypeShape shape = table.shape(id);
     match (&in shape) {
@@ -632,9 +607,7 @@ pub bool complete_type_application(&in FrontendProject project, &in TypeTables t
 }
 
 pub TypeCompatibility error_payload_legal(&in FrontendProject project, &inout TypeTables table,
-    TypeId id, &inout Vector(TypeId, Memory) seen, usize depth)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    TypeId id, &inout Vector(TypeId, Memory) seen, usize depth) {
     if (depth >= usize(128)) { return TypeCompatibility.incompatible; }
     usize prior = usize(0);
     while (prior < seen.len()) {
@@ -715,9 +688,7 @@ pub TypeCompatibility error_payload_legal(&in FrontendProject project, &inout Ty
 }
 
 pub bool is_primitive_type(&inout ProjectBuilder builder, &inout TypeTables table,
-    TypeId id, str spelling)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, NameReferenceError {
+    TypeId id, str spelling) {
     TypeShape shape = table.shape(id);
     match (&in shape) {
         .primitive(name) { return name.equals(builder.intern(spelling)); }
@@ -725,8 +696,7 @@ pub bool is_primitive_type(&inout ProjectBuilder builder, &inout TypeTables tabl
     }
 }
 
-pub bool fieldless_union(&in FrontendProject project, &in TypeTables table, TypeId id)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+pub bool fieldless_union(&in FrontendProject project, &in TypeTables table, TypeId id) {
     TypeShape shape = table.shape(id);
     match (&in shape) {
         .nominal(owner, _, _) {
@@ -753,8 +723,7 @@ pub bool fieldless_union(&in FrontendProject project, &in TypeTables table, Type
 }
 
 // MaybeUninit storage, or an array of it, needs no assignment (D2).
-pub bool has_lifetime(&in FrontendProject project, &in TypeTables table, TypeResult result)
-    raises ProjectReferenceError {
+pub bool has_lifetime(&in FrontendProject project, &in TypeTables table, TypeResult result) {
     match (&in result) {
         .known(id) {
             TypeShape shape = table.shape(id);

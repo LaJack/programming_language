@@ -8,6 +8,8 @@ import std.io;
 import std.memory;
 import std.string;
 
+fatal SourceMapError, BoundsError, StorageError;
+
 comptime File token_file = open_read("selfhost/bootstrap/jack.tokens");
 comptime SystemAllocator token_source_allocator();
 comptime String(SystemAllocator) token_source = read_to_string(
@@ -134,7 +136,7 @@ void emit(
     usize line,
     usize column,
     SourceId source_id
-) raises CapacityError, LayoutError, AllocationError {
+) {
     tokens.push(Token {
         kind = kind;
         span = source_span(source_id, start, end, line, column);
@@ -264,7 +266,7 @@ pub Vector(Token, A) lex(
     SourceId source_id,
     &in u8[] source,
     A allocator
-) raises CapacityError, LayoutError, AllocationError {
+) {
     Vector(Token, A) tokens(allocator, usize(0));
     usize index = usize(0);
     usize line = usize(1);
@@ -347,7 +349,7 @@ pub Vector(Token, A) lex(
 
 pub Vector(Token, Memory) lex_range(
     &in SourceMap sources, SourceId source, usize start, usize end
-) raises SourceMapError, CapacityError, LayoutError, AllocationError, BoundsError {
+) {
     if (start > end || end > sources.source_len(source)) { raise SourceMapError { }; }
     &in u8[] bytes = sources.bytes(source);
     &in u8[] range = &in bytes[start..end];

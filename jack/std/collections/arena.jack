@@ -20,14 +20,14 @@ pub struct Arena(
     Vector(T, A) values;
 
     init(&out self, A allocator, usize initial_capacity)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         Vector(T, A) values(allocator, initial_capacity);
         self.values = values;
     }
 
     ArenaHandle(T) insert(&inout self, T value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         usize index = self.values.len();
         self.values.push(value);

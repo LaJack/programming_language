@@ -1512,7 +1512,7 @@ class BootstrapTypingTests(unittest.TestCase):
             void build() { Box(i32) value = Box(i32) { item = 1 }; }
         ''', "--dump", "types", "--diagnostic-format", "stable")
         self.assertIn(result.returncode, (0, 3), result.stderr)
-        self.assertNotIn("project.invalid-reference", result.stderr)
+        self.assertNotIn("fatal error", result.stderr)
 
     def test_std_memory_generic_value_arguments(self):
         result = subprocess.run(

@@ -21,6 +21,9 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError,
+    SyntaxValidationError, ArenaHandleError, BoundsError, StorageError;
+
 
 
 
@@ -38,9 +41,7 @@ import std.string;
 
 ReferenceStatus callable_status(&inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, bool call_context)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SymbolLink cached = table.target_for(node);
     match (&in cached) {
         .present(symbol) { return ReferenceStatus.resolved(symbol); }
@@ -127,9 +128,7 @@ ReferenceStatus callable_status(&inout ProjectBuilder builder,
 
 TypeResult infer_expression(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     table.requested_expression();
     if (table.has_result(node) == false) {
         infer_expression_tree(builder, table, diagnostics, node);
@@ -139,9 +138,7 @@ TypeResult infer_expression(&inout ProjectBuilder builder, &inout TypeTables tab
 
 TypeResult infer_expression_inner(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .integer_literal(_) { return primitive_result(builder, table, "i32"); }
@@ -507,9 +504,7 @@ TypeResult infer_expression_inner(&inout ProjectBuilder builder, &inout TypeTabl
 
 void infer_expression_tree(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     if (is_expression_syntax(builder.project().frontend().node(node).kind())) {
         table.requested_expression();
     }
@@ -648,8 +643,7 @@ void infer_expression_tree(&inout ProjectBuilder builder, &inout TypeTables tabl
     }
 }
 
-TypeAccess projection_access(&in FrontendProject project, &in TypeTables table, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+TypeAccess projection_access(&in FrontendProject project, &in TypeTables table, NodeRef node) {
     SymbolLink target = table.target_for(node);
     match (&in target) {
         .present(symbol) {
@@ -673,9 +667,7 @@ TypeAccess projection_access(&in FrontendProject project, &in TypeTables table, 
 
 bool writable_expression(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     if (projection_access(builder.project(), table, node) == TypeAccess.read) { return false; }
     if (table.has_result(node)) {
@@ -731,9 +723,7 @@ bool writable_expression(&inout ProjectBuilder builder, &inout TypeTables table,
 
 bool writable_projection(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef receiver)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(receiver).payload();
     if (projection_access(builder.project(), table, receiver) == TypeAccess.read) { return false; }
     match (&in data) {
@@ -764,9 +754,7 @@ bool writable_projection(&inout ProjectBuilder builder, &inout TypeTables table,
 
 void collect_declaration(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .implementation_declaration(_, interface_type, _) {
@@ -883,12 +871,8 @@ void collect_declaration(&inout ProjectBuilder builder, &inout TypeTables table,
         }
         .error_set_declaration(_, _, _) {
             // A set declared in a body has no symbol; the analysis reports it.
-            SymbolLink set = SymbolLink.none;
-            try { set = SymbolLink.present(builder.project().declaration_symbol(node)); }
-            catch ProjectReferenceError { }
-            match (&in set) {
-                .present(symbol) { expand_error_set(builder, table, diagnostics, symbol); }
-                .none { }
+            if (builder.project().declares_symbol(node)) {
+                expand_error_set(builder, table, diagnostics, builder.project().declaration_symbol(node));
             }
         }
         .binding_pattern(_) {
@@ -913,9 +897,7 @@ void collect_declaration(&inout ProjectBuilder builder, &inout TypeTables table,
 // A public alias exports what it names, so it may only name public types.
 void check_public_alias_names(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxKind kind = builder.project().frontend().node(node).kind();
     if (kind == SyntaxKind.name_expression || kind == SyntaxKind.member_expression
         || kind == SyntaxKind.named_type || kind == SyntaxKind.generic_type) {
@@ -948,9 +930,7 @@ void check_public_alias_names(&inout ProjectBuilder builder, &inout TypeTables t
 
 bool numeric_literal_target(&inout ProjectBuilder builder,
     &inout TypeTables table, NodeRef value, TypeId expected)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        NameReferenceError, ProjectReferenceError, FrontendReferenceError,
-        SourceMapError, Utf8Error {
+    raises Utf8Error {
     SyntaxKind literal_kind = builder.project().frontend().node(value).kind();
     while (literal_kind == SyntaxKind.parenthesized_expression) {
         SyntaxData data = builder.project().frontend().node(value).payload();
@@ -1014,9 +994,7 @@ bool numeric_literal_target(&inout ProjectBuilder builder,
 
 
 bool literal_range_candidate(&inout ProjectBuilder builder,
-    &inout TypeTables table, NodeRef value, TypeId expected)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    &inout TypeTables table, NodeRef value, TypeId expected) {
     SyntaxKind kind = builder.project().frontend().node(value).kind();
     while (kind == SyntaxKind.parenthesized_expression) {
         SyntaxData data = builder.project().frontend().node(value).payload();
@@ -1043,8 +1021,7 @@ bool literal_range_candidate(&inout ProjectBuilder builder,
 }
 
 // The literal at the root of an operand, through parentheses and a unary minus.
-SyntaxKind literal_operand_kind(&in FrontendProject project, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError {
+SyntaxKind literal_operand_kind(&in FrontendProject project, NodeRef node) {
     NodeRef value = unparenthesized(project, node);
     SyntaxData data = project.frontend().node(value).payload();
     match (&in data) {
@@ -1061,9 +1038,7 @@ SyntaxKind literal_operand_kind(&in FrontendProject project, NodeRef node)
 // numeric primitive (D20 in docs/design-decisions.md). adapt_literal_operand
 // checks the value fits.
 TypeId adapted_operand_type(&inout ProjectBuilder builder, &inout TypeTables table,
-    NodeRef operand, TypeId own, TypeId other)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    NodeRef operand, TypeId own, TypeId other) {
     if (own.equals(other)) { return own; }
     SyntaxKind kind = literal_operand_kind(builder.project(), operand);
     u32 family = primitive_family(builder, table, other);
@@ -1075,9 +1050,7 @@ TypeId adapted_operand_type(&inout ProjectBuilder builder, &inout TypeTables tab
 // Records an adapted literal operand, or reports that its value does not fit.
 bool adapt_literal_operand(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef operand, TypeId own, TypeId adapted)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     if (own.equals(adapted)) { return true; }
     if (literal_range_candidate(builder, table, operand, adapted)
         && numeric_literal_target(builder, table, operand, adapted) == false) {
@@ -1094,9 +1067,7 @@ bool adapt_literal_operand(&inout ProjectBuilder builder, &inout TypeTables tabl
 bool contextual_value_compatible(&inout ProjectBuilder builder,
     &inout TypeTables table, NodeRef value, TypeId expected, TypeId actual,
     bool explicit_conversion)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     if (literal_range_candidate(builder, table, value, expected)) {
         return explicit_conversion || numeric_literal_target(builder, table, value, expected);
     }
@@ -1110,9 +1081,7 @@ bool contextual_value_compatible(&inout ProjectBuilder builder,
 }
 
 TypeId effective_pointer_type(&in FrontendProject project, &inout TypeTables table,
-    NodeRef node, TypeId intrinsic)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    NodeRef node, TypeId intrinsic) {
     SyntaxData data = project.frontend().node(node).payload();
     match (&in data) {
         .parenthesized_expression(inner) {
@@ -1136,9 +1105,7 @@ TypeId effective_pointer_type(&in FrontendProject project, &inout TypeTables tab
 TypeCompatibility value_compatibility(&inout ProjectBuilder builder,
     &inout TypeTables table, NodeRef value, TypeResult expected, TypeResult actual,
     bool explicit_conversion)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     match (&in expected) {
         .invalid(cause) { return TypeCompatibility.invalid(cause); }
         _ { }
@@ -1182,7 +1149,7 @@ TypeCompatibility value_compatibility(&inout ProjectBuilder builder,
     }
 }
 
-bool is_borrow_result(&in TypeTables table, TypeResult result) raises ProjectReferenceError {
+bool is_borrow_result(&in TypeTables table, TypeResult result) {
     match (&in result) {
         .known(id) {
             TypeShape shape = table.shape(id);
@@ -1195,9 +1162,7 @@ bool is_borrow_result(&in TypeTables table, TypeResult result) raises ProjectRef
 // A borrow kept past its full expression cannot point into a temporary (D16).
 // Only an explicit borrow points into storage: reading a borrow, slice or `str`
 // value out of a temporary copies its pointer.
-bool borrows_temporary(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef value)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+bool borrows_temporary(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef value) {
     NodeRef node = unparenthesized(builder.project(), value);
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
@@ -1210,9 +1175,7 @@ bool borrows_temporary(&inout ProjectBuilder builder, &inout TypeTables table, N
 
 // Whether a place is a by-value call result or part of one. A projection
 // through a borrow, slice, pointer or `str` reaches storage that already exists.
-bool temporary_storage(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef place)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+bool temporary_storage(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef place) {
     NodeRef node = unparenthesized(builder.project(), place);
     SyntaxData data = builder.project().frontend().node(node).payload();
     NodeRef base = node;
@@ -1228,9 +1191,7 @@ bool temporary_storage(&inout ProjectBuilder builder, &inout TypeTables table, N
 }
 
 // Whether a value's type points to storage it does not hold, or is unknown here.
-bool refers_elsewhere(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, NameReferenceError {
+bool refers_elsewhere(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef node) {
     if (table.has_result(node) == false) { return true; }
     TypeResult result = table.result_for(node);
     match (&in result) {
@@ -1247,8 +1208,7 @@ bool refers_elsewhere(&inout ProjectBuilder builder, &inout TypeTables table, No
     }
 }
 
-bool is_array_literal_value(&in FrontendProject project, NodeRef value)
-    raises ProjectReferenceError, FrontendReferenceError {
+bool is_array_literal_value(&in FrontendProject project, NodeRef value) {
     SyntaxKind kind = project.frontend().node(unparenthesized(project, value)).kind();
     return kind == SyntaxKind.array_literal || kind == SyntaxKind.array_repeat;
 }
@@ -1256,9 +1216,7 @@ bool is_array_literal_value(&in FrontendProject project, NodeRef value)
 // An array literal has no type of its own; the slot it initializes supplies it.
 void check_array_literal(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef value, NodeRef literal, TypeResult expected)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     table.resolve_obligations(literal, TypeCheckKind.expression);
     table.record_category(literal, expected, TypeCategory.value, false);
     if (value.equals(literal) == false) {
@@ -1335,7 +1293,7 @@ void check_array_literal(&inout ProjectBuilder builder, &inout TypeTables table,
     }
 }
 
-PendingDependency linked_term(TermLink term) raises ProjectReferenceError {
+PendingDependency linked_term(TermLink term) {
     match (&in term) {
         .present(value) { return PendingDependency.term(value); }
         .absent { raise ProjectReferenceError { }; }
@@ -1345,9 +1303,7 @@ PendingDependency linked_term(TermLink term) raises ProjectReferenceError {
 // Literals no slot typed are the ones still waiting for a context.
 void report_untyped_array_literals(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     usize index = usize(0);
     usize count = table.pending_count();
     while (index < count) {
@@ -1371,18 +1327,14 @@ void report_untyped_array_literals(&inout ProjectBuilder builder, &inout TypeTab
 void check_value_compatibility(&inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef value,
     TypeResult expected, TypeCheckKind kind, str code, str message)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     check_value_relation(builder, table, diagnostics, value, expected, kind, code, message, false);
 }
 
 void check_value_relation(&inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef value,
     TypeResult expected, TypeCheckKind kind, str code, str message, bool explicit_conversion)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     if (is_array_literal_value(builder.project(), value)) {
         check_array_literal(builder, table, diagnostics, value,
             unparenthesized(builder.project(), value), expected);
@@ -1457,9 +1409,7 @@ void check_value_relation(&inout ProjectBuilder builder,
 
 void require_storage(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, TypeResult result,
-    bool allow_void, bool comptime_value)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    bool allow_void, bool comptime_value) {
     match (&in result) {
         .known(id) {
             if (complete_type_application(builder.project(), table, id, usize(0)) == false) {
@@ -1483,9 +1433,7 @@ void require_storage(&inout ProjectBuilder builder, &inout TypeTables table,
 
 
 void validate_error_payload(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, TypeResult result)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node, TypeResult result) {
     match (&in result) {
         .known(id) {
             if (complete_type_application(builder.project(), table, id, usize(0)) == false) {
@@ -1518,9 +1466,7 @@ void validate_error_payload(&inout ProjectBuilder builder, &inout TypeTables tab
 // Comptime methods and comptime method parameters are not implemented by any
 // Jack implementation yet. They are reported as unsupported, not as invalid.
 void validate_supported_method(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, SignatureId signature, DeclarationModifiers modifiers)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node, SignatureId signature, DeclarationModifiers modifiers) {
     if (modifiers.comptime_flag()) {
         record_check_error(builder, table, diagnostics, node, TypeCheckKind.declaration,
             "unsupported.comptime-method", "comptime methods are not supported yet");
@@ -1540,9 +1486,7 @@ void validate_supported_method(&inout ProjectBuilder builder, &inout TypeTables 
 }
 
 void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, SignatureId signature)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError {
+    &inout DiagnosticBag diagnostics, NodeRef node, SignatureId signature) {
     SymbolId symbol = table.signature(signature).declaration();
     NameId name = builder.project().symbol(symbol).symbol_name();
     SymbolKind kind = builder.project().symbol(symbol).symbol_kind();
@@ -1696,9 +1640,7 @@ void validate_signature_contracts(&inout ProjectBuilder builder, &inout TypeTabl
 bool visit_stored_layout(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, &inout Vector(u8, Memory) marks,
     TypeId id, NodeRef origin, usize depth)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     if (depth >= usize(128)) {
         record_check_error(builder, table, diagnostics, origin,
             TypeCheckKind.layout, "type.layout-limit",
@@ -1834,9 +1776,7 @@ bool visit_stored_layout(&inout ProjectBuilder builder, &inout TypeTables table,
 
 void validate_stored_layouts(&inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     Memory allocator = table.memory();
     Vector(u8, Memory) marks(allocator, usize(0));
     usize index = usize(0);
@@ -1874,8 +1814,7 @@ void validate_stored_layouts(&inout ProjectBuilder builder,
 }
 
 
-bool memory_receiver(&in FrontendProject project, &in TypeTables table, TypeResult result)
-    raises ProjectReferenceError {
+bool memory_receiver(&in FrontendProject project, &in TypeTables table, TypeResult result) {
     match (&in result) {
         .known(id) {
             TypeShape shape = table.shape(unborrowed_type(table, id));
@@ -1896,9 +1835,7 @@ bool memory_receiver(&in FrontendProject project, &in TypeTables table, TypeResu
 TypeResult memory_intrinsic_result(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, NodeRef receiver, SourceSpan name,
     ChildRange arguments, TypeResult receiver_result)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     TypeId id;
     match (&in receiver_result) {
         .known(value) { id = effective_pointer_type(builder.project(), table, receiver,
@@ -1981,9 +1918,7 @@ TypeResult memory_intrinsic_result(&inout ProjectBuilder builder, &inout TypeTab
 
 TypeResult intrinsic_result(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, SymbolId symbol, ChildRange arguments)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     NameId intrinsic_name = builder.project().symbol(symbol).symbol_name();
     if (intrinsic_name.equals(builder.intern("Union")) || intrinsic_name.equals(builder.intern("variant"))
         || intrinsic_name.equals(builder.intern("field"))) {
@@ -2107,9 +2042,7 @@ TypeResult intrinsic_result(&inout ProjectBuilder builder, &inout TypeTables tab
 
 TypeResult variant_result_type(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef callee, SymbolId variant)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SymbolLink owner = builder.project().symbol(variant).symbol_owner();
     match (&in owner) {
         .present(symbol) {
@@ -2137,9 +2070,7 @@ TypeResult variant_result_type(&inout ProjectBuilder builder, &inout TypeTables 
 void validate_variant_call(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, NodeRef callee,
     ChildRange arguments, SymbolId variant)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SymbolOrigin origin = builder.project().symbol(variant).declaration_origin();
     match (&in origin) {
         .source(declaration, _) {
@@ -2172,9 +2103,7 @@ TypeResult copied_type_result(TypeResult result) { return result; }
 
 TypeResult apply_call_type(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef call, NodeRef callee, TypeResult result)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     TypeResult base = substitute_call_type(builder, table, diagnostics, callee, result);
     SubstitutionLink cached = table.call_environment(call);
     match (&in cached) {
@@ -2234,8 +2163,7 @@ TypeResult apply_call_type(&inout ProjectBuilder builder, &inout TypeTables tabl
 }
 
 TypeResult apply_call_environment(&in FrontendProject project, &inout TypeTables table,
-    TypeResult result, SubstitutionId environment)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    TypeResult result, SubstitutionId environment) {
     return match (&in result) {
         .known(id) => TypeResult.known(apply_type(project, table, id, environment, usize(0))),
         _ => result,
@@ -2244,9 +2172,7 @@ TypeResult apply_call_environment(&in FrontendProject project, &inout TypeTables
 
 TypeResult substitute_call_type(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef callee, TypeResult result)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SymbolLink target = table.target_for(callee);
     match (&in target) {
         .present(symbol) {
@@ -2285,9 +2211,7 @@ TypeResult substitute_call_type(&inout ProjectBuilder builder, &inout TypeTables
 
 void validate_call_types(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .call_expression(callee, arguments) {
@@ -2407,9 +2331,7 @@ void validate_call_types(&inout ProjectBuilder builder, &inout TypeTables table,
 
 void validate_struct_literal(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, ChildRange fields)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     TypeResult result = table.result_for(node);
     TypeId id;
     match (&in result) {
@@ -2506,9 +2428,7 @@ void validate_struct_literal(&inout ProjectBuilder builder, &inout TypeTables ta
 
 void check_call_argument(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef argument, TypeResult expected)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     TypeResult actual = table.result_for(argument);
     SyntaxData syntax = builder.project().frontend().node(argument).payload();
     match (&in syntax) {
@@ -2577,9 +2497,7 @@ void check_call_argument(&inout ProjectBuilder builder, &inout TypeTables table,
 void validate_initializer_value(&inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node,
     NodeLink initializer)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     match (&in initializer) {
         .present(_) {
             NodeRef value = linked_child(builder.project(), node, initializer);
@@ -2623,8 +2541,7 @@ void validate_initializer_value(&inout ProjectBuilder builder,
 
 void validate_constructor(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, ChildRange arguments)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error, NameReferenceError {
+    raises Utf8Error {
     TypeResult result = table.result_for(node);
     TypeId receiver;
     match (&in result) {
@@ -2704,9 +2621,7 @@ void validate_constructor(&inout ProjectBuilder builder, &inout TypeTables table
 
 void validate_initializer_types(&inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .variable_declaration(_, modifiers, _, initializer, arguments) {
@@ -2752,9 +2667,7 @@ void validate_initializer_types(&inout ProjectBuilder builder,
 }
 
 bool is_boolean_type(&inout ProjectBuilder builder, &inout TypeTables table,
-    TypeId id)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        NameReferenceError {
+    TypeId id) {
     return id.equals(table.intern(TypeShape.primitive(builder.intern("bool"))));
 }
 
@@ -2769,8 +2682,7 @@ bool is_comparison_operator(SyntaxOperator operation) {
 }
 
 bool defer_dependent_check(&inout TypeTables table, NodeRef node,
-    TypeCheckKind kind, TypeId type_id) raises ProjectReferenceError,
-        CapacityError, LayoutError, AllocationError, BoundsError {
+    TypeCheckKind kind, TypeId type_id) {
     TypeDependency dependency = type_dependency(table, type_id);
     match (&in dependency) {
         .pending(reason, link) {
@@ -2782,8 +2694,7 @@ bool defer_dependent_check(&inout TypeTables table, NodeRef node,
 }
 
 
-bool readable_projection(&in FrontendProject project, &in TypeTables table, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+bool readable_projection(&in FrontendProject project, &in TypeTables table, NodeRef node) {
     if (projection_access(project, table, node) == TypeAccess.write) { return false; }
     if (table.has_result(node)) {
         TypeResult result = table.result_for(node);
@@ -2811,9 +2722,7 @@ bool readable_projection(&in FrontendProject project, &in TypeTables table, Node
 }
 
 bool reject_unreadable_value(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, TypeId id, TypeCheckKind kind)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node, TypeId id, TypeCheckKind kind) {
     if (readable_projection(builder.project(), table, node) == false) {
         record_check_error(builder, table, diagnostics, node, kind,
             "type.unreadable-value", "cannot read a value through a write-only borrow");
@@ -2824,9 +2733,7 @@ bool reject_unreadable_value(&inout ProjectBuilder builder, &inout TypeTables ta
 
 void validate_binary_operator(&inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     TypeResult intrinsic = table.result_for(node);
     match (&in intrinsic) { .invalid(_) { return; } _ { } }
     SyntaxData data = builder.project().frontend().node(node).payload();
@@ -2955,18 +2862,14 @@ void validate_binary_operator(&inout ProjectBuilder builder,
 
 void validate_integer_index(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef owner, NodeLink index)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     validate_integer_operand(builder, table, diagnostics,
         linked_child(builder.project(), owner, index));
 }
 
 void validate_integer_operand(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef value)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     TypeResult result = table.result_for(value);
     {
         match (&in result) {
@@ -2987,8 +2890,7 @@ void validate_integer_operand(&inout ProjectBuilder builder, &inout TypeTables t
     }
 }
 
-bool is_place_expression(&in FrontendProject project, NodeRef node)
-    raises FrontendReferenceError, ProjectReferenceError {
+bool is_place_expression(&in FrontendProject project, NodeRef node) {
     SyntaxData data = project.frontend().node(node).payload();
     return match (&in data) {
         .name_expression(_) => true,
@@ -3005,9 +2907,7 @@ bool is_place_expression(&in FrontendProject project, NodeRef node)
 void check_return_statement(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, TypeResult expected,
     bool in_function)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .return_statement(value) {
@@ -3104,8 +3004,7 @@ CheckingContext deferred_context(CheckingContext context) {
     return deferred;
 }
 
-SymbolLink expression_binding(&in FrontendProject project, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError {
+SymbolLink expression_binding(&in FrontendProject project, NodeRef node) {
     SyntaxData data = project.frontend().node(node).payload();
     match (&in data) {
         .parenthesized_expression(inner) { return expression_binding(project, linked_child(project, node, inner)); }
@@ -3122,8 +3021,7 @@ SymbolLink expression_binding(&in FrontendProject project, NodeRef node)
     return SymbolLink.none;
 }
 
-bool same_refined_place(&in FrontendProject project, &in TypeTables table, NodeRef left, NodeRef right)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+bool same_refined_place(&in FrontendProject project, &in TypeTables table, NodeRef left, NodeRef right) {
     SyntaxData lhs = project.frontend().node(left).payload();
     SyntaxData rhs = project.frontend().node(right).payload();
     match (&in lhs) {
@@ -3166,8 +3064,7 @@ bool same_refined_place(&in FrontendProject project, &in TypeTables table, NodeR
     return false;
 }
 
-bool same_binding(&in FrontendProject project, NodeRef node, SymbolId binding)
-    raises ProjectReferenceError, FrontendReferenceError {
+bool same_binding(&in FrontendProject project, NodeRef node, SymbolId binding) {
     SymbolLink link = expression_binding(project, node);
     return match (&in link) { .present(symbol) => symbol.equals(binding), .none => false, };
 }
@@ -3175,8 +3072,7 @@ bool same_binding(&in FrontendProject project, NodeRef node, SymbolId binding)
 // Whether writing `written` can change `refined`: it is the refined place or
 // contains it. Writes to sibling or inner places leave a refinement intact.
 bool overwrites_place(&in FrontendProject project, &in TypeTables table,
-    NodeRef written, NodeRef refined)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    NodeRef written, NodeRef refined) {
     NodeRef current = refined;
     bool searching = true;
     while (searching) {
@@ -3194,8 +3090,7 @@ bool overwrites_place(&in FrontendProject project, &in TypeTables table,
 // Whether `node` may change the place a non-null fact refines: by assigning or
 // mutably borrowing it or a place containing it, or, for a global, by any call.
 bool may_mutate_place(&in FrontendProject project, &in TypeTables table,
-    NodeRef node, NonNullFact fact)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    NodeRef node, NonNullFact fact) {
     NodeRef place = fact.checked_place();
     SymbolId binding = fact.root_binding();
     SyntaxData data = project.frontend().node(node).payload();
@@ -3262,9 +3157,7 @@ bool may_mutate_place(&in FrontendProject project, &in TypeTables table,
 }
 
 CheckingContext intersect_contexts(&in FrontendProject project, &inout TypeTables table,
-    CheckingContext left, CheckingContext right)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-        FrontendReferenceError, BoundsError {
+    CheckingContext left, CheckingContext right) {
     CheckingContext result = left;
     result.fact_start = table.fact_count(); result.fact_count = usize(0);
     usize index = usize(0);
@@ -3285,9 +3178,7 @@ CheckingContext intersect_contexts(&in FrontendProject project, &inout TypeTable
 }
 
 CheckingContext after_effects(&in FrontendProject project, &inout TypeTables table,
-    NodeRef node, CheckingContext context)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-        FrontendReferenceError, BoundsError, SourceMapError {
+    NodeRef node, CheckingContext context) {
     SyntaxData data = project.frontend().node(node).payload();
     if (table.has_flow(node)) {
     match (&in data) {
@@ -3347,9 +3238,7 @@ CheckingContext after_effects(&in FrontendProject project, &inout TypeTables tab
 }
 
 CheckingContext after_sequence(&in FrontendProject project, &inout TypeTables table,
-    NodeRef owner, ChildRange statements, CheckingContext context)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-        FrontendReferenceError, BoundsError, SourceMapError {
+    NodeRef owner, ChildRange statements, CheckingContext context) {
     CheckingContext result = context;
     usize index = usize(0);
     while (index < statements.len()) {
@@ -3362,9 +3251,7 @@ CheckingContext after_sequence(&in FrontendProject project, &inout TypeTables ta
 }
 
 CheckingContext condition_facts(&in FrontendProject project, &inout TypeTables table,
-    NodeRef node, bool truth, CheckingContext context)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-        FrontendReferenceError, BoundsError, SourceMapError {
+    NodeRef node, bool truth, CheckingContext context) {
     SyntaxData data = project.frontend().node(node).payload();
     match (&in data) {
         .parenthesized_expression(inner) { return condition_facts(project, table, linked_child(project, node, inner), truth, context); }
@@ -3409,9 +3296,7 @@ CheckingContext condition_facts(&in FrontendProject project, &inout TypeTables t
 }
 
 void require_error(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, TypeResult error, CheckingContext context)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node, TypeResult error, CheckingContext context) {
     match (&in error) {
         .known(id) {
             if (context.comptime_region && context.in_function == false) {
@@ -3479,9 +3364,7 @@ void require_error(&inout ProjectBuilder builder, &inout TypeTables table,
 
 void validate_error_operations(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, CheckingContext context)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .raise_statement(value) {
@@ -3559,9 +3442,7 @@ void validate_error_operations(&inout ProjectBuilder builder, &inout TypeTables 
 
 void validate_unsafe_access(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, CheckingContext context)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     if (context.unsafe_context) { return; }
     bool requires_unsafe = false;
     SyntaxData data = builder.project().frontend().node(node).payload();
@@ -3623,9 +3504,7 @@ void validate_unsafe_access(&inout ProjectBuilder builder, &inout TypeTables tab
 
 void validate_printable_value(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef value)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     if (table.category_for(value) == TypeCategory.type_name || table.category_for(value) == TypeCategory.callable) {
         record_check_error(builder, table, diagnostics, value, TypeCheckKind.expression,
             "type.not-a-value", "printing requires a runtime value");
@@ -3651,9 +3530,7 @@ void validate_printable_value(&inout ProjectBuilder builder, &inout TypeTables t
 
 void validate_statement_types(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, CheckingContext context)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .array_type(_, extent) {
@@ -3860,8 +3737,7 @@ void validate_statement_types(&inout ProjectBuilder builder, &inout TypeTables t
 
 
 SymbolLink union_variant(&in FrontendProject project, SymbolId owner,
-    SourceSpan name) raises ProjectReferenceError, FrontendReferenceError,
-        SourceMapError, NameReferenceError, BoundsError {
+    SourceSpan name) {
     usize index = usize(0);
     while (index < project.inherent_member_count()) {
         MemberRecord member = project.inherent_member(index);
@@ -3879,9 +3755,7 @@ SymbolLink union_variant(&in FrontendProject project, SymbolId owner,
 }
 
 void record_pattern_bindings(&in FrontendProject project, &inout TypeTables table,
-    NodeRef pattern, ChildRange bindings, TypeResult result)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-        FrontendReferenceError, BoundsError {
+    NodeRef pattern, ChildRange bindings, TypeResult result) {
     usize index = usize(0);
     while (index < bindings.len()) {
         NodeRef binding = range_child(project, pattern, bindings, index);
@@ -3893,9 +3767,7 @@ void record_pattern_bindings(&in FrontendProject project, &inout TypeTables tabl
 }
 
 void record_match_bindings(&in FrontendProject project, &inout TypeTables table,
-    NodeRef node, ChildRange arms, TypeResult result)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    NodeRef node, ChildRange arms, TypeResult result) {
     usize index = usize(0);
     while (index < arms.len()) {
         NodeRef arm = range_child(project, node, arms, index);
@@ -3918,9 +3790,7 @@ void record_match_bindings(&in FrontendProject project, &inout TypeTables table,
 void prepare_match(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, NodeLink scrutinee,
     ChildRange arms)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     NodeRef value = linked_child(builder.project(), node, scrutinee);
     TypeResult result = infer_expression(builder, table, diagnostics, value);
     TypeId enum_type;
@@ -4084,9 +3954,7 @@ void prepare_match(&inout ProjectBuilder builder, &inout TypeTables table,
 
 TypeResult match_expression_result(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .match_expression(_, arms) {
@@ -4140,15 +4008,13 @@ TypeResult match_expression_result(&inout ProjectBuilder builder, &inout TypeTab
     }
 }
 
-void append_unique_error(&inout Vector(TypeId, Memory) errors, TypeId id)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+void append_unique_error(&inout Vector(TypeId, Memory) errors, TypeId id) {
     usize index = usize(0);
     while (index < errors.len()) { if (errors.get(index).equals(id)) { return; } index = index + usize(1); }
     errors.push(id);
 }
 
-void append_flow_errors(&in TypeTables table, &inout Vector(TypeId, Memory) errors, TypeFlow flow)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError {
+void append_flow_errors(&in TypeTables table, &inout Vector(TypeId, Memory) errors, TypeFlow flow) {
     usize index = usize(0);
     while (index < flow.error_count()) {
         append_unique_error(errors, table.flow_error(flow.error_start() + index)); index = index + usize(1);
@@ -4169,9 +4035,7 @@ struct HandledFlow {
 }
 
 HandledFlow handled_flow(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef node,
-    TypeFlow protected_flow, ChildRange catches, &inout Vector(TypeId, Memory) errors)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    TypeFlow protected_flow, ChildRange catches, &inout Vector(TypeId, Memory) errors) {
     Memory allocator = table.memory();
     usize index = usize(0);
     bool falls = protected_flow.falls_through(); bool returns = protected_flow.may_return();
@@ -4242,9 +4106,7 @@ HandledFlow handled_flow(&inout ProjectBuilder builder, &inout TypeTables table,
     };
 }
 
-void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef node, CheckingContext context)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError {
+void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, NodeRef node, CheckingContext context) {
     bool falls = true;
     bool returns = false;
     bool can_raise = false;
@@ -4444,9 +4306,7 @@ void record_node_flow(&inout ProjectBuilder builder, &inout TypeTables table, No
 // The error types a handler or catch arm lists follow the rules for errors; a
 // set's errors are checked where the set is declared.
 void validate_listed_payloads(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node) {
     CatchRecord record = table.catch_record(node);
     usize item = usize(0);
     while (item < record.items()) {
@@ -4464,9 +4324,7 @@ void validate_listed_payloads(&inout ProjectBuilder builder, &inout TypeTables t
 // (D22).
 void check_catch_fallbacks(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, ChildRange arms)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     TypeResult expected = table.result_for(node);
     bool void_call = match (&in expected) {
         .known(id) => is_primitive_type(builder, table, id, "void"),
@@ -4510,9 +4368,7 @@ void check_catch_fallbacks(&inout ProjectBuilder builder, &inout TypeTables tabl
 // follows a catch-all (D22). A set may overlap earlier handlers, but not only
 // repeat them.
 void report_shadowed_handlers(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, ChildRange catches)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node, ChildRange catches) {
     bool after_catch_all = false;
     usize index = usize(0);
     while (index < catches.len()) {
@@ -4541,8 +4397,7 @@ void report_shadowed_handlers(&inout ProjectBuilder builder, &inout TypeTables t
 // yet. A catch-all catches every error.
 union HandlerMatch { catches; misses; unknown; }
 
-HandlerMatch handler_catches(&in TypeTables table, NodeRef clause, TypeId error)
-    raises ProjectReferenceError {
+HandlerMatch handler_catches(&in TypeTables table, NodeRef clause, TypeId error) {
     CatchRecord record = table.catch_record(clause);
     if (record.catches_all()) { return HandlerMatch.catches; }
     HandlerMatch result = HandlerMatch.misses;
@@ -4562,9 +4417,7 @@ HandlerMatch handler_catches(&in TypeTables table, NodeRef clause, TypeId error)
 // body it catches and no earlier handler does. Errors not known yet stay
 // deferred.
 void add_received_errors(&in FrontendProject project, &inout TypeTables table, NodeRef node,
-    ChildRange catches, usize handler, TypeFlow protected_flow)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        FrontendReferenceError, ProjectReferenceError {
+    ChildRange catches, usize handler, TypeFlow protected_flow) {
     NodeRef clause = range_child(project, node, catches, handler);
     bool unknown = protected_flow.has_unknown_errors();
     usize error_index = usize(0);
@@ -4594,9 +4447,7 @@ void add_received_errors(&in FrontendProject project, &inout TypeTables table, N
 
 void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, CheckingContext context)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     CheckingContext child_context = context;
     child_context.runtime_value_exempt = false;
@@ -4886,9 +4737,7 @@ void check_body(&inout ProjectBuilder builder, &inout TypeTables table,
 void validate_boolean_condition(&inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner,
     NodeLink condition, str context)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     NodeRef value = linked_child(builder.project(), owner, condition);
     TypeResult result = table.result_for(value);
     {
@@ -4913,9 +4762,7 @@ void validate_boolean_condition(&inout ProjectBuilder builder,
 
 void validate_borrow_access(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .borrow_expression(mode, operand) {
@@ -4930,8 +4777,7 @@ void validate_borrow_access(&inout ProjectBuilder builder, &inout TypeTables tab
     }
 }
 
-bool is_place_child(&in FrontendProject project, NodeRef owner, NodeRef child)
-    raises ProjectReferenceError, FrontendReferenceError {
+bool is_place_child(&in FrontendProject project, NodeRef owner, NodeRef child) {
     SyntaxData data = project.frontend().node(owner).payload();
     return match (&in data) {
         .member_expression(_, receiver) => linked_child(project, owner, receiver).equals(child),
@@ -4941,8 +4787,7 @@ bool is_place_child(&in FrontendProject project, NodeRef owner, NodeRef child)
     };
 }
 
-bool binds_comptime_parameter(&in FrontendProject project, &in TypeTables table, NodeRef call, NodeRef child)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+bool binds_comptime_parameter(&in FrontendProject project, &in TypeTables table, NodeRef call, NodeRef child) {
     SyntaxData data = project.frontend().node(call).payload();
     match (&in data) {
         .call_expression(callee, arguments) {
@@ -4974,16 +4819,14 @@ bool binds_comptime_parameter(&in FrontendProject project, &in TypeTables table,
 }
 
 // Comptime variables and parameters, as opposed to runtime value bindings.
-bool is_comptime_binding(&in FrontendProject project, &in TypeTables table, SymbolId symbol)
-    raises ProjectReferenceError, FrontendReferenceError {
+bool is_comptime_binding(&in FrontendProject project, &in TypeTables table, SymbolId symbol) {
     SymbolKind kind = project.symbol(symbol).symbol_kind();
     return (kind == SymbolKind.global || kind == SymbolKind.local || kind == SymbolKind.parameter
         || kind == SymbolKind.catch_binding || kind == SymbolKind.match_binding)
         && symbol_is_runtime_value(project, table, symbol) == false;
 }
 
-SymbolLink resolved_name(&in FrontendProject project, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError {
+SymbolLink resolved_name(&in FrontendProject project, NodeRef node) {
     if (project.frontend().node(node).kind() != SyntaxKind.name_expression) { return SymbolLink.none; }
     ReferenceStatus status = project.latest_status_for(node);
     return match (&in status) { .resolved(symbol) => SymbolLink.present(symbol), _ => SymbolLink.none, };
@@ -4991,8 +4834,7 @@ SymbolLink resolved_name(&in FrontendProject project, NodeRef node)
 
 // A formatted string folds to a constant when each placeholder is known without
 // running code: a literal, a comptime value or its field or element, or such a string.
-bool constant_placeholder(&in FrontendProject project, &in TypeTables table, NodeRef node)
-    raises BoundsError, ProjectReferenceError, FrontendReferenceError {
+bool constant_placeholder(&in FrontendProject project, &in TypeTables table, NodeRef node) {
     SyntaxKind kind = project.frontend().node(node).kind();
     if (kind == SyntaxKind.integer_literal || kind == SyntaxKind.floating_literal
         || kind == SyntaxKind.string_literal || kind == SyntaxKind.boolean_literal) { return true; }
@@ -5032,9 +4874,7 @@ bool constant_placeholder(&in FrontendProject project, &in TypeTables table, Nod
 // Runtime code can read comptime scalars, which materialize as constants, and
 // project fields or elements, but aggregate, opaque and memory values stay at comptime.
 void validate_comptime_value_use(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, CheckingContext context)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node, CheckingContext context) {
     if (context.runtime_value_exempt || table.in_comptime_region(node)) { return; }
     SymbolLink link = resolved_name(builder.project(), node);
     match (&in link) {
@@ -5057,8 +4897,7 @@ void validate_comptime_value_use(&inout ProjectBuilder builder, &inout TypeTable
     }
 }
 
-bool runtime_materializable(&in FrontendProject project, &in TypeTables table, TypeId id)
-    raises ProjectReferenceError {
+bool runtime_materializable(&in FrontendProject project, &in TypeTables table, TypeId id) {
     TypeShape shape = table.shape(id);
     return match (&in shape) {
         .nominal(symbol, _, _) => project.symbol(symbol).symbol_kind() != SymbolKind.structure,
@@ -5074,9 +4913,7 @@ bool runtime_materializable(&in FrontendProject project, &in TypeTables table, T
 // run only at runtime. C externs at comptime depend on host bindings, which
 // comptime execution checks.
 void validate_call_phase(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError {
+    &inout DiagnosticBag diagnostics, NodeRef node) {
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
         .call_expression(callee, _) {
@@ -5108,9 +4945,7 @@ void validate_call_phase(&inout ProjectBuilder builder, &inout TypeTables table,
 
 // Runtime statements cannot assign comptime storage; the assignment must be marked comptime.
 void validate_comptime_assignment(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node) {
     if (table.in_comptime_region(node)) { return; }
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
@@ -5132,8 +4967,7 @@ void validate_comptime_assignment(&inout ProjectBuilder builder, &inout TypeTabl
     }
 }
 
-NodeRef projection_root(&in FrontendProject project, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError {
+NodeRef projection_root(&in FrontendProject project, NodeRef node) {
     SyntaxData data = project.frontend().node(node).payload();
     return match (&in data) {
         .member_expression(_, receiver) => projection_root(project, linked_child(project, node, receiver)),
@@ -5144,9 +4978,7 @@ NodeRef projection_root(&in FrontendProject project, NodeRef node)
 }
 
 void validate_comptime_name(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node) {
     if (table.in_comptime_region(node) == false
         || builder.project().frontend().node(node).kind() != SyntaxKind.name_expression) { return; }
     ReferenceStatus status = builder.project().latest_status_for(node);
@@ -5161,8 +4993,7 @@ void validate_comptime_name(&inout ProjectBuilder builder, &inout TypeTables tab
     }
 }
 
-void mark_comptime_regions(&in FrontendProject project, &inout TypeTables table)
-    raises BoundsError, ProjectReferenceError, FrontendReferenceError {
+void mark_comptime_regions(&in FrontendProject project, &inout TypeTables table) {
     usize module_index = usize(0);
     while (module_index < project.module_count()) {
         ParsedFileId file = project.module_record(project.module_at(module_index)).parsed_file();
@@ -5175,8 +5006,7 @@ void mark_comptime_regions(&in FrontendProject project, &inout TypeTables table)
     }
 }
 
-void mark_comptime_node(&in FrontendProject project, &inout TypeTables table, NodeRef node, bool inside)
-    raises BoundsError, ProjectReferenceError, FrontendReferenceError {
+void mark_comptime_node(&in FrontendProject project, &inout TypeTables table, NodeRef node, bool inside) {
     bool region = inside;
     {
         &in SyntaxNode syntax = project.frontend().node(node);
@@ -5196,8 +5026,7 @@ void mark_comptime_node(&in FrontendProject project, &inout TypeTables table, No
 
 pub TypeTables collect_project_types(&inout ProjectBuilder builder,
     &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     TypeTables table = type_tables(builder.project().identity_value(), builder.memory());
     table.prepare(builder.project());
     mark_comptime_regions(builder.project(), table);
@@ -5285,9 +5114,7 @@ pub TypeTables collect_project_types(&inout ProjectBuilder builder,
 
 // The error types an error set lists follow the rules for any listed error.
 void validate_error_set_members(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, NameReferenceError {
+    &inout DiagnosticBag diagnostics) {
     usize record = usize(0);
     while (record < table.error_set_count()) {
         SymbolOrigin origin = builder.project().symbol(table.error_set(record).set_symbol()).declaration_origin();
@@ -5320,9 +5147,7 @@ void validate_error_set_members(&inout ProjectBuilder builder, &inout TypeTables
 // An entry module may declare `i32 main(&in str[] arguments)`; it then cannot
 // also contain runtime top-level statements. Without a main, it is a top-level program.
 void validate_entry_point(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError {
+    &inout DiagnosticBag diagnostics) {
     ModuleLink entry = builder.project().entry_module();
     ParsedFileId file;
     match (&in entry) {
@@ -5348,9 +5173,7 @@ void validate_entry_point(&inout ProjectBuilder builder, &inout TypeTables table
 }
 
 void validate_main_function(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef main, ParsedFileId file, usize count)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef main, ParsedFileId file, usize count) {
     SymbolId symbol = builder.project().declaration_symbol(main);
     if (table.has_signature(symbol) == false) { return; }
     SignatureId signature = table.signature_for(symbol);
@@ -5406,8 +5229,7 @@ bool known_type_equals(TypeResult result, TypeId expected) {
 
 pub void check_project_bodies(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     table.enter_bodies(builder.project().identity_value());
     CheckingContext context = CheckingContext {
         signature = CheckingSignature.none,
@@ -5437,9 +5259,7 @@ pub void check_project_bodies(&inout ProjectBuilder builder, &inout TypeTables t
 
 pub TypedProject analyze_typed_project(Memory memory, str entry, &in ProjectOptions options,
     &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
-        ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     ProjectBuilder builder = project_builder(memory);
     load_module_graph_into(builder, entry, options, diagnostics);
     AnalysisState state = index_project(builder, diagnostics);

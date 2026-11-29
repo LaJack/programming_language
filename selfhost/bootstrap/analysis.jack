@@ -14,6 +14,9 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError,
+    SyntaxValidationError, ArenaHandleError, BoundsError, StorageError;
+
 pub struct AnalysisBinding {
     ScopeId scope;
     NameId name;
@@ -71,8 +74,7 @@ pub struct AnalysisState {
     Memory memory;
 }
 
-AnalysisState analysis_state(Memory memory)
-    raises CapacityError, LayoutError, AllocationError {
+AnalysisState analysis_state(Memory memory) {
     Memory binding_allocator = memory;
     Vector(AnalysisBinding, Memory) bindings(binding_allocator, usize(0));
     Memory bucket_allocator = memory;
@@ -107,8 +109,7 @@ AnalysisState analysis_state(Memory memory)
 
 String(Memory) analysis_spelling(&in ProjectBuilder builder,
     ParsedFileId file_id, SourceSpan span)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        SourceMapError, FrontendReferenceError, Utf8Error {
+    raises Utf8Error {
     &in FrontendProject project = builder.project();
     &in FrontendContext context = project.frontend();
     &in SourceMap sources = context.source_map();
@@ -134,8 +135,7 @@ String(Memory) analysis_spelling(&in ProjectBuilder builder,
 }
 
 SourceSpan path_token_span(&in ProjectBuilder builder, ParsedFileId file_id,
-    SourceSpan path, bool last)
-    raises FrontendReferenceError, BoundsError {
+    SourceSpan path, bool last) {
     &in ParsedFile file = builder.project().frontend().file(file_id);
     SourceSpan result = empty_source_span();
     usize index = builder.project().token_lower_bound(file_id, path.start_offset());
@@ -166,23 +166,20 @@ bool spelling_has_dot(str spelling) {
 }
 
 IssueId analysis_error(&inout ProjectBuilder builder, &inout AnalysisState state,
-    &inout DiagnosticBag diagnostics, SourceSpan span, str code, str message)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    &inout DiagnosticBag diagnostics, SourceSpan span, str code, str message) {
     Diagnostic diagnostic = source_diagnostic(diagnostics.memory(), DiagnosticSeverity.error, code, span, message);
     return builder.report_issue(diagnostics, diagnostic);
 }
 
 IssueId analysis_duplicate_error(&inout ProjectBuilder builder, &inout AnalysisState state,
-    &inout DiagnosticBag diagnostics, SourceSpan current, SourceSpan previous)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    &inout DiagnosticBag diagnostics, SourceSpan current, SourceSpan previous) {
     Diagnostic diagnostic = source_diagnostic(diagnostics.memory(), DiagnosticSeverity.error,
         "resolve.duplicate-declaration", current, "duplicate declaration in this scope");
     diagnostic.add_secondary(previous, "the original declaration is here");
     return builder.report_issue(diagnostics, diagnostic);
 }
 
-ScopeId module_scope(&in AnalysisState state, ModuleId module_id)
-    raises ProjectReferenceError, BoundsError {
+ScopeId module_scope(&in AnalysisState state, ModuleId module_id) {
     usize index = usize(0);
     while (index < state.module_scopes.len()) {
         &in AnalysisModuleScope item = state.module_scopes.get(index);
@@ -192,8 +189,7 @@ ScopeId module_scope(&in AnalysisState state, ModuleId module_id)
     raise ProjectReferenceError { };
 }
 
-ModuleLink module_for_scope(&in FrontendProject project, ScopeId scope)
-    raises ProjectReferenceError {
+ModuleLink module_for_scope(&in FrontendProject project, ScopeId scope) {
     ScopeId current = scope;
     bool searching = true;
     while (searching) {
@@ -212,14 +208,12 @@ ModuleLink module_for_scope(&in FrontendProject project, ScopeId scope)
     return ModuleLink.none;
 }
 
-SymbolLink declaration_for(&in FrontendProject project, NodeRef node)
-    raises ProjectReferenceError {
-    try { return SymbolLink.present(project.declaration_symbol(node)); }
-    catch ProjectReferenceError { return SymbolLink.none; }
+SymbolLink declaration_for(&in FrontendProject project, NodeRef node) {
+    if (project.declares_symbol(node)) { return SymbolLink.present(project.declaration_symbol(node)); }
+    return SymbolLink.none;
 }
 
-SourceSpan symbol_span(&in FrontendProject project, SymbolId symbol)
-    raises ProjectReferenceError {
+SourceSpan symbol_span(&in FrontendProject project, SymbolId symbol) {
     &in SymbolRecord record = project.symbol(symbol);
     SymbolOrigin origin = record.declaration_origin();
     return match (&in origin) {
@@ -232,8 +226,7 @@ bool same_scope_name(&in AnalysisBinding binding, ScopeId scope, NameId name) {
     return binding.scope.equals(scope) && binding.name.equals(name);
 }
 
-usize binding_namespace(&in FrontendProject project, SymbolId symbol)
-    raises ProjectReferenceError {
+usize binding_namespace(&in FrontendProject project, SymbolId symbol) {
     if (project.symbol(symbol).symbol_kind() == SymbolKind.field) { return usize(1); }
     return usize(0);
 }
@@ -241,8 +234,7 @@ usize binding_namespace(&in FrontendProject project, SymbolId symbol)
 usize binding_bucket(&in FrontendProject project,
     &in Vector(AnalysisBinding, Memory) bindings,
     &in Vector(usize, Memory) buckets,
-    ScopeId scope, NameId name, usize namespace)
-    raises BoundsError, ProjectReferenceError {
+    ScopeId scope, NameId name, usize namespace) {
     usize hash = project.scope_index(scope) * usize(33)
         + project.name_index(name) * usize(65599) + namespace;
     usize position = hash % buckets.len();
@@ -266,9 +258,7 @@ usize binding_bucket(&in FrontendProject project,
 }
 
 void ensure_binding_buckets(&inout AnalysisState state,
-    &in FrontendProject project)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError {
+    &in FrontendProject project) {
     if (state.bindings.len() < state.buckets.len() / usize(2)) { return; }
     if (state.buckets.len() > usize(18446744073709551615) / usize(2)) {
         raise LayoutError { };
@@ -290,9 +280,7 @@ void ensure_binding_buckets(&inout AnalysisState state,
 }
 
 void insert_indexed_binding(&inout AnalysisState state,
-    &in FrontendProject project, AnalysisBinding binding)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError {
+    &in FrontendProject project, AnalysisBinding binding) {
     ensure_binding_buckets(state, project);
     usize bucket = binding_bucket(project, state.bindings, state.buckets,
         binding.scope, binding.name, binding.namespace);
@@ -303,9 +291,7 @@ void insert_indexed_binding(&inout AnalysisState state,
 
 void append_binding(&inout ProjectBuilder builder, &inout AnalysisState state,
     &inout DiagnosticBag diagnostics, ScopeId scope, NameId name, SymbolId symbol,
-    usize visible_after, SourceSpan span)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError {
+    usize visible_after, SourceSpan span) {
     usize namespace = binding_namespace(builder.project(), symbol);
     usize bucket = binding_bucket(builder.project(), state.bindings, state.buckets,
         scope, name, namespace);
@@ -338,8 +324,7 @@ SymbolId declare_symbol(&inout ProjectBuilder builder, &inout AnalysisState stat
     &inout DiagnosticBag diagnostics, NodeRef node, SourceSpan name_span,
     SymbolKind kind, ScopeId scope, SymbolLink owner, DeclarationModifiers modifiers,
     usize visible_after)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     String(Memory) spelling = analysis_spelling(builder, node.file_id(), name_span);
     NameId name = builder.intern(spelling.as_str());
     SymbolId symbol = builder.add_symbol(name, kind, scope, owner,
@@ -351,8 +336,7 @@ SymbolId declare_symbol(&inout ProjectBuilder builder, &inout AnalysisState stat
     return symbol;
 }
 
-SymbolLink predeclared_symbol(&in FrontendProject project, NodeRef node)
-    raises ProjectReferenceError {
+SymbolLink predeclared_symbol(&in FrontendProject project, NodeRef node) {
     return declaration_for(project, node);
 }
 
@@ -413,8 +397,7 @@ bool module_level_only(&in SyntaxData data) {
 
 // Function bodies and statement blocks. Type and implementation bodies, which
 // the parser represents as blocks directly inside the declaration, declare members.
-bool body_scope(&in FrontendProject project, ScopeId scope)
-    raises ProjectReferenceError, FrontendReferenceError {
+bool body_scope(&in FrontendProject project, ScopeId scope) {
     SyntaxKind kind = scope_syntax_kind(project, scope);
     if (kind == SyntaxKind.block_statement) {
         ScopeLink parent = project.scope(scope).parent_scope();
@@ -434,8 +417,7 @@ bool member_scope_kind(SyntaxKind kind) {
 }
 
 // Module and builtin scopes have no syntax node.
-SyntaxKind scope_syntax_kind(&in FrontendProject project, ScopeId scope)
-    raises ProjectReferenceError, FrontendReferenceError {
+SyntaxKind scope_syntax_kind(&in FrontendProject project, ScopeId scope) {
     ScopeLocation location = project.scope(scope).source_location();
     return match (&in location) {
         .source(node) => project.frontend().node(node).kind(),
@@ -484,8 +466,7 @@ SourceSpan declaration_name(&in SyntaxData data) {
 
 bool is_type_parameter(&in ProjectBuilder builder, NodeRef node,
     &in SyntaxData data)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        SourceMapError, FrontendReferenceError, Utf8Error {
+    raises Utf8Error {
     match (data) {
         .parameter(_, modifiers, declared_type, _) {
             if (modifiers.comptime_flag() == false) { return false; }
@@ -511,8 +492,7 @@ bool is_type_parameter(&in ProjectBuilder builder, NodeRef node,
 
 void predeclare_module(&inout ProjectBuilder builder, &inout AnalysisState state,
     &inout DiagnosticBag diagnostics, ModuleId module_id, ScopeId scope)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     ParsedFileId file = builder.project().module_record(module_id).parsed_file();
     usize root_count = builder.project().frontend().file(file).root_count();
     usize index = usize(0);
@@ -553,8 +533,7 @@ SymbolKind method_kind(&in MemberContext context) {
     };
 }
 
-void record_member(&inout ProjectBuilder builder, &in MemberContext context, SymbolId symbol)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+void record_member(&inout ProjectBuilder builder, &in MemberContext context, SymbolId symbol) {
     match (&in context) {
         .none { }
         .inherent(owner) { builder.add_inherent_member(owner, symbol); }
@@ -566,8 +545,7 @@ void record_member(&inout ProjectBuilder builder, &in MemberContext context, Sym
 void index_node(&inout ProjectBuilder builder, &inout AnalysisState state,
     &inout DiagnosticBag diagnostics, NodeRef node, ScopeId scope,
     MemberContext member_context)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     SyntaxData data = SyntaxData.absent;
     SyntaxKind kind = SyntaxKind.absent;
     SourceSpan extent;
@@ -727,9 +705,7 @@ void index_node(&inout ProjectBuilder builder, &inout AnalysisState state,
 }
 
 void add_builtin(&inout ProjectBuilder builder, &inout AnalysisState state,
-    ScopeId scope, str text, SymbolKind kind)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError,
-        NameReferenceError, FrontendReferenceError {
+    ScopeId scope, str text, SymbolKind kind) {
     NameId name = builder.intern(text);
     DeclarationModifiers modifiers = declaration_modifiers(u32(0), false);
     SymbolId symbol = builder.add_symbol(name, kind, scope, SymbolLink.none,
@@ -742,9 +718,7 @@ void add_builtin(&inout ProjectBuilder builder, &inout AnalysisState state,
 }
 
 void add_builtins(&inout ProjectBuilder builder, &inout AnalysisState state,
-    ScopeId scope)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError,
-        NameReferenceError, FrontendReferenceError {
+    ScopeId scope) {
     add_builtin(builder, state, scope, "void", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "bool", SymbolKind.builtin_type);
     add_builtin(builder, state, scope, "b8", SymbolKind.builtin_type);
@@ -783,8 +757,7 @@ void add_builtins(&inout ProjectBuilder builder, &inout AnalysisState state,
     add_builtin(builder, state, scope, "initialized_slice", SymbolKind.builtin_function);
 }
 
-bool in_function_return_type(&in FrontendProject project, ScopeId scope, usize offset)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+bool in_function_return_type(&in FrontendProject project, ScopeId scope, usize offset) {
     SymbolLink owner = project.scope(scope).symbol_owner();
     match (&in owner) {
         .none { return false; }
@@ -817,8 +790,7 @@ bool in_function_return_type(&in FrontendProject project, ScopeId scope, usize o
 }
 
 BindingLookup lookup_name(&in FrontendProject project, &in AnalysisState state,
-    ScopeId scope, NameId name, usize offset)
-    raises BoundsError, ProjectReferenceError, FrontendReferenceError {
+    ScopeId scope, NameId name, usize offset) {
     ScopeId current = scope;
     bool searching = true;
     while (searching) {
@@ -864,8 +836,7 @@ BindingLookup lookup_name(&in FrontendProject project, &in AnalysisState state,
 }
 
 SymbolLink module_public_symbol(&in FrontendProject project,
-    &in AnalysisState state, ModuleId module_id, NameId name)
-    raises BoundsError, ProjectReferenceError {
+    &in AnalysisState state, ModuleId module_id, NameId name) {
     SymbolLink candidate = module_any_symbol(project, state, module_id, name);
     match (&in candidate) {
         .none { }
@@ -881,9 +852,7 @@ SymbolLink module_public_symbol(&in FrontendProject project,
 
 void bind_import_name(&inout ProjectBuilder builder, &inout AnalysisState state,
     &inout DiagnosticBag diagnostics, ScopeId scope, NameId name,
-    SymbolLink symbol, ModuleLink module_link, bool alias, SourceSpan span)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError {
+    SymbolLink symbol, ModuleLink module_link, bool alias, SourceSpan span) {
     bool conflict = false;
     usize previous_import = usize(0);
     SymbolLink previous = SymbolLink.none;
@@ -950,8 +919,7 @@ void bind_import_name(&inout ProjectBuilder builder, &inout AnalysisState state,
 
 void bind_failed_import(&inout ProjectBuilder builder, &inout AnalysisState state,
     NodeRef node, SourceSpan span, ScopeId scope, IssueId cause, bool alias)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     String(Memory) text = analysis_spelling(builder, node.file_id(), span);
     NameId name = builder.intern(text.as_str());
     SymbolId symbol = builder.add_symbol(name, SymbolKind.unavailable_import, scope,
@@ -970,8 +938,7 @@ void bind_failed_import(&inout ProjectBuilder builder, &inout AnalysisState stat
 
 void bind_imports(&inout ProjectBuilder builder, &inout AnalysisState state,
     &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     usize edge_index = usize(0);
     while (edge_index < builder.project().import_count()) {
         ImportRecord edge = builder.project().import_edge(edge_index);
@@ -1123,8 +1090,7 @@ void bind_imports(&inout ProjectBuilder builder, &inout AnalysisState state,
     }
 }
 
-ModuleLink alias_target(&in AnalysisState state, SymbolId symbol)
-    raises BoundsError {
+ModuleLink alias_target(&in AnalysisState state, SymbolId symbol) {
     usize index = usize(0);
     while (index < state.aliases.len()) {
         &in AnalysisAlias alias = state.aliases.get(index);
@@ -1148,8 +1114,7 @@ usize member_category(SymbolKind kind) {
 usize member_bucket(&in FrontendProject project,
     &in Vector(AnalysisMember, Memory) members,
     &in Vector(usize, Memory) buckets,
-    SymbolId owner, NameId name, usize category)
-    raises BoundsError, ProjectReferenceError {
+    SymbolId owner, NameId name, usize category) {
     usize hash = project.symbol_index(owner) * usize(33)
         + project.name_index(name) * usize(65599) + category * usize(4099);
     usize position = hash % buckets.len();
@@ -1167,8 +1132,7 @@ usize member_bucket(&in FrontendProject project,
     return position;
 }
 
-void ensure_member_buckets(&inout AnalysisState state, &in FrontendProject project)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError {
+void ensure_member_buckets(&inout AnalysisState state, &in FrontendProject project) {
     if (state.members.len() < state.member_buckets.len() / usize(2)) { return; }
     if (state.member_buckets.len() > usize(18446744073709551615) / usize(2)) {
         raise LayoutError { };
@@ -1189,8 +1153,7 @@ void ensure_member_buckets(&inout AnalysisState state, &in FrontendProject proje
     state.member_buckets = grown;
 }
 
-void index_member_table(&inout AnalysisState state, &in FrontendProject project)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError {
+void index_member_table(&inout AnalysisState state, &in FrontendProject project) {
     usize index = usize(0);
     while (index < project.symbol_count()) {
         SymbolId symbol = project.symbol_at(index);
@@ -1218,8 +1181,7 @@ void index_member_table(&inout AnalysisState state, &in FrontendProject project)
 }
 
 SymbolLink owner_member(&in FrontendProject project, &in AnalysisState state,
-    SymbolId owner, NameId name, SymbolKind required)
-    raises BoundsError, ProjectReferenceError {
+    SymbolId owner, NameId name, SymbolKind required) {
     usize category = member_category(required);
     if (category == usize(0)) { return SymbolLink.none; }
     usize bucket = member_bucket(project, state.members, state.member_buckets,
@@ -1232,8 +1194,7 @@ SymbolLink owner_member(&in FrontendProject project, &in AnalysisState state,
 }
 
 SymbolLink module_any_symbol(&in FrontendProject project, &in AnalysisState state,
-    ModuleId module_id, NameId name)
-    raises BoundsError, ProjectReferenceError {
+    ModuleId module_id, NameId name) {
     ScopeId scope = module_scope(state, module_id);
     usize bucket = binding_bucket(project, state.bindings, state.buckets,
         scope, name, usize(0));
@@ -1249,8 +1210,7 @@ SymbolLink module_any_symbol(&in FrontendProject project, &in AnalysisState stat
 ReferenceStatus resolve_member(&inout ProjectBuilder builder, &inout AnalysisState state,
     &inout DiagnosticBag diagnostics, NodeRef node, SourceSpan span, ScopeId scope,
     ReferenceStatus receiver, OccurrenceRole role)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     match (&in receiver) {
         .invalid(cause) { return ReferenceStatus.invalid(cause); }
         .deferred(reason) { return ReferenceStatus.deferred(reason); }
@@ -1342,8 +1302,7 @@ ReferenceStatus resolve_member(&inout ProjectBuilder builder, &inout AnalysisSta
 }
 ReferenceStatus unresolved_name(&inout ProjectBuilder builder, &inout AnalysisState state,
     &inout DiagnosticBag diagnostics, SourceSpan span, str code, str message,
-    bool comptime_selection)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    bool comptime_selection) {
     if (comptime_selection && code != "resolve.invalid-self") {
         return ReferenceStatus.deferred(DeferredReason.comptime_selection);
     }
@@ -1354,8 +1313,7 @@ ReferenceStatus unresolved_name(&inout ProjectBuilder builder, &inout AnalysisSt
 ReferenceStatus resolve_name(&inout ProjectBuilder builder, &inout AnalysisState state,
     &inout DiagnosticBag diagnostics, NodeRef node, SourceSpan span, ScopeId scope,
     OccurrenceRole role, bool comptime_selection)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     String(Memory) text = analysis_spelling(builder, node.file_id(), span);
     NameId name = builder.intern(text.as_str());
     BindingLookup result = lookup_name(builder.project(), state, scope, name,
@@ -1379,8 +1337,7 @@ ReferenceStatus resolve_name(&inout ProjectBuilder builder, &inout AnalysisState
 // The declaration a type alias names, through chained aliases and generic
 // instantiations, so members resolve as on the named type. Array, slice and
 // computed bindings name no declaration with members.
-pub SymbolLink alias_base(&in FrontendProject project, SymbolId symbol)
-    raises ProjectReferenceError, FrontendReferenceError {
+pub SymbolLink alias_base(&in FrontendProject project, SymbolId symbol) {
     usize depth = usize(0);
     while (project.symbol(symbol).symbol_kind() == SymbolKind.computed_type) {
         if (depth == usize(64)) { return SymbolLink.none; }
@@ -1424,8 +1381,7 @@ pub SymbolLink alias_base(&in FrontendProject project, SymbolId symbol)
     return SymbolLink.none;
 }
 
-ReferenceStatus expression_status(&in FrontendProject project, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError {
+ReferenceStatus expression_status(&in FrontendProject project, NodeRef node) {
     &in SyntaxNode syntax = project.frontend().node(node);
     SyntaxKind kind = syntax.kind();
     if (kind == SyntaxKind.parenthesized_expression && child_count(syntax) > usize(0)) {
@@ -1443,14 +1399,11 @@ ReferenceStatus expression_status(&in FrontendProject project, NodeRef node)
         }
         return ReferenceStatus.deferred(DeferredReason.receiver_type);
     }
-    try { return project.latest_status_for(node); }
-    catch ProjectReferenceError {
-        return ReferenceStatus.deferred(DeferredReason.receiver_type);
-    }
+    if (project.has_occurrence(node)) { return project.latest_status_for(node); }
+    return ReferenceStatus.deferred(DeferredReason.receiver_type);
 }
 
-SymbolLink enclosing_implementation(&in FrontendProject project, ScopeId scope)
-    raises ProjectReferenceError {
+SymbolLink enclosing_implementation(&in FrontendProject project, ScopeId scope) {
     ScopeId current = scope;
     bool searching = true;
     while (searching) {
@@ -1476,8 +1429,7 @@ SymbolLink enclosing_implementation(&in FrontendProject project, ScopeId scope)
 void resolve_node(&inout ProjectBuilder builder, &inout AnalysisState state,
     &inout DiagnosticBag diagnostics, NodeRef node, OccurrenceRole requested_role,
     bool comptime_selection, bool selection_root)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     ScopeId scope = builder.project().scope_for_node(node);
     SyntaxData data = SyntaxData.absent;
     SyntaxKind kind = SyntaxKind.absent;
@@ -1749,8 +1701,7 @@ void resolve_node(&inout ProjectBuilder builder, &inout AnalysisState state,
     }
 }
 
-void validate_source_span(&in FrontendProject project, SourceSpan span)
-    raises ProjectReferenceError, SourceMapError {
+void validate_source_span(&in FrontendProject project, SourceSpan span) {
     &in SourceMap sources = project.frontend().source_map();
     if (sources.contains(span.source_id()) == false
         || span.start_offset() > span.end_offset()
@@ -1759,8 +1710,7 @@ void validate_source_span(&in FrontendProject project, SourceSpan span)
     }
 }
 
-void validate_node_span(&in FrontendProject project, NodeRef node, SourceSpan span)
-    raises ProjectReferenceError, FrontendReferenceError, SourceMapError {
+void validate_node_span(&in FrontendProject project, NodeRef node, SourceSpan span) {
     validate_source_span(project, span);
     SourceSpan owner = project.frontend().node(node).source_span();
     if (owner.source_id().equals(span.source_id()) == false
@@ -1770,8 +1720,7 @@ void validate_node_span(&in FrontendProject project, NodeRef node, SourceSpan sp
     }
 }
 
-pub void validate_analysis(&in FrontendProject project)
-    raises ProjectReferenceError, FrontendReferenceError, SourceMapError, BoundsError {
+pub void validate_analysis(&in FrontendProject project) {
     usize index = usize(0);
     while (index < project.module_count()) {
         ModuleId id = project.module_at(index);
@@ -1968,8 +1917,7 @@ pub void validate_analysis(&in FrontendProject project)
 
 pub AnalysisState index_project(&inout ProjectBuilder builder,
     &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     if (builder.project().scope_count() != usize(0)) { raise ProjectReferenceError { }; }
     AnalysisState state = analysis_state(builder.memory());
     state.project_identity = builder.project().identity_value();
@@ -2013,8 +1961,7 @@ pub AnalysisState index_project(&inout ProjectBuilder builder,
     return state;
 }
 
-void validate_analysis_indexes(&in FrontendProject project, &in AnalysisState state)
-    raises BoundsError, ProjectReferenceError {
+void validate_analysis_indexes(&in FrontendProject project, &in AnalysisState state) {
     if (state.buckets.len() == usize(0) || state.member_buckets.len() == usize(0)) {
         raise ProjectReferenceError { };
     }
@@ -2066,8 +2013,7 @@ void validate_analysis_indexes(&in FrontendProject project, &in AnalysisState st
 
 pub void resolve_project(&inout ProjectBuilder builder, AnalysisState state,
     &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     if (state.indexed == false || state.project_identity != builder.project().identity_value()
         || state.module_count != builder.project().module_count()
         || state.import_count != builder.project().import_count()
@@ -2097,9 +2043,7 @@ pub void resolve_project(&inout ProjectBuilder builder, AnalysisState state,
 
 pub FrontendProject analyze_project(Memory memory, str entry, &in ProjectOptions options,
     &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
-        ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     ProjectBuilder builder = project_builder(memory);
     load_module_graph_into(builder, entry, options, diagnostics);
     AnalysisState state = index_project(builder, diagnostics);

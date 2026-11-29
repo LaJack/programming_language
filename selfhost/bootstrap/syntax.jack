@@ -7,6 +7,8 @@ import std.collections.arena;
 import std.collections.vector;
 import std.memory;
 
+fatal SourceMapError, SyntaxValidationError, ArenaHandleError, BoundsError, StorageError;
+
 pub union SyntaxKind {
     invalid_declaration;
     invalid_statement;
@@ -189,7 +191,7 @@ pub union SyntaxOperator {
     }
 }
 
-pub SyntaxOperator syntax_operator(&in SourceMap sources, SourceSpan span) raises SourceMapError {
+pub SyntaxOperator syntax_operator(&in SourceMap sources, SourceSpan span) {
     if (sources.text_equals(span, "+")) { return SyntaxOperator.add; }
     if (sources.text_equals(span, "-")) { return SyntaxOperator.subtract; }
     if (sources.text_equals(span, "*")) { return SyntaxOperator.multiply; }
@@ -531,7 +533,7 @@ pub struct SyntaxBuilder {
         Memory memory,
         SourceId source,
         Vector(Token, Memory) tokens
-    ) raises CapacityError, LayoutError, AllocationError {
+    ) {
         self.memory = memory;
         self.source = source;
         self.errors = false;
@@ -565,8 +567,7 @@ pub struct SyntaxBuilder {
 
     SourceId source_id(&in self) { return self.source; }
     usize token_count(&in self) { return self.tokens.len(); }
-    usize append_tokens(&inout self, &in Vector(Token, Memory) tokens)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    usize append_tokens(&inout self, &in Vector(Token, Memory) tokens) {
         usize start = self.tokens.len();
         usize index = usize(0);
         while (index < tokens.len()) {
@@ -575,44 +576,34 @@ pub struct SyntaxBuilder {
         }
         return start;
     }
-    &in Token token(&in self, usize index) raises BoundsError {
+    &in Token token(&in self, usize index) {
         return self.tokens.get(index);
     }
     usize node_count(&in self) { return self.nodes.len(); }
-    &in SyntaxNode node(&in self, ArenaHandle(SyntaxNode) handle)
-        raises ArenaHandleError
-    {
+    &in SyntaxNode node(&in self, ArenaHandle(SyntaxNode) handle) {
         return self.nodes.get(handle);
     }
     usize root_count(&in self) { return self.roots.len(); }
-    ArenaHandle(SyntaxNode) root(&in self, usize index) raises BoundsError {
+    ArenaHandle(SyntaxNode) root(&in self, usize index) {
         return self.roots.get(index);
     }
-    ArenaHandle(SyntaxNode) child(&in self, ChildRange range, usize index)
-        raises BoundsError
-    {
+    ArenaHandle(SyntaxNode) child(&in self, ChildRange range, usize index) {
         if (index >= range.length) { raise BoundsError { }; }
         return self.links.get(range.start + index);
     }
 
     usize begin_children(&in self) { return self.links.len(); }
-    void append_child(&inout self, ArenaHandle(SyntaxNode) child)
-        raises CapacityError, LayoutError, AllocationError
-    {
+    void append_child(&inout self, ArenaHandle(SyntaxNode) child) {
         self.links.push(child);
     }
     ChildRange finish_children(&in self, usize start) {
         return ChildRange { start = start, length = self.links.len() - start };
     }
-    ArenaHandle(SyntaxNode) insert(&inout self, SyntaxNode node)
-        raises CapacityError, LayoutError, AllocationError
-    {
+    ArenaHandle(SyntaxNode) insert(&inout self, SyntaxNode node) {
         node.ordinal = self.nodes.len();
         return self.nodes.insert(node);
     }
-    void append_root(&inout self, ArenaHandle(SyntaxNode) root)
-        raises CapacityError, LayoutError, AllocationError
-    {
+    void append_root(&inout self, ArenaHandle(SyntaxNode) root) {
         self.roots.push(root);
     }
 }
@@ -635,18 +626,16 @@ pub struct ParsedFile {
     }
     SourceId source_id(&in self) { return self.storage.source_id(); }
     usize token_count(&in self) { return self.storage.token_count(); }
-    &in Token token(&in self, usize index) raises BoundsError {
+    &in Token token(&in self, usize index) {
         return self.storage.token(index);
     }
     usize node_count(&in self) { return self.storage.node_count(); }
-    &in SyntaxNode node(&in self, ArenaHandle(SyntaxNode) handle)
-        raises ArenaHandleError { return self.storage.node(handle); }
+    &in SyntaxNode node(&in self, ArenaHandle(SyntaxNode) handle) { return self.storage.node(handle); }
     usize root_count(&in self) { return self.storage.root_count(); }
-    ArenaHandle(SyntaxNode) root(&in self, usize index) raises BoundsError {
+    ArenaHandle(SyntaxNode) root(&in self, usize index) {
         return self.storage.root(index);
     }
-    ArenaHandle(SyntaxNode) child(&in self, ChildRange range, usize index)
-        raises BoundsError { return self.storage.child(range, index); }
+    ArenaHandle(SyntaxNode) child(&in self, ChildRange range, usize index) { return self.storage.child(range, index); }
 }
 
 pub usize child_count(&in SyntaxNode node) {
@@ -938,7 +927,7 @@ pub usize child_count(&in SyntaxNode node) {
 
 pub ArenaHandle(SyntaxNode) syntax_child(
     &in ParsedFile file, &in SyntaxNode node, usize requested
-) raises BoundsError {
+) {
     usize offset = usize(0);
     match (&in node.data) {
         .invalid_declaration {
@@ -1704,7 +1693,7 @@ pub ArenaHandle(SyntaxNode) syntax_child(
     raise BoundsError { };
 }
 
-pub str child_role(&in SyntaxNode node, usize requested) raises BoundsError {
+pub str child_role(&in SyntaxNode node, usize requested) {
     usize offset = usize(0);
     match (&in node.data) {
         .invalid_declaration {
@@ -2418,8 +2407,7 @@ pub str child_role(&in SyntaxNode node, usize requested) raises BoundsError {
     raise BoundsError { };
 }
 
-NodeLink draft_child(&in SyntaxBuilder builder, ChildRange range, usize index)
-    raises BoundsError, ArenaHandleError {
+NodeLink draft_child(&in SyntaxBuilder builder, ChildRange range, usize index) {
     if (index >= range.len()) { return NodeLink.absent; }
     ArenaHandle(SyntaxNode) handle = builder.child(range, index);
     &in SyntaxNode node = builder.node(handle);
@@ -2433,7 +2421,7 @@ ChildRange subrange(ChildRange range, usize start, usize end) {
 
 pub SyntaxNode materialize_node(
     &inout SyntaxBuilder builder, SyntaxKind kind, SourceSpan span, NodeDraft draft
-) raises BoundsError, ArenaHandleError {
+) {
     SourceSpan text = span;
     SourceSpan extra = source_span(span.source_id(), span.start_offset(), span.start_offset(),
         span.line_number(), span.column_number());
@@ -2584,8 +2572,7 @@ pub SyntaxNode materialize_node(
 }
 
 // Only the freshly appended draft tail is rewritten. Older nodes keep their ranges.
-void compact_range(&inout SyntaxBuilder builder, &inout ChildRange range, &inout usize write)
-    raises BoundsError {
+void compact_range(&inout SyntaxBuilder builder, &inout ChildRange range, &inout usize write) {
     usize start = write;
     usize index = usize(0);
     while (index < range.length) {
@@ -2598,8 +2585,7 @@ void compact_range(&inout SyntaxBuilder builder, &inout ChildRange range, &inout
     range.start = start;
 }
 
-void compact_draft_links(&inout SyntaxBuilder builder, ChildRange draft, &inout SyntaxData data)
-    raises BoundsError {
+void compact_draft_links(&inout SyntaxBuilder builder, ChildRange draft, &inout SyntaxData data) {
     if (draft.start + draft.length != builder.links.len()) { raise BoundsError { }; }
     usize write = draft.start;
     match (data) {
@@ -2758,8 +2744,7 @@ bool category_matches(SyntaxKind kind, str category) {
 }
 
 void validate_edge(&in ParsedFile file, &in SyntaxNode parent,
-    ArenaHandle(SyntaxNode) handle, str category)
-    raises SyntaxValidationError, ArenaHandleError {
+    ArenaHandle(SyntaxNode) handle, str category) {
     &in SyntaxNode child = file.node(handle);
     if (child.ordinal >= parent.ordinal || category_matches(child.kind(), category) == false
         || child.span.start_offset() < parent.span.start_offset()
@@ -2772,8 +2757,7 @@ void validate_edge(&in ParsedFile file, &in SyntaxNode parent,
 }
 
 void validate_link(&in ParsedFile file, &in SyntaxNode parent,
-    &in NodeLink link, str category, bool optional)
-    raises SyntaxValidationError, ArenaHandleError {
+    &in NodeLink link, str category, bool optional) {
     match (link) {
         .absent { if (optional == false) { raise SyntaxValidationError { }; } }
         .present(handle) { validate_edge(file, parent, handle, category); }
@@ -2781,8 +2765,7 @@ void validate_link(&in ParsedFile file, &in SyntaxNode parent,
 }
 
 void validate_range(&in ParsedFile file, &in SyntaxNode parent,
-    ChildRange range, str category)
-    raises SyntaxValidationError, BoundsError, ArenaHandleError {
+    ChildRange range, str category) {
     if (range.start > file.storage.links.len()
         || range.length > file.storage.links.len() - range.start) { raise SyntaxValidationError { }; }
     usize index = usize(0);
@@ -2797,8 +2780,7 @@ void validate_range(&in ParsedFile file, &in SyntaxNode parent,
 }
 
 void validate_qualifier(&in SourceMap sources, &in SyntaxNode parent,
-    SyntaxQualifier qualifier, bool allow_out)
-    raises SyntaxValidationError, SourceMapError {
+    SyntaxQualifier qualifier, bool allow_out) {
     SourceSpan span = qualifier.source_span();
     validate_text(sources, parent, span);
     SyntaxAccess access = qualifier.access_mode();
@@ -2809,8 +2791,7 @@ void validate_qualifier(&in SourceMap sources, &in SyntaxNode parent,
     }
 }
 
-void validate_text(&in SourceMap sources, &in SyntaxNode parent, SourceSpan text)
-    raises SourceMapError, SyntaxValidationError {
+void validate_text(&in SourceMap sources, &in SyntaxNode parent, SourceSpan text) {
     SourceId source = text.source_id();
     SourceId owner = parent.span.source_id();
     if (source.equals(owner) == false || text.start_offset() < parent.span.start_offset()
@@ -2818,8 +2799,7 @@ void validate_text(&in SourceMap sources, &in SyntaxNode parent, SourceSpan text
     sources.validate(text);
 }
 
-void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode node)
-    raises SyntaxValidationError, BoundsError, ArenaHandleError, SourceMapError {
+void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode node) {
     sources.validate(node.span);
     SourceId source = node.span.source_id();
     if (source.equals(file.source_id()) == false) { raise SyntaxValidationError { }; }
@@ -3133,9 +3113,7 @@ void validate_payload(&in SourceMap sources, &in ParsedFile file, &in SyntaxNode
     }
 }
 
-pub void validate_syntax(&in SourceMap sources, &in ParsedFile file)
-    raises SyntaxValidationError, BoundsError, ArenaHandleError, SourceMapError,
-        CapacityError, LayoutError, AllocationError {
+pub void validate_syntax(&in SourceMap sources, &in ParsedFile file) {
     Memory pending_allocator = file.memory();
     Vector(ArenaHandle(SyntaxNode), Memory) pending(pending_allocator, file.root_count());
     Memory seen_allocator = file.memory();

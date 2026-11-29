@@ -198,7 +198,7 @@ pub Metadata metadata(str path) raises IoError {
 
 pub ByteBuffer(A) read_to_end(
     comptime type A: Allocator, &inout File file, A allocator
-) raises IoError, CapacityError, LayoutError, AllocationError {
+) raises IoError, StorageError {
     ByteBuffer(A) output(allocator);
     errdefer output.deinit();
     u8[4096] chunk = [0; 4096];
@@ -216,7 +216,7 @@ pub ByteBuffer(A) read_to_end(
 
 pub String(A) read_to_string(
     comptime type A: Allocator, &inout File file, A allocator
-) raises IoError, Utf8Error, CapacityError, LayoutError, AllocationError {
+) raises IoError, Utf8Error, StorageError {
     StringBuilder(A) builder(allocator);
     {
         errdefer builder.deinit();

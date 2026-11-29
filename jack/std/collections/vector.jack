@@ -11,7 +11,7 @@ pub struct Vector(comptime type T, comptime type A: Allocator) {
     usize capacity;
 
     init(&out self, A allocator, usize initial_capacity)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         self.allocator = allocator;
         Layout requested = layout_array(T, initial_capacity);
@@ -22,7 +22,7 @@ pub struct Vector(comptime type T, comptime type A: Allocator) {
     }
 
     void push(&inout self, T value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         if (self.length == self.capacity) {
             usize next_capacity = usize(1);
@@ -45,7 +45,7 @@ pub struct Vector(comptime type T, comptime type A: Allocator) {
     }
 
     void reserve(&inout self, usize minimum_capacity)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         if (minimum_capacity > self.capacity) {
             Layout requested = layout_array(T, minimum_capacity);

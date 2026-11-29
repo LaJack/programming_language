@@ -17,14 +17,15 @@ import std.io;
 import std.memory;
 import std.string;
 
-void append_separator(&inout StringBuilder(Memory) output)
-    raises CapacityError, LayoutError, AllocationError
-{
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError,
+    SyntaxValidationError, ArenaHandleError, BoundsError, StorageError;
+
+void append_separator(&inout StringBuilder(Memory) output) {
     output.append("\t");
 }
 
 void write_token(Memory memory, &in Token token)
-    raises CapacityError, LayoutError, AllocationError, Utf8Error, IoError
+    raises Utf8Error, IoError
 {
     Memory allocator = memory;
     StringBuilder(Memory) output(allocator);
@@ -46,8 +47,7 @@ bool dump_tokens(
     &in Vector(Token, Memory) tokens,
     &inout DiagnosticBag diagnostics
 )
-    raises CapacityError, LayoutError, AllocationError, Utf8Error, IoError,
-        BoundsError
+    raises Utf8Error, IoError
 {
     usize index = usize(0);
     bool invalid = false;
@@ -78,8 +78,7 @@ void write_locationless(
     str code,
     str message
 )
-    raises CapacityError, LayoutError, AllocationError, Utf8Error, IoError,
-        SourceMapError, BoundsError
+    raises Utf8Error, IoError
 {
     SourceMap sources = source_map(memory);
     DiagnosticBag diagnostics(memory, usize(1));
@@ -99,8 +98,7 @@ void write_numbered_locationless(
     str code,
     str prefix,
     usize value
-) raises CapacityError, LayoutError, AllocationError, Utf8Error, IoError,
-         SourceMapError, BoundsError {
+) raises Utf8Error, IoError {
     Memory allocator = memory;
     StringBuilder(Memory) output(allocator);
     output.append(prefix);
@@ -110,8 +108,7 @@ void write_numbered_locationless(
 }
 
 void write_io_locationless(Memory memory, DiagnosticFormat format, i32 value)
-    raises CapacityError, LayoutError, AllocationError, Utf8Error, IoError,
-        SourceMapError, BoundsError
+    raises Utf8Error, IoError
 {
     Memory allocator = memory;
     StringBuilder(Memory) output(allocator);
@@ -126,43 +123,21 @@ void fallback(str message) {
     catch IoError { }
 }
 
-void report_locationless(Memory memory, DiagnosticFormat format, str code, str message) {
-    try { write_locationless(memory, format, code, message); }
-    catch CapacityError { fallback("error\tdiagnostic\n"); }
-    catch LayoutError { fallback("error\tdiagnostic\n"); }
-    catch AllocationError { fallback("error\tdiagnostic\n"); }
-    catch Utf8Error { fallback("error\tdiagnostic\n"); }
-    catch IoError { fallback("error\tdiagnostic\n"); }
-    catch SourceMapError { fallback("error\tdiagnostic\n"); }
-    catch BoundsError { fallback("error\tdiagnostic\n"); }
-}
-
 void report_numbered(
     Memory memory, DiagnosticFormat format, str code, str prefix, usize value
 ) {
     try { write_numbered_locationless(memory, format, code, prefix, value); }
-    catch CapacityError { fallback("error\tdiagnostic\n"); }
-    catch LayoutError { fallback("error\tdiagnostic\n"); }
-    catch AllocationError { fallback("error\tdiagnostic\n"); }
     catch Utf8Error { fallback("error\tdiagnostic\n"); }
     catch IoError { fallback("error\tdiagnostic\n"); }
-    catch SourceMapError { fallback("error\tdiagnostic\n"); }
-    catch BoundsError { fallback("error\tdiagnostic\n"); }
 }
 
 void report_io(Memory memory, DiagnosticFormat format, i32 value) {
     try { write_io_locationless(memory, format, value); }
-    catch CapacityError { fallback("error\tdiagnostic\n"); }
-    catch LayoutError { fallback("error\tdiagnostic\n"); }
-    catch AllocationError { fallback("error\tdiagnostic\n"); }
     catch Utf8Error { fallback("error\tdiagnostic\n"); }
     catch IoError { fallback("error\tdiagnostic\n"); }
-    catch SourceMapError { fallback("error\tdiagnostic\n"); }
-    catch BoundsError { fallback("error\tdiagnostic\n"); }
 }
 
-Vector(Token, Memory) lex_source(&in FrontendContext context, SourceId source_id)
-    raises SourceMapError, CapacityError, LayoutError, AllocationError {
+Vector(Token, Memory) lex_source(&in FrontendContext context, SourceId source_id) {
     &in SourceMap sources = context.source_map();
     &in u8[] bytes = sources.bytes(source_id);
     Memory allocator = context.memory();
@@ -170,8 +145,7 @@ Vector(Token, Memory) lex_source(&in FrontendContext context, SourceId source_id
 }
 
 i32 run(Memory memory, str path, DiagnosticFormat format, bool syntax_mode)
-    raises IoError, Utf8Error, CapacityError, LayoutError, AllocationError,
-        BoundsError, SourceMapError, ArenaHandleError, FrontendReferenceError, SyntaxValidationError
+    raises IoError, Utf8Error
 {
     File file = open_read(path);
     defer file.deinit();
@@ -297,26 +271,6 @@ i32 main(&in str[] arguments) {
             memory, format, "source.invalid-utf8", "invalid UTF-8 at byte offset ",
             error.position()
         );
-    } catch CapacityError {
-        report_locationless(memory, format, "memory.capacity", "capacity exhausted");
-    } catch LayoutError {
-        report_locationless(memory, format, "memory.layout", "invalid memory layout");
-    } catch AllocationError {
-        report_locationless(memory, format, "memory.allocation", "allocation failed");
-    } catch BoundsError {
-        report_locationless(memory, format, "collections.bounds", "index out of bounds");
-    } catch SourceMapError {
-        report_locationless(memory, format, "source.invalid-span", "invalid source location");
-    } catch SyntaxValidationError {
-        report_locationless(memory, format, "syntax.invalid-tree", "invalid syntax tree");
-    } catch FrontendReferenceError {
-        report_locationless(memory, format, "syntax.invalid-reference", "invalid syntax reference");
-    } catch ArenaHandleError {
-        report_locationless(memory, format, "syntax.invalid-handle", "invalid syntax node handle");
-    } catch ProjectReferenceError {
-        report_locationless(memory, format, "project.invalid-reference", "invalid project reference");
-    } catch NameReferenceError {
-        report_locationless(memory, format, "project.invalid-name", "invalid name reference");
     }
     return 1;
 }

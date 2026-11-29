@@ -15,8 +15,11 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError,
+    BoundsError, StorageError;
+
 pub NameId term_text(&inout ProjectBuilder builder, SourceSpan span, bool quoted)
-    raises ProjectReferenceError, CapacityError, LayoutError, AllocationError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     Memory allocator = builder.memory();
     StringBuilder(Memory) text(allocator);
     usize index = span.start_offset();
@@ -36,26 +39,22 @@ pub NameId term_text(&inout ProjectBuilder builder, SourceSpan span, bool quoted
         index = index + usize(1);
     }
     String(Memory) owned = finish_string(Memory, text);
-    try { return builder.intern(owned.as_str()); }
-    catch NameReferenceError { raise ProjectReferenceError {}; }
+    return builder.intern(owned.as_str());
 }
 
-pub TermId intern_term(&in FrontendProject project, &inout TypeTables table, TermShape shape)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+pub TermId intern_term(&in FrontendProject project, &inout TypeTables table, TermShape shape) {
     return table.terms_mut().intern(project, shape);
 }
 
 pub TermId lower_term(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
-        AllocationError, BoundsError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     return lower_term_at(builder, table, diagnostics, node, usize(0));
 }
 
 TermLink lower_link(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, NodeLink link, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
-        AllocationError, BoundsError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     return match (&in link) {
         .absent => TermLink.absent,
         .present(_) => TermLink.present(lower_term_at(builder, table, diagnostics,
@@ -65,8 +64,7 @@ TermLink lower_link(&inout ProjectBuilder builder, &inout TypeTables table,
 
 TermId lower_term_at(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
-        AllocationError, BoundsError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     SubstitutionId empty = table.terms().substitution_at(usize(0));
     TermShape shape = TermShape.computation(node, empty, usize(0), usize(0));
     SyntaxData data = builder.project().frontend().node(node).payload();
@@ -167,9 +165,7 @@ TermId lower_term_at(&inout ProjectBuilder builder, &inout TypeTables table,
 
 // Every name in a term occupies a comptime position.
 TermShape lower_binding(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, TermShape deferred)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
-        AllocationError, BoundsError {
+    &inout DiagnosticBag diagnostics, NodeRef node, TermShape deferred) {
     ReferenceStatus status = builder.project().latest_status_for(node);
     return match (&in status) {
         .resolved(symbol) => runtime_checked_binding(builder, table, diagnostics, node, symbol),
@@ -179,9 +175,7 @@ TermShape lower_binding(&inout ProjectBuilder builder, &inout TypeTables table,
 }
 
 TermShape runtime_checked_binding(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, SymbolId symbol)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
-        AllocationError, BoundsError {
+    &inout DiagnosticBag diagnostics, NodeRef node, SymbolId symbol) {
     if (symbol_is_runtime_value(builder.project(), table, symbol)) {
         return TermShape.invalid(typing_error(builder, diagnostics,
             builder.project().frontend().node(node).source_span(),
@@ -192,8 +186,7 @@ TermShape runtime_checked_binding(&inout ProjectBuilder builder, &inout TypeTabl
 
 TermShape lower_compound_term(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError,
-        AllocationError, BoundsError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     Memory allocator = table.memory();
     Vector(TermId, Memory) operands(allocator, usize(0));
     SyntaxData data = builder.project().frontend().node(node).payload();
@@ -227,7 +220,7 @@ TermShape lower_compound_term(&inout ProjectBuilder builder, &inout TypeTables t
 }
 
 // A literal value, fixed without evaluation, possibly under an explicit conversion.
-pub bool literal_value(&in TypeTables table, TermId term) raises ProjectReferenceError {
+pub bool literal_value(&in TypeTables table, TermId term) {
     TermShape shape = table.terms().term(term).term_shape();
     return match (&in shape) {
         .integer(_, _) => true, .boolean(_) => true, .floating(_) => true, .text(_) => true,
@@ -238,26 +231,23 @@ pub bool literal_value(&in TypeTables table, TermId term) raises ProjectReferenc
 
 // The integer literal an extent denotes without evaluation. Explicit conversions
 // in source types stay structural, as in stage 0: `u8[usize(3)]` is not `u8[3]`.
-pub TermLink literal_extent(&in FrontendProject project, &in TypeTables table, TermId term)
-    raises ProjectReferenceError {
+pub TermLink literal_extent(&in FrontendProject project, &in TypeTables table, TermId term) {
     TermShape shape = table.terms().term(term).term_shape();
     return match (&in shape) { .integer(_, _) => TermLink.present(term), _ => TermLink.absent, };
 }
 
 // Source integer literals have type i32. Builtin names are interned with the
 // project, so failing to intern one is an invariant failure.
-pub TypeId literal_type(&inout ProjectBuilder builder, &inout TypeTables table)
-    raises ProjectReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
-    try { return table.intern(TypeShape.primitive(builder.intern("i32"))); }
-    catch NameReferenceError { raise ProjectReferenceError { }; }
+pub TypeId literal_type(&inout ProjectBuilder builder, &inout TypeTables table) {
+    return table.intern(TypeShape.primitive(builder.intern("i32")));
 }
 
-pub bool term_requires_evaluation(&in TypeTables table, TermId term) raises ProjectReferenceError {
+pub bool term_requires_evaluation(&in TypeTables table, TermId term) {
     return table.terms().term(term).is_stable() == false;
 }
 
 pub TypeArgument substitution_lookup(&in TypeTables table, SubstitutionId environment,
-    SymbolId symbol, TypeArgument fallback) raises ProjectReferenceError {
+    SymbolId symbol, TypeArgument fallback) {
     SubstitutionRecord record = table.terms().substitution(environment);
     usize index = usize(0);
     while (index < record.binding_count()) {
@@ -269,8 +259,7 @@ pub TypeArgument substitution_lookup(&in TypeTables table, SubstitutionId enviro
 }
 
 pub TypeArgument apply_argument(&in FrontendProject project, &inout TypeTables table,
-    TypeArgument argument, SubstitutionId environment, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    TypeArgument argument, SubstitutionId environment, usize depth) {
     return match (&in argument) {
         .type_value(value) => TypeArgument.type_value(apply_type(project, table, value, environment, depth)),
         .value(value) => TypeArgument.value(apply_term(project, table, value, environment, depth)),
@@ -278,8 +267,7 @@ pub TypeArgument apply_argument(&in FrontendProject project, &inout TypeTables t
 }
 
 pub SubstitutionId compose_substitutions(&in FrontendProject project, &inout TypeTables table,
-    SubstitutionId outer, SubstitutionId inner, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    SubstitutionId outer, SubstitutionId inner, usize depth) {
     if (depth >= usize(128)) { raise ProjectReferenceError {}; }
     SubstitutionRecord a = table.terms().substitution(outer);
     SubstitutionRecord b = table.terms().substitution(inner);
@@ -310,8 +298,7 @@ pub SubstitutionId compose_substitutions(&in FrontendProject project, &inout Typ
 }
 
 TermLink apply_link(&in FrontendProject project, &inout TypeTables table,
-    TermLink link, SubstitutionId environment, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    TermLink link, SubstitutionId environment, usize depth) {
     return match (&in link) {
         .absent => TermLink.absent,
         .present(value) => TermLink.present(apply_term(project, table, value, environment, depth)),
@@ -319,8 +306,7 @@ TermLink apply_link(&in FrontendProject project, &inout TypeTables table,
 }
 
 pub TermId apply_term(&in FrontendProject project, &inout TypeTables table,
-    TermId term, SubstitutionId environment, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    TermId term, SubstitutionId environment, usize depth) {
     if (depth >= usize(128)) { raise ProjectReferenceError {}; }
     if (table.terms().substitution(environment).binding_count() == usize(0)) {
         table.terms().term(term);
@@ -380,8 +366,7 @@ pub TermId apply_term(&in FrontendProject project, &inout TypeTables table,
 }
 
 usize apply_operands(&in FrontendProject project, &inout TypeTables table,
-    usize start, usize length, SubstitutionId environment, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    usize start, usize length, SubstitutionId environment, usize depth) {
     Memory allocator = table.memory();
     Vector(TermId, Memory) values(allocator, length);
     usize index = usize(0);
@@ -396,8 +381,7 @@ usize apply_operands(&in FrontendProject project, &inout TypeTables table,
 }
 
 pub TypeId apply_type(&in FrontendProject project, &inout TypeTables table,
-    TypeId value, SubstitutionId environment, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    TypeId value, SubstitutionId environment, usize depth) {
     if (depth >= usize(128)) { raise ProjectReferenceError {}; }
     if (table.terms().substitution(environment).binding_count() == usize(0)) {
         table.shape(value);
@@ -447,18 +431,16 @@ pub TypeId apply_type(&in FrontendProject project, &inout TypeTables table,
     }
 }
 
-TypeId invalid_substitution() raises ProjectReferenceError { raise ProjectReferenceError {}; }
+TypeId invalid_substitution() { raise ProjectReferenceError {}; }
 
-bool argument_mentions(&in FrontendProject project, &inout TypeTables table, TypeArgument argument, SymbolId symbol, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+bool argument_mentions(&in FrontendProject project, &inout TypeTables table, TypeArgument argument, SymbolId symbol, usize depth) {
     return match (&in argument) {
         .type_value(value) => type_mentions(project, table, value, symbol, depth),
         .value(value) => term_mentions(project, table, value, symbol, depth),
     };
 }
 
-bool type_mentions(&in FrontendProject project, &inout TypeTables table, TypeId type_id, SymbolId symbol, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+bool type_mentions(&in FrontendProject project, &inout TypeTables table, TypeId type_id, SymbolId symbol, usize depth) {
     if (depth >= usize(128)) { raise ProjectReferenceError {}; }
     TypeShape shape = table.shape(type_id);
     match (&in shape) {
@@ -481,13 +463,11 @@ bool type_mentions(&in FrontendProject project, &inout TypeTables table, TypeId 
     return false;
 }
 
-bool link_mentions(&in FrontendProject project, &inout TypeTables table, TermLink link, SymbolId symbol, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+bool link_mentions(&in FrontendProject project, &inout TypeTables table, TermLink link, SymbolId symbol, usize depth) {
     return match (&in link) { .absent => false, .present(value) => term_mentions(project, table, value, symbol, depth), };
 }
 
-bool operands_mention(&in FrontendProject project, &inout TypeTables table, usize start, usize length, SymbolId symbol, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+bool operands_mention(&in FrontendProject project, &inout TypeTables table, usize start, usize length, SymbolId symbol, usize depth) {
     usize index = usize(0);
     while (index < length) {
         if (term_mentions(project, table, table.terms().operand(start + index), symbol, depth)) { return true; }
@@ -496,8 +476,7 @@ bool operands_mention(&in FrontendProject project, &inout TypeTables table, usiz
     return false;
 }
 
-bool term_mentions(&in FrontendProject project, &inout TypeTables table, TermId term, SymbolId symbol, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+bool term_mentions(&in FrontendProject project, &inout TypeTables table, TermId term, SymbolId symbol, usize depth) {
     if (depth >= usize(128)) { raise ProjectReferenceError {}; }
     TermShape shape = table.terms().term(term).term_shape();
     match (&in shape) {
@@ -525,8 +504,7 @@ bool term_mentions(&in FrontendProject project, &inout TypeTables table, TermId 
 }
 
 SubstitutionId computation_environment(&in FrontendProject project, &inout TypeTables table,
-    SubstitutionId captured, usize start, usize length, SubstitutionId environment, usize depth)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+    SubstitutionId captured, usize start, usize length, SubstitutionId environment, usize depth) {
     Memory allocator = table.memory();
     Vector(SubstitutionBinding, Memory) relevant(allocator, usize(0));
     usize index = usize(0);

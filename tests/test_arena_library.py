@@ -143,7 +143,7 @@ import std.collections.arena;
 import std.memory;
 import std.string;
 
-void run() raises CapacityError, LayoutError, AllocationError, SourceMapError {
+void run() raises StorageError {
     ArenaAllocator bootstrap_arena(usize(4096));
     defer bootstrap_arena.deinit();
     Memory memory(bootstrap_arena);
@@ -162,10 +162,7 @@ void run() raises CapacityError, LayoutError, AllocationError, SourceMapError {
     print(arena.len());
 }
 try { run(); }
-catch CapacityError { }
-catch LayoutError { }
-catch AllocationError { }
-catch SourceMapError { }
+catch StorageError { }
 '''
         temporary, _entry, program = self._program(
             source, module_roots=(SELFHOST_ROOT,)

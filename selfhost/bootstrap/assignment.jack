@@ -25,6 +25,8 @@ import bootstrap.type_relations;
 import std.collections.vector;
 import std.memory;
 
+fatal ProjectReferenceError, FrontendReferenceError, BoundsError, StorageError;
+
 union AssignState { assigned; unassigned; possibly_unassigned; partial; }
 
 // A tracked place: a variable, or one field of a struct tracked field by field.
@@ -97,14 +99,13 @@ bool same_link(SymbolLink left, SymbolLink right) {
     };
 }
 
-AssignmentState empty_state(Memory memory) raises CapacityError, LayoutError, AllocationError {
+AssignmentState empty_state(Memory memory) {
     Vector(PlaceState, Memory) places(memory, usize(0));
     return AssignmentState { places = places, reachable = true };
 }
 
 // States hold a vector, so a copy must copy its entries (D15).
-AssignmentState copy_state(Memory memory, &in AssignmentState state)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+AssignmentState copy_state(Memory memory, &in AssignmentState state) {
     Vector(PlaceState, Memory) places(memory, state.places.len());
     usize index = usize(0);
     while (index < state.places.len()) {
@@ -114,7 +115,7 @@ AssignmentState copy_state(Memory memory, &in AssignmentState state)
     return AssignmentState { places = places, reachable = state.reachable };
 }
 
-usize find_place(&in AssignmentState state, SymbolId root, SymbolLink field) raises BoundsError {
+usize find_place(&in AssignmentState state, SymbolId root, SymbolLink field) {
     usize index = usize(0);
     while (index < state.places.len()) {
         &in PlaceState entry = state.places.get(index);
@@ -124,15 +125,13 @@ usize find_place(&in AssignmentState state, SymbolId root, SymbolLink field) rai
     return state.places.len();
 }
 
-AssignState state_of(&in AssignmentState state, SymbolId root, SymbolLink field, AssignState missing)
-    raises BoundsError {
+AssignState state_of(&in AssignmentState state, SymbolId root, SymbolLink field, AssignState missing) {
     usize index = find_place(state, root, field);
     if (index == state.places.len()) { return missing; }
     return state.places.get(index).state;
 }
 
-void set_state(&inout AssignmentState state, SymbolId root, SymbolLink field, AssignState value)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+void set_state(&inout AssignmentState state, SymbolId root, SymbolLink field, AssignState value) {
     usize index = find_place(state, root, field);
     if (index == state.places.len()) {
         state.places.push(PlaceState { root = root, field = field, state = value });
@@ -152,8 +151,7 @@ bool lacks_value(AssignState state) {
 // Where reachable `outcomes` meet. A place missing from an outcome has the
 // state it had in `base`, before the paths diverged.
 AssignmentState join_states(Memory memory, &in Vector(AssignmentState, Memory) outcomes,
-    &in AssignmentState base)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    &in AssignmentState base) {
     AssignmentState joined = empty_state(memory);
     joined.reachable = false;
     usize outcome = usize(0);
@@ -220,15 +218,14 @@ AssignmentState join_states(Memory memory, &in Vector(AssignmentState, Memory) o
 }
 
 AssignmentState join_two(Memory memory, &in AssignmentState left, &in AssignmentState right,
-    &in AssignmentState base)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    &in AssignmentState base) {
     Vector(AssignmentState, Memory) outcomes(memory, usize(2));
     outcomes.push(copy_state(memory, left));
     outcomes.push(copy_state(memory, right));
     return join_states(memory, outcomes, base);
 }
 
-bool same_states(&in AssignmentState left, &in AssignmentState right) raises BoundsError {
+bool same_states(&in AssignmentState left, &in AssignmentState right) {
     usize index = usize(0);
     while (index < left.places.len()) {
         &in PlaceState entry = left.places.get(index);
@@ -240,8 +237,7 @@ bool same_states(&in AssignmentState left, &in AssignmentState right) raises Bou
 
 // Assignments and reads.
 
-void assign_place(&inout AssignmentState state, SymbolId root, SymbolLink field)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+void assign_place(&inout AssignmentState state, SymbolId root, SymbolLink field) {
     match (&in field) {
         .none {
             usize index = usize(0);
@@ -274,16 +270,12 @@ void assign_place(&inout AssignmentState state, SymbolId root, SymbolLink field)
 }
 
 void report(&inout ProjectBuilder builder, &inout DiagnosticBag diagnostics, NodeRef node,
-    str code, str message)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    str code, str message) {
     typing_error(builder, diagnostics, builder.project().frontend().node(node).source_span(), code, message);
 }
 
 void require_place(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout DiagnosticBag diagnostics, NodeRef node, TrackedPlace place)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node, TrackedPlace place) {
     match (&in place) {
         .none { }
         .place(root, field) {
@@ -313,8 +305,7 @@ bool tracked_symbol_kind(SymbolKind kind) {
     return kind == SymbolKind.local || kind == SymbolKind.parameter;
 }
 
-TrackedPlace place_of(&inout ProjectBuilder builder, &in TypeTables table, NodeRef node)
-    raises BoundsError, ProjectReferenceError, FrontendReferenceError {
+TrackedPlace place_of(&inout ProjectBuilder builder, &in TypeTables table, NodeRef node) {
     NodeRef target = unparenthesized(builder.project(), node);
     SyntaxData data = builder.project().frontend().node(target).payload();
     match (&in data) {
@@ -363,8 +354,7 @@ TrackedPlace place_of(&inout ProjectBuilder builder, &in TypeTables table, NodeR
     }
 }
 
-bool is_place_syntax(&in FrontendProject project, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError {
+bool is_place_syntax(&in FrontendProject project, NodeRef node) {
     SyntaxKind kind = project.frontend().node(unparenthesized(project, node)).kind();
     return kind == SyntaxKind.name_expression || kind == SyntaxKind.member_expression
         || kind == SyntaxKind.index_expression || kind == SyntaxKind.slice_expression;
@@ -373,9 +363,7 @@ bool is_place_syntax(&in FrontendProject project, NodeRef node)
 // Check what a place expression evaluates without reading the place itself:
 // indexes, slice bounds, and any receiver that is not a place.
 void check_place_operands(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node) {
     NodeRef target = unparenthesized(builder.project(), node);
     SyntaxData data = builder.project().frontend().node(target).payload();
     match (&in data) {
@@ -397,9 +385,7 @@ void check_place_operands(&inout AssignmentChecker checker, &inout ProjectBuilde
 }
 
 void check_place_base(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node) {
     if (is_place_syntax(builder.project(), node)) {
         check_place_operands(checker, builder, table, diagnostics, node);
     } else {
@@ -409,9 +395,7 @@ void check_place_base(&inout AssignmentChecker checker, &inout ProjectBuilder bu
 
 // A read of a place: its operands, then the place itself.
 void read_place(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node) {
     check_place_operands(checker, builder, table, diagnostics, node);
     require_place(checker, builder, diagnostics, node, place_of(builder, table, node));
 }
@@ -420,8 +404,7 @@ void read_place(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
 
 // Fields assigned one at a time, or none when the type is assigned as a whole.
 bool tracked_fields(&inout ProjectBuilder builder, &in TypeTables table, TypeResult result,
-    &inout Vector(SymbolId, Memory) fields)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError {
+    &inout Vector(SymbolId, Memory) fields) {
     match (&in result) {
         .known(id) {
             TypeShape shape = table.shape(id);
@@ -455,8 +438,7 @@ bool tracked_fields(&inout ProjectBuilder builder, &in TypeTables table, TypeRes
 }
 
 void declare_unassigned(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &in TypeTables table, SymbolId root, TypeResult result, bool by_field)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError {
+    &in TypeTables table, SymbolId root, TypeResult result, bool by_field) {
     if (has_lifetime(builder.project(), table, result) == false) {
         assign_place(checker.state, root, SymbolLink.none);
         return;
@@ -476,7 +458,7 @@ void declare_unassigned(&inout AssignmentChecker checker, &inout ProjectBuilder 
 }
 
 // A sized `&out` borrow: the callee assigns its referent (D16).
-TypeResult assigned_referent(&in TypeTables table, TypeResult result) raises ProjectReferenceError {
+TypeResult assigned_referent(&in TypeTables table, TypeResult result) {
     match (&in result) {
         .known(id) {
             TypeShape shape = table.shape(id);
@@ -513,7 +495,7 @@ bool same_error(TypeResult caught, TypeResult raised) {
 }
 
 // Whether a handler catches a known error; a catch-all catches every error.
-bool handler_receives(&in TryContext context, usize handler, TypeResult error) raises BoundsError {
+bool handler_receives(&in TryContext context, usize handler, TypeResult error) {
     CatchRange range = context.handlers.get(handler);
     if (range.everything) { return true; }
     usize index = usize(0);
@@ -527,8 +509,7 @@ bool handler_receives(&in TryContext context, usize handler, TypeResult error) r
 // A point that may raise `error` (unknown when not known), with the current
 // state: a known error reaches the first handler that catches it in the
 // innermost `try` with one; an unknown error may reach every handler.
-void record_raise(&inout AssignmentChecker checker, TypeResult error)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+void record_raise(&inout AssignmentChecker checker, TypeResult error) {
     if (checker.state.reachable == false) { return; }
     bool known = known_result(error);
     usize depth = checker.tries.len();
@@ -551,7 +532,7 @@ void record_raise(&inout AssignmentChecker checker, TypeResult error)
 
 // A comptime statement may expand to runtime code that raises anything, into
 // any enclosing handler; that is known once comptime code runs (D14).
-void record_comptime_raise(&inout AssignmentChecker checker) raises BoundsError {
+void record_comptime_raise(&inout AssignmentChecker checker) {
     if (checker.state.reachable == false) { return; }
     usize depth = usize(0);
     while (depth < checker.tries.len()) {
@@ -564,8 +545,7 @@ void record_comptime_raise(&inout AssignmentChecker checker) raises BoundsError 
 // a catch-all; or whether that waits on errors not known yet or comptime code.
 union HandlerReach { reached; waits(TypeDeferred reason); unreached; }
 
-HandlerReach handler_reach(&in TryContext context, usize handler, TypeResult error, bool any)
-    raises BoundsError {
+HandlerReach handler_reach(&in TryContext context, usize handler, TypeResult error, bool any) {
     bool waits = context.comptime_code;
     TypeDeferred reason = TypeDeferred.comptime_value;
     usize index = usize(0);
@@ -586,9 +566,7 @@ HandlerReach handler_reach(&in TryContext context, usize handler, TypeResult err
 }
 
 void report_reach(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, HandlerReach reach, str message)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node, HandlerReach reach, str message) {
     match (&in reach) {
         .reached { }
         .waits(reason) { table.add_pending(node, reason); }
@@ -601,9 +579,7 @@ void report_reach(&inout ProjectBuilder builder, &inout TypeTables table,
 // is the typing pass's duplicate.
 void check_handler_reached(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, ChildRange catches, &in TryContext context,
-    usize handler)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    usize handler) {
     NodeRef clause = range_child(builder.project(), node, catches, handler);
     CatchRecord record = table.catch_record(clause);
     if (record.catches_all()) {
@@ -643,9 +619,7 @@ void check_handler_reached(&inout ProjectBuilder builder, &inout TypeTables tabl
 }
 
 void require_obligations(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node) {
     usize index = usize(0);
     while (index < checker.obligations.len()) {
         SymbolId root = checker.obligations.get(index).root;
@@ -668,9 +642,7 @@ void require_obligations(&inout AssignmentChecker checker, &inout ProjectBuilder
 // Expressions.
 
 void check_link(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, NodeLink link)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, NodeLink link) {
     match (&in link) {
         .present(_) { check_expression(checker, builder, table, diagnostics, linked_child(builder.project(), owner, link)); }
         .absent { }
@@ -678,9 +650,7 @@ void check_link(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
 }
 
 void check_range(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, ChildRange range)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, ChildRange range) {
     usize index = usize(0);
     while (index < range.len()) {
         check_expression(checker, builder, table, diagnostics, range_child(builder.project(), owner, range, index));
@@ -690,9 +660,7 @@ void check_range(&inout AssignmentChecker checker, &inout ProjectBuilder builder
 
 // The states where a boolean expression is true and where it is false.
 TruthStates check_condition(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node) {
     NodeRef target = unparenthesized(builder.project(), node);
     SyntaxData data = builder.project().frontend().node(target).payload();
     match (&in data) {
@@ -726,9 +694,7 @@ TruthStates check_condition(&inout AssignmentChecker checker, &inout ProjectBuil
 }
 
 void check_expression(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node) {
     if (table.in_comptime_region(node)) { return; }
     SyntaxData data = builder.project().frontend().node(node).payload();
     match (&in data) {
@@ -789,8 +755,7 @@ void check_expression(&inout AssignmentChecker checker, &inout ProjectBuilder bu
 }
 
 // The intrinsics `len` and `raw` do not read the place they name.
-bool names_place_without_reading(&inout ProjectBuilder builder, &in TypeTables table, NodeRef call)
-    raises BoundsError, ProjectReferenceError {
+bool names_place_without_reading(&inout ProjectBuilder builder, &in TypeTables table, NodeRef call) {
     SymbolLink target = table.target_for(call);
     match (&in target) {
         .present(symbol) {
@@ -808,9 +773,7 @@ bool names_place_without_reading(&inout ProjectBuilder builder, &in TypeTables t
 // declaration initializes.
 void check_call(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node,
-    NodeRef callee, ChildRange arguments, TrackedPlace receiver)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    NodeRef callee, ChildRange arguments, TrackedPlace receiver) {
     if (names_place_without_reading(builder, table, node)) {
         usize index = usize(0);
         while (index < arguments.len()) {
@@ -908,9 +871,7 @@ void check_call(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
 
 void check_match(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node,
-    NodeLink scrutinee, ChildRange arms)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    NodeLink scrutinee, ChildRange arms) {
     check_link(checker, builder, table, diagnostics, node, scrutinee);
     AssignmentState initial = copy_state(checker.memory, checker.state);
     Vector(AssignmentState, Memory) outcomes(checker.memory, usize(0));
@@ -939,9 +900,7 @@ void check_match(&inout AssignmentChecker checker, &inout ProjectBuilder builder
 // Statements.
 
 void check_statement_link(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, NodeLink link)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, NodeLink link) {
     match (&in link) {
         .present(_) { check_statement(checker, builder, table, diagnostics, linked_child(builder.project(), owner, link)); }
         .absent { }
@@ -949,9 +908,7 @@ void check_statement_link(&inout AssignmentChecker checker, &inout ProjectBuilde
 }
 
 void check_statements(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, ChildRange statements)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef owner, ChildRange statements) {
     usize index = usize(0);
     while (index < statements.len()) {
         check_statement(checker, builder, table, diagnostics, range_child(builder.project(), owner, statements, index));
@@ -960,9 +917,7 @@ void check_statements(&inout AssignmentChecker checker, &inout ProjectBuilder bu
 }
 
 void check_assignment(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeRef target, NodeLink value)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeRef target, NodeLink value) {
     NodeRef place_node = unparenthesized(builder.project(), target);
     SyntaxData target_data = builder.project().frontend().node(place_node).payload();
     // Only a whole field of an unassigned value can be assigned, and a write
@@ -1022,9 +977,7 @@ void check_assignment(&inout AssignmentChecker checker, &inout ProjectBuilder bu
 
 void check_variable_declaration(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node,
-    DeclarationModifiers modifiers, NodeLink initializer, ChildRange arguments)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    DeclarationModifiers modifiers, NodeLink initializer, ChildRange arguments) {
     if (modifiers.comptime_flag()) { return; }
     SymbolId symbol = builder.project().declaration_symbol(node);
     match (&in initializer) {
@@ -1045,9 +998,7 @@ void check_variable_declaration(&inout AssignmentChecker checker, &inout Project
 }
 
 void check_if(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, ChildRange branches)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, ChildRange branches) {
     // Each condition runs where the previous ones were false.
     AssignmentState initial = copy_state(checker.memory, checker.state);
     Vector(AssignmentState, Memory) outcomes(checker.memory, usize(0));
@@ -1080,9 +1031,7 @@ void check_if(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
 // false. Nothing becomes unassigned, so one pass reaches the fixed point.
 void check_loop(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node,
-    NodeLink condition, NodeLink update, NodeLink body)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    NodeLink condition, NodeLink update, NodeLink body) {
     AssignmentState initial = copy_state(checker.memory, checker.state);
     TruthStates outcome = TruthStates { when_true = copy_state(checker.memory, initial),
         when_false = copy_state(checker.memory, initial) };
@@ -1100,8 +1049,7 @@ void check_loop(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
 }
 
 // What `rethrow` raises in a handler: one of the errors that reached it.
-void push_rethrown(&inout AssignmentChecker checker, &in TryContext context, usize handler)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+void push_rethrown(&inout AssignmentChecker checker, &in TryContext context, usize handler) {
     usize start = checker.rethrown_errors.len();
     usize index = usize(0);
     while (index < context.raised.len()) {
@@ -1119,9 +1067,7 @@ void push_rethrown(&inout AssignmentChecker checker, &in TryContext context, usi
 // its handlers active, and each handler starts from the states its errors were
 // raised from; with none it is unreachable and starts from the state before.
 void check_handled(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeLink body, ChildRange catches)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeLink body, ChildRange catches) {
     AssignmentState initial = copy_state(checker.memory, checker.state);
     Vector(TypeResult, Memory) caught(checker.memory, usize(0));
     Vector(CatchRange, Memory) handlers(checker.memory, catches.len());
@@ -1187,9 +1133,7 @@ void check_handled(&inout AssignmentChecker checker, &inout ProjectBuilder build
 }
 
 void check_statement(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node) {
     // A comptime statement opens its own region.
     if (table.in_comptime_region(node)) {
         if (builder.project().frontend().node(node).kind() == SyntaxKind.comptime_statement) {
@@ -1263,9 +1207,7 @@ void check_statement(&inout AssignmentChecker checker, &inout ProjectBuilder bui
 // A deferred statement runs at a block exit; it cannot change what the code
 // after it sees as assigned.
 void check_deferred(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeLink statement)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeLink statement) {
     AssignmentState before = copy_state(checker.memory, checker.state);
     check_statement_link(checker, builder, table, diagnostics, node, statement);
     if (same_states(before, checker.state) == false) {
@@ -1278,9 +1220,7 @@ void check_deferred(&inout AssignmentChecker checker, &inout ProjectBuilder buil
 // Functions.
 
 void check_function(&inout AssignmentChecker checker, &inout ProjectBuilder builder,
-    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeRef body)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node, NodeRef body) {
     checker.state = empty_state(checker.memory);
     checker.tries.clear();
     checker.obligations.clear();
@@ -1305,9 +1245,7 @@ void check_function(&inout AssignmentChecker checker, &inout ProjectBuilder buil
 }
 
 pub void check_definite_assignment(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics) {
     Memory memory = builder.memory();
     Vector(TryContext, Memory) tries(memory, usize(0));
     Vector(Obligation, Memory) obligations(memory, usize(0));

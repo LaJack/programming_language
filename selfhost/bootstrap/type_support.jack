@@ -13,8 +13,10 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
-pub usize generic_arity(&in FrontendProject project, SymbolId symbol)
-    raises ProjectReferenceError, FrontendReferenceError {
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError,
+    BoundsError, StorageError;
+
+pub usize generic_arity(&in FrontendProject project, SymbolId symbol) {
     &in SymbolRecord record = project.symbol(symbol);
     SymbolOrigin origin = record.declaration_origin();
     SymbolKind kind = record.symbol_kind();
@@ -38,20 +40,17 @@ pub usize generic_arity(&in FrontendProject project, SymbolId symbol)
 }
 
 pub IssueId typing_error(&inout ProjectBuilder builder, &inout DiagnosticBag diagnostics,
-    SourceSpan span, str code, str message)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    SourceSpan span, str code, str message) {
     Diagnostic diagnostic = source_diagnostic(diagnostics.memory(), DiagnosticSeverity.error, code, span, message);
     return builder.report_issue(diagnostics, diagnostic);
 }
 
 pub TypeResult type_failure(&inout ProjectBuilder builder, &inout DiagnosticBag diagnostics,
-    SourceSpan span, str code, str message)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    SourceSpan span, str code, str message) {
     return TypeResult.invalid(typing_error(builder, diagnostics, span, code, message));
 }
 
-pub NodeRef linked_child(&in FrontendProject project, NodeRef owner, NodeLink link)
-    raises ProjectReferenceError, FrontendReferenceError {
+pub NodeRef linked_child(&in FrontendProject project, NodeRef owner, NodeLink link) {
     match (&in link) {
         .present(handle) {
             return project.frontend().reference(owner.file_id(), handle);
@@ -60,7 +59,7 @@ pub NodeRef linked_child(&in FrontendProject project, NodeRef owner, NodeLink li
     }
 }
 
-pub TypeAccess access_for(SyntaxQualifier qualifier) raises ProjectReferenceError {
+pub TypeAccess access_for(SyntaxQualifier qualifier) {
     SyntaxAccess access = qualifier.access_mode();
     return match (&in access) {
         .read => TypeAccess.read, .write => TypeAccess.write,
@@ -69,7 +68,7 @@ pub TypeAccess access_for(SyntaxQualifier qualifier) raises ProjectReferenceErro
     };
 }
 
-pub TypeAccess invalid_access() raises ProjectReferenceError {
+pub TypeAccess invalid_access() {
     raise ProjectReferenceError { };
 }
 
@@ -80,14 +79,12 @@ pub bool is_type_syntax(SyntaxKind kind) {
         || kind == SyntaxKind.nullable_pointer_type || kind == SyntaxKind.invalid_type;
 }
 
-pub TypeResult finish_type(&inout TypeTables table, NodeRef node, TypeResult result)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+pub TypeResult finish_type(&inout TypeTables table, NodeRef node, TypeResult result) {
     table.record_category(node, result, TypeCategory.type_name, false);
     return result;
 }
 
-pub NodeRef unparenthesized(&in FrontendProject project, NodeRef node)
-    raises FrontendReferenceError, ProjectReferenceError {
+pub NodeRef unparenthesized(&in FrontendProject project, NodeRef node) {
     while (project.frontend().node(node).kind() == SyntaxKind.parenthesized_expression) {
         SyntaxData data = project.frontend().node(node).payload();
         match (&in data) {
@@ -99,8 +96,7 @@ pub NodeRef unparenthesized(&in FrontendProject project, NodeRef node)
 }
 
 pub usize decimal_extent(&in FrontendProject project, SourceSpan span)
-    raises SourceMapError, ParseIntError, CapacityError, LayoutError, AllocationError,
-        Utf8Error {
+    raises ParseIntError, Utf8Error {
     Memory allocator = project.memory();
     StringBuilder(Memory) builder(allocator);
     usize offset = span.start_offset();
@@ -113,8 +109,7 @@ pub usize decimal_extent(&in FrontendProject project, SourceSpan span)
 }
 
 pub u64 parse_integer_spelling(&in FrontendProject project, SourceSpan span)
-    raises SourceMapError, ParseIntError, CapacityError, LayoutError,
-        AllocationError, Utf8Error {
+    raises ParseIntError, Utf8Error {
     Memory allocator = project.memory();
     StringBuilder(Memory) builder(allocator);
     usize offset = span.start_offset();
@@ -127,7 +122,7 @@ pub u64 parse_integer_spelling(&in FrontendProject project, SourceSpan span)
 }
 
 pub NodeRef range_child(&in FrontendProject project, NodeRef owner,
-    ChildRange range, usize index) raises FrontendReferenceError, BoundsError {
+    ChildRange range, usize index) {
     &in ParsedFile file = project.frontend().file(owner.file_id());
     return project.frontend().reference(owner.file_id(), file.child(range, index));
 }
@@ -136,8 +131,7 @@ pub NodeRef range_child(&in FrontendProject project, NodeRef owner,
 // errors it catches; see collect_catch_record.
 
 // Whether two listed items name the same set, or the same error type.
-pub bool same_listed_item(&in TypeTables table, CatchItem item, CatchItem other)
-    raises ProjectReferenceError {
+pub bool same_listed_item(&in TypeTables table, CatchItem item, CatchItem other) {
     SymbolLink set = item.error_set();
     SymbolLink other_set = other.error_set();
     match (&in set) {
@@ -161,8 +155,7 @@ pub bool same_listed_item(&in TypeTables table, CatchItem item, CatchItem other)
 
 // Whether an earlier handler of a `try` catches a known error.
 pub bool caught_earlier(&in FrontendProject project, &in TypeTables table, NodeRef try_node,
-    ChildRange catches, usize handler, TypeId error)
-    raises FrontendReferenceError, ProjectReferenceError, BoundsError {
+    ChildRange catches, usize handler, TypeId error) {
     usize earlier = usize(0);
     while (earlier < handler) {
         CatchRecord record = table.catch_record(range_child(project, try_node, catches, earlier));
@@ -182,8 +175,7 @@ pub bool caught_earlier(&in FrontendProject project, &in TypeTables table, NodeR
 // twice, or earlier handlers catch every error it stands for. The typing pass
 // reports it; the assignment pass then skips it.
 pub bool item_shadowed(&in FrontendProject project, &in TypeTables table, NodeRef try_node,
-    ChildRange catches, usize handler, usize item)
-    raises FrontendReferenceError, ProjectReferenceError, BoundsError {
+    ChildRange catches, usize handler, usize item) {
     CatchRecord record = table.catch_record(range_child(project, try_node, catches, handler));
     CatchItem listed = table.catch_item(record, item);
     usize earlier = usize(0);
@@ -210,9 +202,7 @@ pub bool item_shadowed(&in FrontendProject project, &in TypeTables table, NodeRe
 
 pub void record_check_error(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, TypeCheckKind kind,
-    str code, str message)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        FrontendReferenceError {
+    str code, str message) {
     TypeResult failure = type_failure(builder, diagnostics,
         builder.project().frontend().node(node).source_span(), code, message);
     match (&in failure) {
@@ -222,9 +212,7 @@ pub void record_check_error(&inout ProjectBuilder builder, &inout TypeTables tab
 }
 
 pub TypeResult primitive_result(&inout ProjectBuilder builder, &inout TypeTables table,
-    str spelling)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        NameReferenceError {
+    str spelling) {
     return TypeResult.known(table.intern(
         TypeShape.primitive(builder.intern(spelling))));
 }
@@ -245,8 +233,7 @@ pub bool opens_comptime_region(&in SyntaxData data) {
 
 // Children of type syntax that are evaluated during compilation: generic
 // arguments and array extents. Their owners are not regions themselves.
-pub bool opens_comptime_child(&in FrontendProject project, NodeRef owner, NodeRef child)
-    raises ProjectReferenceError, FrontendReferenceError {
+pub bool opens_comptime_child(&in FrontendProject project, NodeRef owner, NodeRef child) {
     SyntaxData data = project.frontend().node(owner).payload();
     return match (&in data) {
         .generic_type(_, _) => true,
@@ -260,8 +247,7 @@ pub bool opens_comptime_child(&in FrontendProject project, NodeRef owner, NodeRe
 // callables and variants are always available; variables, parameters and
 // pattern bindings are available only when marked comptime or declared inside
 // a comptime region.
-pub bool symbol_is_runtime_value(&in FrontendProject project, &in TypeTables table, SymbolId symbol)
-    raises ProjectReferenceError, FrontendReferenceError {
+pub bool symbol_is_runtime_value(&in FrontendProject project, &in TypeTables table, SymbolId symbol) {
     &in SymbolRecord record = project.symbol(symbol);
     SymbolKind kind = record.symbol_kind();
     if (kind != SymbolKind.global && kind != SymbolKind.local && kind != SymbolKind.parameter
@@ -285,8 +271,7 @@ pub bool symbol_is_runtime_value(&in FrontendProject project, &in TypeTables tab
 
 // Interface constraints are satisfied through conformance, which a later phase checks;
 // supplying an argument for a constrained parameter therefore records an obligation.
-pub bool parameter_has_constraints(&in FrontendProject project, NodeRef parameter)
-    raises ProjectReferenceError, FrontendReferenceError {
+pub bool parameter_has_constraints(&in FrontendProject project, NodeRef parameter) {
     SyntaxData data = project.frontend().node(parameter).payload();
     return match (&in data) {
         .parameter(_, _, _, constraints) => constraints.len() > usize(0),
@@ -294,8 +279,7 @@ pub bool parameter_has_constraints(&in FrontendProject project, NodeRef paramete
     };
 }
 
-pub bool symbol_has_constraints(&in FrontendProject project, SymbolId parameter)
-    raises ProjectReferenceError, FrontendReferenceError {
+pub bool symbol_has_constraints(&in FrontendProject project, SymbolId parameter) {
     SymbolOrigin origin = project.symbol(parameter).declaration_origin();
     return match (&in origin) {
         .source(node, _) => parameter_has_constraints(project, node),
@@ -303,15 +287,13 @@ pub bool symbol_has_constraints(&in FrontendProject project, SymbolId parameter)
     };
 }
 
-pub bool generic_parameter_constrained(&in FrontendProject project, SymbolId owner, usize index)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+pub bool generic_parameter_constrained(&in FrontendProject project, SymbolId owner, usize index) {
     if (index >= generic_parameter_count(project, owner)) { return false; }
     return parameter_has_constraints(project, generic_parameter(project, owner, index));
 }
 
 // Generic parameters of a source struct or union; builtins and other kinds have none here.
-pub usize generic_parameter_count(&in FrontendProject project, SymbolId owner)
-    raises ProjectReferenceError, FrontendReferenceError {
+pub usize generic_parameter_count(&in FrontendProject project, SymbolId owner) {
     SymbolOrigin origin = project.symbol(owner).declaration_origin();
     match (&in origin) {
         .source(declaration, _) {
@@ -326,8 +308,7 @@ pub usize generic_parameter_count(&in FrontendProject project, SymbolId owner)
     }
 }
 
-pub NodeRef generic_parameter(&in FrontendProject project, SymbolId owner, usize index)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+pub NodeRef generic_parameter(&in FrontendProject project, SymbolId owner, usize index) {
     SymbolOrigin origin = project.symbol(owner).declaration_origin();
     match (&in origin) {
         .source(declaration, _) {

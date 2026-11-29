@@ -8,9 +8,10 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
+fatal ArenaHandleError, BoundsError, StorageError;
+
 // A declaration's ABI span and the modifiers it carries.
-void append_modifiers(&inout StringBuilder(Memory) output, usize id, DeclarationModifiers modifiers)
-    raises CapacityError, LayoutError, AllocationError {
+void append_modifiers(&inout StringBuilder(Memory) output, usize id, DeclarationModifiers modifiers) {
     SourceSpan abi = modifiers.abi_span();
     if (abi.end_offset() > abi.start_offset()) {
         output.append("field\t"); output.append_usize(id);
@@ -55,7 +56,7 @@ void append_node_record(
     &inout StringBuilder(Memory) output,
     usize id,
     &in SyntaxNode node
-) raises CapacityError, LayoutError, AllocationError {
+) {
     SourceSpan span = node.source_span();
     output.append("node\t");
     output.append_usize(id);
@@ -389,8 +390,7 @@ usize append_tree(
     ArenaHandle(SyntaxNode) handle,
     usize id,
     usize next
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         ArenaHandleError {
+) {
     &in SyntaxNode node = file.node(handle);
     append_node_record(output, id, node);
     usize count = child_count(node);
@@ -421,8 +421,7 @@ usize append_tree(
 }
 
 pub String(Memory) dump_syntax(&in ParsedFile file)
-    raises CapacityError, LayoutError, AllocationError, Utf8Error,
-        BoundsError, ArenaHandleError
+    raises Utf8Error
 {
     Memory allocator = file.memory();
     StringBuilder(Memory) output(allocator);

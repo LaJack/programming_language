@@ -23,7 +23,7 @@ pub usize canonical_path_into(str path, &out u8[] destination) raises IoError {
 
 // The result is allocated from `allocator`; the scratch buffer is released.
 pub String(A) canonical_path(comptime type A: Allocator, str path, A allocator)
-    raises IoError, CapacityError, LayoutError, AllocationError, Utf8Error {
+    raises IoError, StorageError, Utf8Error {
     SystemAllocator scratch_allocator();
     ByteBuffer(SystemAllocator) buffer(scratch_allocator);
     defer buffer.deinit();

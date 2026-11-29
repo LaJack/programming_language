@@ -16,6 +16,9 @@ import std.string;
 import std.io;
 import std.path;
 
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError,
+    SyntaxValidationError, ArenaHandleError, BoundsError, StorageError;
+
 pub struct ModuleNotFound { }
 
 pub struct ModuleHeader {
@@ -50,8 +53,7 @@ pub bool valid_module_path(str name) {
     return first == false;
 }
 
-Diagnostic graph_diagnostic(Memory memory, DiagnosticOrigin origin, str code, str message)
-    raises CapacityError, LayoutError, AllocationError {
+Diagnostic graph_diagnostic(Memory memory, DiagnosticOrigin origin, str code, str message) {
     return match (&in origin) {
         .none => locationless_diagnostic(memory, DiagnosticSeverity.error, code, message),
         .source(span) => source_diagnostic(memory, DiagnosticSeverity.error, code, span, message),
@@ -59,23 +61,20 @@ Diagnostic graph_diagnostic(Memory memory, DiagnosticOrigin origin, str code, st
 }
 
 IssueId graph_error(&inout ProjectBuilder builder, &inout DiagnosticBag diagnostics,
-    DiagnosticOrigin origin, str code, str message)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    DiagnosticOrigin origin, str code, str message) {
     builder.mark_error();
     Diagnostic diagnostic = graph_diagnostic(diagnostics.memory(), origin, code, message);
     return builder.report_issue(diagnostics, diagnostic);
 }
 
-SourceSpan graph_span(&in ProjectBuilder builder, NodeRef reference)
-    raises FrontendReferenceError {
+SourceSpan graph_span(&in ProjectBuilder builder, NodeRef reference) {
     &in FrontendProject project = builder.project();
     &in FrontendContext context = project.frontend();
     &in SyntaxNode node = context.node(reference);
     return node.source_span();
 }
 
-bool graph_header_terminated(&in ProjectBuilder builder, SourceSpan span)
-    raises SourceMapError {
+bool graph_header_terminated(&in ProjectBuilder builder, SourceSpan span) {
     if (span.end_offset() <= span.start_offset()) { return false; }
     &in FrontendProject project = builder.project();
     &in FrontendContext context = project.frontend();
@@ -83,8 +82,7 @@ bool graph_header_terminated(&in ProjectBuilder builder, SourceSpan span)
     return sources.byte_at(span.source_id(), span.end_offset() - usize(1)) == u8(59);
 }
 
-bool graph_has_recovered_nodes(&in ProjectBuilder builder, NodeRef reference)
-    raises FrontendReferenceError {
+bool graph_has_recovered_nodes(&in ProjectBuilder builder, NodeRef reference) {
     &in FrontendProject project = builder.project();
     &in FrontendContext context = project.frontend();
     &in SyntaxNode node = context.node(reference);
@@ -100,23 +98,20 @@ bool graph_has_recovered_nodes(&in ProjectBuilder builder, NodeRef reference)
     return false;
 }
 
-SyntaxData graph_payload(&in ProjectBuilder builder, NodeRef reference)
-    raises FrontendReferenceError {
+SyntaxData graph_payload(&in ProjectBuilder builder, NodeRef reference) {
     &in FrontendProject project = builder.project();
     &in FrontendContext context = project.frontend();
     &in SyntaxNode node = context.node(reference);
     return node.payload();
 }
 
-NodeRef graph_root(&in ProjectBuilder builder, ParsedFileId file, usize index)
-    raises FrontendReferenceError {
+NodeRef graph_root(&in ProjectBuilder builder, ParsedFileId file, usize index) {
     &in FrontendProject project = builder.project();
     &in FrontendContext context = project.frontend();
     return context.root(file, index);
 }
 
-usize graph_root_count(&in ProjectBuilder builder, ParsedFileId id)
-    raises FrontendReferenceError {
+usize graph_root_count(&in ProjectBuilder builder, ParsedFileId id) {
     &in FrontendProject project = builder.project();
     &in FrontendContext context = project.frontend();
     &in ParsedFile file = context.file(id);
@@ -126,8 +121,7 @@ usize graph_root_count(&in ProjectBuilder builder, ParsedFileId id)
 // Dotted names are reconstructed from tokens, not source gaps or comment text.
 String(Memory) graph_spelling(&in ProjectBuilder builder,
     ParsedFileId id, SourceSpan span, bool first_only)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        SourceMapError, FrontendReferenceError, Utf8Error {
+    raises Utf8Error {
     &in FrontendProject project = builder.project();
     &in FrontendContext context = project.frontend();
     &in SourceMap sources = context.source_map();
@@ -154,8 +148,7 @@ String(Memory) graph_spelling(&in ProjectBuilder builder,
     return finish_string(Memory, output);
 }
 
-ModuleLink find_graph_module(&in ProjectBuilder builder, NameId name, bool by_path)
-    raises ProjectReferenceError {
+ModuleLink find_graph_module(&in ProjectBuilder builder, NameId name, bool by_path) {
     &in FrontendProject project = builder.project();
     usize index = usize(0);
     while (index < project.module_count()) {
@@ -176,22 +169,19 @@ ModuleLink find_graph_module(&in ProjectBuilder builder, NameId name, bool by_pa
     return ModuleLink.none;
 }
 
-ModuleState graph_module_state(&in ProjectBuilder builder, ModuleId id)
-    raises ProjectReferenceError {
+ModuleState graph_module_state(&in ProjectBuilder builder, ModuleId id) {
     &in FrontendProject project = builder.project();
     &in ModuleRecord record = project.module_record(id);
     return record.load_state();
 }
 
-NameLink graph_module_name(&in ProjectBuilder builder, ModuleId id)
-    raises ProjectReferenceError {
+NameLink graph_module_name(&in ProjectBuilder builder, ModuleId id) {
     &in FrontendProject project = builder.project();
     &in ModuleRecord record = project.module_record(id);
     return record.module_name();
 }
 
-String(Memory) graph_name_text(&in ProjectBuilder builder, NameId name)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+String(Memory) graph_name_text(&in ProjectBuilder builder, NameId name) {
     &in FrontendProject project = builder.project();
     Memory allocator = builder.memory();
     String(Memory) result(allocator, project.name(name));
@@ -199,7 +189,7 @@ String(Memory) graph_name_text(&in ProjectBuilder builder, NameId name)
 }
 
 String(Memory) entry_directory(Memory memory, str path)
-    raises CapacityError, LayoutError, AllocationError, Utf8Error {
+    raises Utf8Error {
     usize end = usize(0);
     usize index = usize(0);
     while (index < len(path)) {
@@ -217,7 +207,7 @@ String(Memory) entry_directory(Memory memory, str path)
 }
 
 String(Memory) entry_stem(Memory memory, str path)
-    raises CapacityError, LayoutError, AllocationError, Utf8Error {
+    raises Utf8Error {
     usize start = usize(0);
     usize end = len(path);
     usize index = usize(0);
@@ -237,8 +227,7 @@ String(Memory) entry_stem(Memory memory, str path)
     return finish_string(Memory, output);
 }
 
-String(Memory) stub_replacement(&in ProjectOptions options, str requested)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+String(Memory) stub_replacement(&in ProjectOptions options, str requested) {
     usize index = options.stub_count();
     while (index > usize(0)) {
         index = index - usize(1);
@@ -255,7 +244,7 @@ String(Memory) stub_replacement(&in ProjectOptions options, str requested)
 }
 
 String(Memory) module_candidate(Memory memory, str root, str name, str suffix)
-    raises CapacityError, LayoutError, AllocationError, Utf8Error {
+    raises Utf8Error {
     Memory allocator = memory;
     StringBuilder(Memory) output(allocator);
     output.append(root);
@@ -272,7 +261,7 @@ String(Memory) module_candidate(Memory memory, str root, str name, str suffix)
 }
 
 String(Memory) resolve_module_path(str name, str directory, &in ProjectOptions options)
-    raises ModuleNotFound, IoError, Utf8Error, CapacityError, LayoutError, AllocationError, BoundsError {
+    raises ModuleNotFound, IoError, Utf8Error {
     usize root_index = usize(0);
     while (root_index <= options.module_root_count()) {
         usize suffix_index = usize(0);
@@ -300,8 +289,7 @@ String(Memory) resolve_module_path(str name, str directory, &in ProjectOptions o
 
 ModuleHeader read_module_header(&inout ProjectBuilder builder, ParsedFileId file,
     &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        FrontendReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     ModuleHeader result = ModuleHeader {
         name = NameLink.none, valid = true, origin = DiagnosticOrigin.none
     };
@@ -344,9 +332,7 @@ ModuleHeader read_module_header(&inout ProjectBuilder builder, ParsedFileId file
     return result;
 }
 
-IssueId report_cycle(&inout ProjectBuilder builder, &inout DiagnosticBag diagnostics, DiagnosticOrigin origin)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        FrontendReferenceError, ProjectReferenceError {
+IssueId report_cycle(&inout ProjectBuilder builder, &inout DiagnosticBag diagnostics, DiagnosticOrigin origin) {
     builder.mark_error();
     Diagnostic diagnostic = graph_diagnostic(diagnostics.memory(), origin, "module.cycle", "cyclic module import");
     {
@@ -372,9 +358,7 @@ IssueId report_cycle(&inout ProjectBuilder builder, &inout DiagnosticBag diagnos
 
 ModuleResolution load_named_module(&inout ProjectBuilder builder, NameId name, str directory,
     &in ProjectOptions options, &inout DiagnosticBag diagnostics, DiagnosticOrigin origin)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
-        ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     ModuleLink existing = find_graph_module(builder, name, false);
     match (&in existing) {
         .none { }
@@ -401,9 +385,7 @@ ModuleResolution load_named_module(&inout ProjectBuilder builder, NameId name, s
 
 ModuleResolution load_canonical_module(&inout ProjectBuilder builder, str path, NameLink expected,
     str directory, &in ProjectOptions options, &inout DiagnosticBag diagnostics, DiagnosticOrigin origin)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
-        ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     NameId path_name = builder.intern(path);
     ModuleLink existing = find_graph_module(builder, path_name, true);
     match (&in existing) {
@@ -597,9 +579,7 @@ ModuleResolution load_canonical_module(&inout ProjectBuilder builder, str path, 
 pub void load_module_graph_into(&inout ProjectBuilder builder, str entry,
     &in ProjectOptions options,
     &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
-        ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     builder.set_diagnostic_budget(options.maximum_diagnostics());
     try {
         Memory path_allocator = builder.memory();
@@ -618,9 +598,7 @@ pub void load_module_graph_into(&inout ProjectBuilder builder, str entry,
 
 pub FrontendProject load_module_graph(Memory memory, str entry, &in ProjectOptions options,
     &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
-        ProjectReferenceError, NameReferenceError, Utf8Error {
+    raises Utf8Error {
     ProjectBuilder builder = project_builder(memory);
     load_module_graph_into(builder, entry, options, diagnostics);
     return finish_project(builder);

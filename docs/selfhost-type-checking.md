@@ -140,8 +140,9 @@ uses stage 0 as the oracle for language rules instead.
   accepted or rejected, through the bootstrap checker, and lists disagreements.
   It is an investigation tool, not a gate. Classify each disagreement by hand
   before adding a minimized case. It compares exit status only: also check the
-  report for rejections that agree for the wrong reason, such as
-  `syntax.invalid-tree` on a program stage 0 rejects semantically.
+  report for rejections that agree for the wrong reason, such as a syntax
+  diagnostic on a program stage 0 rejects semantically. An internal failure
+  aborts with a fatal-error report (E7) and so counts as a disagreement.
 
 To retire a gap: implement the rule, remove `gap`, run the differential suite,
 and add focused regressions to `test_bootstrap_typing.py` for variants the
@@ -589,8 +590,54 @@ Next, as of 2026-11-20, in the order proposed to the maintainer:
   (`FatalError`, `is_fatal`), and the rule in `require_error`. Tests:
   `tests/test_fatal_errors.py` (rules, propagation and the report on every
   backend, comptime, modules) and the differential `fatal_*` cases.
-  (E7) Migrate the bootstrap and benchmarks to named sets and `fatal`, then
-  measure `raises` clauses and IR size.
+  (E7) **Done.** The bootstrap and benchmarks use `fatal` and named sets, with
+  the decisions recorded in D22. `std.memory` names
+  `pub errors StorageError { CapacityError, LayoutError, AllocationError }`,
+  which 32 of std's own clauses now use. Each bootstrap module declares fatal
+  the invariant errors it names, `BoundsError` and `StorageError`; `IoError`,
+  `Utf8Error`, the lexer specification errors, `ParseFailed`, `ParseIntError`
+  and `KeyNotFoundError` stay recoverable. The migration dropped fatal errors
+  from clauses outside interface implementations and removed handlers that only
+  translated one fatal error into another; a `try` left without handlers was
+  inlined unless its body defers work or declares a name the function spells
+  elsewhere. Four handlers that used an invariant error to signal absence
+  became presence queries (`FrontendProject.declares_symbol` and
+  `has_occurrence`, `SymbolicTables.has_original_source`), and `main` no
+  longer turns internal errors into locationless diagnostics. Bootstrap
+  counts before and after: `raises` clauses 758 and 123, entries 2,905 and
+  136 (114 of them `Utf8Error`), `try` statements 127 and 19, handlers 162 and
+  24, handlers that only translate 111 and 4, and 795 fewer lines; the
+  benchmarks lost 28 of 33 handlers. The four translations left turn a
+  `KeyNotFoundError` from `HashMap.get` into an invariant failure. Size
+  against 4a6b8db: O0 IR 18,023,343 to 18,216,569 bytes (+1.1%), O0 binary
+  6,864,328 to 6,946,552 (+1.2%), O2 IR 24,634,295 to 24,760,523 (+0.5%), O2
+  binary 3,018,288 to 3,125,016 (+3.5%). Most of the growth is the 1,498
+  fatal sites, each with its report string (about 85 KB at O2), since the
+  functions they cross keep the error return convention; clauses cost no code.
+  Self-check at O2, pinned to one core, median user time of 15 runs: 1.75 s
+  before and 1.88 s after (+7%), on the same input as on each build's own
+  sources; peak memory 156.6 and 148.1 MB. The time goes to one loop:
+  `legal_storage` scans every inherent member of the project for each nominal
+  type (84 million iterations here), and in the new build LLVM spills nine
+  registers on that loop's hot path instead of only where a member is found.
+  The pressure comes from the loop-carried `TypeCompatibility`, which SROA
+  splits into about 35 byte-sized values. Both causes predate E7 (see the
+  member-scan item below). The frontend benchmarks agree (`run.py`, pinned,
+  each tree on its own sources, since the benchmark programs resolve module
+  roots from the working directory): parser 20.0 and 18.4 ms on the same
+  `parser.jack` over 25 runs, project phases 0.445 and 0.438 s, and typing
+  1.819 and 1.918 s on `bootstrap/main.jack`, all of it in the declare phase
+  (0.343 to 0.473 s), which checks storage through `legal_storage`. The
+  default typing fixture is too small to measure: every phase rounds to zero.
+  Found on the way, fixed in 282fd90: report sites embedded absolute paths,
+  and calls whose errors become fatal tested each error, which kept accessors
+  from being inlined (see D22). Tests that checked a rejection by catching an
+  invariant error now run it as a probe that must end the program with the
+  expected error at the expected function (`tests/fatal_probes.py`, with the
+  isolated interpreter runner returning a fatal report as a result), on the
+  interpreter and natively; allocation-failure tests require the failure to be
+  fatal and every allocation released. Negative checks for the removed
+  internal diagnostic codes now check that no fatal report appears.
 - `MaybeUninit`, deferred until after 3c: decide whether it stays a language
   item now that nothing is destroyed and definite assignment runs everywhere.
 - Fixed after the 2026-11-20 documentation pass: `std.io.close` took the file
@@ -688,15 +735,28 @@ regressions and an update to this section.
 
    Deferred, with analysis:
    - Substitution limits. The `depth >= 128` checks in `type_terms.jack` raise
-     `ProjectReferenceError`, an invariant failure. With default options they
-     are unreachable from source: substitution depth tracks syntactic nesting,
-     which the parser bounds first (verified with nested generic templates and
-     nested calls in array extents up to the parser limit). They become
+     `ProjectReferenceError`, an invariant failure, fatal since E7. With
+     default options they are unreachable from source: substitution depth
+     tracks syntactic nesting, which the parser bounds first (verified with
+     nested generic templates and nested calls in array extents up to the
+     parser limit). They become
      reachable only when `ProjectOptions.set_parser_options` raises the parser
      limit above 128, because the two bounds are independent constants. Decide
      between deriving the checker's bound from the configured parser limit and
      reporting `type.substitution-limit` as a recoverable, located diagnostic;
      the latter changes the error contract of every substitution entry point.
+   - Member scans. Ten loops in `typing.jack`, `type_relations.jack` and
+     `assignment.jack` find one owner's members by scanning every inherent
+     member of the project, which is quadratic in the number of declarations.
+     In the self-check, `legal_storage` alone runs 84 million iterations, and a
+     small code change elsewhere moved register spills onto that loop's hot
+     path and made the whole check 7% slower (E7). Members are recorded in
+     declaration order (`add_inherent_member`); a range per owner in
+     `FrontendProject` would give those loops their owner's members directly.
+     Separately, the loop-carried `TypeCompatibility` becomes about 35 byte-sized
+     values after SROA, so union values with payloads put pressure on
+     registers wherever a loop carries one; that belongs to how stage 0 lays
+     out unions and needs its own measurement.
    - Origin index. `add_origin`, `original_source` and `application_source` in
      `symbolic_storage.jack` scan linearly, making origin recording quadratic.
      Measure origin counts and time on the bootstrap graph before replacing them

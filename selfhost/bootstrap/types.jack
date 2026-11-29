@@ -11,6 +11,8 @@ import std.collections.vector;
 import std.collections.hash_map;
 import std.memory;
 
+fatal ProjectReferenceError, FrontendReferenceError, BoundsError, StorageError;
+
 
 pub union TypeDeferred {
     computed_type;
@@ -362,13 +364,13 @@ pub struct TypeTables {
     TypePhase phase;
     Memory memory;
 
-    void enter_bodies(&inout self, usize identity) raises ProjectReferenceError {
+    void enter_bodies(&inout self, usize identity) {
         if (self.identity != identity || self.phase != TypePhase.declarations) {
             raise ProjectReferenceError { };
         }
         self.phase = TypePhase.bodies;
     }
-    void finish_bodies(&inout self, usize identity) raises ProjectReferenceError {
+    void finish_bodies(&inout self, usize identity) {
         if (self.identity != identity || self.phase != TypePhase.bodies) {
             raise ProjectReferenceError { };
         }
@@ -378,9 +380,7 @@ pub struct TypeTables {
 
     Memory memory(&in self) { return self.memory; }
 
-    void prepare(&inout self, &in FrontendProject project)
-        raises CapacityError, LayoutError, AllocationError, BoundsError,
-            ProjectReferenceError, FrontendReferenceError {
+    void prepare(&inout self, &in FrontendProject project) {
         if (self.identity != project.identity_value() || self.phase != TypePhase.unprepared) {
             raise ProjectReferenceError { };
         }
@@ -423,47 +423,43 @@ pub struct TypeTables {
     }
 
     &in SymbolicTables terms(&in self) { return &in self.symbolic; }
-    &inout SymbolicTables terms_mut(&inout self) raises ProjectReferenceError {
+    &inout SymbolicTables terms_mut(&inout self) {
         if (self.phase != TypePhase.declarations && self.phase != TypePhase.bodies) {
             raise ProjectReferenceError {};
         }
         return &inout self.symbolic;
     }
 
-    usize result_index(&in self, NodeRef node) raises BoundsError {
+    usize result_index(&in self, NodeRef node) {
         if (node.project_identity() != self.identity) { raise BoundsError { }; }
         return self.files.get(node.file_ordinal()).results.get(node.node_ordinal());
     }
 
-    bool has_result(&in self, NodeRef node) raises BoundsError {
+    bool has_result(&in self, NodeRef node) {
         return self.result_index(node) != usize(0);
     }
 
-    TypeCategory category_for(&in self, NodeRef node) raises ProjectReferenceError {
-        try {
-            usize index = self.result_index(node);
-            if (index != usize(0)) {
-                return self.occurrences.get(index - usize(1)).expression_category();
-            }
-        } catch BoundsError { raise ProjectReferenceError { }; }
+    TypeCategory category_for(&in self, NodeRef node) {
+        usize index = self.result_index(node);
+        if (index != usize(0)) {
+            return self.occurrences.get(index - usize(1)).expression_category();
+        }
         raise ProjectReferenceError { };
     }
 
-    bool has_signature(&in self, SymbolId symbol) raises ProjectReferenceError {
+    bool has_signature(&in self, SymbolId symbol) {
         if (symbol.project_identity() != self.identity) { raise ProjectReferenceError { }; }
-        try { return self.signature_index.get(symbol.symbol_ordinal()) != usize(0); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.signature_index.get(symbol.symbol_ordinal()) != usize(0);
     }
 
-    SymbolLink target_for(&in self, NodeRef node) raises BoundsError {
+    SymbolLink target_for(&in self, NodeRef node) {
         self.result_index(node);
         usize index = self.files.get(node.file_ordinal()).targets.get(node.node_ordinal());
         if (index == usize(0)) { return SymbolLink.none; }
         return SymbolLink.present(self.targets.get(index - usize(1)).declaration());
     }
 
-    void record_target(&inout self, NodeRef node, SymbolId symbol)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    void record_target(&inout self, NodeRef node, SymbolId symbol) {
         self.result_index(node);
         if (symbol.project_identity() != self.identity || symbol.symbol_ordinal() >= self.signature_index.len()) {
             raise BoundsError { };
@@ -482,20 +478,16 @@ pub struct TypeTables {
     }
     usize argument_count(&in self) { return self.arguments.len(); }
     usize flow_error_count(&in self) { return self.flow_errors.len(); }
-    void add_flow_error(&inout self, TypeId id) raises CapacityError, LayoutError, AllocationError { self.flow_errors.push(id); }
-    TypeId flow_error(&in self, usize index) raises ProjectReferenceError {
-        try { return self.flow_errors.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    void add_flow_error(&inout self, TypeId id) { self.flow_errors.push(id); }
+    TypeId flow_error(&in self, usize index) {
+        return self.flow_errors.get(index);
     }
     usize call_type_count(&in self) { return self.call_types.len(); }
-    SubstitutionLink call_environment(&in self, NodeRef node) raises ProjectReferenceError {
-        try {
-            self.result_index(node);
-            return self.files.get(node.file_ordinal()).call_environments.get(node.node_ordinal());
-        } catch BoundsError { raise ProjectReferenceError {}; }
+    SubstitutionLink call_environment(&in self, NodeRef node) {
+        self.result_index(node);
+        return self.files.get(node.file_ordinal()).call_environments.get(node.node_ordinal());
     }
-    void record_call_environment(&inout self, NodeRef node, SubstitutionId environment)
-        raises ProjectReferenceError, BoundsError {
+    void record_call_environment(&inout self, NodeRef node, SubstitutionId environment) {
         if (self.phase != TypePhase.declarations && self.phase != TypePhase.bodies) {
             raise ProjectReferenceError {};
         }
@@ -511,24 +503,22 @@ pub struct TypeTables {
         self.files.get_mut(node.file_ordinal()).call_environments.replace(
             node.node_ordinal(), SubstitutionLink.present(environment));
     }
-    bool in_comptime_region(&in self, NodeRef node) raises ProjectReferenceError {
+    bool in_comptime_region(&in self, NodeRef node) {
         if (node.project_identity() != self.identity) { raise ProjectReferenceError {}; }
-        try { return self.files.get(node.file_ordinal()).comptime_regions.get(node.node_ordinal()); }
-        catch BoundsError { raise ProjectReferenceError {}; }
+        return self.files.get(node.file_ordinal()).comptime_regions.get(node.node_ordinal());
     }
-    void mark_comptime_region(&inout self, NodeRef node) raises ProjectReferenceError {
+    void mark_comptime_region(&inout self, NodeRef node) {
         // Regions are syntactic facts, fixed before any declaration is resolved.
         if (self.phase != TypePhase.declarations || self.symbolic.term_count() != usize(0)) {
             raise ProjectReferenceError {};
         }
         self.in_comptime_region(node);
-        try { self.files.get_mut(node.file_ordinal()).comptime_regions.replace(node.node_ordinal(), true); }
-        catch BoundsError { raise ProjectReferenceError {}; }
+        self.files.get_mut(node.file_ordinal()).comptime_regions.replace(node.node_ordinal(), true);
     }
-    void add_call_type(&inout self, TypeResult result) raises CapacityError, LayoutError, AllocationError {
+    void add_call_type(&inout self, TypeResult result) {
         self.call_types.push(result);
     }
-    void record_call(&inout self, TypeCall call) raises CapacityError, LayoutError, AllocationError, BoundsError {
+    void record_call(&inout self, TypeCall call) {
         if (self.phase != TypePhase.bodies) { raise BoundsError { }; }
         NodeRef node = call.syntax_node();
         self.result_index(node);
@@ -536,37 +526,31 @@ pub struct TypeTables {
         self.calls.push(call);
         self.files.get_mut(node.file_ordinal()).calls.replace(node.node_ordinal(), self.calls.len());
     }
-    bool has_call(&in self, NodeRef node) raises BoundsError {
+    bool has_call(&in self, NodeRef node) {
         self.result_index(node);
         return self.files.get(node.file_ordinal()).calls.get(node.node_ordinal()) != usize(0);
     }
-    TypeCall call_for(&in self, NodeRef node) raises ProjectReferenceError {
-        try {
-            if (self.has_call(node) == false) { raise ProjectReferenceError { }; }
-            usize index = self.files.get(node.file_ordinal()).calls.get(node.node_ordinal());
-            return self.calls.get(index - usize(1));
-        } catch BoundsError { raise ProjectReferenceError { }; }
+    TypeCall call_for(&in self, NodeRef node) {
+        if (self.has_call(node) == false) { raise ProjectReferenceError { }; }
+        usize index = self.files.get(node.file_ordinal()).calls.get(node.node_ordinal());
+        return self.calls.get(index - usize(1));
     }
-    TypeResult effective_parameter(&in self, NodeRef node, usize index) raises ProjectReferenceError {
+    TypeResult effective_parameter(&in self, NodeRef node, usize index) {
         TypeCall call = self.call_for(node);
         if (index >= call.parameter_count()) { raise ProjectReferenceError { }; }
-        try { return self.call_types.get(call.parameters_start + index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.call_types.get(call.parameters_start + index);
     }
-    TypeResult effective_error(&in self, NodeRef node, usize index) raises ProjectReferenceError {
+    TypeResult effective_error(&in self, NodeRef node, usize index) {
         TypeCall call = self.call_for(node);
         if (index >= call.error_count()) { raise ProjectReferenceError { }; }
-        try { return self.call_types.get(call.errors_start + index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.call_types.get(call.errors_start + index);
     }
-    void record_access(&inout self, NodeRef node, bool readable, bool writable)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    void record_access(&inout self, NodeRef node, bool readable, bool writable) {
         if (self.phase != TypePhase.bodies) { raise BoundsError { }; }
         self.result_index(node);
         self.accesses.push(TypeExpressionAccess { node = node, readable = readable, writable = writable });
     }
-    void record_flow(&inout self, TypeFlow flow)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    void record_flow(&inout self, TypeFlow flow) {
         if (self.phase != TypePhase.bodies) { raise BoundsError { }; }
         NodeRef node = flow.syntax_node();
         self.result_index(node);
@@ -574,33 +558,29 @@ pub struct TypeTables {
         self.flows.push(flow);
         self.files.get_mut(node.file_ordinal()).flows.replace(node.node_ordinal(), self.flows.len());
     }
-    TypeFlow flow_for(&in self, NodeRef node) raises ProjectReferenceError {
-        try {
-            self.result_index(node);
-            usize index = self.files.get(node.file_ordinal()).flows.get(node.node_ordinal());
-            if (index == usize(0)) { raise ProjectReferenceError { }; }
-            return self.flows.get(index - usize(1));
-        } catch BoundsError { raise ProjectReferenceError { }; }
+    TypeFlow flow_for(&in self, NodeRef node) {
+        self.result_index(node);
+        usize index = self.files.get(node.file_ordinal()).flows.get(node.node_ordinal());
+        if (index == usize(0)) { raise ProjectReferenceError { }; }
+        return self.flows.get(index - usize(1));
     }
-    bool has_flow(&in self, NodeRef node) raises BoundsError {
+    bool has_flow(&in self, NodeRef node) {
         self.result_index(node);
         return self.files.get(node.file_ordinal()).flows.get(node.node_ordinal()) != usize(0);
     }
     usize fact_count(&in self) { return self.nonnull_facts.len(); }
-    NonNullFact fact(&in self, usize index) raises BoundsError { return self.nonnull_facts.get(index); }
-    void add_fact(&inout self, NonNullFact fact)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    NonNullFact fact(&in self, usize index) { return self.nonnull_facts.get(index); }
+    void add_fact(&inout self, NonNullFact fact) {
         if (fact.root_binding().project_identity() != self.identity) { raise ProjectReferenceError { }; }
         self.nonnull_facts.push(fact);
     }
-    void record_nonnull(&inout self, NodeRef node, SymbolId binding)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    void record_nonnull(&inout self, NodeRef node, SymbolId binding) {
         self.result_index(node);
         if (binding.project_identity() != self.identity) { raise BoundsError { }; }
         if (self.is_nonnull(node)) { return; }
         self.refinements.push(TypeRefinement { node = node, binding = binding });
     }
-    bool is_nonnull(&in self, NodeRef node) raises BoundsError {
+    bool is_nonnull(&in self, NodeRef node) {
         self.result_index(node);
         usize index = usize(0);
         while (index < self.refinements.len()) {
@@ -609,27 +589,25 @@ pub struct TypeTables {
         }
         return false;
     }
-    TypeArgument argument(&in self, usize index) raises ProjectReferenceError {
-        try { return self.arguments.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    TypeArgument argument(&in self, usize index) {
+        return self.arguments.get(index);
     }
     usize type_count(&in self) { return self.types.len(); }
-    TypeId type_at(&in self, usize index) raises ProjectReferenceError {
+    TypeId type_at(&in self, usize index) {
         if (index >= self.types.len()) { raise ProjectReferenceError { }; }
         return TypeId { project = self.identity, index = index };
     }
     usize parameter_count(&in self) { return self.parameters.len(); }
     usize error_count(&in self) { return self.errors.len(); }
     usize signature_count(&in self) { return self.signatures.len(); }
-    SignatureId signature_at(&in self, usize index) raises ProjectReferenceError {
+    SignatureId signature_at(&in self, usize index) {
         if (index >= self.signatures.len()) { raise ProjectReferenceError { }; }
         return SignatureId { project = self.identity, index = index };
     }
     usize occurrence_count(&in self) { return self.occurrences.len(); }
     usize pending_count(&in self) { return self.pending.len(); }
-    PendingType pending_type(&in self, usize index) raises ProjectReferenceError {
-        try { return self.pending.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    PendingType pending_type(&in self, usize index) {
+        return self.pending.get(index);
     }
     usize conversion_count(&in self) { return self.conversions.len(); }
     usize expression_check_count(&in self) { return self.expression_checks; }
@@ -637,35 +615,32 @@ pub struct TypeTables {
     void requested_expression(&inout self) { self.expression_requests = self.expression_requests + usize(1); }
     void checked_expression(&inout self) { self.expression_checks = self.expression_checks + usize(1); }
     void add_conversion(&inout self, NodeRef node, TypeId source, TypeId destination,
-        TypeCheckKind kind) raises CapacityError, LayoutError, AllocationError {
+        TypeCheckKind kind) {
         if (source.equals(destination)) { return; }
         self.conversions.push(TypeConversion {
             node = node, source = source, destination = destination, kind = kind
         });
     }
-    void add_pending(&inout self, NodeRef node, TypeDeferred reason)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    void add_pending(&inout self, NodeRef node, TypeDeferred reason) {
         self.add_obligation(node, TypeCheckKind.expression, reason, node);
     }
     void add_obligation(&inout self, NodeRef node, TypeCheckKind kind,
-        TypeDeferred reason, NodeRef dependency)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+        TypeDeferred reason, NodeRef dependency) {
         self.result_index(dependency);
         self.add_linked_obligation(node, kind, reason, PendingDependency.syntax(dependency));
     }
     // An unlinked dependency means the check waits on the checked node itself.
     void add_linked_obligation(&inout self, NodeRef node, TypeCheckKind kind,
-        TypeDeferred reason, PendingDependency dependency)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+        TypeDeferred reason, PendingDependency dependency) {
         self.result_index(node);
         match (&in dependency) {
             .unlinked { dependency = PendingDependency.syntax(node); }
             .syntax(other) { self.result_index(other); }
             .term(term) {
-                try { self.symbolic.term(term); } catch ProjectReferenceError { raise BoundsError { }; }
+                self.symbolic.term(term);
             }
             .type_value(id) {
-                try { self.shape(id); } catch ProjectReferenceError { raise BoundsError { }; }
+                self.shape(id);
             }
         }
         PendingKey key = PendingKey { node = node, kind = kind, reason = reason, dependency = dependency };
@@ -675,8 +650,7 @@ pub struct TypeTables {
             node = node, kind = kind, reason = reason, dependency = dependency,
         });
     }
-    void resolve_obligations(&inout self, NodeRef node, TypeCheckKind kind)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    void resolve_obligations(&inout self, NodeRef node, TypeCheckKind kind) {
         if (self.phase != TypePhase.declarations && self.phase != TypePhase.bodies) {
             raise BoundsError { };
         }
@@ -703,14 +677,12 @@ pub struct TypeTables {
         }
         while (self.pending.len() > write) { self.pending.pop(); }
     }
-    usize add_argument(&inout self, TypeArgument value)
-        raises CapacityError, LayoutError, AllocationError {
+    usize add_argument(&inout self, TypeArgument value) {
         usize result = self.arguments.len();
         self.arguments.push(value);
         return result;
     }
-    TypeId intern(&inout self, TypeShape shape)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    TypeId intern(&inout self, TypeShape shape) {
         if (self.phase != TypePhase.declarations && self.phase != TypePhase.bodies) {
             raise BoundsError { };
         }
@@ -724,14 +696,11 @@ pub struct TypeTables {
         self.types.push(TypeRecord { shape = shape, owner_environment = SubstitutionLink.absent });
         return TypeId { project = self.identity, index = index };
     }
-    SubstitutionLink cached_owner_environment(&in self, TypeId owner)
-        raises ProjectReferenceError {
+    SubstitutionLink cached_owner_environment(&in self, TypeId owner) {
         self.shape(owner);
-        try { return self.types.get(owner.type_index()).owner_environment; }
-        catch BoundsError { raise ProjectReferenceError {}; }
+        return self.types.get(owner.type_index()).owner_environment;
     }
-    void cache_owner_environment(&inout self, TypeId owner, SubstitutionId environment)
-        raises ProjectReferenceError {
+    void cache_owner_environment(&inout self, TypeId owner, SubstitutionId environment) {
         if (self.phase != TypePhase.declarations && self.phase != TypePhase.bodies) {
             raise ProjectReferenceError {};
         }
@@ -746,18 +715,15 @@ pub struct TypeTables {
             }
             .absent { }
         }
-        try { self.types.get_mut(owner.type_index()).owner_environment = SubstitutionLink.present(environment); }
-        catch BoundsError { raise ProjectReferenceError {}; }
+        self.types.get_mut(owner.type_index()).owner_environment = SubstitutionLink.present(environment);
     }
-    void record(&inout self, NodeRef node, TypeResult result, bool place, bool writable)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    void record(&inout self, NodeRef node, TypeResult result, bool place, bool writable) {
         TypeCategory category = TypeCategory.value;
         if (place) { category = TypeCategory.place; }
         self.record_category(node, result, category, writable);
     }
     void record_category(&inout self, NodeRef node, TypeResult result,
-        TypeCategory category, bool writable)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+        TypeCategory category, bool writable) {
         if (self.phase != TypePhase.declarations && self.phase != TypePhase.bodies) {
             raise BoundsError { };
         }
@@ -796,13 +762,11 @@ pub struct TypeTables {
         &inout TypeFileIndex file = self.files.get_mut(node.file_ordinal());
         file.results.replace(node.node_ordinal(), self.occurrences.len());
     }
-    void add_failure(&inout self, NodeRef node, TypeCheckKind kind, IssueId cause)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    void add_failure(&inout self, NodeRef node, TypeCheckKind kind, IssueId cause) {
         usize index = usize(0);
         while (index < self.failures.len()) {
             TypeCheckFailure existing;
-            try { existing = self.failures.get(index); }
-            catch BoundsError { raise BoundsError { }; }
+            existing = self.failures.get(index);
             if (existing.checked_node().equals(node)
                 && existing.check_kind() == kind
                 && existing.issue_cause().equals(cause)) { return; }
@@ -810,23 +774,19 @@ pub struct TypeTables {
         }
         self.failures.push(TypeCheckFailure { node = node, kind = kind, cause = cause });
     }
-    TypeShape shape(&in self, TypeId id) raises ProjectReferenceError {
+    TypeShape shape(&in self, TypeId id) {
         if (id.project_identity() != self.identity || id.type_index() >= self.types.len()) {
             raise ProjectReferenceError { };
         }
-        try { return self.types.get(id.type_index()).type_shape(); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.types.get(id.type_index()).type_shape();
     }
-    &in SignatureRecord signature(&in self, SignatureId id)
-        raises ProjectReferenceError {
+    &in SignatureRecord signature(&in self, SignatureId id) {
         if (id.project_identity() != self.identity || id.signature_index() >= self.signatures.len()) {
             raise ProjectReferenceError { };
         }
-        try { return self.signatures.get(id.signature_index()); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.signatures.get(id.signature_index());
     }
-    &in SignatureParameter parameter(&in self, SignatureId id, usize index)
-        raises ProjectReferenceError {
+    &in SignatureParameter parameter(&in self, SignatureId id, usize index) {
         usize start;
         usize length;
         {
@@ -835,11 +795,9 @@ pub struct TypeTables {
             length = record.parameter_length;
         }
         if (index >= length) { raise ProjectReferenceError { }; }
-        try { return self.parameters.get(start + index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.parameters.get(start + index);
     }
-    SignatureId add_signature(&inout self, SignatureRecord record)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    SignatureId add_signature(&inout self, SignatureRecord record) {
         usize index = self.signatures.len();
         usize symbol = record.declaration().symbol_ordinal();
         if (record.declaration().project_identity() != self.identity
@@ -848,73 +806,61 @@ pub struct TypeTables {
         self.signature_index.replace(symbol, index + usize(1));
         return SignatureId { project = self.identity, index = index };
     }
-    usize add_parameter(&inout self, SignatureParameter parameter)
-        raises CapacityError, LayoutError, AllocationError {
+    usize add_parameter(&inout self, SignatureParameter parameter) {
         usize index = self.parameters.len();
         self.parameters.push(parameter);
         return index;
     }
     // Error sets (D22). A set is expanded during declarations, once.
     // The record of an error set, or the record count when it has none yet.
-    usize error_set_index(&in self, SymbolId symbol) raises ProjectReferenceError {
+    usize error_set_index(&in self, SymbolId symbol) {
         usize index = usize(0);
-        try {
-            while (index < self.error_sets.len()) {
-                if (self.error_sets.get(index).symbol.equals(symbol)) { return index; }
-                index = index + usize(1);
-            }
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        while (index < self.error_sets.len()) {
+            if (self.error_sets.get(index).symbol.equals(symbol)) { return index; }
+            index = index + usize(1);
+        }
         return self.error_sets.len();
     }
     usize error_set_count(&in self) { return self.error_sets.len(); }
-    &in ErrorSetRecord error_set(&in self, usize index) raises ProjectReferenceError {
-        try { return self.error_sets.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in ErrorSetRecord error_set(&in self, usize index) {
+        return self.error_sets.get(index);
     }
-    bool error_set_expanding(&in self, usize index) raises ProjectReferenceError {
+    bool error_set_expanding(&in self, usize index) {
         return self.error_set(index).expanding;
     }
-    usize begin_error_set(&inout self, SymbolId symbol)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    usize begin_error_set(&inout self, SymbolId symbol) {
         if (self.phase != TypePhase.declarations) { raise ProjectReferenceError { }; }
         self.error_sets.push(ErrorSetRecord {
             symbol = symbol, start = usize(0), count = usize(0), expanding = true,
         });
         return self.error_sets.len() - usize(1);
     }
-    void finish_error_set(&inout self, usize index, &in Vector(TypeResult, Memory) errors)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    void finish_error_set(&inout self, usize index, &in Vector(TypeResult, Memory) errors) {
         if (index >= self.error_sets.len()) { raise ProjectReferenceError { }; }
         usize start = self.set_errors.len();
         usize error = usize(0);
-        try {
-            while (error < errors.len()) { self.set_errors.push(errors.get(error)); error = error + usize(1); }
-            self.error_sets.replace(index, ErrorSetRecord {
-                symbol = self.error_sets.get(index).symbol, start = start, count = errors.len(),
-                expanding = false,
-            });
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        while (error < errors.len()) { self.set_errors.push(errors.get(error)); error = error + usize(1); }
+        self.error_sets.replace(index, ErrorSetRecord {
+            symbol = self.error_sets.get(index).symbol, start = start, count = errors.len(),
+            expanding = false,
+        });
     }
-    TypeResult set_error(&in self, usize index) raises ProjectReferenceError {
-        try { return self.set_errors.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    TypeResult set_error(&in self, usize index) {
+        return self.set_errors.get(index);
     }
 
     // Fatal errors (D22): an unlisted one needs no handler in its module.
-    void add_fatal_error(&inout self, NodeRef declaration, TypeId error)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    void add_fatal_error(&inout self, NodeRef declaration, TypeId error) {
         if (self.phase != TypePhase.declarations) { raise ProjectReferenceError { }; }
         self.fatal_errors.push(FatalError { file = declaration.file_ordinal(), error = error });
     }
-    bool is_fatal(&in self, NodeRef node, TypeId error) raises ProjectReferenceError {
+    bool is_fatal(&in self, NodeRef node, TypeId error) {
         usize index = usize(0);
-        try {
-            while (index < self.fatal_errors.len()) {
-                &in FatalError fatal = self.fatal_errors.get(index);
-                if (fatal.file == node.file_ordinal() && fatal.error.equals(error)) { return true; }
-                index = index + usize(1);
-            }
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        while (index < self.fatal_errors.len()) {
+            &in FatalError fatal = self.fatal_errors.get(index);
+            if (fatal.file == node.file_ordinal() && fatal.error.equals(error)) { return true; }
+            index = index + usize(1);
+        }
         return false;
     }
 
@@ -922,90 +868,71 @@ pub struct TypeTables {
     usize catch_item_count(&in self) { return self.catch_items.len(); }
     usize catch_error_count(&in self) { return self.catch_errors.len(); }
     void add_catch_item(&inout self, NodeRef node, SymbolLink set,
-        &in Vector(TypeResult, Memory) errors)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+        &in Vector(TypeResult, Memory) errors) {
         usize start = self.catch_item_errors.len();
         usize error = usize(0);
-        try {
-            while (error < errors.len()) {
-                self.catch_item_errors.push(errors.get(error)); error = error + usize(1);
-            }
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        while (error < errors.len()) {
+            self.catch_item_errors.push(errors.get(error)); error = error + usize(1);
+        }
         self.catch_items.push(CatchItem { node = node, set = set, start = start, count = errors.len() });
     }
-    void add_catch_error(&inout self, TypeResult error)
-        raises CapacityError, LayoutError, AllocationError {
+    void add_catch_error(&inout self, TypeResult error) {
         self.catch_errors.push(error);
     }
-    void record_catch(&inout self, CatchRecord record)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    void record_catch(&inout self, CatchRecord record) {
         if (self.phase != TypePhase.declarations) { raise ProjectReferenceError { }; }
         NodeRef clause = record.clause;
-        try {
-            self.result_index(clause);
-            if (self.files.get(clause.file_ordinal()).catches.get(clause.node_ordinal()) != usize(0)) {
-                raise ProjectReferenceError { };
-            }
-            self.catch_records.push(record);
-            self.files.get_mut(clause.file_ordinal()).catches.replace(
-                clause.node_ordinal(), self.catch_records.len());
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        self.result_index(clause);
+        if (self.files.get(clause.file_ordinal()).catches.get(clause.node_ordinal()) != usize(0)) {
+            raise ProjectReferenceError { };
+        }
+        self.catch_records.push(record);
+        self.files.get_mut(clause.file_ordinal()).catches.replace(
+            clause.node_ordinal(), self.catch_records.len());
     }
-    CatchRecord catch_record(&in self, NodeRef clause) raises ProjectReferenceError {
-        try {
-            self.result_index(clause);
-            usize index = self.files.get(clause.file_ordinal()).catches.get(clause.node_ordinal());
-            if (index == usize(0)) { raise ProjectReferenceError { }; }
-            return self.catch_records.get(index - usize(1));
-        } catch BoundsError { raise ProjectReferenceError { }; }
+    CatchRecord catch_record(&in self, NodeRef clause) {
+        self.result_index(clause);
+        usize index = self.files.get(clause.file_ordinal()).catches.get(clause.node_ordinal());
+        if (index == usize(0)) { raise ProjectReferenceError { }; }
+        return self.catch_records.get(index - usize(1));
     }
-    CatchItem catch_item(&in self, CatchRecord record, usize index) raises ProjectReferenceError {
+    CatchItem catch_item(&in self, CatchRecord record, usize index) {
         if (index >= record.item_count) { raise ProjectReferenceError { }; }
-        try { return self.catch_items.get(record.item_start + index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.catch_items.get(record.item_start + index);
     }
-    TypeResult catch_item_error(&in self, CatchItem item, usize index) raises ProjectReferenceError {
+    TypeResult catch_item_error(&in self, CatchItem item, usize index) {
         if (index >= item.count) { raise ProjectReferenceError { }; }
-        try { return self.catch_item_errors.get(item.start + index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.catch_item_errors.get(item.start + index);
     }
-    TypeResult catch_error(&in self, CatchRecord record, usize index) raises ProjectReferenceError {
+    TypeResult catch_error(&in self, CatchRecord record, usize index) {
         if (index >= record.error_count) { raise ProjectReferenceError { }; }
-        try { return self.catch_errors.get(record.error_start + index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.catch_errors.get(record.error_start + index);
     }
 
-    usize add_error(&inout self, TypeResult result)
-        raises CapacityError, LayoutError, AllocationError {
+    usize add_error(&inout self, TypeResult result) {
         usize index = self.errors.len();
         self.errors.push(result);
         return index;
     }
-    TypeResult error_at(&in self, usize index) raises ProjectReferenceError {
-        try { return self.errors.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    TypeResult error_at(&in self, usize index) {
+        return self.errors.get(index);
     }
-    TypeResult signature_error(&in self, SignatureId id, usize index)
-        raises ProjectReferenceError {
+    TypeResult signature_error(&in self, SignatureId id, usize index) {
         &in SignatureRecord record = self.signature(id);
         if (index >= record.error_length) { raise ProjectReferenceError { }; }
         return self.error_at(record.error_start + index);
     }
-    SignatureId signature_for(&in self, SymbolId symbol) raises ProjectReferenceError {
+    SignatureId signature_for(&in self, SymbolId symbol) {
         if (symbol.project_identity() != self.identity) { raise ProjectReferenceError { }; }
-        try {
-            usize index = self.signature_index.get(symbol.symbol_ordinal());
-            if (index != usize(0)) {
-                return SignatureId { project = self.identity, index = index - usize(1) };
-            }
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        usize index = self.signature_index.get(symbol.symbol_ordinal());
+        if (index != usize(0)) {
+            return SignatureId { project = self.identity, index = index - usize(1) };
+        }
         raise ProjectReferenceError { };
     }
-    TypeResult result_for(&in self, NodeRef node) raises ProjectReferenceError {
-        try {
-            usize index = self.result_index(node);
-            if (index != usize(0)) { return self.occurrences.get(index - usize(1)).result; }
-        } catch BoundsError { raise ProjectReferenceError { }; }
+    TypeResult result_for(&in self, NodeRef node) {
+        usize index = self.result_index(node);
+        if (index != usize(0)) { return self.occurrences.get(index - usize(1)).result; }
         raise ProjectReferenceError { };
     }
 }
@@ -1022,7 +949,7 @@ bool same_argument(TypeArgument left, TypeArgument right) {
 }
 
 bool same_nominal_arguments(&in TypeTables table, usize start, usize length,
-    usize other_start, usize other_length) raises BoundsError {
+    usize other_start, usize other_length) {
     if (length != other_length) { return false; }
     usize index = usize(0);
     while (index < length) {
@@ -1035,8 +962,7 @@ bool same_nominal_arguments(&in TypeTables table, usize start, usize length,
     return true;
 }
 
-bool same_shape(&in TypeTables table, TypeShape left, TypeShape right)
-    raises BoundsError {
+bool same_shape(&in TypeTables table, TypeShape left, TypeShape right) {
     return match (&in left) {
         .primitive(name) => match (&in right) {
             .primitive(other) => name.equals(other), _ => false,
@@ -1080,8 +1006,7 @@ bool same_shape(&in TypeTables table, TypeShape left, TypeShape right)
     };
 }
 
-pub TypeTables type_tables(usize identity, Memory memory)
-    raises CapacityError, LayoutError, AllocationError {
+pub TypeTables type_tables(usize identity, Memory memory) {
     SymbolicTables symbolic = symbolic_tables(identity, memory);
     Memory type_allocator = memory;
     Vector(TypeRecord, Memory) types(type_allocator, usize(0));
@@ -1178,47 +1103,41 @@ pub struct TypedProject {
     usize pending_count(&in self) {
         return self.types.pending.len();
     }
-    usize deferred_count(&in self, TypeDeferred reason) raises BoundsError {
+    usize deferred_count(&in self, TypeDeferred reason) {
         usize count = usize(0);
         usize explicit_index = usize(0);
-        try {
-            while (explicit_index < self.types.pending.len()) {
-                PendingType pending = self.types.pending.get(explicit_index);
-                if (same_type_deferred(pending.deferred_reason(), reason)) {
-                    count = count + usize(1);
-                }
-                explicit_index = explicit_index + usize(1);
+        while (explicit_index < self.types.pending.len()) {
+            PendingType pending = self.types.pending.get(explicit_index);
+            if (same_type_deferred(pending.deferred_reason(), reason)) {
+                count = count + usize(1);
             }
-        } catch BoundsError { raise BoundsError { }; }
+            explicit_index = explicit_index + usize(1);
+        }
         return count;
     }
 
-    TypeId type_at(&in self, usize index) raises ProjectReferenceError {
+    TypeId type_at(&in self, usize index) {
         if (self.source.identity_value() == usize(0) || index >= self.types.types.len()) {
             raise ProjectReferenceError { };
         }
         return TypeId { project = self.source.identity_value(), index = index };
     }
-    &in TypeRecord type_record(&in self, TypeId id) raises ProjectReferenceError {
+    &in TypeRecord type_record(&in self, TypeId id) {
         if (id.equals(self.type_at(id.type_index())) == false) { raise ProjectReferenceError { }; }
-        try { return self.types.types.get(id.type_index()); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.types.types.get(id.type_index());
     }
-    SignatureId signature_at(&in self, usize index) raises ProjectReferenceError {
+    SignatureId signature_at(&in self, usize index) {
         if (self.source.identity_value() == usize(0)
             || index >= self.types.signatures.len()) { raise ProjectReferenceError { }; }
         return SignatureId { project = self.source.identity_value(), index = index };
     }
-    SignatureId signature_for(&in self, SymbolId symbol)
-        raises ProjectReferenceError {
+    SignatureId signature_for(&in self, SymbolId symbol) {
         return self.types.signature_for(symbol);
     }
-    TypeResult signature_error(&in self, SignatureId id, usize index)
-        raises ProjectReferenceError {
+    TypeResult signature_error(&in self, SignatureId id, usize index) {
         return self.types.signature_error(id, index);
     }
-    TypeResult result_for(&in self, NodeRef node)
-        raises ProjectReferenceError, FrontendReferenceError {
+    TypeResult result_for(&in self, NodeRef node) {
         {
             &in SyntaxNode checked = self.source.frontend().node(node);
         }
@@ -1226,88 +1145,70 @@ pub struct TypedProject {
     }
     usize refinement_count(&in self) { return self.types.refinements.len(); }
     usize flow_count(&in self) { return self.types.flows.len(); }
-    TypeArgument argument(&in self, usize index) raises ProjectReferenceError { return self.types.argument(index); }
+    TypeArgument argument(&in self, usize index) { return self.types.argument(index); }
     &in SymbolicTables terms(&in self) { return self.types.terms(); }
     usize access_count(&in self) { return self.types.accesses.len(); }
     usize call_count(&in self) { return self.types.calls.len(); }
-    &in TypeCall call(&in self, usize index) raises ProjectReferenceError {
-        try { return self.types.calls.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in TypeCall call(&in self, usize index) {
+        return self.types.calls.get(index);
     }
-    SubstitutionLink call_substitution(&in self, usize index) raises ProjectReferenceError {
+    SubstitutionLink call_substitution(&in self, usize index) {
         return self.types.call_environment(self.call(index).syntax_node());
     }
-    TypeResult call_parameter(&in self, usize call_index, usize index) raises ProjectReferenceError {
+    TypeResult call_parameter(&in self, usize call_index, usize index) {
         &in TypeCall call = self.call(call_index);
         if (index >= call.parameter_count()) { raise ProjectReferenceError { }; }
-        try { return self.types.call_types.get(call.parameters_start + index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.types.call_types.get(call.parameters_start + index);
     }
-    TypeResult call_error(&in self, usize call_index, usize index) raises ProjectReferenceError {
+    TypeResult call_error(&in self, usize call_index, usize index) {
         &in TypeCall call = self.call(call_index);
         if (index >= call.error_count()) { raise ProjectReferenceError { }; }
-        try { return self.types.call_types.get(call.errors_start + index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.types.call_types.get(call.errors_start + index);
     }
-    &in TypeExpressionAccess access(&in self, usize index) raises ProjectReferenceError {
-        try { return self.types.accesses.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in TypeExpressionAccess access(&in self, usize index) {
+        return self.types.accesses.get(index);
     }
-    TypeFlow flow_for(&in self, NodeRef node) raises ProjectReferenceError, FrontendReferenceError {
+    TypeFlow flow_for(&in self, NodeRef node) {
         self.source.frontend().node(node);
         return self.types.flow_for(node);
     }
-    &in TypeFlow flow(&in self, usize index) raises ProjectReferenceError {
-        try { return self.types.flows.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in TypeFlow flow(&in self, usize index) {
+        return self.types.flows.get(index);
     }
-    &in TypeRefinement refinement(&in self, usize index) raises ProjectReferenceError {
-        try { return self.types.refinements.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in TypeRefinement refinement(&in self, usize index) {
+        return self.types.refinements.get(index);
     }
-    &in SignatureRecord signature(&in self, SignatureId id)
-        raises ProjectReferenceError {
+    &in SignatureRecord signature(&in self, SignatureId id) {
         if (id.equals(self.signature_at(id.signature_index())) == false) { raise ProjectReferenceError { }; }
-        try { return self.types.signatures.get(id.signature_index()); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.types.signatures.get(id.signature_index());
     }
-    &in SignatureParameter parameter(&in self, SignatureId id, usize index)
-        raises ProjectReferenceError {
+    &in SignatureParameter parameter(&in self, SignatureId id, usize index) {
         &in SignatureRecord record = self.signature(id);
         if (index >= record.parameter_length) { raise ProjectReferenceError { }; }
-        try { return self.types.parameters.get(record.parameter_start + index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.types.parameters.get(record.parameter_start + index);
     }
-    &in TypedOccurrence occurrence(&in self, usize index)
-        raises ProjectReferenceError {
+    &in TypedOccurrence occurrence(&in self, usize index) {
         if (index >= self.types.occurrences.len()) { raise ProjectReferenceError { }; }
-        try { return self.types.occurrences.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.types.occurrences.get(index);
     }
-    &in TypeCheckFailure failure(&in self, usize index)
-        raises ProjectReferenceError {
+    &in TypeCheckFailure failure(&in self, usize index) {
         if (index >= self.types.failures.len()) { raise ProjectReferenceError { }; }
-        try { return self.types.failures.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.types.failures.get(index);
     }
-    PendingType pending_at(&in self, usize index)
-        raises ProjectReferenceError {
+    PendingType pending_at(&in self, usize index) {
         if (index >= self.types.pending.len()) { raise ProjectReferenceError { }; }
-        try { return self.types.pending.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.types.pending.get(index);
     }
-    &in TypeConversion conversion(&in self, usize index) raises ProjectReferenceError {
-        try { return self.types.conversions.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in TypeConversion conversion(&in self, usize index) {
+        return self.types.conversions.get(index);
     }
-    &in TypeTarget target(&in self, usize index) raises ProjectReferenceError {
-        try { return self.types.targets.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in TypeTarget target(&in self, usize index) {
+        return self.types.targets.get(index);
     }
 }
 
 void validate_type_result(&in FrontendProject project, &in TypeTables tables,
-    TypeResult result) raises ProjectReferenceError {
+    TypeResult result) {
     match (&in result) {
         .known(id) {
             if (id.project_identity() != tables.identity || id.type_index() >= tables.types.len()) {
@@ -1320,7 +1221,7 @@ void validate_type_result(&in FrontendProject project, &in TypeTables tables,
 }
 
 void validate_type_shape(&in FrontendProject project, &in TypeTables tables,
-    TypeShape shape) raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+    TypeShape shape) {
     match (&in shape) {
         .primitive(name) { project.name(name); }
         .nominal(owner, start, length) {
@@ -1358,8 +1259,7 @@ void validate_type_shape(&in FrontendProject project, &in TypeTables tables,
     }
 }
 
-pub void validate_typed_tables(&in FrontendProject project, &in TypeTables tables)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+pub void validate_typed_tables(&in FrontendProject project, &in TypeTables tables) {
     if (project.identity_value() != tables.identity || tables.phase != TypePhase.checked) {
         raise ProjectReferenceError { };
     }
@@ -1573,8 +1473,7 @@ pub void validate_typed_tables(&in FrontendProject project, &in TypeTables table
     }
 }
 
-pub TypedProject finish_typed_project(FrontendProject project, TypeTables tables)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+pub TypedProject finish_typed_project(FrontendProject project, TypeTables tables) {
     if (project.identity_value() != tables.identity) { raise ProjectReferenceError { }; }
     validate_typed_tables(project, tables);
     tables.phase = TypePhase.validated;

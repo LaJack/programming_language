@@ -5,6 +5,8 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
+fatal NameReferenceError, BoundsError, StorageError;
+
 pub struct NameReferenceError { }
 
 usize next_interner_identity = usize(1);
@@ -37,56 +39,50 @@ pub struct NameInterner {
             && id.index < self.names.len();
     }
 
-    NameId at(&in self, usize index) raises NameReferenceError {
+    NameId at(&in self, usize index) {
         if (self.identity == usize(0) || index >= self.names.len()) {
             raise NameReferenceError { };
         }
         return NameId { owner = self.identity, index = index };
     }
 
-    usize index_of(&in self, NameId id) raises NameReferenceError {
+    usize index_of(&in self, NameId id) {
         if (self.contains(id) == false) { raise NameReferenceError { }; }
         return id.index;
     }
 
-    str text(&in self, NameId id) raises NameReferenceError {
+    str text(&in self, NameId id) {
         if (self.contains(id) == false) { raise NameReferenceError { }; }
-        try {
-            &in InternedName name = self.names.get(id.index);
-            return name.text.as_str();
-        }
-        catch BoundsError { raise NameReferenceError { }; }
+        &in InternedName name = self.names.get(id.index);
+        return name.text.as_str();
     }
 
-    NameId intern(&inout self, str text)
-        raises CapacityError, LayoutError, AllocationError, NameReferenceError {
+    NameId intern(&inout self, str text) {
         if (self.identity == usize(0)) { raise NameReferenceError { }; }
         u64 hash = name_hash(text);
-        try {
-            usize position = usize(hash % u64(self.buckets.len()));
+        usize position = usize(hash % u64(self.buckets.len()));
+        while (self.buckets.get(position) != usize(0)) {
+            usize index = self.buckets.get(position) - usize(1);
+            &in InternedName existing = self.names.get(index);
+            if (existing.hash == hash && existing.text.equals(text)) {
+                return NameId { owner = self.identity, index = index };
+            }
+            position = (position + usize(1)) % self.buckets.len();
+        }
+        if (self.names.len() >= self.buckets.len() / usize(2)) {
+            grow_buckets(self);
+            position = usize(hash % u64(self.buckets.len()));
             while (self.buckets.get(position) != usize(0)) {
-                usize index = self.buckets.get(position) - usize(1);
-                &in InternedName existing = self.names.get(index);
-                if (existing.hash == hash && existing.text.equals(text)) {
-                    return NameId { owner = self.identity, index = index };
-                }
                 position = (position + usize(1)) % self.buckets.len();
             }
-            if (self.names.len() >= self.buckets.len() / usize(2)) {
-                grow_buckets(self);
-                position = usize(hash % u64(self.buckets.len()));
-                while (self.buckets.get(position) != usize(0)) {
-                    position = (position + usize(1)) % self.buckets.len();
-                }
-            }
-            Memory allocator = self.memory;
-            String(Memory) owned(allocator, text);
-            usize index = self.names.len();
-            self.names.push(InternedName { text = owned, hash = hash });
-            &inout usize bucket = self.buckets.get_mut(position);
-            bucket = index + usize(1);
-            return NameId { owner = self.identity, index = index };
-        } catch BoundsError { raise NameReferenceError { }; }
+        }
+        Memory allocator = self.memory;
+        String(Memory) owned(allocator, text);
+        usize index = self.names.len();
+        self.names.push(InternedName { text = owned, hash = hash });
+        &inout usize bucket = self.buckets.get_mut(position);
+        bucket = index + usize(1);
+        return NameId { owner = self.identity, index = index };
     }
 }
 
@@ -101,8 +97,7 @@ u64 name_hash(str text) {
     return hash;
 }
 
-void grow_buckets(&inout NameInterner interner)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+void grow_buckets(&inout NameInterner interner) {
     if (interner.buckets.len() > usize(18446744073709551615) / usize(2)) {
         raise LayoutError { };
     }
@@ -130,8 +125,7 @@ void grow_buckets(&inout NameInterner interner)
     }
 }
 
-pub NameInterner name_interner(Memory memory)
-    raises CapacityError, LayoutError, AllocationError, NameReferenceError {
+pub NameInterner name_interner(Memory memory) {
     if (next_interner_identity == usize(18446744073709551615)) {
         raise NameReferenceError { };
     }

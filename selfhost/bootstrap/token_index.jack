@@ -5,13 +5,15 @@ import bootstrap.syntax;
 import std.collections.vector;
 import std.memory;
 
+fatal BoundsError, StorageError;
+
 // Embedded formatted-string tokens are appended after the file's main token stream.
 pub struct TokenIndex {
     Vector(usize, Memory) order;
 
-    usize at(&in self, usize index) raises BoundsError { return self.order.get(index); }
+    usize at(&in self, usize index) { return self.order.get(index); }
     usize len(&in self) { return self.order.len(); }
-    usize lower_bound(&in self, &in ParsedFile file, usize offset) raises BoundsError {
+    usize lower_bound(&in self, &in ParsedFile file, usize offset) {
         usize low = usize(0);
         usize high = self.order.len();
         while (low < high) {
@@ -24,14 +26,14 @@ pub struct TokenIndex {
     }
 }
 
-bool before(&in ParsedFile file, usize left, usize right) raises BoundsError {
+bool before(&in ParsedFile file, usize left, usize right) {
     usize a = file.token(left).start_offset();
     usize b = file.token(right).start_offset();
     return a < b || (a == b && left < right);
 }
 
 void sift(&in ParsedFile file, &inout Vector(usize, Memory) order,
-    usize start, usize count) raises BoundsError {
+    usize start, usize count) {
     usize root = start;
     bool searching = true;
     while (searching) {
@@ -53,8 +55,7 @@ void sift(&in ParsedFile file, &inout Vector(usize, Memory) order,
     }
 }
 
-pub TokenIndex token_index(&in ParsedFile file)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+pub TokenIndex token_index(&in ParsedFile file) {
     Memory allocator = file.memory();
     Vector(usize, Memory) order(allocator, file.token_count());
     usize index = usize(0);

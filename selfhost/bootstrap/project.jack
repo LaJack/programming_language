@@ -14,6 +14,9 @@ import std.collections.arena;
 import std.memory;
 import std.string;
 
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError,
+    SyntaxValidationError, ArenaHandleError, BoundsError, StorageError;
+
 pub struct ProjectReferenceError { }
 
 pub struct IssueId {
@@ -176,20 +179,17 @@ pub struct ProjectIndexFile {
     Vector(usize, Memory) scopes;
     Vector(usize, Memory) last_occurrences;
 
-    void set_declaration(&inout self, usize ordinal, usize value)
-        raises BoundsError, ProjectReferenceError {
+    void set_declaration(&inout self, usize ordinal, usize value) {
         if (self.declarations.get(ordinal) != usize(0)) { raise ProjectReferenceError { }; }
         self.declarations.replace(ordinal, value);
     }
 
-    void set_scope(&inout self, usize ordinal, usize value)
-        raises BoundsError, ProjectReferenceError {
+    void set_scope(&inout self, usize ordinal, usize value) {
         if (self.scopes.get(ordinal) != usize(0)) { raise ProjectReferenceError { }; }
         self.scopes.replace(ordinal, value);
     }
 
-    void set_last_occurrence(&inout self, usize ordinal, usize value)
-        raises BoundsError {
+    void set_last_occurrence(&inout self, usize ordinal, usize value) {
         self.last_occurrences.replace(ordinal, value);
     }
 }
@@ -234,14 +234,12 @@ pub struct ProjectOptions {
 
     Memory memory(&in self) { return self.memory; }
 
-    void add_module_root(&inout self, str path)
-        raises CapacityError, LayoutError, AllocationError {
+    void add_module_root(&inout self, str path) {
         Memory allocator = self.memory;
         String(Memory) owned(allocator, path);
         self.roots.push(owned);
     }
-    void add_stub(&inout self, str requested, str replacement)
-        raises CapacityError, LayoutError, AllocationError {
+    void add_stub(&inout self, str requested, str replacement) {
         Memory left_allocator = self.memory;
         String(Memory) left(left_allocator, requested);
         Memory right_allocator = self.memory;
@@ -256,17 +254,17 @@ pub struct ProjectOptions {
     ParserOptions parser_options(&in self) { return self.parser; }
     usize maximum_diagnostics(&in self) { return self.maximum; }
     usize module_root_count(&in self) { return self.roots.len(); }
-    str module_root(&in self, usize index) raises BoundsError {
+    str module_root(&in self, usize index) {
         &in String(Memory) root = self.roots.get(index);
         return root.as_str();
     }
     usize stub_count(&in self) { return self.overrides.len(); }
-    &in ModuleOverride stub(&in self, usize index) raises BoundsError {
+    &in ModuleOverride stub(&in self, usize index) {
         return self.overrides.get(index);
     }
 }
 
-pub ProjectOptions project_options(Memory memory) raises CapacityError, LayoutError, AllocationError {
+pub ProjectOptions project_options(Memory memory) {
     Memory roots_allocator = memory;
     Vector(String(Memory), Memory) roots(roots_allocator, usize(0));
     Memory overrides_allocator = memory;
@@ -305,31 +303,28 @@ pub struct FrontendProject {
     ModuleLink entry_module(&in self) { return self.entry; }
     usize identity_value(&in self) { return self.context.identity_value(); }
     usize issue_count(&in self) { return self.issues.len(); }
-    usize token_lower_bound(&in self, ParsedFileId file, usize offset)
-        raises FrontendReferenceError, BoundsError {
+    usize token_lower_bound(&in self, ParsedFileId file, usize offset) {
         usize index = self.context.file_index(file);
         return self.index_files.get(index).tokens.lower_bound(self.context.file(file), offset);
     }
-    &in Token indexed_token(&in self, ParsedFileId file, usize index)
-        raises FrontendReferenceError, BoundsError {
+    &in Token indexed_token(&in self, ParsedFileId file, usize index) {
         usize file_index = self.context.file_index(file);
         usize original = self.index_files.get(file_index).tokens.at(index);
         return self.context.file(file).token(original);
     }
-    IssueId issue_at(&in self, usize index) raises ProjectReferenceError {
+    IssueId issue_at(&in self, usize index) {
         if (index >= self.issues.len()) { raise ProjectReferenceError { }; }
         return IssueId { project = self.context.identity_value(), index = index };
     }
-    &in IssueRecord issue(&in self, IssueId id) raises ProjectReferenceError {
+    &in IssueRecord issue(&in self, IssueId id) {
         if (id.equals(self.issue_at(id.index)) == false) { raise ProjectReferenceError { }; }
-        try { return self.issues.get(id.index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.issues.get(id.index);
     }
-    usize issue_index(&in self, IssueId id) raises ProjectReferenceError {
+    usize issue_index(&in self, IssueId id) {
         self.issue(id);
         return id.index;
     }
-    IssueLink issue_for_span(&in self, SourceSpan span) raises ProjectReferenceError {
+    IssueLink issue_for_span(&in self, SourceSpan span) {
         usize index = self.issues.len();
         while (index > usize(0)) {
             index = index - usize(1);
@@ -363,153 +358,141 @@ pub struct FrontendProject {
     usize implementation_member_count(&in self) { return self.implementation_members.len(); }
     usize import_binding_count(&in self) { return self.import_bindings.len(); }
 
-    str name(&in self, NameId id) raises ProjectReferenceError {
-        try { return self.names.text(id); }
-        catch NameReferenceError { raise ProjectReferenceError { }; }
+    str name(&in self, NameId id) {
+        return self.names.text(id);
     }
-    usize name_index(&in self, NameId id) raises ProjectReferenceError {
-        try { return self.names.index_of(id); }
-        catch NameReferenceError { raise ProjectReferenceError { }; }
+    usize name_index(&in self, NameId id) {
+        return self.names.index_of(id);
     }
-    ModuleId module_at(&in self, usize index) raises ProjectReferenceError {
+    ModuleId module_at(&in self, usize index) {
         if (self.context.identity_value() == usize(0) || index >= self.modules.len()) {
             raise ProjectReferenceError { };
         }
         return ModuleId { project = self.context.identity_value(), index = index };
     }
-    SymbolId symbol_at(&in self, usize index) raises ProjectReferenceError {
+    SymbolId symbol_at(&in self, usize index) {
         if (self.context.identity_value() == usize(0) || index >= self.symbols.len()) {
             raise ProjectReferenceError { };
         }
         return SymbolId { project = self.context.identity_value(), index = index };
     }
-    ScopeId scope_at(&in self, usize index) raises ProjectReferenceError {
+    ScopeId scope_at(&in self, usize index) {
         if (self.context.identity_value() == usize(0) || index >= self.scopes.len()) {
             raise ProjectReferenceError { };
         }
         return ScopeId { project = self.context.identity_value(), index = index };
     }
-    &in ModuleRecord module_record(&in self, ModuleId id) raises ProjectReferenceError {
+    &in ModuleRecord module_record(&in self, ModuleId id) {
         ModuleId expected = self.module_at(id.index);
         if (id.equals(expected) == false) { raise ProjectReferenceError { }; }
-        try { return self.modules.get(id.index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.modules.get(id.index);
     }
-    usize module_index(&in self, ModuleId id) raises ProjectReferenceError {
+    usize module_index(&in self, ModuleId id) {
         self.module_record(id);
         return id.index;
     }
-    &in SymbolRecord symbol(&in self, SymbolId id) raises ProjectReferenceError {
+    &in SymbolRecord symbol(&in self, SymbolId id) {
         SymbolId expected = self.symbol_at(id.index);
         if (id.equals(expected) == false) { raise ProjectReferenceError { }; }
-        try { return self.symbols.get(id.index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.symbols.get(id.index);
     }
-    usize symbol_index(&in self, SymbolId id) raises ProjectReferenceError {
+    usize symbol_index(&in self, SymbolId id) {
         self.symbol(id);
         return id.index;
     }
-    &in ScopeRecord scope(&in self, ScopeId id) raises ProjectReferenceError {
+    &in ScopeRecord scope(&in self, ScopeId id) {
         ScopeId expected = self.scope_at(id.index);
         if (id.equals(expected) == false) { raise ProjectReferenceError { }; }
-        try { return self.scopes.get(id.index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        return self.scopes.get(id.index);
     }
-    usize scope_index(&in self, ScopeId id) raises ProjectReferenceError {
+    usize scope_index(&in self, ScopeId id) {
         self.scope(id);
         return id.index;
     }
-    &in ReferenceOccurrence occurrence(&in self, usize index) raises ProjectReferenceError {
-        try { return self.occurrences.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in ReferenceOccurrence occurrence(&in self, usize index) {
+        return self.occurrences.get(index);
     }
-    &in ImportRecord import_edge(&in self, usize index) raises ProjectReferenceError {
-        try { return self.imports.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in ImportRecord import_edge(&in self, usize index) {
+        return self.imports.get(index);
     }
-    &in DeclarationSymbol declaration(&in self, usize index) raises ProjectReferenceError {
-        try { return self.declarations.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in DeclarationSymbol declaration(&in self, usize index) {
+        return self.declarations.get(index);
     }
-    &in NodeScope node_scope(&in self, usize index) raises ProjectReferenceError {
-        try { return self.node_scopes.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in NodeScope node_scope(&in self, usize index) {
+        return self.node_scopes.get(index);
     }
-    SymbolId declaration_symbol(&in self, NodeRef node) raises ProjectReferenceError {
-        try {
-            usize file_index = self.context.file_index(node.file_id());
-            usize ordinal = self.context.node(node).ordinal_value();
-            &in ProjectIndexFile index_file = self.index_files.get(file_index);
-            usize value = index_file.declarations.get(ordinal);
-            if (value == usize(0)) { raise ProjectReferenceError { }; }
-            return self.symbol_at(value - usize(1));
-        } catch FrontendReferenceError { raise ProjectReferenceError { }; }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    // Whether a node declares a symbol; not every node does, and asking
+    // declaration_symbol about one that does not is an invariant failure.
+    bool declares_symbol(&in self, NodeRef node) {
+        usize file_index = self.context.file_index(node.file_id());
+        usize ordinal = self.context.node(node).ordinal_value();
+        &in ProjectIndexFile index_file = self.index_files.get(file_index);
+        return index_file.declarations.get(ordinal) != usize(0);
     }
-    ScopeId scope_for_node(&in self, NodeRef node) raises ProjectReferenceError {
-        try {
-            usize file_index = self.context.file_index(node.file_id());
-            usize ordinal = self.context.node(node).ordinal_value();
-            &in ProjectIndexFile index_file = self.index_files.get(file_index);
-            usize value = index_file.scopes.get(ordinal);
-            if (value == usize(0)) { raise ProjectReferenceError { }; }
-            return self.scope_at(value - usize(1));
-        } catch FrontendReferenceError { raise ProjectReferenceError { }; }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    SymbolId declaration_symbol(&in self, NodeRef node) {
+        usize file_index = self.context.file_index(node.file_id());
+        usize ordinal = self.context.node(node).ordinal_value();
+        &in ProjectIndexFile index_file = self.index_files.get(file_index);
+        usize value = index_file.declarations.get(ordinal);
+        if (value == usize(0)) { raise ProjectReferenceError { }; }
+        return self.symbol_at(value - usize(1));
+    }
+    ScopeId scope_for_node(&in self, NodeRef node) {
+        usize file_index = self.context.file_index(node.file_id());
+        usize ordinal = self.context.node(node).ordinal_value();
+        &in ProjectIndexFile index_file = self.index_files.get(file_index);
+        usize value = index_file.scopes.get(ordinal);
+        if (value == usize(0)) { raise ProjectReferenceError { }; }
+        return self.scope_at(value - usize(1));
     }
     &in ReferenceOccurrence occurrence_for(&in self, NodeRef node,
-        OccurrenceRole role, SourceSpan span) raises ProjectReferenceError {
-        try {
-            usize file_index = self.context.file_index(node.file_id());
-            usize ordinal = self.context.node(node).ordinal_value();
-            usize next = self.index_files.get(file_index).last_occurrences.get(ordinal);
-            while (next > usize(0)) {
-                &in ReferenceOccurrence occurrence = self.occurrence(next - usize(1));
-                if (occurrence.role == role && occurrence.span.same_range(span)) {
-                    return occurrence;
-                }
-                next = self.occurrence_previous.get(next - usize(1));
+        OccurrenceRole role, SourceSpan span) {
+        usize file_index = self.context.file_index(node.file_id());
+        usize ordinal = self.context.node(node).ordinal_value();
+        usize next = self.index_files.get(file_index).last_occurrences.get(ordinal);
+        while (next > usize(0)) {
+            &in ReferenceOccurrence occurrence = self.occurrence(next - usize(1));
+            if (occurrence.role == role && occurrence.span.same_range(span)) {
+                return occurrence;
             }
-        } catch FrontendReferenceError { raise ProjectReferenceError { }; }
-        catch BoundsError { raise ProjectReferenceError { }; }
+            next = self.occurrence_previous.get(next - usize(1));
+        }
         raise ProjectReferenceError { };
     }
-    usize previous_occurrence(&in self, usize index) raises ProjectReferenceError {
-        try { return self.occurrence_previous.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    usize previous_occurrence(&in self, usize index) {
+        return self.occurrence_previous.get(index);
     }
-    ReferenceStatus latest_status_for(&in self, NodeRef node)
-        raises ProjectReferenceError {
-        try {
-            usize file_index = self.context.file_index(node.file_id());
-            usize ordinal = self.context.node(node).ordinal_value();
-            &in ProjectIndexFile file = self.index_files.get(file_index);
-            usize value = file.last_occurrences.get(ordinal);
-            if (value == usize(0)) { raise ProjectReferenceError { }; }
-            return self.occurrence(value - usize(1)).binding();
-        } catch FrontendReferenceError { raise ProjectReferenceError { }; }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    // Whether a node has a recorded name occurrence, which latest_status_for
+    // requires.
+    bool has_occurrence(&in self, NodeRef node) {
+        usize file_index = self.context.file_index(node.file_id());
+        usize ordinal = self.context.node(node).ordinal_value();
+        &in ProjectIndexFile file = self.index_files.get(file_index);
+        return file.last_occurrences.get(ordinal) != usize(0);
     }
-    &in MemberRecord inherent_member(&in self, usize index) raises ProjectReferenceError {
-        try { return self.inherent_members.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    ReferenceStatus latest_status_for(&in self, NodeRef node) {
+        usize file_index = self.context.file_index(node.file_id());
+        usize ordinal = self.context.node(node).ordinal_value();
+        &in ProjectIndexFile file = self.index_files.get(file_index);
+        usize value = file.last_occurrences.get(ordinal);
+        if (value == usize(0)) { raise ProjectReferenceError { }; }
+        return self.occurrence(value - usize(1)).binding();
     }
-    &in MemberRecord interface_member(&in self, usize index) raises ProjectReferenceError {
-        try { return self.interface_members.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in MemberRecord inherent_member(&in self, usize index) {
+        return self.inherent_members.get(index);
     }
-    &in MemberRecord implementation_member(&in self, usize index) raises ProjectReferenceError {
-        try { return self.implementation_members.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in MemberRecord interface_member(&in self, usize index) {
+        return self.interface_members.get(index);
     }
-    &in ImportBindingRecord import_binding(&in self, usize index) raises ProjectReferenceError {
-        try { return self.import_bindings.get(index); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+    &in MemberRecord implementation_member(&in self, usize index) {
+        return self.implementation_members.get(index);
+    }
+    &in ImportBindingRecord import_binding(&in self, usize index) {
+        return self.import_bindings.get(index);
     }
 }
 
-pub FrontendProject frontend_project(Memory memory)
-    raises CapacityError, LayoutError, AllocationError, SourceMapError, NameReferenceError {
+pub FrontendProject frontend_project(Memory memory) {
     FrontendContext context = frontend_context(memory);
     NameInterner names = name_interner(memory);
     Memory module_allocator = memory;
@@ -563,8 +546,7 @@ pub struct ProjectBuilder {
         if (maximum == usize(0)) { self.diagnostic_maximum = usize(1); }
     }
     IssueId report_issue(&inout self, &inout DiagnosticBag diagnostics,
-        Diagnostic diagnostic)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+        Diagnostic diagnostic) {
         self.value.errors = true;
         usize index = usize(0);
         while (index < self.value.issues.len()) {
@@ -587,15 +569,12 @@ pub struct ProjectBuilder {
     &in FrontendProject project(&in self) { return &in self.value; }
     Memory memory(&in self) { return self.value.memory(); }
     void mark_error(&inout self) { self.value.errors = true; }
-    NameId intern(&inout self, str name)
-        raises CapacityError, LayoutError, AllocationError, NameReferenceError {
+    NameId intern(&inout self, str name) {
         return self.value.names.intern(name);
     }
 
     ParsedFileId parse_source(&inout self, str path, String(Memory) text,
-        &inout DiagnosticBag diagnostics, ParserOptions options)
-        raises CapacityError, LayoutError, AllocationError, SourceMapError, BoundsError,
-            ArenaHandleError, SyntaxValidationError, FrontendReferenceError {
+        &inout DiagnosticBag diagnostics, ParserOptions options) {
         SourceId source = self.value.context.add_source(path, text);
         Vector(Token, Memory) tokens;
         {
@@ -643,9 +622,7 @@ pub struct ProjectBuilder {
         return file;
     }
 
-    ModuleId add_module(&inout self, NameId name, NameId path, ParsedFileId file, ModuleState state)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-            FrontendReferenceError {
+    ModuleId add_module(&inout self, NameId name, NameId path, ParsedFileId file, ModuleState state) {
         self.value.name(name);
         self.value.name(path);
         self.value.context.file(file);
@@ -655,7 +632,7 @@ pub struct ProjectBuilder {
         return self.value.module_at(index);
     }
 
-    void set_entry_module(&inout self, ModuleId id) raises ProjectReferenceError {
+    void set_entry_module(&inout self, ModuleId id) {
         check_module_link(self.value, ModuleLink.present(id));
         match (&in self.value.entry) {
             .present(existing) { if (existing.equals(id) == false) { raise ProjectReferenceError { }; } }
@@ -663,9 +640,7 @@ pub struct ProjectBuilder {
         }
     }
 
-    ModuleId add_incomplete_module(&inout self, NameId path, ParsedFileId file)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-            FrontendReferenceError {
+    ModuleId add_incomplete_module(&inout self, NameId path, ParsedFileId file) {
         self.value.name(path);
         self.value.context.file(file);
         usize index = self.value.modules.len();
@@ -676,20 +651,15 @@ pub struct ProjectBuilder {
         return self.value.module_at(index);
     }
 
-    void set_module_state(&inout self, ModuleId id, ModuleState state)
-        raises ProjectReferenceError {
+    void set_module_state(&inout self, ModuleId id, ModuleState state) {
         self.value.module_record(id);
-        try {
-            &inout ModuleRecord record = self.value.modules.get_mut(id.index);
-            record.state = state;
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        &inout ModuleRecord record = self.value.modules.get_mut(id.index);
+        record.state = state;
         if (state == ModuleState.incomplete) { self.value.errors = true; }
     }
 
     usize add_import(&inout self, ModuleId importer, NodeRef declaration,
-        NameLink requested, NameLink effective, NameLink alias)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-            FrontendReferenceError {
+        NameLink requested, NameLink effective, NameLink alias) {
         {
             &in SyntaxNode node = self.value.context.node(declaration);
             if (node.kind() != SyntaxKind.import_declaration
@@ -712,34 +682,27 @@ pub struct ProjectBuilder {
         return index;
     }
 
-    void resolve_import(&inout self, usize index, ModuleLink target)
-        raises ProjectReferenceError {
+    void resolve_import(&inout self, usize index, ModuleLink target) {
         check_module_link(self.value, target);
         match (&in target) {
             .none { raise ProjectReferenceError { }; }
             .present(_) { }
         }
-        try {
-            &inout ImportRecord record = self.value.imports.get_mut(index);
-            record.target = target;
-            record.state = ImportState.resolved;
-            record.cause = IssueLink.none;
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        &inout ImportRecord record = self.value.imports.get_mut(index);
+        record.target = target;
+        record.state = ImportState.resolved;
+        record.cause = IssueLink.none;
     }
 
-    void fail_import(&inout self, usize index, IssueId cause)
-        raises ProjectReferenceError {
+    void fail_import(&inout self, usize index, IssueId cause) {
         self.value.issue(cause);
-        try {
-            &inout ImportRecord record = self.value.imports.get_mut(index);
-            record.target = ModuleLink.none;
-            record.state = ImportState.invalid;
-            record.cause = IssueLink.present(cause);
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        &inout ImportRecord record = self.value.imports.get_mut(index);
+        record.target = ModuleLink.none;
+        record.state = ImportState.invalid;
+        record.cause = IssueLink.present(cause);
         self.value.errors = true;
     }
-    ScopeId add_scope(&inout self, ScopeLink parent, ModuleLink module_link, SymbolLink owner)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    ScopeId add_scope(&inout self, ScopeLink parent, ModuleLink module_link, SymbolLink owner) {
         check_scope_link(self.value, parent);
         check_module_link(self.value, module_link);
         check_symbol_link(self.value, owner);
@@ -758,9 +721,7 @@ pub struct ProjectBuilder {
         return self.value.scope_at(index);
     }
 
-    ScopeId add_lexical_scope(&inout self, ScopeId parent, SymbolLink owner, NodeRef node)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-            FrontendReferenceError {
+    ScopeId add_lexical_scope(&inout self, ScopeId parent, SymbolLink owner, NodeRef node) {
         self.value.context.node(node);
         check_symbol_link(self.value, owner);
         ModuleLink module_link = ModuleLink.none;
@@ -785,9 +746,7 @@ pub struct ProjectBuilder {
     }
 
     SymbolId add_symbol(&inout self, NameId name, SymbolKind kind, ScopeId scope,
-        SymbolLink owner, SymbolOrigin origin, DeclarationModifiers modifiers)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-            FrontendReferenceError {
+        SymbolLink owner, SymbolOrigin origin, DeclarationModifiers modifiers) {
         self.value.name(name);
         self.value.scope(scope);
         check_symbol_link(self.value, owner);
@@ -803,29 +762,26 @@ pub struct ProjectBuilder {
         return self.value.symbol_at(index);
     }
 
-    void poison(&inout self, SymbolId id, IssueId cause) raises ProjectReferenceError {
+    void poison(&inout self, SymbolId id, IssueId cause) {
         self.value.symbol(id);
         self.value.issue(cause);
-        try {
+        {
             &inout SymbolRecord symbol = self.value.symbols.get_mut(id.index);
             symbol.poisoned = true;
             symbol.cause = IssueLink.present(cause);
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        }
         self.value.errors = true;
     }
 
     usize add_occurrence(&inout self, NodeRef node, SourceSpan span,
-        ScopeId scope, OccurrenceRole role, ReferenceStatus status)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-            FrontendReferenceError {
+        ScopeId scope, OccurrenceRole role, ReferenceStatus status) {
         check_source_origin(self.value, node, span);
         self.value.scope(scope);
         check_reference_status(self.value, status);
         usize file_index = self.value.context.file_index(node.file_id());
         usize ordinal = self.value.context.node(node).ordinal_value();
         usize previous;
-        try { previous = self.value.index_files.get(file_index).last_occurrences.get(ordinal); }
-        catch BoundsError { raise ProjectReferenceError { }; }
+        previous = self.value.index_files.get(file_index).last_occurrences.get(ordinal);
         usize next = previous;
         while (next > usize(0)) {
             &in ReferenceOccurrence existing = self.value.occurrence(next - usize(1));
@@ -839,10 +795,8 @@ pub struct ProjectBuilder {
             node = node, span = span, scope = scope, role = role, status = status,
         });
         self.value.occurrence_previous.push(previous);
-        try {
-            &inout ProjectIndexFile file = self.value.index_files.get_mut(file_index);
-            file.set_last_occurrence(ordinal, index + usize(1));
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        &inout ProjectIndexFile file = self.value.index_files.get_mut(file_index);
+        file.set_last_occurrence(ordinal, index + usize(1));
         match (&in status) {
             .resolved(_) { }
             .deferred(_) { self.value.deferred = self.value.deferred + usize(1); }
@@ -851,18 +805,15 @@ pub struct ProjectBuilder {
         return index;
     }
 
-    void bind_occurrence(&inout self, usize index, ReferenceStatus status)
-        raises ProjectReferenceError {
+    void bind_occurrence(&inout self, usize index, ReferenceStatus status) {
         check_reference_status(self.value, status);
-        try {
-            &inout ReferenceOccurrence occurrence = self.value.occurrences.get_mut(index);
-            match (&in occurrence.status) {
-                .resolved(_) { }
-                .deferred(_) { self.value.deferred = self.value.deferred - usize(1); }
-                .invalid(_) { }
-            }
-            occurrence.status = status;
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        &inout ReferenceOccurrence occurrence = self.value.occurrences.get_mut(index);
+        match (&in occurrence.status) {
+            .resolved(_) { }
+            .deferred(_) { self.value.deferred = self.value.deferred - usize(1); }
+            .invalid(_) { }
+        }
+        occurrence.status = status;
         match (&in status) {
             .resolved(_) { }
             .deferred(_) { self.value.deferred = self.value.deferred + usize(1); }
@@ -870,50 +821,39 @@ pub struct ProjectBuilder {
         }
     }
 
-    void record_declaration(&inout self, NodeRef node, SymbolId symbol)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-            FrontendReferenceError {
+    void record_declaration(&inout self, NodeRef node, SymbolId symbol) {
         usize file_index = self.value.context.file_index(node.file_id());
         usize ordinal = self.value.context.node(node).ordinal_value();
         self.value.symbol(symbol);
         usize symbol_value = symbol.index + usize(1);
-        try {
-            &inout ProjectIndexFile file = self.value.index_files.get_mut(file_index);
-            file.set_declaration(ordinal, symbol_value);
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        &inout ProjectIndexFile file = self.value.index_files.get_mut(file_index);
+        file.set_declaration(ordinal, symbol_value);
         self.value.declarations.push(DeclarationSymbol { node = node, symbol = symbol });
     }
 
-    void record_node_scope(&inout self, NodeRef node, ScopeId scope)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-            FrontendReferenceError {
+    void record_node_scope(&inout self, NodeRef node, ScopeId scope) {
         usize file_index = self.value.context.file_index(node.file_id());
         usize ordinal = self.value.context.node(node).ordinal_value();
         self.value.scope(scope);
         usize scope_value = scope.index + usize(1);
-        try {
-            &inout ProjectIndexFile file = self.value.index_files.get_mut(file_index);
-            file.set_scope(ordinal, scope_value);
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        &inout ProjectIndexFile file = self.value.index_files.get_mut(file_index);
+        file.set_scope(ordinal, scope_value);
         self.value.node_scopes.push(NodeScope { node = node, scope = scope });
     }
 
-    void add_inherent_member(&inout self, SymbolId owner, SymbolId member)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    void add_inherent_member(&inout self, SymbolId owner, SymbolId member) {
         self.value.symbol(owner);
         self.value.symbol(member);
         self.value.inherent_members.push(MemberRecord { owner = owner, member = member });
     }
 
-    void add_interface_member(&inout self, SymbolId owner, SymbolId member)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    void add_interface_member(&inout self, SymbolId owner, SymbolId member) {
         self.value.symbol(owner);
         self.value.symbol(member);
         self.value.interface_members.push(MemberRecord { owner = owner, member = member });
     }
 
-    void add_implementation_member(&inout self, SymbolId owner, SymbolId member)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    void add_implementation_member(&inout self, SymbolId owner, SymbolId member) {
         self.value.symbol(owner);
         self.value.symbol(member);
         self.value.implementation_members.push(MemberRecord { owner = owner, member = member });
@@ -921,8 +861,7 @@ pub struct ProjectBuilder {
 
 
     usize add_import_binding(&inout self, ScopeId scope, NameId name,
-        SymbolLink symbol, ModuleLink module_link, bool alias, IssueLink cause)
-        raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+        SymbolLink symbol, ModuleLink module_link, bool alias, IssueLink cause) {
         self.value.scope(scope);
         self.value.name(name);
         check_symbol_link(self.value, symbol);
@@ -938,20 +877,16 @@ pub struct ProjectBuilder {
         return index;
     }
 
-    void poison_import_binding(&inout self, usize index, IssueId cause)
-        raises ProjectReferenceError {
+    void poison_import_binding(&inout self, usize index, IssueId cause) {
         self.value.issue(cause);
-        try {
-            &inout ImportBindingRecord binding = self.value.import_bindings.get_mut(index);
-            binding.poisoned = true;
-            binding.cause = IssueLink.present(cause);
-        } catch BoundsError { raise ProjectReferenceError { }; }
+        &inout ImportBindingRecord binding = self.value.import_bindings.get_mut(index);
+        binding.poisoned = true;
+        binding.cause = IssueLink.present(cause);
         self.value.errors = true;
     }
 }
 
-pub ProjectBuilder project_builder(Memory memory)
-    raises CapacityError, LayoutError, AllocationError, SourceMapError, NameReferenceError {
+pub ProjectBuilder project_builder(Memory memory) {
     FrontendProject value = frontend_project(memory);
     return ProjectBuilder { value = value, diagnostic_maximum = usize(100),
         diagnostic_count = usize(0) };
@@ -962,28 +897,26 @@ pub FrontendProject finish_project(ProjectBuilder builder) {
     return result;
 }
 
-void check_module_link(&in FrontendProject project, ModuleLink link) raises ProjectReferenceError {
+void check_module_link(&in FrontendProject project, ModuleLink link) {
     match (&in link) { .none { } .present(id) { project.module_record(id); } }
 }
-void check_name_link(&in FrontendProject project, NameLink link) raises ProjectReferenceError {
+void check_name_link(&in FrontendProject project, NameLink link) {
     match (&in link) { .none { } .present(id) { project.name(id); } }
 }
-void check_symbol_link(&in FrontendProject project, SymbolLink link) raises ProjectReferenceError {
+void check_symbol_link(&in FrontendProject project, SymbolLink link) {
     match (&in link) { .none { } .present(id) { project.symbol(id); } }
 }
-void check_scope_link(&in FrontendProject project, ScopeLink link) raises ProjectReferenceError {
+void check_scope_link(&in FrontendProject project, ScopeLink link) {
     match (&in link) { .none { } .present(id) { project.scope(id); } }
 }
-void check_reference_status(&in FrontendProject project, ReferenceStatus status)
-    raises ProjectReferenceError {
+void check_reference_status(&in FrontendProject project, ReferenceStatus status) {
     match (&in status) {
         .resolved(id) { project.symbol(id); }
         .deferred(_) { }
         .invalid(cause) { project.issue(cause); }
     }
 }
-void check_source_origin(&in FrontendProject project, NodeRef reference, SourceSpan span)
-    raises ProjectReferenceError, FrontendReferenceError {
+void check_source_origin(&in FrontendProject project, NodeRef reference, SourceSpan span) {
     &in SyntaxNode node = project.context.node(reference);
     SourceSpan extent = node.source_span();
     SourceId source = extent.source_id();

@@ -20,8 +20,11 @@ import std.io;
 import std.memory;
 import std.string;
 
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError,
+    SyntaxValidationError, ArenaHandleError, BoundsError, StorageError;
+
 bool add_stub_option(&inout ProjectOptions options, str value)
-    raises CapacityError, LayoutError, AllocationError, Utf8Error {
+    raises Utf8Error {
     Memory left_allocator = options.memory();
     StringBuilder(Memory) left(left_allocator);
     Memory right_allocator = options.memory();
@@ -49,8 +52,7 @@ bool add_stub_option(&inout ProjectOptions options, str value)
 }
 
 void append_deferred_summary(&inout StringBuilder(Memory) output,
-    &in TypedProject typed, TypeDeferred reason, bool stable)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+    &in TypedProject typed, TypeDeferred reason, bool stable) {
     usize count = typed.deferred_count(reason);
     if (count == usize(0)) { return; }
     if (stable) {
@@ -70,9 +72,7 @@ void append_deferred_summary(&inout StringBuilder(Memory) output,
 
 pub i32 run_project_mode(Memory memory, &in str[] arguments, str entry,
     DiagnosticFormat format, i32 mode)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
-        ProjectReferenceError, NameReferenceError, Utf8Error, IoError {
+    raises Utf8Error, IoError {
     ProjectOptions options = project_options(memory);
     usize index = usize(1);
     while (index < len(arguments)) {

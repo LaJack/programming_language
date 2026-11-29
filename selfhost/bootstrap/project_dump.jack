@@ -9,21 +9,20 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
-void field(&inout StringBuilder(Memory) output, str text)
-    raises CapacityError, LayoutError, AllocationError {
+fatal ProjectReferenceError, SourceMapError, BoundsError, StorageError;
+
+void field(&inout StringBuilder(Memory) output, str text) {
     output.append("\t");
     append_escaped(output, text);
 }
 
-void number(&inout StringBuilder(Memory) output, usize value)
-    raises CapacityError, LayoutError, AllocationError {
+void number(&inout StringBuilder(Memory) output, usize value) {
     output.append("\t");
     output.append_usize(value);
 }
 
 void append_module_name(&inout StringBuilder(Memory) output,
-    &in FrontendProject project, ModuleLink link)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    &in FrontendProject project, ModuleLink link) {
     match (&in link) {
         .none { field(output, "-"); }
         .present(id) { append_name(output, project, project.module_record(id).module_name()); }
@@ -31,8 +30,7 @@ void append_module_name(&inout StringBuilder(Memory) output,
 }
 
 void append_name(&inout StringBuilder(Memory) output,
-    &in FrontendProject project, NameLink link)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    &in FrontendProject project, NameLink link) {
     match (&in link) {
         .none { field(output, "-"); }
         .present(id) { field(output, project.name(id)); }
@@ -86,24 +84,20 @@ str deferred_reason(DeferredReason reason) {
     };
 }
 
-usize module_id(&in FrontendProject project, ModuleId id)
-    raises ProjectReferenceError {
+usize module_id(&in FrontendProject project, ModuleId id) {
     return project.module_index(id);
 }
 
-usize symbol_id(&in FrontendProject project, SymbolId id)
-    raises ProjectReferenceError {
+usize symbol_id(&in FrontendProject project, SymbolId id) {
     return project.symbol_index(id);
 }
 
-usize scope_id(&in FrontendProject project, ScopeId id)
-    raises ProjectReferenceError {
+usize scope_id(&in FrontendProject project, ScopeId id) {
     return project.scope_index(id);
 }
 
 pub String(Memory) dump_modules(&in FrontendProject project)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-        Utf8Error {
+    raises Utf8Error {
     Memory allocator = project.memory();
     StringBuilder(Memory) output(allocator);
     usize index = usize(0);
@@ -134,8 +128,7 @@ pub String(Memory) dump_modules(&in FrontendProject project)
 }
 
 void symbol_link(&inout StringBuilder(Memory) output,
-    &in FrontendProject project, SymbolLink link)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    &in FrontendProject project, SymbolLink link) {
     match (&in link) {
         .none { field(output, "-"); }
         .present(id) { number(output, symbol_id(project, id)); }
@@ -143,8 +136,7 @@ void symbol_link(&inout StringBuilder(Memory) output,
 }
 
 void scope_link(&inout StringBuilder(Memory) output,
-    &in FrontendProject project, ScopeLink link)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    &in FrontendProject project, ScopeLink link) {
     match (&in link) {
         .none { field(output, "-"); }
         .present(id) { number(output, scope_id(project, id)); }
@@ -152,8 +144,7 @@ void scope_link(&inout StringBuilder(Memory) output,
 }
 
 void module_link(&inout StringBuilder(Memory) output,
-    &in FrontendProject project, ModuleLink link)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError {
+    &in FrontendProject project, ModuleLink link) {
     match (&in link) {
         .none { field(output, "-"); }
         .present(id) { number(output, module_id(project, id)); }
@@ -161,8 +152,7 @@ void module_link(&inout StringBuilder(Memory) output,
 }
 
 pub String(Memory) dump_symbols(&in FrontendProject project)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-        SourceMapError, Utf8Error, BoundsError {
+    raises Utf8Error {
     Memory allocator = project.memory();
     StringBuilder(Memory) output(allocator);
     usize index = usize(0);

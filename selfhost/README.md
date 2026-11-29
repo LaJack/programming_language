@@ -7,7 +7,8 @@ up and checked against it.
 `bootstrap.lexer` is the first differential component. It tokenizes a borrowed
 byte slice into `Vector(Token, A)` and records byte offsets plus line and column
 provenance in `bootstrap.source.SourceSpan`. The allocator is supplied by the
-caller, and the lexer propagates capacity, layout, and allocation failures.
+caller. Like every bootstrap module, the lexer declares storage failures fatal
+(D22): a failed allocation ends the compiler with a fatal-error report.
 Its token kinds and scanner tables are generated at compile time from
 `bootstrap/jack.tokens`. Ordinary Jack code reads and parses the specification,
 constructs a Thompson NFA, determinizes it, and freezes dense immutable DFA
@@ -84,7 +85,8 @@ category-specific invalid nodes alongside later valid declarations.
 `parse_strict` raises `ParseFailed` without registering a file when parsing
 encounters errors, even if the diagnostic bag is full or deduplicates them.
 Unrelated diagnostics already in the bag do not reject a valid file.
-Allocation failures never register a partially built tree.
+An allocation failure ends the compiler, so no partially built tree is ever
+registered.
 
 Recovery preserves owner delimiters and guarantees progress. Recursive parser
 entrypoints share a nesting limit of 128; the `_with_options` APIs accept
@@ -257,8 +259,11 @@ and its fallbacks convert to the call's type. In a module with `fatal X;`, an
 unhandled, unlisted X needs no handler. Comptime
 execution, specialization, and HIR lowering are later passes; borrows have no
 lifetime or alias validation (D16). Status 1 means diagnosed
-errors, and 2 means invalid invocation. `--diagnostic-format stable` is
-available for machine-readable diagnostics.
+errors, and 2 means invalid invocation. An internal failure (a broken
+invariant, an index out of bounds or a failed allocation) is fatal in the
+bootstrap's modules: it aborts with a report naming the error and where it
+became fatal (D22). `--diagnostic-format stable` is available for
+machine-readable diagnostics.
 
 The checker now uses typed syntax qualifiers, direct file/node result indexes,
 symbol-indexed signatures, and a single contextual body traversal. Intrinsic
@@ -303,8 +308,12 @@ retained declarations, bounded diagnostics, and termination. Focused syntax
 and recovery cases compare interpreter and LLVM output at `-O0` and native
 `-O2`. Frontend API tests exercise context movement, cross-context rejection,
 reparsing, strict failure with full diagnostic bags, and injected allocation
-failures. These tests establish structural parity on the tested corpus, not
-semantic correctness or equivalence for every possible malformed input.
+failures. Each rejection of an invalid handle or tree is a probe that must end
+the program with the expected fatal error, raised where expected
+(`tests/fatal_probes.py`); an injected allocation failure must be fatal and
+still release every allocation. These tests establish structural parity on the
+tested corpus, not semantic correctness or equivalence for every possible
+malformed input.
 
 `tests/test_bootstrap_analysis.py` compares source-level bindings against an
 independent stage-0 AST projection that reparses original files without running

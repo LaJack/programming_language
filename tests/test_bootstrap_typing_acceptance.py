@@ -6,6 +6,7 @@ import unittest
 from jack.compiler_driver import CompilationOptions
 from tests.bootstrap_artifacts import artifacts, ROOTS
 from tests.bootstrap_interpreter_runner import run_hir_isolated, run_hir_isolated_all
+from tests.fatal_probes import isolated_fatal_error, native_fatal_error
 
 
 TABLE_INVARIANTS = '''
@@ -24,9 +25,12 @@ import std.memory;
 import bootstrap.memory;
 import std.string;
 
-i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
-    ProjectReferenceError, FrontendReferenceError, NameReferenceError,
-    SourceMapError, ArenaHandleError, SyntaxValidationError {
+fatal StorageError;
+
+// A probe named by the first argument runs where the program checks that
+// rejection and must end it with a fatal error (D22, E7); the code it returns
+// otherwise says which check failed.
+i32 run(str probe) {
     ArenaAllocator arena(usize(4096));
     defer arena.deinit();
     Memory memory(arena);
@@ -41,24 +45,18 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     FrontendProject project = finish_project(builder);
     NodeRef node = project.frontend().root(file, usize(0));
     TypeTables tables = type_tables(project.identity_value(), memory);
-    bool rejected = false;
-    try { tables.intern(TypeShape.primitive(integer_name)); }
-    catch BoundsError { rejected = true; }
-    if (rejected == false) { return 15; }
-    rejected = false;
-    try { tables.enter_bodies(project.identity_value()); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 1; }
+    if (probe == "intern-before-prepare") {
+        tables.intern(TypeShape.primitive(integer_name));
+        return 15;
+    }
+    if (probe == "enter-bodies-before-prepare") {
+        tables.enter_bodies(project.identity_value());
+        return 1;
+    }
     tables.prepare(project);
-    rejected = false;
-    try { tables.prepare(project); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 2; }
+    if (probe == "prepare-twice") { tables.prepare(project); return 2; }
     if (tables.has_result(node)) { return 3; }
-    rejected = false;
-    try { tables.result_for(node); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 4; }
+    if (probe == "result-before-record") { tables.result_for(node); return 4; }
     tables.record(node, TypeResult.deferred(TypeDeferred.computed_type), false, false);
     tables.add_pending(node, TypeDeferred.computed_type);
     if (tables.pending_count() != usize(1)) { return 5; }
@@ -74,14 +72,11 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     invalid.enter_bodies(project.identity_value());
     invalid.intern(TypeShape.array(foreign_type, usize(1)));
     invalid.finish_bodies(project.identity_value());
-    rejected = false;
-    try { validate_typed_tables(project, invalid); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 16; }
-    rejected = false;
-    try { foreign.has_result(node); }
-    catch BoundsError { rejected = true; }
-    if (rejected == false) { return 7; }
+    if (probe == "foreign-type-in-tables") {
+        validate_typed_tables(project, invalid);
+        return 16;
+    }
+    if (probe == "node-of-another-project") { foreign.has_result(node); return 7; }
     tables.enter_bodies(project.identity_value());
     TypeTables moved = tables;
     if (moved.has_result(node) == false || moved.pending_count() != usize(1)) {
@@ -101,34 +96,40 @@ i32 run() raises CapacityError, LayoutError, AllocationError, BoundsError,
     moved.resolve_obligations(node, TypeCheckKind.expression);
     if (moved.pending_count() != usize(0)) { return 13; }
     moved.finish_bodies(project.identity_value());
-    rejected = false;
-    try { moved.intern(TypeShape.primitive(integer_name)); }
-    catch BoundsError { rejected = true; }
-    if (rejected == false) { return 17; }
-    rejected = false;
-    try { moved.record(node, TypeResult.deferred(TypeDeferred.computed_type), false, false); }
-    catch BoundsError { rejected = true; }
-    if (rejected == false) { return 9; }
-    rejected = false;
-    try { moved.finish_bodies(project.identity_value()); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 10; }
+    if (probe == "intern-after-bodies") {
+        moved.intern(TypeShape.primitive(integer_name));
+        return 17;
+    }
+    if (probe == "record-after-bodies") {
+        moved.record(node, TypeResult.deferred(TypeDeferred.computed_type), false, false);
+        return 9;
+    }
+    if (probe == "finish-bodies-twice") {
+        moved.finish_bodies(project.identity_value());
+        return 10;
+    }
     return 0;
 }
 i32 main(&in str[] arguments) {
-    try { return run(); }
-    catch CapacityError { return 40; }
-    catch LayoutError { return 41; }
-    catch AllocationError { return 42; }
-    catch BoundsError { return 43; }
-    catch ProjectReferenceError { return 44; }
-    catch FrontendReferenceError { return 45; }
-    catch NameReferenceError { return 46; }
-    catch SourceMapError { return 47; }
-    catch ArenaHandleError { return 48; }
-    catch SyntaxValidationError { return 49; }
+    str probe = "";
+    if (len(arguments) > usize(1)) { probe = arguments[1]; }
+    return run(probe);
 }
 '''
+
+
+# What each table probe is rejected with, and where it becomes fatal.
+TABLE_REJECTIONS = {
+    'intern-before-prepare': ('BoundsError', 'TypeTables.intern'),
+    'enter-bodies-before-prepare': ('ProjectReferenceError', 'TypeTables.enter_bodies'),
+    'prepare-twice': ('ProjectReferenceError', 'TypeTables.prepare'),
+    'result-before-record': ('ProjectReferenceError', 'TypeTables.result_for'),
+    'foreign-type-in-tables': ('ProjectReferenceError', 'TypeTables.shape'),
+    'node-of-another-project': ('BoundsError', 'TypeTables.result_index'),
+    'intern-after-bodies': ('BoundsError', 'TypeTables.intern'),
+    'record-after-bodies': ('BoundsError', 'TypeTables.record_category'),
+    'finish-bodies-twice': ('ProjectReferenceError', 'TypeTables.finish_bodies'),
+}
 
 
 class BootstrapTypingAcceptanceTests(unittest.TestCase):
@@ -246,10 +247,14 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
             entry = Path(directory) / "tables.jack"
             entry.write_text(TABLE_INVARIANTS)
             options = CompilationOptions(module_roots=ROOTS)
-            expected = run_hir_isolated(artifacts.hir(entry, options=options),
-                                       ["tables-test"], timeout=180,
+            program = artifacts.hir(entry, options=options)
+            expected = run_hir_isolated(program, ["tables-test"], timeout=180,
                                        label="type-table invariants")
             self.assertEqual((0, "", ""), expected)
+            for name, rejection in TABLE_REJECTIONS.items():
+                with self.subTest(probe=name):
+                    self.assertEqual(rejection, isolated_fatal_error(
+                        self, program, ["tables-test", name], timeout=180, label=name))
             for backend in ("llvm",):
                 with self.subTest(backend=backend):
                     executable = artifacts.executable(entry, options=CompilationOptions(
@@ -258,6 +263,10 @@ class BootstrapTypingAcceptanceTests(unittest.TestCase):
                                             text=True, timeout=30)
                     self.assertEqual(expected,
                                      (result.returncode, result.stdout, result.stderr))
+                    for name, rejection in TABLE_REJECTIONS.items():
+                        with self.subTest(probe=name):
+                            self.assertEqual(rejection, native_fatal_error(
+                                self, executable, [name]))
 
     def test_contextual_checker_matches_interpreter_and_llvm(self):
         fixtures = (

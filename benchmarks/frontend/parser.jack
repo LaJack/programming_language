@@ -11,6 +11,9 @@ import std.memory;
 import std.string;
 import std.io;
 
+fatal FrontendReferenceError, SourceMapError, SyntaxValidationError, ArenaHandleError,
+    BoundsError, StorageError;
+
 extern "c" i64 clock();
 
 Vector(Token, Memory) tokenize(&in FrontendContext context, SourceId source)
@@ -54,13 +57,5 @@ i32 main(&in str[] arguments) {
     try { measure(memory, arguments[1]); return 0; }
     catch IoError { return 1; }
     catch Utf8Error { return 1; }
-    catch CapacityError { return 1; }
-    catch LayoutError { return 1; }
-    catch AllocationError { return 1; }
-    catch SourceMapError { return 1; }
-    catch BoundsError { return 1; }
-    catch ArenaHandleError { return 1; }
     catch ParseFailed { return 1; }
-    catch SyntaxValidationError { return 1; }
-    catch FrontendReferenceError { return 1; }
 }

@@ -16,12 +16,14 @@ import bootstrap.type_support;
 import bootstrap.type_relations;
 import bootstrap.type_terms;
 
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError,
+    BoundsError, StorageError;
+
 // Error lists (D22). A `raises` clause, a handler and an error set list error
 // types and error sets, and a list means the union of what it names.
 
 // The error set a listed name stands for; none for an error type.
-pub SymbolLink listed_error_set(&in FrontendProject project, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError {
+pub SymbolLink listed_error_set(&in FrontendProject project, NodeRef node) {
     if (project.frontend().node(node).kind() != SyntaxKind.named_type) { return SymbolLink.none; }
     ReferenceStatus status = project.latest_status_for(node);
     match (&in status) {
@@ -36,8 +38,7 @@ pub SymbolLink listed_error_set(&in FrontendProject project, NodeRef node)
 }
 
 // Adds `error` unless an equal known error is listed already.
-pub void add_listed_error(&inout Vector(TypeResult, Memory) errors, TypeResult error)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+pub void add_listed_error(&inout Vector(TypeResult, Memory) errors, TypeResult error) {
     match (&in error) {
         .known(id) {
             usize index = usize(0);
@@ -53,8 +54,7 @@ pub void add_listed_error(&inout Vector(TypeResult, Memory) errors, TypeResult e
 }
 
 // Whether an earlier name of a list resolves to the same declaration.
-pub bool listed_before(&in FrontendProject project, NodeRef owner, ChildRange listed, usize index)
-    raises ProjectReferenceError, FrontendReferenceError, BoundsError {
+pub bool listed_before(&in FrontendProject project, NodeRef owner, ChildRange listed, usize index) {
     SymbolLink symbol = listed_name(project, range_child(project, owner, listed, index));
     match (&in symbol) {
         .present(target) {
@@ -71,8 +71,7 @@ pub bool listed_before(&in FrontendProject project, NodeRef owner, ChildRange li
 }
 
 // The declaration a plain listed name resolves to; none for other type syntax.
-SymbolLink listed_name(&in FrontendProject project, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError {
+SymbolLink listed_name(&in FrontendProject project, NodeRef node) {
     if (project.frontend().node(node).kind() != SyntaxKind.named_type) { return SymbolLink.none; }
     ReferenceStatus status = project.latest_status_for(node);
     return match (&in status) { .resolved(value) => SymbolLink.present(value), _ => SymbolLink.none, };
@@ -84,8 +83,7 @@ SymbolLink listed_name(&in FrontendProject project, NodeRef node)
 // of a public set.
 pub usize expand_error_set(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, SymbolId set)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     usize existing = table.error_set_index(set);
     if (existing < table.error_set_count()) { return existing; }
     usize record = table.begin_error_set(set);
@@ -152,8 +150,7 @@ pub usize expand_error_set(&inout ProjectBuilder builder, &inout TypeTables tabl
 // Adds the errors of an error set to a list.
 pub void append_set_errors(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, SymbolId set, &inout Vector(TypeResult, Memory) errors)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     usize record = expand_error_set(builder, table, diagnostics, set);
     usize start = table.error_set(record).error_start();
     usize count = table.error_set(record).error_count();
@@ -167,8 +164,7 @@ pub void append_set_errors(&inout ProjectBuilder builder, &inout TypeTables tabl
 // Adds what one listed name stands for: an error type, or a set's errors.
 pub void append_listed_errors(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, &inout Vector(TypeResult, Memory) errors)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     SymbolLink set = listed_error_set(builder.project(), node);
     match (&in set) {
         .present(symbol) { append_set_errors(builder, table, diagnostics, symbol, errors); }
@@ -181,8 +177,7 @@ pub void append_listed_errors(&inout ProjectBuilder builder, &inout TypeTables t
 // binding takes; a set cannot be bound.
 pub void collect_catch_record(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef clause, SourceSpan binding, ChildRange error_types)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     usize item_start = table.catch_item_count();
     Memory allocator = table.memory();
     Vector(TypeResult, Memory) caught(allocator, usize(0));
@@ -227,8 +222,7 @@ pub void collect_catch_record(&inout ProjectBuilder builder, &inout TypeTables t
     table.record(clause, single, true, true);
 }
 
-pub bool implementation_target_uses_self(&in FrontendProject project, NodeRef node)
-    raises ProjectReferenceError, FrontendReferenceError {
+pub bool implementation_target_uses_self(&in FrontendProject project, NodeRef node) {
     SyntaxKind kind = project.frontend().node(node).kind();
     if (kind == SyntaxKind.named_type || kind == SyntaxKind.generic_type
         || kind == SyntaxKind.name_expression) {
@@ -250,8 +244,7 @@ pub bool implementation_target_uses_self(&in FrontendProject project, NodeRef no
 
 pub TypeResult implementation_target_type(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, SymbolId implementation)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     SymbolOrigin origin = builder.project().symbol(implementation).declaration_origin();
     match (&in origin) {
         .source(declaration, _) {
@@ -315,8 +308,7 @@ pub TypeResult implementation_target_type(&inout ProjectBuilder builder, &inout 
 
 pub TypeResult symbol_type(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, SymbolId symbol)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     SymbolKind kind;
     NameId name;
     SymbolOrigin origin;
@@ -386,8 +378,7 @@ pub TypeResult symbol_type(&inout ProjectBuilder builder, &inout TypeTables tabl
 
 pub TypeResult resolve_named(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     ReferenceStatus status = builder.project().latest_status_for(node);
     return match (&in status) {
         .resolved(symbol) => symbol_type(builder, table, diagnostics, node, symbol),
@@ -398,8 +389,7 @@ pub TypeResult resolve_named(&inout ProjectBuilder builder, &inout TypeTables ta
 
 pub TypeResult resolve_type(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     SyntaxData data = builder.project().frontend().node(node).payload();
     TypeResult result = match (&in data) {
         .named_type(_) => resolve_named(builder, table, diagnostics, node),
@@ -426,8 +416,7 @@ pub TypeResult resolve_type(&inout ProjectBuilder builder, &inout TypeTables tab
 pub TypeResult wrap_type(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, NodeLink element,
     usize wrapper, TypeAccess access)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     match (&in element) {
         .absent { return TypeResult.deferred(TypeDeferred.generic_body); }
         .present(_) { }
@@ -451,8 +440,7 @@ pub TypeResult wrap_type(&inout ProjectBuilder builder, &inout TypeTables table,
 pub TypeResult resolve_parameter_type(&inout ProjectBuilder builder,
     &inout TypeTables table, &inout DiagnosticBag diagnostics, NodeRef node,
     NodeLink declared_type)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     SymbolId parameter = builder.project().declaration_symbol(node);
     NameId name = builder.project().symbol(parameter).symbol_name();
     if (builder.project().name(name) == "self") {
@@ -518,8 +506,7 @@ pub TypeResult resolve_parameter_type(&inout ProjectBuilder builder,
 
 pub TypeResult resolve_array(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, NodeLink element, NodeLink extent)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     TypeResult inner = resolve_type(builder, table, diagnostics, linked_child(builder.project(), node, element));
     return array_of(builder, table, diagnostics, node, inner,
         linked_child(builder.project(), node, extent));
@@ -529,8 +516,7 @@ pub TypeResult resolve_array(&inout ProjectBuilder builder, &inout TypeTables ta
 // names one cannot take another array or slice suffix.
 TypeResult sequence_element(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, TypeResult inner)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     match (&in inner) {
         .known(value) {
             TypeShape shape = table.shape(value);
@@ -550,8 +536,7 @@ TypeResult sequence_element(&inout ProjectBuilder builder, &inout TypeTables tab
 
 TypeResult slice_of(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, TypeResult inner)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     TypeResult element = sequence_element(builder, table, diagnostics, node, inner);
     return match (&in element) {
         .known(value) => TypeResult.known(table.intern(TypeShape.slice(value))),
@@ -561,8 +546,7 @@ TypeResult slice_of(&inout ProjectBuilder builder, &inout TypeTables table,
 
 TypeResult array_of(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, TypeResult element, NodeRef source)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     TypeResult inner = sequence_element(builder, table, diagnostics, node, element);
     match (&in inner) {
         .known(value) {
@@ -589,9 +573,7 @@ TypeResult array_of(&inout ProjectBuilder builder, &inout TypeTables table,
 }
 
 pub TypeResult validate_storage_type(&inout ProjectBuilder builder, &inout TypeTables table,
-    &inout DiagnosticBag diagnostics, NodeRef node, TypeResult result)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError {
+    &inout DiagnosticBag diagnostics, NodeRef node, TypeResult result) {
     match (&in result) {
         .known(id) {
             TypeShape shape = table.shape(id);
@@ -613,16 +595,14 @@ pub TypeResult validate_storage_type(&inout ProjectBuilder builder, &inout TypeT
 
 pub TypeResult resolve_generic(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, ChildRange arguments)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     ReferenceStatus status = builder.project().latest_status_for(node);
     return resolve_generic_status(builder, table, diagnostics, node, arguments, status);
 }
 
 pub TypeResult resolve_generic_status(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, ChildRange arguments, ReferenceStatus status)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     SymbolId symbol;
     match (&in status) {
         .resolved(value) { symbol = value; }
@@ -720,8 +700,7 @@ pub TypeResult resolve_generic_status(&inout ProjectBuilder builder, &inout Type
 
 pub TypeResult resolve_type_argument(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     node = unparenthesized(builder.project(), node);
     SyntaxKind kind = builder.project().frontend().node(node).kind();
     if (is_type_syntax(kind)) { return resolve_type(builder, table, diagnostics, node); }
@@ -783,8 +762,7 @@ pub bool denotes_type_kind(SymbolKind kind) {
 // Whether an expression spells a type, as a type binding initializer or type
 // argument may: type syntax, a type name, a generic instantiation, or an array
 // extent on one. Other initializers, such as `Union(...)`, compute a type.
-pub bool spells_type(&in FrontendProject project, NodeRef node)
-    raises FrontendReferenceError, ProjectReferenceError {
+pub bool spells_type(&in FrontendProject project, NodeRef node) {
     node = unparenthesized(project, node);
     SyntaxKind kind = project.frontend().node(node).kind();
     if (is_type_syntax(kind)) { return true; }
@@ -806,8 +784,7 @@ pub bool spells_type(&in FrontendProject project, NodeRef node)
     };
 }
 
-bool names_type(&in FrontendProject project, NodeRef node, bool generic)
-    raises FrontendReferenceError, ProjectReferenceError {
+bool names_type(&in FrontendProject project, NodeRef node, bool generic) {
     ReferenceStatus status = project.latest_status_for(node);
     return match (&in status) {
         .resolved(symbol) => (generic == false && denotes_type_kind(project.symbol(symbol).symbol_kind()))
@@ -822,8 +799,7 @@ bool names_type(&in FrontendProject project, NodeRef node, bool generic)
 // every use shares it and an invalid target is reported once.
 pub TypeResult resolve_alias_target(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef initializer)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     initializer = unparenthesized(builder.project(), initializer);
     if (table.has_result(initializer)) { return table.result_for(initializer); }
     TypeResult result = resolve_type_argument(builder, table, diagnostics, initializer);
@@ -869,8 +845,7 @@ pub TypeResult resolve_alias_target(&inout ProjectBuilder builder, &inout TypeTa
     return finish_type(table, initializer, result);
 }
 
-pub bool generic_expects_type(&in FrontendProject project, SymbolId owner, usize index)
-    raises ProjectReferenceError, FrontendReferenceError, SourceMapError, BoundsError {
+pub bool generic_expects_type(&in FrontendProject project, SymbolId owner, usize index) {
     SymbolOrigin origin = project.symbol(owner).declaration_origin();
     match (&in origin) {
         .builtin { return true; }
@@ -902,9 +877,7 @@ pub bool generic_expects_type(&in FrontendProject project, SymbolId owner, usize
 pub void collect_signature(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, NodeRef node, DeclarationModifiers modifiers,
     NodeLink return_type, ChildRange parameters, ChildRange error_types)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error,
-        NameReferenceError {
+    raises Utf8Error {
     SymbolId symbol = builder.project().declaration_symbol(node);
     TypeResult result;
     match (&in return_type) {
@@ -976,8 +949,7 @@ pub void collect_signature(&inout ProjectBuilder builder, &inout TypeTables tabl
 pub TermId typed_value_argument(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, SymbolId parameter, TermId value,
     &in SubstitutionBinding[] earlier)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     TypeResult declared = value_parameter_type(builder, table, diagnostics, parameter);
     TypeId target;
     match (&in declared) {
@@ -1005,8 +977,7 @@ pub TermId typed_value_argument(&inout ProjectBuilder builder, &inout TypeTables
 // comptime arguments: a bare literal, or one explicitly converted to the target
 // type, becomes a literal of the target type when it fits. Out-of-range literals
 // keep their conversion; the contextual range check reports them.
-TermLink bound_literal(&in FrontendProject project, &inout TypeTables table, TermId value, TypeId target)
-    raises ProjectReferenceError, FrontendReferenceError, CapacityError, LayoutError, AllocationError, BoundsError {
+TermLink bound_literal(&in FrontendProject project, &inout TypeTables table, TermId value, TypeId target) {
     TermShape shape = table.terms().term(value).term_shape();
     TermId literal = value;
     match (&in shape) {
@@ -1037,8 +1008,7 @@ TermLink bound_literal(&in FrontendProject project, &inout TypeTables table, Ter
 
 pub TypeResult value_parameter_type(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, SymbolId parameter)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     SymbolOrigin origin = builder.project().symbol(parameter).declaration_origin();
     match (&in origin) {
         .source(node, _) {
@@ -1057,10 +1027,8 @@ pub TypeResult value_parameter_type(&inout ProjectBuilder builder, &inout TypeTa
 }
 
 // Builtin names are interned with the project; failing to intern one is an invariant failure.
-TypeResult builtin_value_type(&inout ProjectBuilder builder, &inout TypeTables table, str spelling)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ProjectReferenceError {
-    try { return primitive_result(builder, table, spelling); }
-    catch NameReferenceError { raise ProjectReferenceError { }; }
+TypeResult builtin_value_type(&inout ProjectBuilder builder, &inout TypeTables table, str spelling) {
+    return primitive_result(builder, table, spelling);
 }
 
 // The type a term denotes when it is determined by its structure: literals are
@@ -1068,8 +1036,7 @@ TypeResult builtin_value_type(&inout ProjectBuilder builder, &inout TypeTables t
 // operators produce bool. Other terms are not typed structurally.
 TypeResult term_value_type(&inout ProjectBuilder builder, &inout TypeTables table,
     &inout DiagnosticBag diagnostics, TermId term)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-        ProjectReferenceError, FrontendReferenceError, SourceMapError, Utf8Error {
+    raises Utf8Error {
     TermShape shape = table.terms().term(term).term_shape();
     match (&in shape) {
         .integer(_, value_type) { return TypeResult.known(value_type); }

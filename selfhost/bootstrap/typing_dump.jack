@@ -13,6 +13,9 @@ import bootstrap.symbolic_storage;
 import std.memory;
 import std.string;
 
+fatal ProjectReferenceError, FrontendReferenceError, NameReferenceError, SourceMapError,
+    StorageError;
+
 str shape_name(TypeShape shape) {
     return match (&in shape) {
         .primitive(_) => "primitive",
@@ -42,14 +45,12 @@ str pending_name(TypeDeferred reason) {
     };
 }
 
-void number(&inout StringBuilder(Memory) output, usize value)
-    raises CapacityError, LayoutError, AllocationError {
+void number(&inout StringBuilder(Memory) output, usize value) {
     output.append("\t");
     output.append_usize(value);
 }
 
-void field(&inout StringBuilder(Memory) output, str value)
-    raises CapacityError, LayoutError, AllocationError {
+void field(&inout StringBuilder(Memory) output, str value) {
     output.append("\t");
     append_escaped(output, value);
 }
@@ -86,8 +87,7 @@ str category_name(TypeCategory category) {
 }
 
 void result_identity(&in TypedProject typed, &inout StringBuilder(Memory) output,
-    TypeResult result) raises CapacityError, LayoutError, AllocationError,
-        ProjectReferenceError {
+    TypeResult result) {
     match (&in result) {
         .known(id) { number(output, id.type_index()); }
         .deferred(reason) { field(output, pending_name(reason)); }
@@ -95,8 +95,7 @@ void result_identity(&in TypedProject typed, &inout StringBuilder(Memory) output
     }
 }
 
-str parameter_contract(&in TypedProject typed, SignatureParameter parameter)
-    raises ProjectReferenceError {
+str parameter_contract(&in TypedProject typed, SignatureParameter parameter) {
     TypeResult result = parameter.declared_type();
     match (&in result) {
         .known(id) {
@@ -116,8 +115,7 @@ str parameter_contract(&in TypedProject typed, SignatureParameter parameter)
 }
 
 pub String(Memory) dump_types(&in TypedProject typed)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError,
-        FrontendReferenceError, SourceMapError, Utf8Error, NameReferenceError {
+    raises Utf8Error {
     Memory allocator = typed.project().memory();
     StringBuilder(Memory) output(allocator);
     usize index = usize(0);
@@ -429,15 +427,13 @@ pub String(Memory) dump_types(&in TypedProject typed)
     return finish_string(Memory, output);
 }
 
-void dump_source_node(&in TypedProject typed, &inout StringBuilder(Memory) output, NodeRef node)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError, FrontendReferenceError, SourceMapError {
+void dump_source_node(&in TypedProject typed, &inout StringBuilder(Memory) output, NodeRef node) {
     SourceSpan span = typed.project().frontend().node(node).source_span();
     field(output, typed.project().frontend().source_map().path(span.source_id()));
     number(output, span.start_offset()); number(output, span.end_offset());
 }
 
-void dump_symbol_identity(&in TypedProject typed, &inout StringBuilder(Memory) output, SymbolId symbol)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError, SourceMapError {
+void dump_symbol_identity(&in TypedProject typed, &inout StringBuilder(Memory) output, SymbolId symbol) {
     SymbolOrigin origin = typed.project().symbol(symbol).declaration_origin();
     match (&in origin) {
         .source(_, span) {
@@ -448,8 +444,7 @@ void dump_symbol_identity(&in TypedProject typed, &inout StringBuilder(Memory) o
     }
 }
 
-void dump_term_link(&inout StringBuilder(Memory) output, TermLink link)
-    raises CapacityError, LayoutError, AllocationError {
+void dump_term_link(&inout StringBuilder(Memory) output, TermLink link) {
     match (&in link) { .absent { field(output, "absent"); } .present(value) { number(output, value.term_index()); } }
 }
 
@@ -457,8 +452,7 @@ str unary_name(TermUnary operation) {
     return match (&in operation) { .plus => "+", .negate => "-", .logical_not => "!", .bit_not => "~", };
 }
 
-void dump_symbolic_tables(&in TypedProject typed, &inout StringBuilder(Memory) output)
-    raises CapacityError, LayoutError, AllocationError, ProjectReferenceError, FrontendReferenceError, SourceMapError {
+void dump_symbolic_tables(&in TypedProject typed, &inout StringBuilder(Memory) output) {
     usize index = usize(0);
     while (index < typed.terms().term_count()) {
         TermId id = typed.terms().term_at(index);

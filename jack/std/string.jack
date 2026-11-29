@@ -27,7 +27,7 @@ pub struct ByteBuffer(comptime type A: Allocator) {
     Vector(u8, A) values;
 
     init(&out self, A allocator)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         Vector(u8, A) values(allocator, usize(0));
         self.values = values;
@@ -40,19 +40,19 @@ pub struct ByteBuffer(comptime type A: Allocator) {
     bool is_empty(&in self) { return self.values.is_empty(); }
 
     void reserve(&inout self, usize minimum)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         self.values.reserve(minimum);
     }
 
     void push(&inout self, u8 value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         self.values.push(value);
     }
 
     void append(&inout self, &in u8[] source)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         usize index = usize(0);
         while (index < len(source)) {
@@ -63,7 +63,7 @@ pub struct ByteBuffer(comptime type A: Allocator) {
     }
 
     void append_str(&inout self, str source)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         usize index = usize(0);
         while (index < len(source)) {
@@ -100,7 +100,7 @@ pub struct StringBuilder(comptime type A: Allocator) {
     ByteBuffer(A) buffer;
 
     init(&out self, A allocator)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         ByteBuffer(A) buffer(allocator);
         self.buffer = buffer;
@@ -111,37 +111,37 @@ pub struct StringBuilder(comptime type A: Allocator) {
     usize len(&in self) { return self.buffer.len(); }
 
     void append(&inout self, str value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         self.buffer.append_str(value);
     }
 
     void append_bytes(&inout self, &in u8[] value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         self.buffer.append(value);
     }
 
     void append_byte(&inout self, u8 value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         self.buffer.push(value);
     }
 
     void append_u64(&inout self, u64 value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         append_unsigned(A, self.buffer, value);
     }
 
     void append_i64(&inout self, i64 value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         append_signed(A, self.buffer, value);
     }
 
     void append_usize(&inout self, usize value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         append_unsigned(A, self.buffer, u64(value));
     }
@@ -151,7 +151,7 @@ pub struct String(comptime type A: Allocator) {
     ByteBuffer(A) buffer;
 
     init(&out self, A allocator, str initial)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         ByteBuffer(A) buffer(allocator);
         buffer.append_str(initial);
@@ -180,31 +180,31 @@ pub struct String(comptime type A: Allocator) {
     }
 
     void reserve(&inout self, usize minimum)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         self.buffer.reserve(minimum);
     }
 
     void append(&inout self, str value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         self.buffer.append_str(value);
     }
 
     void append_u64(&inout self, u64 value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         append_unsigned(A, self.buffer, value);
     }
 
     void append_i64(&inout self, i64 value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         append_signed(A, self.buffer, value);
     }
 
     void append_usize(&inout self, usize value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         append_unsigned(A, self.buffer, u64(value));
     }
@@ -266,7 +266,7 @@ void append_unsigned(
     comptime type A: Allocator,
     &inout ByteBuffer(A) destination,
     u64 value
-) raises CapacityError, LayoutError, AllocationError {
+) raises StorageError {
     u8[20] digits = [0; 20];
     usize count = usize(0);
     if (value == u64(0)) {
@@ -288,7 +288,7 @@ void append_signed(
     comptime type A: Allocator,
     &inout ByteBuffer(A) destination,
     i64 value
-) raises CapacityError, LayoutError, AllocationError {
+) raises StorageError {
     if (value < i64(0)) {
         destination.push(u8(45));
         u64 magnitude = u64(i64(0) - (value + i64(1))) + u64(1);

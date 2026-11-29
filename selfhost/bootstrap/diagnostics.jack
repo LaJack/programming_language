@@ -6,6 +6,8 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
+fatal SourceMapError, BoundsError, StorageError;
+
 pub union DiagnosticSeverity {
     error;
     warning;
@@ -63,12 +65,11 @@ pub struct Diagnostic {
     str message_text(&in self) { return self.message.as_str(); }
     DiagnosticOrigin source_origin(&in self) { return self.origin; }
     usize label_count(&in self) { return self.labels.len(); }
-    SourceSpan label_span(&in self, usize index) raises BoundsError {
+    SourceSpan label_span(&in self, usize index) {
         return self.labels.get(index).span;
     }
 
-    Diagnostic duplicate(&in self)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    Diagnostic duplicate(&in self) {
         Diagnostic result = make_diagnostic(self.memory, self.severity, self.origin,
             self.code.as_str(), self.message.as_str());
         usize index = usize(0);
@@ -85,21 +86,15 @@ pub struct Diagnostic {
         return result;
     }
 
-    void add_primary(&inout self, SourceSpan span, str message)
-        raises CapacityError, LayoutError, AllocationError
-    {
+    void add_primary(&inout self, SourceSpan span, str message) {
         self.add_label(span, true, message);
     }
 
-    void add_secondary(&inout self, SourceSpan span, str message)
-        raises CapacityError, LayoutError, AllocationError
-    {
+    void add_secondary(&inout self, SourceSpan span, str message) {
         self.add_label(span, false, message);
     }
 
-    void add_label(&inout self, SourceSpan span, bool primary, str message)
-        raises CapacityError, LayoutError, AllocationError
-    {
+    void add_label(&inout self, SourceSpan span, bool primary, str message) {
         Memory message_allocator = self.memory;
         String(Memory) owned_message(message_allocator, message);
         self.labels.push(DiagnosticLabel {
@@ -109,9 +104,7 @@ pub struct Diagnostic {
         });
     }
 
-    void add_note(&inout self, str message)
-        raises CapacityError, LayoutError, AllocationError
-    {
+    void add_note(&inout self, str message) {
         Memory allocator = self.memory;
         String(Memory) owned_message(allocator, message);
         self.notes.push(owned_message);
@@ -138,7 +131,7 @@ pub Diagnostic source_diagnostic(
     str code,
     SourceSpan span,
     str message
-) raises CapacityError, LayoutError, AllocationError {
+) {
     return make_diagnostic(
         memory, severity, DiagnosticOrigin.source(span), code, message
     );
@@ -149,7 +142,7 @@ pub Diagnostic locationless_diagnostic(
     DiagnosticSeverity severity,
     str code,
     str message
-) raises CapacityError, LayoutError, AllocationError {
+) {
     return make_diagnostic(
         memory, severity, DiagnosticOrigin.none, code, message
     );
@@ -161,7 +154,7 @@ Diagnostic make_diagnostic(
     DiagnosticOrigin origin,
     str code,
     str message
-) raises CapacityError, LayoutError, AllocationError {
+) {
     Memory code_allocator = memory;
     String(Memory) owned_code(code_allocator, code);
     Memory message_allocator = memory;
@@ -187,9 +180,7 @@ pub struct DiagnosticBag {
     usize omitted_count;
     Memory memory;
 
-    init(&out self, Memory memory, usize maximum)
-        raises CapacityError, LayoutError, AllocationError
-    {
+    init(&out self, Memory memory, usize maximum) {
         self.memory = memory;
         Memory allocator = memory;
         Vector(Diagnostic, Memory) diagnostics(allocator, usize(0));
@@ -201,14 +192,11 @@ pub struct DiagnosticBag {
 
     Memory memory(&in self) { return self.memory; }
 
-    void add(&inout self, Diagnostic diagnostic)
-        raises CapacityError, LayoutError, AllocationError, BoundsError
-    {
+    void add(&inout self, Diagnostic diagnostic) {
         self.add_limited(diagnostic, usize(18446744073709551615));
     }
 
-    bool add_limited(&inout self, Diagnostic diagnostic, usize remaining)
-        raises CapacityError, LayoutError, AllocationError, BoundsError {
+    bool add_limited(&inout self, Diagnostic diagnostic, usize remaining) {
         usize index = usize(0);
         while (index < self.diagnostics.len()) {
             &in Diagnostic existing = self.diagnostics.get(index);
@@ -228,7 +216,7 @@ pub struct DiagnosticBag {
     bool is_empty(&in self) { return self.diagnostics.is_empty(); }
     usize omitted(&in self) { return self.omitted_count; }
 
-    &in Diagnostic get(&in self, usize index) raises BoundsError {
+    &in Diagnostic get(&in self, usize index) {
         return self.diagnostics.get(index);
     }
 }
@@ -246,7 +234,7 @@ void append_repeated(
     &inout StringBuilder(Memory) output,
     u8 value,
     usize count
-) raises CapacityError, LayoutError, AllocationError {
+) {
     usize index = usize(0);
     while (index < count) {
         output.append_byte(value);
@@ -257,7 +245,7 @@ void append_repeated(
 pub void append_escaped(
     &inout StringBuilder(Memory) output,
     str value
-) raises CapacityError, LayoutError, AllocationError {
+) {
     usize index = usize(0);
     while (index < len(value)) {
         u8 byte = jack_str_byte(value, index);
@@ -275,7 +263,7 @@ void append_source_line(
     &in SourceMap sources,
     SourceId source,
     usize line
-) raises CapacityError, LayoutError, AllocationError, SourceMapError {
+) {
     usize start = sources.line_start(source, line);
     usize end = sources.line_end(source, line);
     usize index = start;
@@ -292,7 +280,7 @@ usize display_width(
     SourceId source,
     usize start,
     usize end
-) raises SourceMapError {
+) {
     usize width = usize(0);
     usize index = start;
     while (index < end) {
@@ -315,7 +303,7 @@ void render_span_line(
     usize highlight_end,
     bool primary,
     str label
-) raises CapacityError, LayoutError, AllocationError, SourceMapError {
+) {
     SourceId source = span.source_id();
     usize line_start = sources.line_start(source, line);
     usize line_end = sources.line_end(source, line);
@@ -345,7 +333,7 @@ void render_span(
     &in SourceSpan span,
     bool primary,
     str label
-) raises CapacityError, LayoutError, AllocationError, SourceMapError {
+) {
     sources.validate(span);
     SourceId source = span.source_id();
     output.append(" --> ");
@@ -384,8 +372,7 @@ void render_human_diagnostic(
     &inout StringBuilder(Memory) output,
     &in SourceMap sources,
     &in Diagnostic diagnostic
-) raises CapacityError, LayoutError, AllocationError, SourceMapError,
-         BoundsError {
+) {
     output.append(severity_text(diagnostic.severity));
     output.append("[");
     output.append(diagnostic.code.as_str());
@@ -418,7 +405,7 @@ void append_stable_span(
     &inout StringBuilder(Memory) output,
     &in SourceMap sources,
     &in SourceSpan span
-) raises CapacityError, LayoutError, AllocationError, SourceMapError {
+) {
     sources.validate(span);
     append_escaped(output, sources.path(span.source_id()));
     output.append("\t");
@@ -436,8 +423,7 @@ void render_stable_diagnostic(
     &in SourceMap sources,
     &in Diagnostic diagnostic,
     usize diagnostic_index
-) raises CapacityError, LayoutError, AllocationError, SourceMapError,
-         BoundsError {
+) {
     output.append("diagnostic\t");
     output.append_usize(diagnostic_index);
     output.append("\t");
@@ -484,8 +470,7 @@ pub String(Memory) render_diagnostics(
     &in SourceMap sources,
     &in DiagnosticBag diagnostics,
     DiagnosticFormat format
-) raises CapacityError, LayoutError, AllocationError, Utf8Error,
-         SourceMapError, BoundsError {
+) raises Utf8Error {
     Memory allocator = diagnostics.memory();
     StringBuilder(Memory) output(allocator);
     usize index = usize(0);

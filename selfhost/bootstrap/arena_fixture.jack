@@ -4,11 +4,13 @@ import bootstrap.source;
 import std.collections.arena;
 import std.memory;
 
+fatal StorageError;
+
 pub Arena(SourceSpan, A) store_source_spans(
     comptime type A: Allocator,
     &in SourceSpan[] spans,
     A allocator
-) raises CapacityError, LayoutError, AllocationError {
+) {
     Arena(SourceSpan, A) stored(allocator, len(spans));
     usize index = usize(0);
     while (index < len(spans)) {

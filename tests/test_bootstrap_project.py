@@ -9,6 +9,9 @@ from jack.compiler_driver import CompilationOptions, CompilerDriver
 from jack.interpreter import Interpreter
 from jack.runtime_externs import default_runtime_externs, malloc
 from tests.bootstrap_interpreter_runner import run_hir_isolated
+from tests.fatal_probes import (
+    interpreted_fatal_error, isolated_fatal_error, native_fatal_error,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -19,7 +22,9 @@ import std.memory;
 import bootstrap.memory;
 import std.string;
 
-i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError {
+fatal StorageError;
+
+i32 run(str probe) {
     ArenaAllocator arena(usize(4096));
     defer arena.deinit();
     Memory memory(arena);
@@ -51,14 +56,8 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
         return 21;
     }
     if (moved.contains(foreign)) { return 6; }
-    bool rejected = false;
-    try { moved.text(foreign); }
-    catch NameReferenceError { rejected = true; }
-    if (rejected == false) { return 7; }
-    rejected = false;
-    try { moved.at(moved.len()); }
-    catch NameReferenceError { rejected = true; }
-    if (rejected == false) { return 8; }
+    if (probe == "foreign-name") { moved.text(foreign); return 7; }
+    if (probe == "index-past-end") { moved.at(moved.len()); return 8; }
     index = usize(0);
     while (index < usize(80)) {
         Memory allocator = memory;
@@ -71,11 +70,9 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     return 0;
 }
 i32 main(&in str[] arguments) {
-    try { return run(); }
-    catch CapacityError { return 10; }
-    catch LayoutError { return 11; }
-    catch AllocationError { return 12; }
-    catch NameReferenceError { return 13; }
+    str probe = "";
+    if (len(arguments) > usize(1)) { probe = arguments[1]; }
+    return run(probe);
 }
 '''
 
@@ -121,7 +118,9 @@ import bootstrap.memory;
 import std.string;
 extern "c" void arm_failure();
 
-i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError {
+fatal StorageError;
+
+i32 run() {
     // A chunk no larger than its header gives every allocation its own
     // malloc, so the test can fail each allocation point in turn.
     ArenaAllocator arena(usize(16));
@@ -138,24 +137,14 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     }
     NameId first = names.at(usize(0));
     arm_failure();
-    try { names.intern("a-new-owned-name"); }
-    catch AllocationError {
-        if (names.len() != usize(8)) { return 1; }
-        if (names.text(first) != "existing0") { return 2; }
-        names.intern("a-new-owned-name");
-    }
+    names.intern("a-new-owned-name");
     if (names.len() != usize(9)) { return 3; }
     NameId last = names.at(usize(8));
     if (names.text(last) != "a-new-owned-name") { return 4; }
+    if (names.text(first) != "existing0") { return 2; }
     return 0;
 }
-i32 main(&in str[] arguments) {
-    try { return run(); }
-    catch CapacityError { return 10; }
-    catch LayoutError { return 11; }
-    catch AllocationError { return 12; }
-    catch NameReferenceError { return 13; }
-}
+i32 main(&in str[] arguments) { return run(); }
 '''
 
 STORAGE_PROGRAM = '''
@@ -172,22 +161,20 @@ import std.string;
 import std.memory;
 import bootstrap.memory;
 
-NodeRef project_root(&in ProjectBuilder builder, ParsedFileId file, usize index)
-    raises FrontendReferenceError {
+fatal StorageError;
+
+NodeRef project_root(&in ProjectBuilder builder, ParsedFileId file, usize index) {
     &in FrontendProject project = builder.project();
     &in FrontendContext context = project.frontend();
     return context.root(file, index);
 }
-SourceSpan node_span(&in ProjectBuilder builder, NodeRef reference)
-    raises FrontendReferenceError {
+SourceSpan node_span(&in ProjectBuilder builder, NodeRef reference) {
     &in FrontendProject project = builder.project();
     &in FrontendContext context = project.frontend();
     &in SyntaxNode node = context.node(reference);
     return node.source_span();
 }
-i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError,
-    SourceMapError, ProjectReferenceError, FrontendReferenceError, BoundsError,
-    ArenaHandleError, SyntaxValidationError {
+i32 run(str probe) {
     ArenaAllocator arena(usize(4096));
     defer arena.deinit();
     Memory memory(arena);
@@ -243,30 +230,30 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     NameId foreign_name = other.intern("foreign");
     SymbolId foreign_symbol = other.add_symbol(foreign_name, SymbolKind.builtin_type,
         foreign_scope, SymbolLink.none, SymbolOrigin.builtin, modifiers);
-    bool rejected = false;
-    try { builder.add_scope(ScopeLink.present(foreign_scope), ModuleLink.none, SymbolLink.none); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 5; }
-    rejected = false;
-    try { builder.add_occurrence(node, span, scope_id, OccurrenceRole.read,
-        ReferenceStatus.resolved(foreign_symbol)); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 6; }
-    rejected = false;
-    try { builder.bind_occurrence(deferred_index, ReferenceStatus.resolved(foreign_symbol)); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 25; }
-    rejected = false;
-    try { builder.bind_occurrence(usize(999), ReferenceStatus.deferred(DeferredReason.receiver_type)); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 26; }
+    if (probe == "foreign-parent-scope") {
+        builder.add_scope(ScopeLink.present(foreign_scope), ModuleLink.none, SymbolLink.none);
+        return 5;
+    }
+    if (probe == "foreign-symbol-reference") {
+        builder.add_occurrence(node, span, scope_id, OccurrenceRole.read,
+            ReferenceStatus.resolved(foreign_symbol));
+        return 6;
+    }
+    if (probe == "rebind-to-foreign-symbol") {
+        builder.bind_occurrence(deferred_index, ReferenceStatus.resolved(foreign_symbol));
+        return 25;
+    }
+    if (probe == "bind-missing-occurrence") {
+        builder.bind_occurrence(usize(999), ReferenceStatus.deferred(DeferredReason.receiver_type));
+        return 26;
+    }
     Diagnostic failure = locationless_diagnostic(memory, DiagnosticSeverity.error, "test.poison", "poison");
     IssueId foreign_issue = other.report_issue(diagnostics, failure);
     other.poison(foreign_symbol, foreign_issue);
-    rejected = false;
-    try { builder.bind_occurrence(deferred_index, ReferenceStatus.invalid(foreign_issue)); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 34; }
+    if (probe == "rebind-to-foreign-issue") {
+        builder.bind_occurrence(deferred_index, ReferenceStatus.invalid(foreign_issue));
+        return 34;
+    }
     other.set_diagnostic_budget(usize(1));
     Diagnostic omitted = locationless_diagnostic(memory, DiagnosticSeverity.error, "test.omitted", "omitted");
     IssueId omitted_issue = other.report_issue(diagnostics, omitted);
@@ -285,14 +272,14 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     if (moved_failed_project.issue(omitted_issue).detail().code_text() != "test.omitted") { return 38; }
 
     SourceSpan outside = source_span(span.source_id(), usize(0), usize(999), usize(1), usize(1));
-    rejected = false;
-    try { builder.add_occurrence(node, outside, scope_id, OccurrenceRole.read, ReferenceStatus.deferred(DeferredReason.receiver_type)); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 28; }
-    rejected = false;
-    try { builder.add_import(module_id, node, NameLink.none, NameLink.none, NameLink.none); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 29; }
+    if (probe == "occurrence-outside-source") {
+        builder.add_occurrence(node, outside, scope_id, OccurrenceRole.read, ReferenceStatus.deferred(DeferredReason.receiver_type));
+        return 28;
+    }
+    if (probe == "import-from-non-import") {
+        builder.add_import(module_id, node, NameLink.none, NameLink.none, NameLink.none);
+        return 29;
+    }
 
     FrontendProject project = finish_project(builder);
     FrontendProject moved = project;
@@ -322,32 +309,15 @@ i32 run() raises CapacityError, LayoutError, AllocationError, NameReferenceError
     &in ModuleRecord module_record = moved.module_record(module_id);
     ParsedFileId recorded_file = module_record.parsed_file();
     if (recorded_file.equals(file) == false) { return 20; }
-    rejected = false;
-    try { moved.name(foreign_name); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 21; }
-    rejected = false;
-    try { moved.symbol(foreign_symbol); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 22; }
-    rejected = false;
-    try { moved.module_at(usize(1)); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 23; }
+    if (probe == "finished-foreign-name") { moved.name(foreign_name); return 21; }
+    if (probe == "finished-foreign-symbol") { moved.symbol(foreign_symbol); return 22; }
+    if (probe == "finished-module-past-end") { moved.module_at(usize(1)); return 23; }
     return 0;
 }
 i32 main(&in str[] arguments) {
-    try { return run(); }
-    catch CapacityError { return 10; }
-    catch LayoutError { return 11; }
-    catch AllocationError { return 12; }
-    catch NameReferenceError { return 13; }
-    catch SourceMapError { return 14; }
-    catch ProjectReferenceError { return 15; }
-    catch FrontendReferenceError { return 16; }
-    catch BoundsError { return 17; }
-    catch ArenaHandleError { return 18; }
-    catch SyntaxValidationError { return 19; }
+    str probe = "";
+    if (len(arguments) > usize(1)) { probe = arguments[1]; }
+    return run(probe);
 }
 '''
 
@@ -367,12 +337,7 @@ import std.memory;
 import bootstrap.memory;
 import std.string;
 
-i32 verify(str bad_path, str good_path)
-    raises CapacityError, LayoutError, AllocationError, BoundsError,
-           SourceMapError, ArenaHandleError, SyntaxValidationError,
-           FrontendReferenceError, ProjectReferenceError, NameReferenceError,
-           Utf8Error
-{
+i32 verify(str bad_path, str good_path, str probe) raises Utf8Error {
     ArenaAllocator arena(usize(4096));
     defer arena.deinit();
     Memory memory(arena);
@@ -409,10 +374,7 @@ i32 verify(str bad_path, str good_path)
     }
 
     IssueId foreign = first.issue_at(usize(0));
-    bool rejected = false;
-    try { second.issue(foreign); }
-    catch ProjectReferenceError { rejected = true; }
-    if (rejected == false) { return 6; }
+    if (probe == "foreign-issue") { second.issue(foreign); return 6; }
     FrontendProject moved = first;
     moved.issue(foreign);
 
@@ -428,20 +390,34 @@ i32 verify(str bad_path, str good_path)
 }
 
 i32 main(&in str[] arguments) {
-    try { return verify(arguments[1], arguments[2]); }
-    catch CapacityError { return 10; }
-    catch LayoutError { return 11; }
-    catch AllocationError { return 12; }
-    catch BoundsError { return 13; }
-    catch SourceMapError { return 14; }
-    catch ArenaHandleError { return 15; }
-    catch SyntaxValidationError { return 16; }
-    catch FrontendReferenceError { return 17; }
-    catch ProjectReferenceError { return 18; }
-    catch NameReferenceError { return 19; }
+    str probe = "";
+    if (len(arguments) > usize(3)) { probe = arguments[3]; }
+    try { return verify(arguments[1], arguments[2], probe); }
     catch Utf8Error { return 20; }
 }
 '''
+
+# What each probe is rejected with, and where it becomes fatal (D22, E7).
+INTERNER_REJECTIONS = {
+    'foreign-name': ('NameReferenceError', 'NameInterner.text'),
+    'index-past-end': ('NameReferenceError', 'NameInterner.at'),
+}
+STORAGE_REJECTIONS = {
+    'foreign-parent-scope': ('ProjectReferenceError', 'FrontendProject.scope'),
+    'foreign-symbol-reference': ('ProjectReferenceError', 'FrontendProject.symbol'),
+    'rebind-to-foreign-symbol': ('ProjectReferenceError', 'FrontendProject.symbol'),
+    'bind-missing-occurrence': ('BoundsError', 'ProjectBuilder.bind_occurrence'),
+    'rebind-to-foreign-issue': ('ProjectReferenceError', 'FrontendProject.issue_at'),
+    'occurrence-outside-source': ('ProjectReferenceError', 'check_source_origin'),
+    'import-from-non-import': ('ProjectReferenceError', 'ProjectBuilder.add_import'),
+    'finished-foreign-name': ('NameReferenceError', 'NameInterner.text'),
+    'finished-foreign-symbol': ('ProjectReferenceError', 'FrontendProject.symbol'),
+    'finished-module-past-end': ('ProjectReferenceError', 'FrontendProject.module_at'),
+}
+BUDGET_REJECTIONS = {
+    'foreign-issue': ('ProjectReferenceError', 'FrontendProject.issue'),
+}
+
 
 class BootstrapProjectTests(unittest.TestCase):
     def test_analysis_budget_and_issue_identity_match_all_runtimes(self):
@@ -461,6 +437,10 @@ class BootstrapProjectTests(unittest.TestCase):
                 program, arguments, timeout=240, label="analysis-budget",
             )
             self.assertEqual((0, "", ""), (status, stdout, stderr))
+            for name, rejection in BUDGET_REJECTIONS.items():
+                with self.subTest(probe=name):
+                    self.assertEqual(rejection, isolated_fatal_error(
+                        self, program, [*arguments, name], timeout=240, label=name))
             for backend, optimization in (("llvm", 0), ("llvm", 2)):
                 with self.subTest(backend=backend, optimization=optimization):
                     output = root / f"{backend}-{optimization}"
@@ -476,6 +456,10 @@ class BootstrapProjectTests(unittest.TestCase):
                     )
                     self.assertEqual((0, "", ""),
                                      (result.returncode, result.stdout, result.stderr))
+                    for name, rejection in BUDGET_REJECTIONS.items():
+                        with self.subTest(probe=name):
+                            self.assertEqual(rejection, native_fatal_error(
+                                self, output, [str(bad), str(good), name]))
 
     def test_checked_project_storage_and_movement(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -483,19 +467,26 @@ class BootstrapProjectTests(unittest.TestCase):
             entry.write_text(STORAGE_PROGRAM)
             options = CompilationOptions(module_roots=(ROOT / 'selfhost',))
             program = CompilerDriver(print_handler=None).compile_hir(entry, options)
-            pointers = []
+            # A rejection ends the program, and the arena is still released.
+            for name in (None, *STORAGE_REJECTIONS):
+                with self.subTest(probe=name):
+                    pointers = []
 
-            def allocate(size):
-                pointer = malloc(size)
-                pointers.append(pointer)
-                return pointer
+                    def allocate(size):
+                        pointer = malloc(size)
+                        pointers.append(pointer)
+                        return pointer
 
-            status = Interpreter(externs={**default_runtime_externs(), 'malloc': allocate}).eval_hir_program(
-                program, ['storage']
-            )
-            self.assertEqual(0, status)
-            self.assertTrue(pointers)
-            self.assertTrue(all(not pointer.allocation.live for pointer in pointers))
+                    externs = {**default_runtime_externs(), 'malloc': allocate}
+                    if name is None:
+                        status = Interpreter(externs=externs).eval_hir_program(
+                            program, ['storage'])
+                        self.assertEqual(0, status)
+                    else:
+                        self.assertEqual(STORAGE_REJECTIONS[name], interpreted_fatal_error(
+                            self, program, ['storage', name], externs))
+                    self.assertTrue(pointers)
+                    self.assertTrue(all(not pointer.allocation.live for pointer in pointers))
             for backend, optimization in (('llvm', 0), ('llvm', 2)):
                 with self.subTest(backend=backend, optimization=optimization):
                     output = Path(directory) / f'{backend}-{optimization}'
@@ -505,8 +496,13 @@ class BootstrapProjectTests(unittest.TestCase):
                     )
                     result = subprocess.run([str(output)], capture_output=True, text=True, timeout=30)
                     self.assertEqual(0, result.returncode, result.stderr)
+                    for name, rejection in STORAGE_REJECTIONS.items():
+                        with self.subTest(probe=name):
+                            self.assertEqual(rejection, native_fatal_error(self, output, [name]))
 
-    def test_failed_interning_is_retryable_and_releases_allocations(self):
+    def test_failed_interning_is_fatal_and_releases_allocations(self):
+        # Allocation failures are fatal in the bootstrap (D22, E7); the
+        # deferred statements they leave through still free every chunk.
         with tempfile.TemporaryDirectory() as directory:
             entry = Path(directory) / 'failure.jack'
             entry.write_text(FAILURE_PROGRAM)
@@ -535,12 +531,16 @@ class BootstrapProjectTests(unittest.TestCase):
                         return pointer
 
                     externs = {**default_runtime_externs(), 'malloc': allocate, 'arm_failure': arm}
-                    status = Interpreter(externs=externs).eval_hir_program(program, ['failure'])
-                    self.assertEqual(0, status)
-                    self.assertTrue(all(not pointer.allocation.live for pointer in pointers))
                     if fail_at is None:
+                        status = Interpreter(externs=externs).eval_hir_program(program, ['failure'])
+                        self.assertEqual(0, status)
                         self.assertGreater(count, 1)
                         failures.extend(range(1, count + 1))
+                    else:
+                        error, _ = interpreted_fatal_error(self, program, ['failure'], externs)
+                        self.assertEqual('AllocationError', error)
+                    self.assertTrue(pointers)
+                    self.assertTrue(all(not pointer.allocation.live for pointer in pointers))
 
     def test_canonical_paths_and_buffer_resize_match_all_runtimes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -578,6 +578,10 @@ class BootstrapProjectTests(unittest.TestCase):
                     program, ['interner-test']
                 )
             self.assertEqual(0, status)
+            for name, rejection in INTERNER_REJECTIONS.items():
+                with self.subTest(probe=name):
+                    self.assertEqual(rejection, interpreted_fatal_error(
+                        self, program, ['interner-test', name]))
             for backend, optimization in (('llvm', 0), ('llvm', 2)):
                 with self.subTest(backend=backend, optimization=optimization):
                     output = Path(directory) / f'{backend}-{optimization}'
@@ -590,6 +594,9 @@ class BootstrapProjectTests(unittest.TestCase):
                     result = subprocess.run([str(output)], capture_output=True, text=True)
                     self.assertEqual(0, result.returncode, result.stderr)
                     self.assertEqual('', result.stdout)
+                    for name, rejection in INTERNER_REJECTIONS.items():
+                        with self.subTest(probe=name):
+                            self.assertEqual(rejection, native_fatal_error(self, output, [name]))
 
 
 if __name__ == '__main__':

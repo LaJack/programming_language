@@ -4,6 +4,8 @@ import std.collections.vector;
 import std.memory;
 import std.string;
 
+fatal BoundsError, StorageError;
+
 pub struct LexerSpecError {
     usize line;
     usize column;
@@ -141,7 +143,7 @@ void parse_spec(
     &in u8[] source,
     &inout Vector(UnionVariant, SystemAllocator) variants,
     &inout Vector(LexerRule, SystemAllocator) rules
-) raises LexerSpecError, Utf8Error, CapacityError, LayoutError, AllocationError, BoundsError {
+) raises LexerSpecError, Utf8Error {
     usize line_start = usize(0);
     usize line = usize(1);
     u16 token_index = u16(0);
@@ -283,9 +285,7 @@ void parse_spec(
     }
 }
 
-usize add_state(&inout Vector(NfaState, SystemAllocator) states)
-    raises CapacityError, LayoutError, AllocationError
-{
+usize add_state(&inout Vector(NfaState, SystemAllocator) states) {
     usize result = states.len();
     states.push(NfaState { accept = i32(0) - i32(1) });
     return result;
@@ -296,7 +296,7 @@ void add_edge(
     usize from,
     usize to,
     u16 byte
-) raises CapacityError, LayoutError, AllocationError {
+) {
     edges.push(NfaEdge { from = from, to = to, byte = byte });
 }
 
@@ -320,7 +320,7 @@ Fragment parse_atom(
     usize end,
     &inout Vector(NfaState, SystemAllocator) states,
     &inout Vector(NfaEdge, SystemAllocator) edges
-) raises LexerSpecError, CapacityError, LayoutError, AllocationError {
+) raises LexerSpecError {
     if (position >= end) {
         raise LexerSpecError { line = usize(1), column = position + usize(1) };
     }
@@ -394,7 +394,7 @@ Fragment parse_repetition(
     usize end,
     &inout Vector(NfaState, SystemAllocator) states,
     &inout Vector(NfaEdge, SystemAllocator) edges
-) raises LexerSpecError, CapacityError, LayoutError, AllocationError {
+) raises LexerSpecError {
     Fragment atom = parse_atom(source, position, end, states, edges);
     if (position < end) {
         u8 operator = source[position];
@@ -422,7 +422,7 @@ Fragment parse_sequence(
     usize end,
     &inout Vector(NfaState, SystemAllocator) states,
     &inout Vector(NfaEdge, SystemAllocator) edges
-) raises LexerSpecError, CapacityError, LayoutError, AllocationError {
+) raises LexerSpecError {
     if (position >= end || source[position] == u8(124) || source[position] == u8(41)) {
         raise LexerSpecError { line = usize(1), column = position + usize(1) };
     }
@@ -441,7 +441,7 @@ Fragment parse_alternative(
     usize end,
     &inout Vector(NfaState, SystemAllocator) states,
     &inout Vector(NfaEdge, SystemAllocator) edges
-) raises LexerSpecError, CapacityError, LayoutError, AllocationError {
+) raises LexerSpecError {
     Fragment first = parse_sequence(source, position, end, states, edges);
     while (position < end && source[position] == u8(124)) {
         position = position + usize(1);
@@ -457,9 +457,7 @@ Fragment parse_alternative(
     return first;
 }
 
-void set_bool(&inout Vector(bool, SystemAllocator) values, usize index, bool value)
-    raises BoundsError
-{
+void set_bool(&inout Vector(bool, SystemAllocator) values, usize index, bool value) {
     bool previous = values.replace(index, value);
 }
 
@@ -471,7 +469,7 @@ void state_set_clear(
     &inout Vector(u64, SystemAllocator) values,
     usize start,
     usize word_count
-) raises BoundsError {
+) {
     usize word = usize(0);
     while (word < word_count) {
         u64 previous = values.replace(start + word, u64(0));
@@ -483,7 +481,7 @@ void state_set_insert(
     &inout Vector(u64, SystemAllocator) values,
     usize start,
     usize state
-) raises BoundsError {
+) {
     usize word = state / usize(64);
     usize bit = state % usize(64);
     u64 current = values.get(start + word);
@@ -499,7 +497,7 @@ void state_set_union(
     &in Vector(u64, SystemAllocator) source,
     usize source_start,
     usize word_count
-) raises BoundsError {
+) {
     usize word = usize(0);
     while (word < word_count) {
         u64 combined = destination.get(destination_start + word)
@@ -514,8 +512,7 @@ pub CompiledLexer compile_lexer(
     &in u8[] source,
     SystemAllocator result_allocator,
     &inout Vector(UnionVariant, SystemAllocator) variants
-) raises LexerSpecError, Utf8Error, CapacityError, LayoutError, AllocationError,
-         BoundsError {
+) raises LexerSpecError, Utf8Error {
     SystemAllocator rule_allocator();
     Vector(LexerRule, SystemAllocator) rules(rule_allocator, usize(0));
     parse_spec(generating, source, variants, rules);
@@ -792,7 +789,7 @@ pub LexerTables(States, Rules) freeze_lexer(
     comptime usize Rules,
     comptime bool generating,
     &in CompiledLexer source
-) raises BoundsError {
+) {
     // Each array is assigned as a whole before its elements are filled (D2).
     LexerTables(States, Rules) result;
     result.transitions = [u16(0); States * usize(256)];

@@ -43,7 +43,7 @@ pub struct HashMap(
     usize generation;
 
     init(&out self, A allocator, usize initial_capacity)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         if (next_hash_map_identity == usize(18446744073709551615)) {
             raise LayoutError { };
@@ -94,7 +94,7 @@ pub struct HashMap(
     }
 
     Option(V) insert(&inout self, K key, V value)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         self.check_generation();
         u64 hash = self.hash_key(key);
@@ -151,7 +151,7 @@ pub struct HashMap(
     }
 
     void reserve(&inout self, usize minimum_capacity)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         if (minimum_capacity <= bucket_limit(self.buckets)) { return; }
         self.check_generation();
@@ -265,7 +265,7 @@ pub struct HashMap(
     }
 
     unsafe void rehash(&inout self, usize count)
-        raises CapacityError, LayoutError, AllocationError
+        raises StorageError
     {
         Layout requested = layout_array(HashMapBucket(K, V), count);
         Allocation replacement = self.allocator.allocate(requested);

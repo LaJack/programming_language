@@ -9,6 +9,8 @@ import std.collections.arena;
 import std.collections.vector;
 import std.memory;
 
+fatal SourceMapError, ArenaHandleError, BoundsError, StorageError;
+
 pub struct ParseFailed { }
 
 pub struct ParserOptions {
@@ -39,7 +41,7 @@ struct ParserState {
         Memory memory,
         SourceId source,
         Vector(Token, Memory) tokens
-    ) raises CapacityError, LayoutError, AllocationError {
+    ) {
         SyntaxBuilder file(memory, source, tokens);
         Memory scratch_allocator = memory;
         Vector(ArenaHandle(SyntaxNode), Memory) scratch(scratch_allocator, usize(0));
@@ -58,14 +60,12 @@ struct ParserState {
 
 usize child_list(&in ParserState parser) { return parser.scratch.len(); }
 
-void push_child(&inout ParserState parser, usize checkpoint, ArenaHandle(SyntaxNode) child)
-    raises CapacityError, LayoutError, AllocationError {
+void push_child(&inout ParserState parser, usize checkpoint, ArenaHandle(SyntaxNode) child) {
     parser.scratch.push(child);
     if (parser.scratch.len() > parser.scratch_peak) { parser.scratch_peak = parser.scratch.len(); }
 }
 
-ChildRange finish_list(&inout ParserState parser, usize checkpoint)
-    raises CapacityError, LayoutError, AllocationError, BoundsError {
+ChildRange finish_list(&inout ParserState parser, usize checkpoint) {
     usize start = parser.file.begin_children();
     usize index = checkpoint;
     while (index < parser.scratch.len()) {
@@ -76,34 +76,33 @@ ChildRange finish_list(&inout ParserState parser, usize checkpoint)
     return parser.file.finish_children(start);
 }
 
-&in Token peek(&in ParserState parser) raises BoundsError {
+&in Token peek(&in ParserState parser) {
     return parser.file.token(parser.current);
 }
 
-&in Token previous(&in ParserState parser) raises BoundsError {
+&in Token previous(&in ParserState parser) {
     if (parser.current == usize(0)) { return parser.file.token(usize(0)); }
     return parser.file.token(parser.current - usize(1));
 }
 
-bool at_end(&in ParserState parser) raises BoundsError {
+bool at_end(&in ParserState parser) {
     &in Token token = peek(parser);
     return token.is_eof();
 }
 
-SourceSpan current_span(&in ParserState parser) raises BoundsError {
+SourceSpan current_span(&in ParserState parser) {
     &in Token token = peek(parser);
     return token.source_location();
 }
 
-bool current_is_identifier(&in ParserState parser) raises BoundsError {
+bool current_is_identifier(&in ParserState parser) {
     &in Token token = peek(parser);
     return token.is_identifier();
 }
 
 // `fatal Name` followed by `,`, `;` or `.` declares fatal errors; `fatal` stays
 // a name everywhere else (D22).
-bool looks_like_fatal(&in ParserState parser, &in SourceMap context)
-    raises BoundsError, SourceMapError {
+bool looks_like_fatal(&in ParserState parser, &in SourceMap context) {
     if (current_is_identifier(parser) == false || token_is(parser, context, "fatal") == false
         || parser.current + usize(2) >= parser.file.token_count()) {
         return false;
@@ -116,8 +115,7 @@ bool looks_like_fatal(&in ParserState parser, &in SourceMap context)
 
 // `errors Name {` declares an error set, so `errors` stays a name everywhere
 // else (D22).
-bool looks_like_error_set(&in ParserState parser, &in SourceMap context)
-    raises BoundsError, SourceMapError {
+bool looks_like_error_set(&in ParserState parser, &in SourceMap context) {
     if (current_is_identifier(parser) == false || token_is(parser, context, "errors") == false
         || parser.current + usize(2) >= parser.file.token_count()) {
         return false;
@@ -127,25 +125,24 @@ bool looks_like_error_set(&in ParserState parser, &in SourceMap context)
     return name.is_identifier() && context.text_equals(brace.source_location(), "{");
 }
 
-bool current_is_invalid(&in ParserState parser) raises BoundsError {
+bool current_is_invalid(&in ParserState parser) {
     &in Token token = peek(parser);
     return token.is_invalid();
 }
 
-u8 current_token_kind(&in ParserState parser) raises BoundsError {
+u8 current_token_kind(&in ParserState parser) {
     &in Token token = peek(parser);
     return token.kind_value();
 }
 
-SourceSpan previous_span(&in ParserState parser) raises BoundsError {
+SourceSpan previous_span(&in ParserState parser) {
     &in Token token = previous(parser);
     return token.source_location();
 }
 
 // Where a missing token belongs: an empty span immediately after the previous
 // token, so recovered nodes still cover every span they record.
-SourceSpan missing_span(&in ParserState parser, &in SourceMap context)
-    raises BoundsError, SourceMapError {
+SourceSpan missing_span(&in ParserState parser, &in SourceMap context) {
     SourceSpan anchor = current_span(parser);
     usize offset = anchor.start_offset();
     if (parser.current > usize(0)) {
@@ -161,8 +158,7 @@ SourceSpan missing_span(&in ParserState parser, &in SourceMap context)
 // Consumes an identifier and returns its span; otherwise reports `message` at
 // the current token and returns the missing name's empty span.
 SourceSpan expect_identifier(&inout ParserState parser, &in SourceMap context,
-    &inout DiagnosticBag diagnostics, str message)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError {
+    &inout DiagnosticBag diagnostics, str message) {
     SourceSpan span = current_span(parser);
     if (current_is_identifier(parser)) {
         parser.current = parser.current + usize(1);
@@ -174,13 +170,13 @@ SourceSpan expect_identifier(&inout ParserState parser, &in SourceMap context,
 
 SourceSpan node_span(
     &in ParserState parser, ArenaHandle(SyntaxNode) handle
-) raises ArenaHandleError {
+) {
     return parser.file.node(handle).source_span();
 }
 
 bool token_is(
     &in ParserState parser, &in SourceMap context, str text
-) raises BoundsError, SourceMapError {
+) {
     &in Token token = peek(parser);
     SourceSpan span = token.source_location();
     return context.text_equals(span, text);
@@ -188,7 +184,7 @@ bool token_is(
 
 bool advance_if(
     &inout ParserState parser, &in SourceMap context, str text
-) raises BoundsError, SourceMapError {
+) {
     if (token_is(parser, context, text)) {
         if (at_end(parser) == false) {
             parser.current = parser.current + usize(1);
@@ -209,8 +205,7 @@ SourceSpan cover_spans(SourceSpan start, SourceSpan end) {
 
 // The extent of a node that started at `first`. A node that consumed no
 // tokens sits at the insertion point after the previous token, inside its parent.
-SourceSpan node_extent(&in ParserState parser, &in SourceMap context, SourceSpan first)
-    raises BoundsError, SourceMapError {
+SourceSpan node_extent(&in ParserState parser, &in SourceMap context, SourceSpan first) {
     SourceSpan last = previous_span(parser);
     if (parser.current == usize(0) || last.end_offset() <= first.start_offset()) {
         return missing_span(parser, context);
@@ -224,7 +219,7 @@ void record_error(
     str code,
     SourceSpan span,
     str message
-) raises CapacityError, LayoutError, AllocationError, BoundsError {
+) {
     parser.had_errors = true;
     Diagnostic diagnostic = source_diagnostic(
         diagnostics.memory(), DiagnosticSeverity.error, code, span, message
@@ -238,8 +233,7 @@ bool expect(
     &inout DiagnosticBag diagnostics,
     str text,
     str message
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError {
+) {
     if (advance_if(parser, context, text)) { return true; }
     record_error(
         parser, diagnostics, "parse.expected-token", current_span(parser),
@@ -253,7 +247,7 @@ ArenaHandle(SyntaxNode) insert_node(
     SyntaxKind kind,
     SourceSpan span,
     NodeDraft data
-) raises CapacityError, LayoutError, AllocationError, BoundsError, ArenaHandleError {
+) {
     SyntaxNode node = materialize_node(parser.file, kind, span, data);
     return parser.file.insert(node);
 }
@@ -263,7 +257,7 @@ ArenaHandle(SyntaxNode) insert_children_node(
     SyntaxKind kind,
     SourceSpan span,
     usize children
-) raises CapacityError, LayoutError, AllocationError, BoundsError, ArenaHandleError {
+) {
     ChildRange range = finish_list(parser, children);
     return insert_node(parser, kind, span, NodeDraft.children(range));
 }
@@ -275,7 +269,7 @@ ArenaHandle(SyntaxNode) insert_text_children_node(
     SourceSpan text,
     u32 flags,
     usize children
-) raises CapacityError, LayoutError, AllocationError, BoundsError, ArenaHandleError {
+) {
     ChildRange range = finish_list(parser, children);
     return insert_node(
         parser, kind, span,
@@ -285,7 +279,7 @@ ArenaHandle(SyntaxNode) insert_text_children_node(
 
 u32 binary_precedence(
     &in ParserState parser, &in SourceMap context
-) raises BoundsError, SourceMapError {
+) {
     if (token_is(parser, context, "||")) { return u32(1); }
     if (token_is(parser, context, "&&")) { return u32(2); }
     if (token_is(parser, context, "|")) { return u32(3); }
@@ -307,8 +301,7 @@ u32 binary_precedence(
     return u32(0);
 }
 
-SyntaxAccess current_access(&in ParserState parser, &in SourceMap context)
-    raises BoundsError, SourceMapError {
+SyntaxAccess current_access(&in ParserState parser, &in SourceMap context) {
     if (token_is(parser, context, "in")) { return SyntaxAccess.read; }
     if (token_is(parser, context, "out")) { return SyntaxAccess.write; }
     if (token_is(parser, context, "inout")) { return SyntaxAccess.read_write; }
@@ -317,8 +310,7 @@ SyntaxAccess current_access(&in ParserState parser, &in SourceMap context)
 
 ArenaHandle(SyntaxNode) insert_qualified_node(&inout ParserState parser,
     SyntaxKind kind, SourceSpan span, SourceSpan mode, SyntaxAccess access,
-    usize children)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ArenaHandleError {
+    usize children) {
     ChildRange range = finish_list(parser, children);
     if (access == SyntaxAccess.invalid
         || (access == SyntaxAccess.write && kind != SyntaxKind.borrow_type
@@ -333,7 +325,7 @@ ArenaHandle(SyntaxNode) insert_qualified_node(&inout ParserState parser,
 
 ArenaHandle(SyntaxNode) invalid_expression(
     &inout ParserState parser, &in SourceMap context, &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError, ArenaHandleError, SourceMapError {
+) {
     SourceSpan span = current_span(parser);
     bool missing = expression_boundary(parser, context) || at_end(parser);
     SourceSpan reported = span;
@@ -353,14 +345,13 @@ ArenaHandle(SyntaxNode) invalid_expression(
     );
 }
 
-ArenaHandle(SyntaxNode) absent_node(&inout ParserState parser, &in SourceMap context)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, ArenaHandleError, SourceMapError {
+ArenaHandle(SyntaxNode) absent_node(&inout ParserState parser, &in SourceMap context) {
     return insert_node(parser, SyntaxKind.absent, missing_span(parser, context), NodeDraft.none);
 }
 
 ArenaHandle(SyntaxNode) parse_pattern(
     &inout ParserState parser, &in SourceMap context, &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = current_span(parser);
     if (advance_if(parser, context, "_")) {
         return insert_node(parser, SyntaxKind.wildcard_pattern, first, NodeDraft.none);
@@ -400,7 +391,7 @@ ArenaHandle(SyntaxNode) parse_pattern(
 ArenaHandle(SyntaxNode) parse_match_construct(
     &inout ParserState parser, &in SourceMap context,
     &inout DiagnosticBag diagnostics, SyntaxKind kind
-) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = current_span(parser);
     expect(parser, context, diagnostics, "match", "expected match");
     expect(parser, context, diagnostics, "(", "expected ( after match");
@@ -451,8 +442,7 @@ ArenaHandle(SyntaxNode) parse_primary(
     &inout ParserState parser,
     &in SourceMap context,
     &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     SourceSpan span = current_span(parser);
     u8 token_kind = current_token_kind(parser);
     if (token_is(parser, context, "match")) {
@@ -524,8 +514,7 @@ ArenaHandle(SyntaxNode) parse_prefix(
     &inout ParserState parser,
     &in SourceMap context,
     &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = current_span(parser);
     SyntaxKind kind = SyntaxKind.unary_expression;
     bool prefix = false;
@@ -574,7 +563,7 @@ ArenaHandle(SyntaxNode) parse_prefix(
 }
 
 bool type_query_callee(&in ParserState parser, &in SourceMap context,
-    ArenaHandle(SyntaxNode) callee) raises BoundsError, SourceMapError, ArenaHandleError {
+    ArenaHandle(SyntaxNode) callee) {
     SyntaxData data = parser.file.node(callee).payload();
     match (&in data) {
         .name_expression(name) {
@@ -591,8 +580,7 @@ bool type_query_callee(&in ParserState parser, &in SourceMap context,
 ArenaHandle(SyntaxNode) parse_catch_expression(
     &inout ParserState parser, &in SourceMap context, &inout DiagnosticBag diagnostics,
     ArenaHandle(SyntaxNode) call
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = node_span(parser, call);
     if (node_kind(parser, call) != SyntaxKind.call_expression) {
         record_error(parser, diagnostics, "parse.catch-without-call", current_span(parser),
@@ -615,8 +603,7 @@ ArenaHandle(SyntaxNode) parse_catch_expression(
 // fallback: an expression, or `raise` or `return` with what they take.
 ArenaHandle(SyntaxNode) parse_catch_arm(
     &inout ParserState parser, &in SourceMap context, &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = current_span(parser);
     usize children = child_list(parser);
     SourceSpan name = byte_span(context, first.source_id(), first.start_offset(), first.start_offset());
@@ -662,8 +649,7 @@ ArenaHandle(SyntaxNode) parse_catch_arm(
 
 // Whether the tokens from `index` start a catch arm: `_ =>`, or names (with
 // dots) separated by commas, an optional binding name, then `=>`.
-bool looks_like_catch_arm(&in ParserState parser, &in SourceMap context, usize index)
-    raises BoundsError, SourceMapError {
+bool looks_like_catch_arm(&in ParserState parser, &in SourceMap context, usize index) {
     usize count = parser.file.token_count();
     if (index >= count) { return false; }
     if (context.text_equals(parser.file.token(index).source_location(), "_")) {
@@ -692,8 +678,7 @@ bool looks_like_catch_arm(&in ParserState parser, &in SourceMap context, usize i
 
 // Inside a match-expression arm, a comma at the arm's own bracket depth ends
 // the arm, so it does not separate catch arms there.
-bool comma_ends_match_arm(&in ParserState parser, &in SourceMap context)
-    raises BoundsError, SourceMapError {
+bool comma_ends_match_arm(&in ParserState parser, &in SourceMap context) {
     if (parser.in_match_arm == false) { return false; }
     usize depth = usize(0);
     usize index = parser.match_arm_start;
@@ -713,8 +698,7 @@ ArenaHandle(SyntaxNode) parse_expression_inner(
     &in SourceMap context,
     &inout DiagnosticBag diagnostics,
     u32 minimum
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     ArenaHandle(SyntaxNode) left = parse_prefix(parser, context, diagnostics);
     bool scanning = true;
     while (scanning && at_end(parser) == false) {
@@ -818,15 +802,13 @@ ArenaHandle(SyntaxNode) parse_expression_inner(
     return left;
 }
 
-bool expression_boundary(&in ParserState parser, &in SourceMap context)
-    raises BoundsError, SourceMapError {
+bool expression_boundary(&in ParserState parser, &in SourceMap context) {
     return token_is(parser, context, ";") || token_is(parser, context, ",")
         || token_is(parser, context, ")") || token_is(parser, context, "]")
         || token_is(parser, context, "}") || token_is(parser, context, "=>");
 }
 
-void synchronize_list(&inout ParserState parser, &in SourceMap context, str closing)
-    raises BoundsError, SourceMapError {
+void synchronize_list(&inout ParserState parser, &in SourceMap context, str closing) {
     usize depth = usize(0);
     bool scanning = true;
     while (scanning && at_end(parser) == false) {
@@ -849,7 +831,7 @@ void synchronize_list(&inout ParserState parser, &in SourceMap context, str clos
 
 void synchronize(
     &inout ParserState parser, &in SourceMap context, bool in_block
-) raises BoundsError, SourceMapError {
+) {
     usize start = parser.current;
     usize parens = usize(0); usize brackets = usize(0); usize braces = usize(0);
     bool scanning = true;
@@ -878,8 +860,7 @@ ArenaHandle(SyntaxNode) parse_statement(
     &inout ParserState parser,
     &in SourceMap context,
     &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = current_span(parser);
     if (advance_if(parser, context, "{")) {
         parser.current = parser.current - usize(1);
@@ -1076,8 +1057,7 @@ ArenaHandle(SyntaxNode) parse_statement(
     );
 }
 
-SyntaxKind node_kind(&in ParserState parser, ArenaHandle(SyntaxNode) handle)
-    raises ArenaHandleError {
+SyntaxKind node_kind(&in ParserState parser, ArenaHandle(SyntaxNode) handle) {
     &in SyntaxNode node = parser.file.node(handle);
     return node.kind();
 }
@@ -1088,8 +1068,7 @@ ArenaHandle(SyntaxNode) parse_block_inner(
     &inout DiagnosticBag diagnostics,
     SyntaxKind kind,
     bool implementation_entries
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = current_span(parser);
     expect(parser, context, diagnostics, "{", "expected { before block");
     usize children = child_list(parser);
@@ -1110,7 +1089,7 @@ ArenaHandle(SyntaxNode) parse_block_inner(
 
 ArenaHandle(SyntaxNode) parse_implementation_use(
     &inout ParserState parser, &in SourceMap context, &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = current_span(parser);
     advance_if(parser, context, "use");
     SourceSpan name = expect_identifier(parser, context, diagnostics, "expected method name after use");
@@ -1126,7 +1105,7 @@ bool token_at_is(
     &in SourceMap context,
     usize index,
     str text
-) raises BoundsError, SourceMapError {
+) {
     &in Token token = parser.file.token(index);
     SourceSpan span = token.source_location();
     return context.text_equals(span, text);
@@ -1134,14 +1113,14 @@ bool token_at_is(
 
 bool token_at_is_identifier(
     &in ParserState parser, usize index
-) raises BoundsError {
+) {
     &in Token token = parser.file.token(index);
     return token.is_identifier();
 }
 
 bool parenthesized_type_is_followed_by_name(
     &in ParserState parser, &in SourceMap context
-) raises BoundsError, SourceMapError {
+) {
     usize index = parser.current;
     usize depth = usize(0);
     bool result = false;
@@ -1184,8 +1163,7 @@ ArenaHandle(SyntaxNode) parse_type_binding_initializer(
     &inout ParserState parser,
     &in SourceMap context,
     &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     if (token_is(parser, context, "&") || token_is(parser, context, "*")
         || token_is(parser, context, "?") || token_is(parser, context, "bool")
         || slice_type_ahead(parser, context)) {
@@ -1197,7 +1175,7 @@ ArenaHandle(SyntaxNode) parse_type_binding_initializer(
 // Whether a dotted type name with optional generic arguments is followed by `[]`.
 bool slice_type_ahead(
     &in ParserState parser, &in SourceMap context
-) raises BoundsError, SourceMapError {
+) {
     usize count = parser.file.token_count();
     usize index = parser.current;
     if (index >= count || token_at_is_identifier(parser, index) == false) { return false; }
@@ -1224,7 +1202,7 @@ bool slice_type_ahead(
 
 bool dotted_header_is_call(
     &in ParserState parser, &in SourceMap context
-) raises BoundsError, SourceMapError {
+) {
     usize index = parser.current;
     bool saw_dot = false;
     bool scanning = true;
@@ -1245,7 +1223,7 @@ bool dotted_header_is_call(
 
 bool parenthesized_header_looks_like_signature(
     &in ParserState parser, &in SourceMap context
-) raises BoundsError, SourceMapError {
+) {
     if (parser.current + usize(1) >= parser.file.token_count()) { return false; }
     usize first = parser.current + usize(1);
     if (token_at_is(parser, context, first, "&")
@@ -1258,7 +1236,7 @@ bool parenthesized_header_looks_like_signature(
 
 bool parenthesized_header_is_function(
     &in ParserState parser, &in SourceMap context
-) raises BoundsError, SourceMapError {
+) {
     usize index = parser.current;
     usize depth = usize(0);
     bool result = false;
@@ -1287,8 +1265,7 @@ ArenaHandle(SyntaxNode) parse_type_syntax_inner(
     &inout ParserState parser,
     &in SourceMap context,
     &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = current_span(parser);
     SyntaxKind wrapper = SyntaxKind.named_type;
     SourceSpan prefix = first;
@@ -1402,8 +1379,7 @@ ArenaHandle(SyntaxNode) parse_parameter_syntax(
     &inout ParserState parser,
     &in SourceMap context,
     &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = current_span(parser);
     u32 flags = u32(0);
     if (advance_if(parser, context, "comptime")) { flags = flags | u32(1); }
@@ -1455,8 +1431,7 @@ void parse_parameter_list(
     &in SourceMap context,
     &inout DiagnosticBag diagnostics,
     usize children
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     expect(parser, context, diagnostics, "(", "expected ( before parameters");
     if (token_is(parser, context, ")") == false) {
         bool more = true;
@@ -1472,8 +1447,7 @@ ArenaHandle(SyntaxNode) parse_union_body(
     &inout ParserState parser,
     &in SourceMap context,
     &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = current_span(parser);
     expect(parser, context, diagnostics, "{", "expected { before union variants");
     usize children = child_list(parser);
@@ -1511,8 +1485,7 @@ ArenaHandle(SyntaxNode) parse_view_body(
     &inout ParserState parser,
     &in SourceMap context,
     &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     SourceSpan first = current_span(parser);
     expect(parser, context, diagnostics, "{", "expected { before view fields");
     usize fields = child_list(parser);
@@ -1549,8 +1522,7 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
     &in SourceMap context,
     &inout DiagnosticBag diagnostics,
     bool in_block
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     usize declaration_start = parser.current;
     SourceSpan first = current_span(parser);
     if (current_is_invalid(parser)) {
@@ -1906,7 +1878,7 @@ ArenaHandle(SyntaxNode) parse_declaration_inner(
 ArenaHandle(SyntaxNode) parse_modified_statement(
     &inout ParserState parser, &in SourceMap context,
     &inout DiagnosticBag diagnostics, SourceSpan first, u32 flags
-) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+) {
     if ((flags & u32(25)) != u32(0)) {
         record_error(parser, diagnostics, "parse.invalid-modifier", first, "invalid statement modifiers");
     }
@@ -1924,8 +1896,7 @@ pub ParsedFile build_recovering_with_options(
     SourceId source,
     Vector(Token, Memory) tokens,
     &inout DiagnosticBag diagnostics, ParserOptions options
-) raises CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) {
     if (context.contains(source) == false || tokens.is_empty()) { raise SourceMapError { }; }
     usize token_index = usize(0);
     usize previous_end = usize(0);
@@ -1972,22 +1943,20 @@ pub ParsedFile build_strict(
     SourceId source,
     Vector(Token, Memory) tokens,
     &inout DiagnosticBag diagnostics
-) raises ParseFailed, CapacityError, LayoutError, AllocationError, BoundsError,
-         SourceMapError, ArenaHandleError {
+) raises ParseFailed {
     ParsedFile file = build_recovering(context, source, tokens, diagnostics);
     if (file.has_errors()) { raise ParseFailed { }; }
     return file;
 }
 
-bool token_at_invalid(&in ParserState parser, usize index) raises BoundsError {
+bool token_at_invalid(&in ParserState parser, usize index) {
     return parser.file.token(index).is_invalid();
 }
-SourceSpan token_span_at(&in ParserState parser, usize index) raises BoundsError {
+SourceSpan token_span_at(&in ParserState parser, usize index) {
     return parser.file.token(index).source_location();
 }
 
-SourceSpan byte_span(&in SourceMap context, SourceId source, usize start, usize end)
-    raises SourceMapError {
+SourceSpan byte_span(&in SourceMap context, SourceId source, usize start, usize end) {
     usize line = context.line_for_offset(source, start);
     return source_span(source, start, end, line,
         start - context.line_start(source, line) + usize(1));
@@ -1996,7 +1965,7 @@ SourceSpan byte_span(&in SourceMap context, SourceId source, usize start, usize 
 ArenaHandle(SyntaxNode) parse_formatted_string(
     &inout ParserState parser, &in SourceMap context,
     &inout DiagnosticBag diagnostics, SourceSpan span
-) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+) {
     SourceId source = span.source_id();
     usize parts = child_list(parser);
     usize index = span.start_offset() + usize(2);
@@ -2077,7 +2046,7 @@ ArenaHandle(SyntaxNode) parse_formatted_string(
 ArenaHandle(SyntaxNode) parse_expression(
     &inout ParserState parser, &in SourceMap context,
     &inout DiagnosticBag diagnostics, u32 minimum
-) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+) {
     if (parser.nesting >= parser.maximum_nesting) {
         SourceSpan span = current_span(parser);
         record_error(parser, diagnostics, "parse.nesting-limit", span, "parser nesting limit exceeded");
@@ -2093,7 +2062,7 @@ ArenaHandle(SyntaxNode) parse_expression(
 ArenaHandle(SyntaxNode) parse_type_syntax(
     &inout ParserState parser, &in SourceMap context,
     &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+) {
     if (parser.nesting >= parser.maximum_nesting) {
         SourceSpan span = current_span(parser);
         record_error(parser, diagnostics, "parse.nesting-limit", span, "parser nesting limit exceeded");
@@ -2109,7 +2078,7 @@ ArenaHandle(SyntaxNode) parse_type_syntax(
 ArenaHandle(SyntaxNode) parse_declaration(
     &inout ParserState parser, &in SourceMap context,
     &inout DiagnosticBag diagnostics, bool in_block
-) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+) {
     if (parser.nesting >= parser.maximum_nesting) {
         SourceSpan span = current_span(parser);
         record_error(parser, diagnostics, "parse.nesting-limit", span, "parser nesting limit exceeded");
@@ -2125,7 +2094,7 @@ ArenaHandle(SyntaxNode) parse_declaration(
 ArenaHandle(SyntaxNode) parse_block(
     &inout ParserState parser, &in SourceMap context,
     &inout DiagnosticBag diagnostics, SyntaxKind kind
-) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+) {
     return parse_guarded_block(parser, context, diagnostics, kind, false);
 }
 
@@ -2134,7 +2103,7 @@ ArenaHandle(SyntaxNode) parse_block(
 ArenaHandle(SyntaxNode) parse_guarded_block(
     &inout ParserState parser, &in SourceMap context,
     &inout DiagnosticBag diagnostics, SyntaxKind kind, bool implementation_entries
-) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+) {
     if (parser.nesting >= parser.maximum_nesting) {
         SourceSpan span = current_span(parser);
         record_error(parser, diagnostics, "parse.nesting-limit", span, "parser nesting limit exceeded");
@@ -2148,7 +2117,7 @@ ArenaHandle(SyntaxNode) parse_guarded_block(
     return result;
 }
 
-bool is_keyword(&in ParserState parser, &in SourceMap context) raises BoundsError, SourceMapError {
+bool is_keyword(&in ParserState parser, &in SourceMap context) {
     return token_is(parser, context, "as")
         || token_is(parser, context, "bool")
         || token_is(parser, context, "catch")
@@ -2187,8 +2156,7 @@ bool is_keyword(&in ParserState parser, &in SourceMap context) raises BoundsErro
 }
 
 SourceSpan require_name(&inout ParserState parser, &in SourceMap context,
-    &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError {
+    &inout DiagnosticBag diagnostics) {
     SourceSpan span = current_span(parser);
     if (current_is_identifier(parser) && is_keyword(parser, context) == false) {
         parser.current = parser.current + usize(1);
@@ -2204,8 +2172,7 @@ SourceSpan require_name(&inout ParserState parser, &in SourceMap context,
 }
 
 SourceSpan parse_path(&inout ParserState parser, &in SourceMap context,
-    &inout DiagnosticBag diagnostics)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError {
+    &inout DiagnosticBag diagnostics) {
     SourceSpan path = require_name(parser, context, diagnostics);
     while (advance_if(parser, context, ".")) {
         SourceSpan name = require_name(parser, context, diagnostics);
@@ -2217,7 +2184,7 @@ SourceSpan parse_path(&inout ParserState parser, &in SourceMap context,
 ArenaHandle(SyntaxNode) insert_metadata_children_node(
     &inout ParserState parser, SyntaxKind kind, SourceSpan span, SourceSpan text,
     u32 flags, SourceSpan extra, usize children
-) raises CapacityError, LayoutError, AllocationError, BoundsError, ArenaHandleError {
+) {
     ChildRange range = finish_list(parser, children);
     return insert_node(parser, kind, span, NodeDraft.metadata(text, extra, flags, range));
 }
@@ -2225,7 +2192,7 @@ ArenaHandle(SyntaxNode) insert_metadata_children_node(
 ArenaHandle(SyntaxNode) insert_operator_children_node(
     &inout ParserState parser, SyntaxKind kind, SourceSpan span, SourceSpan text,
     SyntaxOperator operation, usize children
-) raises CapacityError, LayoutError, AllocationError, BoundsError, ArenaHandleError {
+) {
     ChildRange range = finish_list(parser, children);
     return insert_node(parser, kind, span, NodeDraft.operator(text, operation, range));
 }
@@ -2233,7 +2200,7 @@ ArenaHandle(SyntaxNode) insert_operator_children_node(
 pub ParsedFile build_recovering(
     &in SourceMap context, SourceId source,
     Vector(Token, Memory) tokens, &inout DiagnosticBag diagnostics
-) raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError, ArenaHandleError {
+) {
     ParserOptions options(usize(128));
     return build_recovering_with_options(context, source, tokens, diagnostics, options);
 }

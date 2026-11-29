@@ -25,10 +25,7 @@ import std.memory;
 import bootstrap.memory;
 import std.string;
 
-i32 run(str entry, str root)
-    raises CapacityError, LayoutError, AllocationError, BoundsError, SourceMapError,
-        ArenaHandleError, SyntaxValidationError, FrontendReferenceError,
-        ProjectReferenceError, NameReferenceError, Utf8Error {
+i32 run(str entry, str root) raises Utf8Error {
     ArenaAllocator arena(usize(4096));
     defer arena.deinit();
     Memory memory(arena);
@@ -63,16 +60,6 @@ i32 run(str entry, str root)
 }
 i32 main(&in str[] arguments) {
     try { return run(arguments[1], arguments[2]); }
-    catch CapacityError { return 10; }
-    catch LayoutError { return 11; }
-    catch AllocationError { return 12; }
-    catch BoundsError { return 13; }
-    catch SourceMapError { return 14; }
-    catch ArenaHandleError { return 15; }
-    catch SyntaxValidationError { return 16; }
-    catch FrontendReferenceError { return 17; }
-    catch ProjectReferenceError { return 18; }
-    catch NameReferenceError { return 19; }
     catch Utf8Error { return 20; }
 }
 '''

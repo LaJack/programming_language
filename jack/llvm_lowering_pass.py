@@ -546,9 +546,9 @@ class LLVMLoweringPass:
             elif isinstance(declaration, (HIRTypeDeclaration, HIREnumDeclaration)):
                 declarations.extend((method, declaration.name) for method in declaration.methods)
         for function, owner in declarations:
-            return_type = self._function_return_type(function)
-            parameters = self._function_parameter_types(function, owner)
             name = self._function_name(function, owner)
+            return_type = self._function_return_type(function, name)
+            parameters = self._function_parameter_types(function, owner)
             if function.extern:
                 params = ', '.join(parameters)
                 self.module.declarations.append(
@@ -589,7 +589,7 @@ class LLVMLoweringPass:
             self._return_success(None)
         function = LLVMFunction(
             function_name,
-            self._function_return_type(declaration),
+            self._function_return_type(declaration, function_name),
             tuple(parameters),
             tuple((label, tuple(lines)) for label, lines in builder.blocks),
             span=declaration.span,
@@ -2077,11 +2077,11 @@ class LLVMLoweringPass:
         if declaration is None and self.program_body_fatal:
             self._report_fatal(tag)
             return
-        if declaration is None or not self._returns_errors(declaration.name, declaration.raises):
+        if declaration is None or not self._returns_errors(self._b.function_name, declaration.raises):
             self._b.emit('call void @abort()')
             self._b.terminate('unreachable')
             return
-        result_type = self._function_return_type(declaration)
+        result_type = self._function_return_type(declaration, self._b.function_name)
         own = self._convert_payload(
             payload, self._payload_type(error.name for error in declaration.raises)
         )
@@ -2115,14 +2115,14 @@ class LLVMLoweringPass:
         if declaration is None:
             self._b.terminate('ret i32 0')
             return
-        if not self._returns_errors(declaration.name, declaration.raises):
+        if not self._returns_errors(self._b.function_name, declaration.raises):
             if self._type(declaration.return_type) == 'void':
                 self._b.terminate('ret void')
             else:
                 operand = value.operand if value is not None else 'zeroinitializer'
                 self._b.terminate(f'ret {self._type(declaration.return_type)} {operand}')
             return
-        result_type = self._function_return_type(declaration)
+        result_type = self._function_return_type(declaration, self._b.function_name)
         current = self._b.temp('success')
         self._b.emit(f'{current} = insertvalue {result_type} zeroinitializer, i1 true, 0')
         if self._type(declaration.return_type) != 'void' and value is not None:
@@ -2242,9 +2242,12 @@ class LLVMLoweringPass:
         error can leave it (D22)."""
         return bool(raises) or name in self.fatal_crossings
 
-    def _function_return_type(self, declaration: HIRFunctionDeclaration) -> str:
+    def _function_return_type(
+        self, declaration: HIRFunctionDeclaration, name: str | None = None
+    ) -> str:
+        """`name` is the symbol name, which for a method includes its owner."""
         value_type = self._type(declaration.return_type)
-        if not self._returns_errors(declaration.name, declaration.raises):
+        if not self._returns_errors(name or declaration.name, declaration.raises):
             return value_type
         payload = self._payload_type(error.name for error in declaration.raises)
         key = (value_type, payload.type_name)

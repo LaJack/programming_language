@@ -294,19 +294,21 @@ def fatal_crossings(
                 found = scan(getattr(value, item.name), callees) or found
         return found
 
-    functions: list[HIRFunctionDeclaration] = []
+    # Functions by the name calls use: a method's is qualified by its owner.
+    functions: dict[str, HIRFunctionDeclaration] = {}
     for declaration in declarations:
         if isinstance(declaration, HIRFunctionDeclaration):
-            functions.append(declaration)
+            functions[declaration.name] = declaration
         elif isinstance(declaration, (HIRTypeDeclaration, HIREnumDeclaration)):
-            functions.extend(declaration.methods)
+            for method in declaration.methods:
+                functions[f'{declaration.name}.{method.name}'] = method
     calls: dict[str, set[str]] = {}
     crossing: set[str] = set()
-    for function in functions:
+    for name, function in functions.items():
         callees: set[str] = set()
         if scan(function.body, callees):
-            crossing.add(function.name)
-        calls[function.name] = callees
+            crossing.add(name)
+        calls[name] = callees
     changed = True
     while changed:
         changed = False

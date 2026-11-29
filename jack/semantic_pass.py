@@ -196,6 +196,15 @@ class SemanticScope:
 RUNTIME_SCALAR_TYPES = {'str', 'c_char', 'c_void', *BUILTIN_TYPE_SPECS.keys()}
 
 
+def _source_function_name(name: str) -> str:
+    """A function or method as the source names it: without its module, and a
+    method of a specialized generic type by the type's own name."""
+    owner, dot, method = name.rpartition('.')
+    if not dot:
+        return name.rsplit('$', 1)[-1]
+    return f'{owner.split("$comptime$", 1)[0].rsplit("$", 1)[-1]}.{method.rsplit("$", 1)[-1]}'
+
+
 @dataclass(frozen=True)
 class HandledErrors:
     """The errors the handlers around the current point catch."""
@@ -1420,7 +1429,7 @@ class SemanticPass:
             if span is not None else '<source>'
         )
         function = self.current_function_name
-        owner = f'function "{function.rsplit("$", 1)[-1]}"' if function else 'top-level code'
+        owner = f'function "{_source_function_name(function)}"' if function else 'top-level code'
         errors, _ = self.fatal_sites.setdefault(id(site), (set(), f'{where} in {owner}'))
         errors.add(error_name)
 

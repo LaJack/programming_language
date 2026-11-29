@@ -189,6 +189,32 @@ class FatalPropagationTests(unittest.TestCase):
                 ''')
                 self.assertIn(where, report)
 
+    def test_methods_keep_the_error_convention_when_crossed(self):
+        # Methods are named by their owner, so a fatal error crossing one, a
+        # generic one included, reaches callers with the right convention.
+        printed, report = fatal_run(self, ERRORS + '''
+            fatal A;
+            struct S {
+                i32 value;
+                i32 get(&in self, bool fail) { if (fail) { fa(); } return self.value; }
+            }
+            struct Box(comptime type T) {
+                T value;
+                T get(&in self, bool fail) { if (fail) { fa(); } return self.value; }
+            }
+            i32 twice(&in S s, bool fail) { return s.get(fail) * 2; }
+            i32 main(&in str[] arguments) {
+                S s = S { value = 21 };
+                Box(i32) b = Box(i32) { value = 4 };
+                print(twice(s, false));
+                print(b.get(false));
+                print(b.get(true));
+                return 0;
+            }
+        ''')
+        self.assertEqual(['42', '4'], printed)
+        self.assertIn('in function "Box.get"', report)
+
     def test_top_level_code(self):
         printed, report = fatal_run(self, ERRORS + 'fatal A;\nprint(1);\nfa();\nprint(2);\n')
         self.assertEqual(['1'], printed)

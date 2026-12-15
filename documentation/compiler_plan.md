@@ -145,10 +145,9 @@ From `compiler/`:
     escape.jack declared a local `window` in a module with a function
     `window`; vectors.jack and entry.jack used modules without importing
     them.
-  - Open spec point: a comptime pointer parameter, such as
-    `comptime volatile Gpio* port` in registers.jack, has no mode. The
-    checker exempts comptime parameters from "a pointer parameter needs in,
-    out or inout"; the spec should say so, or the examples change.
+  - A comptime pointer parameter, such as `comptime volatile Gpio* port` in
+    registers.jack, takes no mode: pointer_parameters.jack now says so, and
+    the checker exempts it.
 - Next: milestone 3, layout and reflection. Its examples need a 32-bit
   example target (`usize` is 4 bytes); `sema/ty.rs` fixes it for now.
 

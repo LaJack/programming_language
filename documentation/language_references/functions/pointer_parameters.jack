@@ -41,6 +41,13 @@ void reset(Packet* packet) {  // error: a pointer parameter needs in, out or ino
     ...
 }
 
+// A comptime pointer parameter takes no mode: like a comptime pointer
+// constant, it is an address known at compile time, and its type says what
+// the function may do through it
+void clear(comptime volatile u32* register) {
+    *register = 0;
+}
+
 // Slice parameters too: in makes the elements read-only
 usize sum(in u8[] data) {
     data[0] = 0;  // error: data is an in parameter

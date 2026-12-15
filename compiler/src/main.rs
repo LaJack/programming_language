@@ -60,6 +60,7 @@ fn run_examples(dir: Option<PathBuf>) -> ExitCode {
         return ExitCode::FAILURE;
     }
     let (mut complete, mut unexpected, mut pending, mut undeclared) = (0, 0, 0, 0);
+    let (mut values, mut wrong, mut unevaluated) = (0, 0, 0);
     for path in &files {
         let report = match examples::check_path(&dir, path) {
             Ok(report) => report,
@@ -70,6 +71,21 @@ fn run_examples(dir: Option<PathBuf>) -> ExitCode {
         };
         for diag in &report.unexpected {
             println!("{}", diag.render(&report.source));
+        }
+        for check in report.wrong_values() {
+            let computed = examples::show_value(check.computed.as_ref().unwrap());
+            println!(
+                "{}:{}: the example states {:?}, the compiler computes {computed}",
+                report.source.name, check.line, check.stated
+            );
+        }
+        values += report.values.len();
+        wrong += report.wrong_values().count();
+        for check in report.values.iter().filter(|v| v.computed.is_none()) {
+            unevaluated += 1;
+            if std::env::var_os("JACKC_PENDING").is_some() {
+                println!("{}:{}: value not computed yet: {:?}", report.source.name, check.line, check.stated);
+            }
         }
         if std::env::var_os("JACKC_PENDING").is_some() {
             for line in &report.pending {
@@ -103,8 +119,8 @@ fn run_examples(dir: Option<PathBuf>) -> ExitCode {
     }
     println!(
         "{} examples: {complete} complete, {unexpected} unexpected errors, {pending} error lines pending, \
-         {undeclared} undeclared names",
+         {undeclared} undeclared names; {values} stated values: {wrong} wrong, {unevaluated} not computed yet",
         files.len()
     );
-    if unexpected == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+    if unexpected == 0 && wrong == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }

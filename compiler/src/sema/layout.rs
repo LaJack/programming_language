@@ -1,0 +1,506 @@
+//! Layout (milestone 3): sizes, alignments and offsets on the reference
+//! target, the rules that keep a structure's layout exact, and which types
+//! accept every bit pattern (see "Structures", "Tagged unions" and
+//! "Memory-mapped I/O").
+
+use std::rc::Rc;
+
+use super::resolve::int_value;
+use super::ty::{Const, POINTER_BYTES, Ty, TypeId};
+use super::{Checker, TypeKind};
+use crate::ast::{self, Annotation, DeclKind};
+use crate::source::Span;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Layout {
+    /// In bytes, on its own.
+    pub size: u64,
+    /// In bytes.
+    pub align: u64,
+    /// The width inside a structure, in bits: a `bool` takes one bit there.
+    pub bits: u64,
+}
+
+impl Layout {
+    /// A type of whole bytes, aligned like a scalar of its size.
+    fn bytes(size: u64) -> Layout {
+        Layout { size, align: natural_alignment(size), bits: size * 8 }
+    }
+}
+
+/// A scalar's alignment: the largest power of two that divides its size.
+pub fn natural_alignment(size: u64) -> u64 {
+    if size == 0 { 1 } else { size.isolate_lowest_one() }
+}
+
+/// The bits that number `count` members: at least one.
+fn tag_bits(count: usize) -> u64 {
+    if count <= 2 { 1 } else { 64 - (count as u64 - 1).leading_zeros() as u64 }
+}
+
+/// A named type's layout, with the offset and width of each field or union
+/// member, in bits from the start, in declaration order. `layout` is None
+/// for a type without a size, or one the compiler cannot know yet.
+pub struct TypeLayout {
+    pub layout: Option<Layout>,
+    pub fields: Vec<(u64, u64)>,
+}
+
+impl TypeLayout {
+    fn unknown() -> TypeLayout {
+        TypeLayout { layout: None, fields: Vec::new() }
+    }
+}
+
+/// A field as the layout needs it.
+struct Field {
+    name: Option<String>,
+    ty: Ty,
+    span: Span,
+    /// `align(N)` on the field.
+    align: Option<u64>,
+}
+
+/// What a structure's annotations say about its layout.
+#[derive(Default)]
+pub struct StructNotes {
+    pub padded: bool,
+    pub align: Option<u64>,
+}
+
+impl Checker<'_> {
+    pub fn layout(&mut self, ty: &Ty) -> Option<Layout> {
+        Some(match ty {
+            Ty::Bool => Layout { size: 1, align: 1, bits: 1 },
+            Ty::Char => Layout::bytes(1),
+            Ty::Int { bits, .. } => Layout::bytes(*bits as u64 / 8),
+            Ty::Float { .. } => Layout::bytes((ty.bit_width()? as u64).div_ceil(8)),
+            Ty::Bits(n) => {
+                let size = (*n as u64).div_ceil(8);
+                Layout { size, align: natural_alignment(size), bits: *n as u64 }
+            }
+            Ty::Pointer(_) | Ty::Function(_) => Layout::bytes(POINTER_BYTES),
+            // A pointer and a length.
+            Ty::Str | Ty::Slice(_) => {
+                Layout { size: 2 * POINTER_BYTES, align: POINTER_BYTES, bits: 16 * POINTER_BYTES }
+            }
+            // Laid out like a padded structure of the bytes, then a usize
+            // length: the compiler's choice, which the spec leaves open.
+            Ty::StringN(n) => {
+                let size = n.next_multiple_of(POINTER_BYTES) + POINTER_BYTES;
+                Layout { size, align: POINTER_BYTES, bits: size * 8 }
+            }
+            Ty::Array(of, n) => {
+                let e = self.layout(of)?;
+                Layout { size: e.size * n, align: e.align, bits: e.bits * n }
+            }
+            Ty::Named(id) => return self.type_layout(*id).layout,
+            _ => return None,
+        })
+    }
+
+    /// A named type's layout, computed once. Its errors are the
+    /// declaration's; a generic type's are checked per specialization with
+    /// the interpreter (milestone 4).
+    pub fn type_layout(&mut self, id: TypeId) -> Rc<TypeLayout> {
+        match self.layouts.get(&id) {
+            Some(Some(l)) => return l.clone(),
+            // A type that contains itself.
+            Some(None) => return Rc::new(TypeLayout::unknown()),
+            None => {}
+        }
+        self.layouts.insert(id, None);
+        let mut errors = Vec::new();
+        let computed = Rc::new(self.compute_layout(id, &mut errors));
+        if self.types[id].args.is_empty() {
+            for (span, message) in errors {
+                self.error(span, message);
+            }
+        }
+        self.layouts.insert(id, Some(computed.clone()));
+        computed
+    }
+
+    fn compute_layout(&mut self, id: TypeId, errors: &mut Vec<(Span, String)>) -> TypeLayout {
+        match self.types[id].kind {
+            TypeKind::Opaque => TypeLayout::unknown(),
+            TypeKind::Enum | TypeKind::Errors => {
+                let layout = match self.types[id].backing.clone() {
+                    Some(backing) => self.layout(&backing),
+                    None => {
+                        let bits = tag_bits(self.members(id).len());
+                        let size = bits.div_ceil(8);
+                        Some(Layout { size, align: natural_alignment(size), bits })
+                    }
+                };
+                TypeLayout { layout, fields: Vec::new() }
+            }
+            TypeKind::Struct => self.struct_layout(id, errors).unwrap_or_else(TypeLayout::unknown),
+            TypeKind::Union => self.union_layout(id, errors).unwrap_or_else(TypeLayout::unknown),
+        }
+    }
+
+    /// The fields of a structure or the members of a union, with their
+    /// resolved types.
+    fn fields(&mut self, id: TypeId) -> Option<Vec<Field>> {
+        let decl = self.types[id].decl?;
+        let entry = self.decls[decl].decl.clone();
+        let ast_members = match &entry.kind {
+            DeclKind::Struct { members: Some(members), .. } | DeclKind::Union { members, .. } => members,
+            _ => return None,
+        };
+        let members = self.members(id);
+        let ctx = self.instance_ctx(id);
+        let mut fields = Vec::new();
+        let ast_fields = ast_members.iter().filter_map(|m| match m {
+            ast::Member::Field { annotations, span, .. } => Some((annotations, *span)),
+            _ => None,
+        });
+        for ((annotations, span), member) in ast_fields.zip(members) {
+            let align = self.in_ctx(ctx.clone(), |c| c.align_annotation(annotations));
+            fields.push(Field { name: member.name, ty: member.ty, span, align });
+        }
+        Some(fields)
+    }
+
+    /// The value of an `align(N)` annotation, if there is one.
+    pub fn align_annotation(&mut self, annotations: &[(Annotation, Span)]) -> Option<u64> {
+        let expr = annotations.iter().find_map(|(a, _)| match a {
+            Annotation::Align(e) => Some(e.clone()),
+            _ => None,
+        })?;
+        match self.const_eval(&expr) {
+            Const::Int(n) if n > 0 && (n as u64).is_power_of_two() => Some(n as u64),
+            Const::Int(_) => {
+                self.error(expr.span, "an alignment is a power of two");
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// A structure's `padded` and `align(N)`.
+    pub fn struct_notes(&mut self, id: TypeId) -> StructNotes {
+        let Some(decl) = self.types[id].decl else { return StructNotes::default() };
+        let annotations = self.decls[decl].decl.qualifiers.annotations.clone();
+        let ctx = self.instance_ctx(id);
+        StructNotes {
+            padded: annotations.iter().any(|(a, _)| matches!(a, Annotation::Padded)),
+            align: self.in_ctx(ctx, |c| c.align_annotation(&annotations)),
+        }
+    }
+
+    fn struct_layout(&mut self, id: TypeId, errors: &mut Vec<(Span, String)>) -> Option<TypeLayout> {
+        let decl = self.types[id].decl?;
+        let entry = self.decls[decl].decl.clone();
+        let DeclKind::Struct { backing: backing_type, .. } = &entry.kind else { return None };
+        let type_name = self.types[id].name.clone();
+        let closing = Span { start: entry.span.end.saturating_sub(1), end: entry.span.end };
+        let fields = self.fields(id)?;
+        let mut layouts = Vec::new();
+        for field in &fields {
+            if let Ty::Named(f) = field.ty
+                && self.types[f].kind == TypeKind::Opaque
+            {
+                let name = self.types[f].name.clone();
+                errors.push((field.span, format!("{name} has no size: it is used behind a pointer only")));
+            }
+            layouts.push(self.layout(&field.ty));
+        }
+
+        // A backed structure: one word, which the fields fill exactly.
+        if let Some(backing) = self.types[id].backing.clone() {
+            let word = self.layout(&backing);
+            if !matches!(backing, Ty::Bits(8 | 16 | 32 | 64) | Ty::Unknown)
+                && let Some(t) = backing_type
+            {
+                errors.push((t.span, "a backed structure is b8, b16, b32 or b64".into()));
+            }
+            if self.types[id].elided {
+                return Some(TypeLayout { layout: word, fields: Vec::new() });
+            }
+            let mut offsets = Vec::new();
+            let mut position = 0;
+            for l in &layouts {
+                let width = (*l)?.bits;
+                offsets.push((position, width));
+                position += width;
+            }
+            if let Some(word) = word
+                && position != word.bits
+            {
+                errors.push((closing, format!("the fields take {position} bits, not {}", word.bits)));
+            }
+            return Some(TypeLayout { layout: word, fields: offsets });
+        }
+        if self.types[id].elided {
+            return None;
+        }
+
+        let notes = self.struct_notes(id);
+        let mut position: u64 = 0;
+        let mut align = 1;
+        let mut offsets = Vec::new();
+        for (field, l) in fields.iter().zip(&layouts) {
+            let l = (*l)?;
+            let width = l.bits;
+            let whole = width % 8 == 0 && width > 0;
+            let field_align = if whole { l.align.max(field.align.unwrap_or(1)) } else { 1 };
+            let in_one_byte = |position: u64| width > 0 && position / 8 == (position + width - 1) / 8;
+            if notes.padded {
+                if whole {
+                    position = position.next_multiple_of(field_align * 8);
+                } else if !in_one_byte(position) {
+                    position = position.next_multiple_of(8);
+                }
+            }
+            let name = field.name.clone().unwrap_or_else(|| "the reserved field".into());
+            if !in_one_byte(position) && !whole {
+                errors.push((field.span, format!("{name} is not whole bytes and does not fit in one")));
+            } else if !in_one_byte(position) && !position.is_multiple_of(8) {
+                errors.push((field.span, format!("{name} starts in the middle of a byte")));
+            } else if whole && position.is_multiple_of(8) {
+                let required = notes.align.map_or(field_align, |a| a.min(field_align));
+                if !(position / 8).is_multiple_of(required) {
+                    let shown = self.show(&field.ty);
+                    let offset = position / 8;
+                    errors.push((
+                        field.span,
+                        format!("{name} is at offset {offset}, and {shown} needs a multiple of {required}"),
+                    ));
+                }
+            }
+            if whole {
+                align = align.max(field_align);
+            }
+            offsets.push((position, width));
+            position += width;
+        }
+        if !position.is_multiple_of(8) {
+            if notes.padded {
+                position = position.next_multiple_of(8);
+            } else {
+                let missing = 8 - position % 8;
+                errors.push((closing, format!("{type_name} ends in the middle of a byte; add a reserved b{missing}")));
+                position = position.next_multiple_of(8);
+            }
+        }
+        let align = notes.align.unwrap_or(align);
+        let mut size = position / 8;
+        if notes.padded {
+            size = size.next_multiple_of(align);
+        }
+        Some(TypeLayout { layout: Some(Layout { size, align, bits: size * 8 }), fields: offsets })
+    }
+
+    /// Whether a type is `Optional(T*)`, which the compiler lays out as a
+    /// pointer, with `none` stored as address 0.
+    pub fn optional_pointer(&self, id: TypeId) -> bool {
+        let info = &self.types[id];
+        info.decl.is_some_and(|d| self.decls[d].module == 0)
+            && info.name.starts_with("Optional(")
+            && matches!(info.args.first(), Some((_, Const::Type(Ty::Pointer(_)))))
+    }
+
+    fn union_layout(&mut self, id: TypeId, errors: &mut Vec<(Span, String)>) -> Option<TypeLayout> {
+        if self.optional_pointer(id) {
+            return Some(TypeLayout { layout: Some(Layout::bytes(POINTER_BYTES)), fields: Vec::new() });
+        }
+        let fields = self.fields(id)?;
+        if self.types[id].elided {
+            return None;
+        }
+        let mut payload_bits = 0;
+        let mut payload_align = 1;
+        let mut payloads = Vec::new();
+        for field in &fields {
+            let l = if field.ty == Ty::Void { Layout { size: 0, align: 1, bits: 0 } } else { self.layout(&field.ty)? };
+            payload_bits = payload_bits.max(l.bits);
+            if l.bits % 8 == 0 {
+                payload_align = payload_align.max(l.align);
+            }
+            payloads.push(l);
+        }
+        let (tag_width, size, align) = match self.types[id].backing.clone() {
+            // A backed tag keeps its width: the payload must be aligned
+            // after it.
+            Some(tag) => {
+                let t = self.layout(&tag)?;
+                for (field, l) in fields.iter().zip(&payloads) {
+                    if l.bits % 8 != 0 || l.bits == 0 {
+                        continue;
+                    }
+                    if t.bits % 8 != 0 || (t.bits / 8) % l.align != 0 {
+                        let shown = self.show(&field.ty);
+                        let offset = t.bits as f64 / 8.0;
+                        errors.push((
+                            field.span,
+                            format!("the payload is at offset {offset}, and {shown} needs a multiple of {}", l.align),
+                        ));
+                    }
+                }
+                ((t.bits), (t.bits + payload_bits).div_ceil(8), t.align.max(payload_align))
+            }
+            None => {
+                let t = tag_bits(fields.len());
+                if t + payload_bits <= 8 {
+                    (t, 1, 1)
+                } else {
+                    // The tag takes whole bytes, at least the payload's
+                    // alignment, so that the payload area starts aligned.
+                    let tag_bytes = t.div_ceil(8).max(payload_align);
+                    (
+                        tag_bytes * 8,
+                        tag_bytes + payload_bits.div_ceil(8),
+                        payload_align.max(natural_alignment(tag_bytes)),
+                    )
+                }
+            }
+        };
+        let offsets = payloads.iter().map(|l| (tag_width, l.bits)).collect();
+        Some(TypeLayout { layout: Some(Layout { size, align, bits: size * 8 }), fields: offsets })
+    }
+
+    /// Checks that an array's elements can follow each other: an element's
+    /// size is a multiple of its alignment.
+    pub fn check_array_element(&mut self, element: &Ty, span: Span) {
+        if let Some(l) = self.layout(element)
+            && l.size % l.align != 0
+        {
+            let shown = self.show(element);
+            self.error(span, format!("{shown} takes {} bytes, not a multiple of {}", l.size, l.align));
+        }
+    }
+
+    // ------------------------------------------------------- bit patterns
+
+    /// The values of a backed enum's members.
+    pub fn enum_values(&mut self, id: TypeId) -> Vec<Option<i128>> {
+        let Some(decl) = self.types[id].decl else { return Vec::new() };
+        let DeclKind::Enum { members, .. } = &self.decls[decl].decl.kind.clone() else { return Vec::new() };
+        let ctx = self.instance_ctx(id);
+        members
+            .iter()
+            .map(|m| match &m.value {
+                Some(ast::Expr { kind: ast::ExprKind::Int(text), .. }) => int_value(text),
+                Some(e) => match self.in_ctx(ctx.clone(), |c| c.const_eval(e)) {
+                    Const::Int(n) => Some(n),
+                    _ => None,
+                },
+                None => None,
+            })
+            .collect()
+    }
+
+    /// The first pattern of its backing type that a backed enum has no
+    /// member for, written like a literal of that type.
+    fn missing_pattern(&mut self, id: TypeId, backing: &Ty) -> Option<String> {
+        let values = self.enum_values(id);
+        if values.iter().any(Option::is_none) {
+            return None;
+        }
+        let values: Vec<i128> = values.into_iter().flatten().collect();
+        let (signed, width) = match backing {
+            Ty::Int { signed, bits } => (*signed, *bits),
+            Ty::Bits(n) => (false, *n),
+            _ => return None,
+        };
+        let limit = if signed { 1i128 << (width - 1) } else { 1i128 << width };
+        let candidates = (0..=values.len() as i128).take_while(|v| *v < limit);
+        let negatives = (1..=values.len() as i128 + 1).map(|v| -v).take_while(|v| signed && *v >= -limit);
+        let missing = candidates.chain(negatives).find(|v| !values.contains(v))?;
+        Some(match backing {
+            Ty::Bits(n) if *n < 8 => format!("0b{missing:0width$b}", width = *n as usize),
+            Ty::Bits(n) => format!("0x{missing:0width$X}", width = n.div_ceil(4) as usize),
+            _ => missing.to_string(),
+        })
+    }
+
+    /// Why a type does not accept every bit pattern, or None when it does
+    /// (see "Memory-mapped I/O"). With `checked`, a backed enum that some
+    /// patterns miss is accepted, since a `.from` copy checks it. `packed`
+    /// is inside a structure, where a `bool` is one bit.
+    pub fn rejects_patterns(&mut self, ty: &Ty, checked: bool, packed: bool) -> Option<String> {
+        match ty {
+            Ty::Bool if !packed => Some("a bool on its own has two valid patterns".into()),
+            Ty::Array(of, _) => self.rejects_patterns(of, checked, packed),
+            Ty::Pointer(_) | Ty::Slice(_) | Ty::Str | Ty::Function(_) => {
+                Some(format!("{} is a pointer, which does not accept every pattern", self.show(ty)))
+            }
+            Ty::StringN(_) => Some(format!("{} has a length, which does not accept every pattern", self.show(ty))),
+            Ty::Named(id) => self.named_rejects_patterns(*id, checked),
+            _ => None,
+        }
+    }
+
+    fn named_rejects_patterns(&mut self, id: TypeId, checked: bool) -> Option<String> {
+        let name = self.types[id].name.clone();
+        match self.types[id].kind {
+            TypeKind::Enum => match self.types[id].backing.clone() {
+                None => Some(format!("{name} is a plain enum")),
+                Some(_) if checked => None,
+                Some(backing) => {
+                    self.missing_pattern(id, &backing).map(|pattern| format!("{name} has no member for {pattern}"))
+                }
+            },
+            TypeKind::Errors => Some(format!("{name} is an error set")),
+            TypeKind::Union if self.optional_pointer(id) => Some(format!("{name} is a pointer: only C can pass one")),
+            TypeKind::Union => Some(format!("{name} is a union")),
+            TypeKind::Opaque => None,
+            TypeKind::Struct => {
+                if self.struct_notes(id).padded {
+                    return Some(format!("{name} is padded"));
+                }
+                for member in self.members(id) {
+                    if matches!(member.ty, Ty::Pointer(_) | Ty::Slice(_) | Ty::Str | Ty::Function(_)) {
+                        return Some(format!("{name} has a pointer field, which does not accept every pattern"));
+                    }
+                    if let Some(reason) = self.rejects_patterns(&member.ty, checked, true) {
+                        return Some(reason);
+                    }
+                }
+                None
+            }
+        }
+    }
+
+    /// Why a type cannot be read through a volatile pointer, if it cannot.
+    /// Each field of a plain structure is a register; a backed structure or
+    /// a scalar is one, of 1, 2, 4 or 8 bytes.
+    pub fn register_error(&mut self, ty: &Ty) -> Option<String> {
+        if let Ty::Named(id) = ty
+            && self.types[*id].kind == TypeKind::Struct
+            && self.types[*id].backing.is_none()
+        {
+            let id = *id;
+            let name = self.types[id].name.clone();
+            let notes = self.struct_notes(id);
+            if notes.padded {
+                return Some(format!("{name} is padded"));
+            }
+            if notes.align == Some(1) {
+                return Some(format!("{name} is align(1): its fields are not aligned registers"));
+            }
+            for member in self.members(id) {
+                if member.name.is_some()
+                    && let Some(reason) = self.register_error(&member.ty)
+                {
+                    return Some(reason);
+                }
+            }
+            return None;
+        }
+        if let Ty::Array(of, _) = ty {
+            return self.register_error(of);
+        }
+        if let Some(reason) = self.rejects_patterns(ty, false, false) {
+            return Some(reason);
+        }
+        let l = self.layout(ty)?;
+        if !matches!(l.size, 1 | 2 | 4 | 8) {
+            let shown = self.show(ty);
+            return Some(format!("a register is 1, 2, 4 or 8 bytes; {shown} takes {}", l.size));
+        }
+        None
+    }
+}

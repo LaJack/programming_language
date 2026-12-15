@@ -51,7 +51,10 @@ impl Checker<'_> {
                 TypeSuffix::Pointer => Ty::Pointer(Rc::new(pointer(qualifiers, ty))),
                 TypeSuffix::Slice => Ty::Slice(Rc::new(pointer(qualifiers, ty))),
                 TypeSuffix::Array(length) => match self.const_eval(length) {
-                    Const::Int(n) if n >= 0 => Ty::Array(Rc::new(ty), n as u64),
+                    Const::Int(n) if n >= 0 => {
+                        self.check_array_element(&ty, t.span);
+                        Ty::Array(Rc::new(ty), n as u64)
+                    }
                     _ => Ty::Unknown,
                 },
             };
@@ -65,7 +68,7 @@ impl Checker<'_> {
             TypeBase::Never => Ty::Never,
             TypeBase::Type => Ty::Type,
             TypeBase::Paren(inner) => self.resolve_type(inner),
-            TypeBase::Description(_) => Ty::Unknown,
+            TypeBase::Description(e) => self.type_of_expr(e),
             TypeBase::Function { returns, parameters } => {
                 let returns = self.resolve_type(returns);
                 let params = parameters.iter().map(|p| self.resolve_type(p)).collect();
@@ -96,6 +99,12 @@ impl Checker<'_> {
                 Ty::Unknown
             }
             super::expr::Val::Value(v) if v.ty.is_unknown() => Ty::Unknown,
+            // A type description stands where a type is expected.
+            super::expr::Val::Const(_, Const::Desc(d)) if matches!(*d, super::ty::Desc::Type(_)) => {
+                let super::ty::Desc::Type(t) = &*d else { unreachable!() };
+                t.clone()
+            }
+            super::expr::Val::Const(_, Const::Unknown) => Ty::Unknown,
             _ => {
                 self.error(e.span, "not a type");
                 Ty::Unknown
@@ -164,7 +173,7 @@ impl Checker<'_> {
             Const::Bool(b) => b.to_string(),
             Const::Type(t) => self.show(t),
             Const::Str(s) => format!("{:?}", String::from_utf8_lossy(s)),
-            Const::Unknown => param.to_string(),
+            Const::Desc(_) | Const::List(_) | Const::Unknown => param.to_string(),
         }
     }
 
@@ -315,15 +324,47 @@ impl Checker<'_> {
                 Const::Int(n) => Const::Int(-n),
                 _ => Const::Unknown,
             },
+            ExprKind::Unary(ast::UnaryOp::Not, inner) => match self.const_eval(inner) {
+                Const::Bool(b) => Const::Bool(!b),
+                _ => Const::Unknown,
+            },
             ExprKind::Binary(op, l, r) => {
-                let (Const::Int(a), Const::Int(b)) = (self.const_eval(l), self.const_eval(r)) else {
+                use ast::BinaryOp::*;
+                let (a, b) = (self.const_eval(l), self.const_eval(r));
+                if let (Const::Bool(a), Const::Bool(b)) = (&a, &b) {
+                    return match op {
+                        And => Const::Bool(*a && *b),
+                        Or => Const::Bool(*a || *b),
+                        Eq => Const::Bool(a == b),
+                        Ne => Const::Bool(a != b),
+                        _ => Const::Unknown,
+                    };
+                }
+                if let (Const::Str(a), Const::Str(b), Eq | Ne) = (&a, &b, op) {
+                    return Const::Bool((a == b) == (*op == Eq));
+                }
+                let (Const::Int(a), Const::Int(b)) = (a, b) else {
                     return Const::Unknown;
                 };
-                use ast::BinaryOp::*;
+                let compare = |c: bool| Some(Const::Bool(c));
                 let value = match op {
-                    Add | AddWrap => a.checked_add(b),
-                    Sub | SubWrap => a.checked_sub(b),
-                    Mul | MulWrap => a.checked_mul(b),
+                    Eq => compare(a == b),
+                    Ne => compare(a != b),
+                    Lt => compare(a < b),
+                    Le => compare(a <= b),
+                    Gt => compare(a > b),
+                    Ge => compare(a >= b),
+                    _ => None,
+                };
+                if let Some(value) = value {
+                    return value;
+                }
+                // Wrapping needs the operands' type: the interpreter's job
+                // (milestone 4).
+                let value = match op {
+                    Add => a.checked_add(b),
+                    Sub => a.checked_sub(b),
+                    Mul => a.checked_mul(b),
                     Div if b != 0 => Some(a / b),
                     Rem if b != 0 => Some(a % b),
                     Shl if (0..64).contains(&b) => a.checked_mul(1 << b),
@@ -350,11 +391,13 @@ impl Checker<'_> {
         }
     }
 
-    /// An expression as a comptime value when it denotes a type.
+    /// An expression as a comptime value, when checking it gives one: a
+    /// type, a description, a constant named on a type.
     fn const_type(&mut self, e: &Expr) -> Const {
         let saved = self.diags.len();
         let value = match self.check_expr(e, None) {
             super::expr::Val::Type(ty) => Const::Type(ty),
+            super::expr::Val::Const(_, value) => value,
             _ => Const::Unknown,
         };
         self.diags.truncate(saved);
@@ -377,7 +420,7 @@ impl Checker<'_> {
     pub fn module_item(&self, module: ModRef, name: &str) -> Option<Item> {
         match module {
             ModRef::Known(m) => self.items[m].get(name).copied(),
-            ModRef::Unknown => None,
+            ModRef::StdC | ModRef::Unknown => None,
         }
     }
 
@@ -404,6 +447,16 @@ impl Checker<'_> {
             ("string", Some(n), _) => Ty::StringN(n),
             _ => Ty::Unknown,
         }
+    }
+}
+
+/// Qualifiers written on a type in an expression, such as
+/// `volatile Gpio*`: they apply to its pointer or slice.
+pub fn qualify(qualifiers: &[TypeQualifier], t: Ty) -> Ty {
+    match t {
+        Ty::Pointer(p) => Ty::Pointer(Rc::new(pointer(qualifiers, p.to.clone()))),
+        Ty::Slice(p) => Ty::Slice(Rc::new(pointer(qualifiers, p.to.clone()))),
+        other => other,
     }
 }
 

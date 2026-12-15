@@ -19,15 +19,22 @@ impl Checker<'_> {
             self.error(name.span, "program hooks are declared in the root module");
         }
         match &decl.kind {
-            DeclKind::Var { init, .. } => {
+            DeclKind::Var { init, ty: ast_ty, .. } => {
                 if decl.qualifiers.shared && decl.qualifiers.mutable {
                     self.error(decl.span, "shared already implies mut");
                 }
                 let ty = self.global_type(id);
+                self.check_sized(&ty, ast_ty.span);
+                if decl.qualifiers.external.is_some()
+                    && let Some(reason) = self.rejects_from_c(&ty)
+                {
+                    self.error(decl.span, reason);
+                }
                 if let Some(init) = init {
                     let ctx = self.decl_ctx(id);
                     self.in_ctx(ctx, |c| {
                         c.expect(init, &ty);
+                        c.record_value(decl.span, &ty, init);
                     });
                 }
             }
@@ -42,6 +49,14 @@ impl Checker<'_> {
                 if let DeclKind::Union { tag: Some(_), members, .. } = &decl.kind {
                     self.check_backed_union(tid, members, decl.span);
                 }
+                let padded = decl.qualifiers.annotations.iter().any(|(a, _)| matches!(a, Annotation::Padded));
+                for (annotation, span) in &decl.qualifiers.annotations {
+                    if padded && matches!(annotation, Annotation::ByteOrder(_)) {
+                        self.error(*span, "a padded structure has no byte order");
+                    }
+                }
+                // The layout reports its errors on the declaration.
+                self.type_layout(tid);
             }
             DeclKind::Enum { members, .. } => {
                 let tid = self.instantiate(id, Vec::new());
@@ -137,6 +152,18 @@ impl Checker<'_> {
             if self.optional_out(&pinfo.ty) {
                 self.error(param.ty.span, "an optional pointer cannot be out; use inout");
             }
+            // What C writes through a pointer, or passes to an exported
+            // function, is received from C.
+            let received = match &pinfo.ty {
+                Ty::Pointer(p) if external && matches!(p.access, Access::Out | Access::Inout) => Some(p.to.clone()),
+                t if export && !matches!(t, Ty::Pointer(_) | Ty::Slice(_)) => Some(t.clone()),
+                _ => None,
+            };
+            if let Some(t) = received
+                && let Some(reason) = self.rejects_from_c(&t)
+            {
+                self.error(param.ty.span, reason);
+            }
             if export {
                 if param.comptime {
                     self.error(param.ty.span, "C cannot pass a comptime argument");
@@ -156,6 +183,8 @@ impl Checker<'_> {
             }
             if matches!(info.returns, Ty::Pointer(_)) {
                 self.error(name.span, "C may return 0: return an Optional pointer");
+            } else if let Some(reason) = self.rejects_from_c(&info.returns) {
+                self.error(name.span, reason);
             }
         }
         if annotation(|a| matches!(a, Annotation::Interrupt(_))) {
@@ -198,6 +227,62 @@ impl Checker<'_> {
                 self.error(name.span, format!("{} cannot fail", name.name));
             }
             _ => {}
+        }
+    }
+
+    /// Why a value received from C is not valid, if it may not be: it must
+    /// accept every bit pattern, except that `Optional(T*)` stands for C's
+    /// nullable pointer (see "C types").
+    pub fn rejects_from_c(&mut self, t: &Ty) -> Option<String> {
+        if matches!(t, Ty::Void | Ty::Pointer(_)) {
+            return None;
+        }
+        if let Ty::Named(id) = t
+            && self.optional_pointer(*id)
+        {
+            return None;
+        }
+        let reason = self.rejects_patterns(t, false, false)?;
+        Some(match t {
+            Ty::Named(id) if self.types[*id].kind == TypeKind::Enum && self.types[*id].backing.is_some() => {
+                let backing = self.types[*id].backing.clone().unwrap();
+                format!("{} does not accept every {}: {reason}", self.types[*id].name, self.show(&backing))
+            }
+            _ => reason,
+        })
+    }
+
+    /// A variable's type has a size: an opaque C type is used behind a
+    /// pointer only.
+    pub fn check_sized(&mut self, t: &Ty, span: crate::source::Span) {
+        let mut inner = t;
+        while let Ty::Array(of, _) = inner {
+            inner = of;
+        }
+        if let Ty::Named(id) = inner
+            && self.types[*id].kind == TypeKind::Opaque
+        {
+            let name = self.types[*id].name.clone();
+            self.error(span, format!("{name} has no size: it is used behind a pointer only"));
+        }
+    }
+
+    /// Records the value of an initializer known at compile time, for the
+    /// example runner to compare with the comment that states it. A value
+    /// that does not fit its type is an overflow, which milestone 5 checks.
+    pub fn record_value(&mut self, span: crate::source::Span, ty: &Ty, init: &crate::ast::Expr) {
+        let value = self.const_eval(init);
+        let fits = match (&value, ty) {
+            (Const::Int(v), Ty::Int { signed: true, bits }) => {
+                *v >= -(1i128 << (bits - 1)) && *v < (1i128 << (bits - 1))
+            }
+            (Const::Int(v), Ty::Int { signed: false, bits } | Ty::Bits(bits)) => *v >= 0 && *v < (1i128 << bits),
+            (Const::Int(_), t) => t.is_unknown(),
+            (Const::Bool(_) | Const::Str(_), _) => true,
+            _ => false,
+        };
+        if fits {
+            self.evaluated.push(super::Evaluated { span, value });
         }
     }
 

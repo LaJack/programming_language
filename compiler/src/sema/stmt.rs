@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::expr::{Builtin, Val};
 use super::resolve::same;
 use super::ty::{self, Access, Const, Ty};
-use super::{Binding, Checker, Ctx, Item};
+use super::{Binding, Checker, Ctx, Item, TypeKind};
 use crate::ast::{self, ArmBody, Block, DeclKind, Match, Pattern, Stmt, StmtKind};
 
 impl Checker<'_> {
@@ -44,7 +44,7 @@ impl Checker<'_> {
             }
         }
         if let Some(scope) = self.ctx.scopes.last_mut() {
-            scope.insert(n.to_string(), Binding::Local { ty, mutable, value, span: name.span });
+            scope.insert(n.to_string(), Binding::Local { ty, mutable, value, span: name.span, align: None });
         }
     }
 
@@ -57,12 +57,20 @@ impl Checker<'_> {
                         self.error(decl.span, "shared already implies mut");
                     }
                     let t = self.resolve_type(ty);
+                    self.check_sized(&t, ty.span);
                     if let Some(init) = init {
                         self.expect(init, &t);
+                        self.record_value(decl.span, &t, init);
                     }
                     let value = if decl.qualifiers.comptime { init.as_ref().map(|i| self.const_eval(i)) } else { None };
                     let mutable = (decl.qualifiers.mutable || decl.qualifiers.shared) && !decl.qualifiers.comptime;
+                    let align = self.align_annotation(&decl.qualifiers.annotations);
                     self.declare_local(name, t, mutable, value);
+                    if let Some(Binding::Local { align: slot, .. }) =
+                        self.ctx.scopes.last_mut().and_then(|scope| scope.get_mut(&name.name))
+                    {
+                        *slot = align;
+                    }
                 }
             }
             StmtKind::Expr(e) => {
@@ -73,6 +81,7 @@ impl Checker<'_> {
             }
             StmtKind::Assign { target, op, value } => {
                 let t = self.value_of(target, None);
+                self.check_register_write(target);
                 match op {
                     ast::AssignOp::Assign => {
                         self.expect(value, &t.ty);
@@ -259,6 +268,65 @@ impl Checker<'_> {
                     }
                 }
                 self.declare_local(name, declared, false, None);
+            }
+        }
+    }
+
+    /// Through a volatile pointer, each field of a plain structure is a
+    /// register, written whole: a write inside one is a read and a write
+    /// (see "Memory-mapped I/O").
+    fn check_register_write(&mut self, target: &ast::Expr) {
+        // The steps from the root of the target, outermost last.
+        let mut steps: Vec<Option<&str>> = Vec::new();
+        let mut root = target;
+        loop {
+            match &root.kind {
+                ast::ExprKind::Member(base, member) => {
+                    steps.push(Some(member.name.as_str()));
+                    root = base;
+                }
+                ast::ExprKind::Index(base, _) => {
+                    steps.push(None);
+                    root = base;
+                }
+                ast::ExprKind::Paren(inner) => root = inner,
+                _ => break,
+            }
+        }
+        steps.reverse();
+        let saved = self.diags.len();
+        let mut current = self.value_of(root, None).ty;
+        self.diags.truncate(saved);
+        let mut volatile = false;
+        let mut register: Option<String> = None;
+        let mut last_name = String::new();
+        for step in steps {
+            if let Some(register) = &register {
+                let inner = step.map_or_else(|| format!("an element of {last_name}"), str::to_string);
+                self.error(target.span, format!("{inner} is inside the register {register}; write {register} whole"));
+                return;
+            }
+            if let Ty::Pointer(p) = &current {
+                volatile |= p.volatile;
+                current = p.to.clone();
+            }
+            current = match (step, &current) {
+                (Some(name), Ty::Named(id)) if self.types[*id].kind == TypeKind::Struct => {
+                    match self.members(*id).into_iter().find(|m| m.name.as_deref() == Some(name)) {
+                        Some(m) => m.ty,
+                        None => return,
+                    }
+                }
+                (None, Ty::Array(of, _)) => (**of).clone(),
+                _ => return,
+            };
+            if let Some(name) = step {
+                last_name = name.to_string();
+            }
+            let block = matches!(&current, Ty::Named(id)
+                if self.types[*id].kind == TypeKind::Struct && self.types[*id].backing.is_none());
+            if volatile && !block && !matches!(current, Ty::Array(..)) {
+                register = Some(last_name.clone());
             }
         }
     }

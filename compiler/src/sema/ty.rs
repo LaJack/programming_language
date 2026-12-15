@@ -82,8 +82,7 @@ pub struct Signature {
 
 impl Ty {
     pub fn usize() -> Ty {
-        // The examples are written for a 32-bit target (see compiler_plan.md).
-        Ty::Int { signed: false, bits: 32 }
+        Ty::Int { signed: false, bits: POINTER_BYTES as u32 * 8 }
     }
 
     pub fn is_unknown(&self) -> bool {
@@ -187,17 +186,57 @@ impl fmt::Display for Shown<'_> {
     }
 }
 
-/// A value known at compile time, as far as milestone 2 needs: comptime
-/// arguments of types and array sizes. The interpreter comes with milestone 4.
+/// A value known at compile time, as far as the checker needs: comptime
+/// arguments of types, array sizes, constants and reflection. The
+/// interpreter comes with milestone 4.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Const {
     Int(i128),
     Bool(bool),
     Type(Ty),
     Str(Vec<u8>),
+    /// What `@` gives: a description (see "Reflection").
+    Desc(Rc<Desc>),
+    /// A list of descriptions, such as `@Status.fields`.
+    List(Rc<Vec<Const>>),
     /// Known at compile time, but not computed before milestone 4.
     Unknown,
 }
+
+/// A description, the result of `@`. Types, functions and the target are
+/// described lazily: their members are computed when read.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Desc {
+    Type(Ty),
+    Function(usize),
+    Variable {
+        name: String,
+        ty: Ty,
+    },
+    /// A type's comptime arguments, by parameter name.
+    Arguments(Ty),
+    /// `@target`.
+    Target,
+    /// A description made of named members, such as a field or a
+    /// parameter: each member's name, type and value.
+    Record(Vec<(&'static str, Ty, Const)>),
+}
+
+impl Const {
+    pub fn desc(d: Desc) -> Const {
+        Const::Desc(Rc::new(d))
+    }
+
+    pub fn record(entries: Vec<(&'static str, Ty, Const)>) -> Const {
+        Const::desc(Desc::Record(entries))
+    }
+}
+
+/// The reference target the examples are written for: a 32-bit Cortex-M4,
+/// little-endian (see compiler_plan.md). The real target only matters from
+/// code generation on.
+pub const POINTER_BYTES: u64 = 4;
+pub const REFERENCE_CPU: &str = "cortex-m4";
 
 /// The built-in type a name denotes, if any: `u8`, `bits`, `usize`, `b24`...
 /// Generic built-ins (`int`, `uint`, `bits`, `float`, `string`) return None:
@@ -225,6 +264,22 @@ pub fn builtin_type(name: &str) -> Option<Ty> {
         }
     };
     Some(ty)
+}
+
+/// The C types `std.c` gives on the reference target, as aliases.
+pub fn c_type(name: &str) -> Option<Ty> {
+    let (signed, bits) = match name {
+        "schar" => (true, 8),
+        "uchar" => (false, 8),
+        "short" => (true, 16),
+        "ushort" => (false, 16),
+        "int" | "long" | "ptrdiff_t" | "intptr_t" => (true, 32),
+        "uint" | "ulong" | "size_t" | "uintptr_t" => (false, 32),
+        "longlong" => (true, 64),
+        "ulonglong" => (false, 64),
+        _ => return None,
+    };
+    Some(Ty::Int { signed, bits })
 }
 
 /// Built-in generic types, which take comptime arguments.

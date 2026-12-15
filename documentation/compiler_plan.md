@@ -56,6 +56,11 @@ The examples in `documentation/language_references/` are the test suite.
 - A line ending in `// error: ...` must produce at least one error on that
   line, and no other line may produce one. Messages are not compared at first;
   they can be once they settle.
+- A declaration whose comment starts with a literal, followed by nothing, `:`
+  or `,`, states its value: `comptime usize size = @Packet.size;  // 8`. When
+  the compiler can compute the initializer, it must match; a comment such as
+  `// 5 bytes` states nothing. Values the compiler cannot compute yet are
+  counted apart.
 - `*.expanded.jack` files are illustrative and are not compiled.
 - Names that an example leaves undeclared, such as `Position` or
   `read_sensor()`, are left out on purpose. The runner reports "undeclared"
@@ -116,9 +121,10 @@ From `compiler/`:
 - `cargo test`: the parser's tests, and the examples against
   `tests/expected.txt`. The test prints examples that became complete, to
   add to the list.
-- `cargo run -- examples`: every example, with each unexpected error and a
-  summary. `JACKC_VERBOSE=1` also lists the error lines reported, and
-  `JACKC_LIST_COMPLETE=1` the complete examples.
+- `cargo run -- examples`: every example, with each unexpected error, each
+  wrong stated value, and a summary. `JACKC_VERBOSE=1` also lists the error
+  lines reported, `JACKC_PENDING=1` the pending error lines and the values
+  not computed yet, and `JACKC_LIST_COMPLETE=1` the complete examples.
 - `cargo run -- check FILE...`: parses Jack modules and reports errors.
 
 ## Status
@@ -148,8 +154,31 @@ From `compiler/`:
   - A comptime pointer parameter, such as `comptime volatile Gpio* port` in
     registers.jack, takes no mode: pointer_parameters.jack now says so, and
     the checker exempts it.
-- Next: milestone 3, layout and reflection. Its examples need a 32-bit
-  example target (`usize` is 4 bytes); `sema/ty.rs` fixes it for now.
+- **Milestone 3 done** (2026-12-15): layout and reflection, in
+  `sema/layout.rs` and `sema/reflect.rs`. 71 examples complete, no
+  unexpected error, 85 error lines pending; 72 stated values, none wrong,
+  22 not computed yet (they need the interpreter).
+  - The examples are checked against a reference target, the 32-bit
+    little-endian Cortex-M4 they are written for (`ty::POINTER_BYTES`,
+    `ty::REFERENCE_CPU`). `std.c`'s types are its C types (`c.int` is
+    `i32`). The real target only matters from milestone 6 on.
+  - Layout covers plain, packed, padded, backed and aligned structures,
+    unions and their tags, `Optional(T*)`, enums, arrays and their element
+    rule. Errors are reported on the declaration; a generic structure's
+    errors wait for specialization (milestone 4).
+  - "Accepts every bit pattern" serves volatile pointers (with the register
+    sizes), views, `.from` copies, and values received from C.
+  - Through a volatile pointer, a write inside a register is rejected.
+  - Reflection gives descriptions as comptime values (`Const::Desc`);
+    `stack_size` waits for the open issue above, `@build` and most of
+    `@target` for milestone 4. A comptime `assert` is checked.
+  - The compiler chose what the spec leaves open; to settle in the spec:
+    `string(N)` is laid out as its N bytes, then a `usize` length, padded;
+    `char` accepts every bit pattern; an error set is laid out like a plain
+    enum; the generics of pointers, arrays and slices have no name, and
+    `float`'s arguments no parameter names.
+- Next: milestone 4, the comptime interpreter. Settle the `@f.stack_size`
+  issue first.
 
 `JACKC_PENDING=1 cargo run -- examples` lists the pending error lines, and
 `JACKC_VERBOSE=1` the message reported on each marked line, to compare with

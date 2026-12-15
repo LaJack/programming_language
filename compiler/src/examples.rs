@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 
 use crate::diag::Diagnostic;
 use crate::parser::{Mode, parse};
-use crate::sema::{ModuleInput, check_program};
+use crate::sema::ty::Const;
+use crate::sema::{Evaluated, ModuleInput, check_program, int_value};
 use crate::source::Source;
 
 /// What an example says about a line.
@@ -32,12 +33,83 @@ pub struct Report {
     pub undeclared: Vec<Diagnostic>,
     /// The messages reported on marked lines, by line.
     pub reported: Vec<(usize, String)>,
+    /// The values the example states in comments, with what the compiler
+    /// computed, when it could.
+    pub values: Vec<ValueCheck>,
 }
 
 impl Report {
     pub fn is_complete(&self) -> bool {
-        self.unexpected.is_empty() && self.pending.is_empty()
+        self.unexpected.is_empty() && self.pending.is_empty() && self.wrong_values().next().is_none()
     }
+
+    pub fn wrong_values(&self) -> impl Iterator<Item = &ValueCheck> {
+        self.values.iter().filter(|v| v.computed.as_ref().is_some_and(|c| !v.stated.matches(c)))
+    }
+}
+
+/// A value an example states in a comment after a declaration, such as
+/// `comptime usize size = @Packet.size;  // 8`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Stated {
+    Int(i128),
+    Bool(bool),
+    Str(String),
+}
+
+impl Stated {
+    pub fn matches(&self, value: &Const) -> bool {
+        match (self, value) {
+            (Stated::Int(a), Const::Int(b)) => a == b,
+            (Stated::Bool(a), Const::Bool(b)) => a == b,
+            (Stated::Str(a), Const::Str(b)) => a.as_bytes() == b,
+            _ => false,
+        }
+    }
+}
+
+pub struct ValueCheck {
+    pub line: usize,
+    pub stated: Stated,
+    /// None when the compiler cannot compute the value yet.
+    pub computed: Option<Const>,
+}
+
+/// Shows a computed value like a literal.
+pub fn show_value(value: &Const) -> String {
+    match value {
+        Const::Int(n) => n.to_string(),
+        Const::Bool(b) => b.to_string(),
+        Const::Str(s) => format!("{:?}", String::from_utf8_lossy(s)),
+        other => format!("{other:?}"),
+    }
+}
+
+/// The value a line states: a declaration with an initializer, whose
+/// comment starts with a literal, followed by nothing, `:` or `,`. A comment
+/// such as `// 5 bytes` states no value.
+pub fn stated_value(line: &str) -> Option<Stated> {
+    let at = line.find("// ")?;
+    let code = line[..at].trim();
+    if code.is_empty() || !code.ends_with(';') || !code.contains('=') {
+        return None;
+    }
+    let comment = &line[at + 3..];
+    let (stated, rest) = if let Some(text) = comment.strip_prefix('"') {
+        let end = text.find('"')?;
+        (Stated::Str(text[..end].to_string()), &text[end + 1..])
+    } else if let Some(rest) = comment.strip_prefix("true") {
+        (Stated::Bool(true), rest)
+    } else if let Some(rest) = comment.strip_prefix("false") {
+        (Stated::Bool(false), rest)
+    } else {
+        let negative = comment.starts_with('-');
+        let digits = if negative { &comment[1..] } else { comment };
+        let end = digits.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(digits.len());
+        let value = int_value(&digits[..end])?;
+        (Stated::Int(if negative { -value } else { value }), &digits[end..])
+    };
+    (rest.is_empty() || rest.starts_with([':', ','])).then_some(stated)
 }
 
 /// Every example under `dir`, sorted, without the illustrative
@@ -116,8 +188,9 @@ fn module_name(marker: &str) -> String {
 /// Compiles an example as far as the compiler goes, and returns its
 /// diagnostics. A module example may hold several programs: a module whose
 /// name repeats, such as `// main.jack, another version`, starts a new one.
-pub fn diagnose(source: &Source) -> Vec<Diagnostic> {
+pub fn diagnose(source: &Source) -> (Vec<Diagnostic>, Vec<Evaluated>) {
     let mut diags = Vec::new();
+    let mut evaluated = Vec::new();
     let mut programs: Vec<Vec<ModuleInput>> = Vec::new();
     match module_ranges(source) {
         Some(ranges) => {
@@ -139,16 +212,16 @@ pub fn diagnose(source: &Source) -> Vec<Diagnostic> {
         }
     }
     for program in programs {
-        check_program(program, &mut diags);
+        evaluated.extend(check_program(program, &mut diags));
     }
-    diags
+    (diags, evaluated)
 }
 
 /// Checks an example: every diagnostic must fall on a marked line, and each
 /// required line is either covered or pending.
 pub fn check(source: Source) -> Report {
     let marks = marked_lines(&source);
-    let diags = diagnose(&source);
+    let (diags, evaluated) = diagnose(&source);
     let mut covered = std::collections::BTreeSet::new();
     let mut unexpected = Vec::new();
     let mut undeclared = Vec::new();
@@ -169,7 +242,16 @@ pub fn check(source: Source) -> Report {
     }
     let required = marks.iter().filter(|(_, mark)| **mark == Mark::Required).map(|(&line, _)| line);
     let (covered_lines, pending): (Vec<usize>, Vec<usize>) = required.partition(|line| covered.contains(line));
-    Report { source, unexpected, pending, covered: covered_lines, undeclared, reported }
+    let mut values = Vec::new();
+    for line in 1..=source.line_count() {
+        if marks.contains_key(&line) {
+            continue;
+        }
+        let Some(stated) = stated_value(source.line_text(line)) else { continue };
+        let computed = evaluated.iter().find(|e| source.line_of(e.span.start) == line).map(|e| e.value.clone());
+        values.push(ValueCheck { line, stated, computed });
+    }
+    Report { source, unexpected, pending, covered: covered_lines, undeclared, reported, values }
 }
 
 /// Reads and checks one example; its name is relative to `root`.

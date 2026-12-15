@@ -26,6 +26,9 @@ pub enum Val {
         receiver: bool,
     },
     Builtin(Builtin),
+    /// A value known at compile time, with its type: reflection, a
+    /// comptime constant named on a type, an array's length.
+    Const(Ty, Const),
     Unknown,
 }
 
@@ -104,6 +107,7 @@ impl Checker<'_> {
     pub fn value_of(&mut self, e: &Expr, expected: Option<&Ty>) -> Value {
         match self.check_expr(e, expected) {
             Val::Value(v) => v,
+            Val::Const(ty, _) => Value { ty, place: Some(false) },
             Val::Type(_) => Value::of(Ty::Type),
             Val::Func { decl, instance, receiver: false } => {
                 let info = self.signature(decl, instance);
@@ -193,10 +197,9 @@ impl Checker<'_> {
             ExprKind::Describe(target) => {
                 if !describable(target) {
                     self.error(e.span, "@ applies to a name or a type, not to other expressions");
-                } else if !matches!(&target.kind, ExprKind::Name(n) if n == "target" || n == "build") {
-                    self.check_expr(target, None);
+                    return Val::Unknown;
                 }
-                Val::Unknown
+                self.describe(target)
             }
             ExprKind::Member(base, member) => self.check_member(e, base, member),
             ExprKind::NamedMember(base, name) => {
@@ -215,7 +218,10 @@ impl Checker<'_> {
                 Val::Type(t) => Val::Type(Ty::pointer(t, Access::ReadWrite)),
                 _ => Val::Unknown,
             },
-            ExprKind::Qualified(_, inner) => self.check_expr(inner, None),
+            ExprKind::Qualified(qualifiers, inner) => match self.check_expr(inner, None) {
+                Val::Type(t) => Val::Type(super::resolve::qualify(qualifiers, t)),
+                other => other,
+            },
             ExprKind::Type(t) => Val::Type(self.resolve_type(t)),
             ExprKind::StructLiteral { ty, base, entries, elided } => {
                 self.check_struct_literal(e, ty, base.as_deref(), entries, *elided)
@@ -399,6 +405,15 @@ impl Checker<'_> {
             | Val::BuiltinGeneric(_)
             | Val::Builtin(_) => Val::Unknown,
             Val::Func { .. } => Val::Unknown,
+            Val::Const(_, Const::Desc(d)) => self.describe_member(&d, member),
+            Val::Const(_, Const::List(items)) if name == "length" => {
+                Val::Const(Ty::usize(), Const::Int(items.len() as i128))
+            }
+            Val::Const(ty, _) => self.value_member(Value { ty, place: Some(false) }, member),
+            Val::Module(ModRef::StdC) => match ty::c_type(name) {
+                Some(t) => Val::Type(t),
+                None => Val::Unknown,
+            },
             Val::Module(ModRef::Known(m)) => match self.items[m].get(name).copied() {
                 Some(item) => {
                     if let Item::Decl(id) = item
@@ -451,13 +466,17 @@ impl Checker<'_> {
                 DeclKind::Function { .. } => Val::Func { decl, instance: Some(id), receiver: false },
                 _ => {
                     let ctx = self.instance_ctx(id);
-                    let ty = match &self.decls[decl].decl.kind {
-                        DeclKind::Var { ty, .. } => {
-                            let ty = ty.clone();
-                            self.in_ctx(ctx, |c| c.resolve_type(&ty))
-                        }
-                        _ => Ty::Unknown,
+                    let entry = self.decls[decl].decl.clone();
+                    let DeclKind::Var { ty, init, .. } = &entry.kind else {
+                        return Val::Value(Value { ty: Ty::Unknown, place: Some(false) });
                     };
+                    let ty = self.in_ctx(ctx.clone(), |c| c.resolve_type(ty));
+                    if entry.qualifiers.comptime
+                        && let Some(init) = init
+                    {
+                        let value = self.in_ctx(ctx, |c| c.const_eval(init));
+                        return Val::Const(ty, value);
+                    }
                     Val::Value(Value { ty, place: Some(false) })
                 }
             };
@@ -508,7 +527,7 @@ impl Checker<'_> {
                 self.error(member.span, format!("{type_name} has no field {name}"));
                 Val::Unknown
             }
-            Ty::Array(_, _) if name == "length" => Val::Value(Value { ty: Ty::usize(), place: Some(false) }),
+            Ty::Array(_, n) if name == "length" => Val::Const(Ty::usize(), Const::Int(*n as i128)),
             Ty::Slice(_) | Ty::Str if name == "length" => Val::Value(Value { ty: Ty::usize(), place: Some(false) }),
             Ty::Slice(p) if name == "pointer" => Val::Value(Value { ty: Ty::Pointer(p.clone()), place: Some(false) }),
             _ => Val::Unknown,
@@ -612,6 +631,10 @@ impl Checker<'_> {
             Builtin::Assert => {
                 if let Some(arg) = one(self, "assert") {
                     self.expect(&arg, &Ty::Bool);
+                    // A condition known at compile time is checked now.
+                    if self.const_eval(&arg) == Const::Bool(false) {
+                        self.error(arg.span, "the assertion is false");
+                    }
                 }
                 Val::Value(Value::of(Ty::Void))
             }
@@ -631,6 +654,7 @@ impl Checker<'_> {
                 if let Some(arg) = one(self, "from") {
                     let source = self.value_of(&arg, None);
                     self.check_conversion(&target, &source.ty, arg.span);
+                    self.check_reinterpretation(&target, &source.ty, &arg, e.span);
                 }
                 let _ = expected;
                 Val::Value(Value::of(target))
@@ -685,10 +709,117 @@ impl Checker<'_> {
         }
     }
 
+    /// `.from` between views of memory: a pointer made from an address or
+    /// from an array, and copies between a structure and bytes (see
+    /// "Pointers", "Conversions" and "Memory-mapped I/O").
+    fn check_reinterpretation(&mut self, to: &Ty, from: &Ty, arg: &Expr, span: Span) {
+        if to.is_unknown() || from.is_unknown() {
+            return;
+        }
+        let is_byte = |t: &Ty| matches!(t, Ty::Bits(8) | Ty::Int { bits: 8, .. });
+        match (to, from) {
+            (Ty::Pointer(p), f) if f.is_integer() => {
+                if self.const_eval(arg) == Const::Int(0) {
+                    self.error(arg.span, "address 0 is not a pointer");
+                }
+                if p.volatile
+                    && let Some(reason) = self.register_error(&p.to)
+                {
+                    self.error(span, reason);
+                }
+            }
+            (Ty::Pointer(p), Ty::Pointer(q)) if matches!(q.to, Ty::Array(..)) => {
+                self.check_view(&p.to, &q.to, arg, span);
+            }
+            _ => {
+                for side in [to, from] {
+                    if let Ty::Named(id) = side
+                        && self.types[*id].kind == TypeKind::Struct
+                        && !same(to, from)
+                        && self.struct_notes(*id).padded
+                    {
+                        let name = self.types[*id].name.clone();
+                        self.error(span, format!("{name} is padded"));
+                        return;
+                    }
+                }
+                let (structure, bytes) = match (to, from) {
+                    (Ty::Named(_), Ty::Array(of, n)) | (Ty::Array(of, n), Ty::Named(_)) if is_byte(of) => {
+                        (if matches!(to, Ty::Named(_)) { to } else { from }, *n)
+                    }
+                    _ => return,
+                };
+                if let Some(l) = self.layout(structure)
+                    && l.size != bytes
+                {
+                    let shown = self.show(structure);
+                    self.error(span, format!("{bytes} bytes, {shown} takes {}", l.size));
+                }
+                if matches!(to, Ty::Named(_))
+                    && let Some(reason) = self.rejects_patterns(to, true, false)
+                {
+                    self.error(span, reason);
+                }
+            }
+        }
+    }
+
+    /// `T*.from(&array)`: the array has T's size and at least its
+    /// alignment, and T accepts every bit pattern.
+    fn check_view(&mut self, to: &Ty, array: &Ty, arg: &Expr, span: Span) {
+        if let Some(reason) = self.rejects_patterns(to, false, false) {
+            self.error(span, reason);
+        }
+        let (Some(t), Some(a)) = (self.layout(to), self.layout(array)) else { return };
+        let shown = self.show(to);
+        if a.size != t.size {
+            self.error(span, format!("{} bytes, {shown} takes {}", a.size, t.size));
+        }
+        let ExprKind::Unary(UnaryOp::AddressOf, inner) = &arg.kind else { return };
+        let align = self.variable_align(inner).unwrap_or(1).max(a.align);
+        if align < t.align {
+            let name = path_of(inner).map_or("the array".to_string(), |p| p.last().unwrap().to_string());
+            self.error(span, format!("{name} is aligned to {align}, {shown} needs {}", t.align));
+        }
+    }
+
+    /// The `align(N)` declared on a variable.
+    fn variable_align(&mut self, e: &Expr) -> Option<u64> {
+        let ExprKind::Name(name) = &e.kind else { return None };
+        if let Some(binding) = self.lookup_binding(name) {
+            return match binding {
+                Binding::Local { align, .. } => *align,
+                _ => None,
+            };
+        }
+        let Some(Item::Decl(id)) = self.lookup_item(self.ctx.module, name) else { return None };
+        let annotations = self.decls[id].decl.qualifiers.annotations.clone();
+        let ctx = self.decl_ctx(id);
+        self.in_ctx(ctx, |c| c.align_annotation(&annotations))
+    }
+
     // --------------------------------------------------- indexing, slicing
 
     fn check_index(&mut self, base: &Expr, index: &Expr) -> Val {
-        let b = self.check_expr(base, None);
+        let mut b = self.check_expr(base, None);
+        if let Val::Const(ty, c) = b {
+            if let Const::List(items) = &c {
+                self.value_of(index, Some(&Ty::usize()));
+                return match self.const_eval(index) {
+                    Const::Int(i) if i >= 0 && (i as usize) < items.len() => match &items[i as usize] {
+                        Const::Desc(_) | Const::List(_) => Val::Const(Ty::Unknown, items[i as usize].clone()),
+                        other => Val::Const(Ty::Unknown, other.clone()),
+                    },
+                    Const::Int(i) => {
+                        let n = items.len();
+                        self.error(index.span, format!("index {i} is out of bounds for a list of {n}"));
+                        Val::Unknown
+                    }
+                    _ => Val::Unknown,
+                };
+            }
+            b = Val::Value(Value { ty, place: Some(false) });
+        }
         if let Val::Type(t) = &b {
             return match self.const_eval(index) {
                 Const::Int(n) if n >= 0 => Val::Type(Ty::Array(Rc::new(t.clone()), n as u64)),

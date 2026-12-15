@@ -1,4 +1,5 @@
-//! Semantic analysis, milestone 2: names, modules and types.
+//! Semantic analysis: names, modules and types (milestone 2), layout and
+//! reflection (milestone 3).
 //!
 //! The checker is error-tolerant: a name nothing declares, or a part of the
 //! standard library not modeled yet, has the type `Ty::Unknown`, which
@@ -7,16 +8,20 @@
 
 mod decl;
 mod expr;
+mod layout;
+mod reflect;
 mod resolve;
 mod stmt;
 pub mod ty;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use crate::ast::{self, Decl, DeclKind, Module, Stmt, StmtKind};
 use crate::diag::Diagnostic;
 use crate::parser::{Mode, parse};
 use crate::source::Span;
+pub use resolve::int_value;
 use ty::{Const, Ty, TypeId};
 
 /// One module of a program: its name (`drivers.uart`), its syntax tree,
@@ -32,9 +37,16 @@ const PRELUDE: &str = include_str!("../../std/prelude.jack");
 /// Program hooks: declared by the root module only.
 const HOOKS: &[&str] = &["panic_handler", "early_init", "memory", "vectors", "stdout_write"];
 
+/// The value of a declaration's initializer, when it is known at compile
+/// time: the example runner compares it with the comment that states it.
+pub struct Evaluated {
+    pub span: Span,
+    pub value: Const,
+}
+
 /// Checks a program. The root module is `main` when there is one, the first
 /// module otherwise.
-pub fn check_program(modules: Vec<ModuleInput>, diags: &mut Vec<Diagnostic>) {
+pub fn check_program(modules: Vec<ModuleInput>, diags: &mut Vec<Diagnostic>) -> Vec<Evaluated> {
     let mut prelude_diags = Vec::new();
     let prelude = parse(PRELUDE, 0, PRELUDE.len(), Mode::Module, &mut prelude_diags);
     assert!(prelude_diags.is_empty(), "the prelude does not parse: {prelude_diags:?}");
@@ -44,6 +56,7 @@ pub fn check_program(modules: Vec<ModuleInput>, diags: &mut Vec<Diagnostic>) {
     let mut checker = Checker::new(all, root, diags);
     checker.collect();
     checker.check_all();
+    checker.evaluated
 }
 
 /// A module that an import names.
@@ -51,6 +64,8 @@ pub fn check_program(modules: Vec<ModuleInput>, diags: &mut Vec<Diagnostic>) {
 pub enum ModRef {
     /// One of the program's modules.
     Known(usize),
+    /// `std.c`: C's types on the reference target.
+    StdC,
     /// `std`, or a module the example leaves out: its names are unknown.
     Unknown,
 }
@@ -116,6 +131,8 @@ pub enum Binding {
         mutable: bool,
         value: Option<Const>,
         span: Span,
+        /// `align(N)` on the declaration.
+        align: Option<u64>,
     },
     /// A comptime type parameter: a type inside the code.
     TypeParam(Ty),
@@ -153,6 +170,9 @@ pub struct Checker<'d> {
     pub ctx: Ctx,
     /// Whether some module uses `std.io.stdout`, and where first.
     pub stdout_use: Option<(usize, Span)>,
+    /// Per named type: its layout, once computed; None while it is.
+    pub layouts: HashMap<TypeId, Option<Rc<layout::TypeLayout>>>,
+    pub evaluated: Vec<Evaluated>,
 }
 
 impl<'d> Checker<'d> {
@@ -171,11 +191,17 @@ impl<'d> Checker<'d> {
             global_types: HashMap::new(),
             ctx: Ctx::default(),
             stdout_use: None,
+            layouts: HashMap::new(),
+            evaluated: Vec::new(),
         }
     }
 
+    /// Reports an error, once: a type resolved twice reports it once.
     pub fn error(&mut self, span: Span, message: impl Into<String>) {
-        self.diags.push(Diagnostic::error(span, message));
+        let message = message.into();
+        if !self.diags.iter().any(|d| d.span == span && d.message == message) {
+            self.diags.push(Diagnostic::error(span, message));
+        }
     }
 
     pub fn undeclared(&mut self, span: Span, name: &str) {
@@ -369,6 +395,7 @@ impl<'d> Checker<'d> {
         let name = name.join(".");
         match self.modules.iter().position(|m| m.name == name) {
             Some(i) if i > 0 => ModRef::Known(i),
+            _ if name == "std.c" => ModRef::StdC,
             _ => ModRef::Unknown,
         }
     }

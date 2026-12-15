@@ -1,0 +1,202 @@
+//! Layout and reflection (milestone 3), beyond what the examples state.
+//! Values are read through reflection, as a program would.
+
+use jackc::parser::{Mode, parse};
+use jackc::sema::ty::Const;
+use jackc::sema::{ModuleInput, check_program};
+
+/// Checks a snippet: its error messages, undeclared names apart, and the
+/// values of its initializers known at compile time, in order.
+fn check(text: &str) -> (Vec<String>, Vec<Const>) {
+    let mut diags = Vec::new();
+    let ast = parse(text, 0, text.len(), Mode::Snippet, &mut diags);
+    let values = check_program(vec![ModuleInput { name: "main".into(), ast, snippet: true }], &mut diags);
+    let errors = diags.into_iter().filter(|d| !d.undeclared).map(|d| d.message).collect();
+    (errors, values.into_iter().map(|v| v.value).collect())
+}
+
+/// The integer values of a snippet's initializers, which must check.
+fn ints(text: &str) -> Vec<i128> {
+    let (errors, values) = check(text);
+    assert!(errors.is_empty(), "unexpected errors in {text:?}: {errors:?}");
+    values
+        .into_iter()
+        .map(|v| match v {
+            Const::Int(n) => n,
+            other => panic!("not an integer: {other:?}"),
+        })
+        .collect()
+}
+
+fn text(text: &str) -> String {
+    let (errors, values) = check(text);
+    assert!(errors.is_empty(), "unexpected errors in {text:?}: {errors:?}");
+    match values.last() {
+        Some(Const::Str(s)) => String::from_utf8(s.clone()).unwrap(),
+        other => panic!("not a string: {other:?}"),
+    }
+}
+
+fn rejects(source: &str, needle: &str) {
+    let (errors, _) = check(source);
+    assert!(
+        errors.iter().any(|e| e.contains(needle)),
+        "expected an error containing {needle:?} in {source:?}, got {errors:?}"
+    );
+}
+
+#[test]
+fn scalars_and_references() {
+    let sizes = "comptime usize a = @u8.size; comptime usize b = @f64.size; comptime usize c = @b12.size; \
+                 comptime usize d = @(u8*).size; comptime usize e = @str.size; comptime usize f = @(u32[]).size; \
+                 comptime usize g = @(string(10)).size; comptime usize h = @(fn void(u8)).size;";
+    assert_eq!(ints(sizes), [1, 8, 2, 4, 8, 8, 16, 4]);
+    let alignments = "comptime usize a = @b24.alignment; comptime usize b = @u64.alignment; \
+                      comptime usize c = @str.alignment; comptime usize d = @(u16[3]).alignment;";
+    assert_eq!(ints(alignments), [1, 8, 4, 2]);
+}
+
+#[test]
+fn plain_structures_pack_and_align() {
+    let source = "struct S { b3 a; b5 b; u8 c; u16 d; }
+                  comptime usize size = @S.size; comptime usize align = @S.alignment;
+                  comptime usize b = @S.fields[1].offset; comptime usize d = @S.fields[3].offset;";
+    assert_eq!(ints(source), [4, 2, 3, 16]);
+    // Packed fields, arrays and enums inside one byte.
+    let source = "enum E { a, b, c, d, e }
+                  struct P { E kind; bool on; b2[2] pair; }
+                  comptime usize size = @P.size; comptime usize pair = @P.fields[2].offset;
+                  comptime usize width = @P.fields[2].width; comptime usize alone = @E.size;";
+    assert_eq!(ints(source), [1, 4, 4, 1]);
+    // align(N) on a field and on the structure.
+    let source = "struct W { align(4) b8[4] raw; } align(8) struct A { u8 x; b8[7]; }
+                  comptime usize w = @W.alignment; comptime usize a = @A.alignment;";
+    assert_eq!(ints(source), [4, 8]);
+    rejects("struct S { u8 a; u16 b; b8; }", "b is at offset 1, and u16 needs a multiple of 2");
+    rejects("struct S { b4 a; b8 b; b4 c; }", "b starts in the middle of a byte");
+    rejects("struct S { b6 a; b4 b; b6 c; }", "b is not whole bytes and does not fit in one");
+    rejects("struct S { u8 a; b3 b; }", "S ends in the middle of a byte; add a reserved b5");
+    // align(1) declares a wire format: its fields need no alignment.
+    ints("align(1) struct R { u8 kind; u32 time; } comptime usize size = @R.size;");
+}
+
+#[test]
+fn padded_structures() {
+    let source = "padded struct P { u8 a; u32 b; u8 c; }
+                  comptime usize size = @P.size; comptime usize b = @P.fields[1].offset;
+                  comptime usize c = @P.fields[2].offset;";
+    assert_eq!(ints(source), [12, 32, 64]);
+    rejects("padded struct P { u8 a; u32 b; } b8[8] raw = undefined; P p = P.from(raw);", "P is padded");
+    rejects("padded byte_order(little) struct P { u8 a; }", "a padded structure has no byte order");
+}
+
+#[test]
+fn backed_structures() {
+    let source = "struct R : b16 { b4 mode; b12 reload; }
+                  comptime usize size = @R.size; comptime usize reload = @R.fields[1].offset;";
+    assert_eq!(ints(source), [2, 4]);
+    rejects("struct R : b16 { b4 mode; b4 reload; }", "the fields take 8 bits, not 16");
+    rejects("struct R : b24 { b24 all; }", "a backed structure is b8, b16, b32 or b64");
+}
+
+#[test]
+fn unions() {
+    // The tag takes the payload's alignment: 4, then 5 bytes of payload.
+    let source = "union U { u32 word; b8[5] bytes; }
+                  comptime usize size = @U.size; comptime usize align = @U.alignment;";
+    assert_eq!(ints(source), [9, 4]);
+    // Only void members: the tag alone.
+    assert_eq!(ints("union F { void a; void b; void c; } comptime usize size = @F.size;"), [1]);
+    // Optional(T*) is a pointer; other optionals are unions.
+    let source = "comptime usize p = @(Optional(u8*)).size; comptime usize v = @(Optional(u16)).size;";
+    assert_eq!(ints(source), [4, 4]);
+    rejects(
+        "enum K : b4 { a = 0x0, b = 0x1 } union M : K { void a; u8 b; }",
+        "the payload is at offset 0.5, and u8 needs a multiple of 1",
+    );
+}
+
+#[test]
+fn arrays_need_whole_alignments() {
+    rejects("struct S { u32 t; u8 c; } S[2] many = undefined;", "S takes 5 bytes, not a multiple of 4");
+    ints("struct S { u32 t; u8 c; b8[3]; } S[2] many = undefined; comptime usize size = @(S[2]).size;");
+}
+
+#[test]
+fn reflection_names() {
+    assert_eq!(text("comptime str n = @(in u8*).name;"), "in uint(8)*");
+    assert_eq!(text("comptime str n = @(i16[4]).name;"), "int(16)[4]");
+    assert_eq!(
+        text("struct V(comptime type T, comptime usize n) { T[n] items; } comptime str n = @(V(b8, 3)).name;"),
+        "V(bits(8), 3)"
+    );
+    assert_eq!(text("struct V(comptime type T) { T item; } comptime str n = @(V(u8)).generic.name;"), "V");
+    assert_eq!(text("comptime str n = @(u8[]).arguments.T.generic.name;"), "uint");
+    assert_eq!(text("errors E { a, b } void f() fails E { } comptime str n = @f.errors[1].name;"), "b");
+    assert_eq!(text("comptime str n = @target.cpu;"), "cortex-m4");
+    rejects("struct S { u8 a; } comptime usize n = @S.fields[1].offset;", "index 1 is out of bounds for a list of 1");
+    rejects("comptime usize n = @u8.fields;", "u8 has no description member fields");
+    rejects("enum C { a } comptime usize n = @C.backing.size;", "C has no backing type");
+}
+
+#[test]
+fn reflection_values_drive_checks() {
+    ints("assert(@(u8[4]).size == @u32.size); comptime usize n = @(u8[4]).arguments.N;");
+    rejects("assert(@u16.alignment == 1);", "the assertion is false");
+    // A type description stands where a type is expected.
+    ints("u32 x = 1; @x.type y = x; comptime usize n = @y.type.size;");
+}
+
+#[test]
+fn bit_patterns() {
+    rejects(
+        "enum S : b3 { a = 0b000, b = 0b001, c = 0b010 } comptime volatile S* s = volatile S*.from(0x4000_0000);",
+        "S has no member for 0b011",
+    );
+    rejects(
+        "comptime volatile bool* b = volatile bool*.from(0x4000_0000);",
+        "a bool on its own has two valid patterns",
+    );
+    rejects("union U { void a; u8 b; } comptime volatile U* u = volatile U*.from(0x4000_0000);", "U is a union");
+    // An array of registers is several registers.
+    ints("comptime volatile u8[3]* r = volatile u8[3]*.from(0x4000_0000); comptime usize n = 1;");
+    rejects("comptime volatile b24[2]* r = volatile b24[2]*.from(0x4000_0000);", "b24 takes 3");
+    rejects("comptime u32* p = u32*.from(0);", "address 0 is not a pointer");
+    // A block's fields are registers; a block with a b24 field is not one.
+    rejects(
+        "struct Block { u32 control; b24 odd; b8; } comptime volatile Block* b = volatile Block*.from(0x4000_0000);",
+        "a register is 1, 2, 4 or 8 bytes; b24 takes 3",
+    );
+    // A .from copy checks backed enums; a view cannot.
+    ints(
+        "enum K : b8 { a = 0x00 } struct M { K kind; } b8[1] raw = undefined; M m = M.from(raw); comptime usize n = 1;",
+    );
+    rejects(
+        "enum K : b8 { a = 0x00 } struct M { K kind; } mut b8[1] raw = undefined; M* m = M*.from(&raw);",
+        "K has no member for 0x01",
+    );
+    rejects("struct M { u16 a; } b8[3] raw = undefined; M m = M.from(raw);", "3 bytes, M takes 2");
+}
+
+#[test]
+fn values_from_c() {
+    rejects("enum S : i32 { ok = 0, error = 1 } extern stack(8) S status();", "S does not accept every i32");
+    rejects("extern stack(8) void read(out bool* ready);", "a bool on its own has two valid patterns");
+    rejects("extern struct Handle; Handle h = undefined;", "Handle has no size");
+    ints("import std.c; extern stack(8) c.int status(); comptime usize n = @(c.long).size;");
+}
+
+#[test]
+fn registers_are_written_whole() {
+    let blocks = "enum M : b2 { a = 0b00, b = 0b01, c = 0b10, d = 0b11 }
+                  struct Moder : b32 { M[16] pins; }
+                  struct Gpio { Moder moder; b32[2] data; }
+                  comptime volatile Gpio* gpio = volatile Gpio*.from(0x4800_0000);";
+    rejects(&format!("{blocks} gpio.moder.pins[5] = M.b;"), "pins is inside the register moder");
+    let (errors, _) =
+        check(&format!("{blocks} gpio.moder = Moder {{ ..gpio.moder, pins[5] = M.b }}; gpio.data[1] = 0x00;"));
+    assert!(errors.is_empty(), "{errors:?}");
+    // Through an ordinary pointer, field writes are allowed.
+    let (errors, _) = check(&format!("{blocks} mut Moder local = gpio.moder; Moder* p = &local; p.pins[5] = M.b;"));
+    assert!(errors.is_empty(), "{errors:?}");
+}

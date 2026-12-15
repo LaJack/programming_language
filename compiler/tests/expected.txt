@@ -62,3 +62,13 @@
 2 memory/immutable_globals.jack
 2 modules/root.jack
 2 modules/visibility.jack
+3 c_interop/received_values.jack
+3 c_interop/types.jack
+3 comptime/reflection.jack
+3 data_types/alignment.jack
+3 data_types/backed_structs.jack
+3 data_types/backed_unions.jack
+3 data_types/padded.jack
+3 data_types/struct_layout.jack
+3 memory/register_patterns.jack
+3 memory/views.jack

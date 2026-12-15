@@ -38,6 +38,13 @@ fn examples() {
         for diag in &report.unexpected {
             failures.push(format!("unexpected error\n{}", diag.render(&report.source)));
         }
+        for check in report.wrong_values() {
+            let computed = examples::show_value(check.computed.as_ref().unwrap());
+            failures.push(format!(
+                "{name}:{}: the example states {:?}, the compiler computes {computed}",
+                check.line, check.stated
+            ));
+        }
         match expected.get(&name) {
             Some(&milestone) if milestone <= MILESTONE => {
                 for line in &report.pending {

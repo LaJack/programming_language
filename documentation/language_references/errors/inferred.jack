@@ -1,0 +1,9 @@
+errors SensorError { timeout, nack }
+errors BusError { busy }
+
+// fails without a set: the compiler infers the set from the body. Only for
+// functions that other modules cannot call
+u16 read_sensor_on_bus() fails {
+    try acquire_bus();
+    return try read_sensor();
+}  // inferred: fails SensorError, BusError

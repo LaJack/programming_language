@@ -1,0 +1,25 @@
+// main.jack
+shared u32 faults = 0;
+shared Reading last = undefined;
+
+// critical does not block an unmaskable handler: data it shares is accessed
+// through single accesses or atomic operations only
+interrupt(unmaskable) void nmi_handler() {
+    _ = std.atomic.add(&faults, 1);
+    last = sample();
+}
+
+never main() {
+    u32 seen = faults;  // ok: a single access
+    critical {
+        Reading r = last;  // error: nmi_handler is unmaskable and writes last
+    }
+
+    loop { }
+}
+
+// Barriers and waiting are library functions provided by the compiler
+void sleep() {
+    std.arch.data_memory_barrier();
+    std.arch.wait_for_interrupt();
+}

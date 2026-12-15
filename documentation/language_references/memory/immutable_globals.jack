@@ -1,0 +1,23 @@
+// main.jack
+// An immutable global is a constant in read-only memory: flash on a
+// microcontroller. Its initializer is evaluated at compile time
+u8[256] crc_table = make_crc_table();
+str banner = "firmware 1.0";
+
+// A writable global is mut
+mut u32 boot_count = 0;
+
+// Every context can read an immutable global without shared: nothing writes it
+interrupt(1) void uart_handler() {
+    u8 crc = crc_table[0];  // ok
+}
+
+// shared implies mut
+shared u32 ticks = 0;
+shared mut u32 other = 0;  // error: shared already implies mut
+
+// Unlike a comptime variable, an immutable global always has an address,
+// for C or for a DMA engine
+void send_table() {
+    dma_send(&crc_table, 256);
+}

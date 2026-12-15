@@ -1,0 +1,51 @@
+// Declarations are immutable unless declared mut
+u32 limit = 100;
+mut u32 count = 0;
+count += 1;   // ok
+limit = 200;  // error: limit is not mut
+
+// Immutability is deep: fields and elements cannot be assigned
+Position origin = Position { x = 0, y = 0 };
+origin.x = 1;  // error: origin is not mut
+
+u8[4] bytes = [1, 2, 3, 4];
+bytes[0] = 0;  // error: bytes is not mut
+
+// Only functions with an in or by-value receiver can be called on it
+Line line = Line.init();
+u8 first = line.get(0);  // ok: get takes in
+try line.push(0x41);     // error: push takes inout, and line is not mut
+
+mut Line buffer = Line.init();
+try buffer.push(0x41);   // ok
+
+// Parameters and loop variables are always immutable
+void scale(u32 value) {
+    value *= 2;  // error: a parameter is immutable; copy it into a mut local
+}
+
+// An immutable variable declared undefined is assigned exactly once on every
+// path. Passing it to an out parameter counts as that assignment
+u32 result = undefined;
+if (count == 0) {
+    result = 1;
+} else {
+    result = 2;
+}
+result = 3;  // error: result is already assigned
+
+u32 reading = undefined;
+read_sensor(&reading);  // ok: the out parameter assigns it
+
+// An immutable structure can be assigned one field at a time, each field once
+Position start = undefined;
+start.x = 0;
+start.y = 0;
+start.x = 1;  // error: start.x is already assigned
+
+// Array elements are not tracked: filling one element at a time needs mut
+b8[64] frame = undefined;
+frame[0] = 0x7E;  // error: frame is not mut
+
+// Comptime variables follow the same rule
+comptime mut usize total = 0;

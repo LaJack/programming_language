@@ -1,0 +1,46 @@
+// Both operands have the same type. There is no integer promotion: u8 + u8
+// is a u8
+u8 x = 10;
+u16 y = 1000;
+u16 z = x + y;    // error: u8 and u16 are different types
+bool less = x < y;  // error: comparisons need the same type too
+
+// A literal takes the type of the other operand, and must fit in it
+u8 next = x + 1;    // a u8 addition
+u8 far = x + 300;   // error: 300 does not fit in u8
+
+// Integer literals are decimal, hexadecimal or binary, with _ separators
+u32 million = 1_000_000;
+u32 mask = 0xFFFF_0000;
+u8 pattern = 0b1010_0101;
+
+// Integers have no bitwise operators: masks and flags are bits, and the
+// conversion between the two is free
+u32 flags = 0x0F;
+u32 masked = flags & 0x03;            // error: integers have no bitwise operators
+mut b32 low_flags = b32.from(flags) & 0x0000_0003;
+
+// Shifts on integers are arithmetic: << multiplies by 2^n, >> divides by 2^n
+// rounding toward negative infinity, an arithmetic shift for signed integers
+i32 fixed = -1000;
+i32 half = fixed >> 1;   // -500
+i32 down = -7 >> 1;      // -4, while -7 / 2 is -3
+u32 big = 1 << 40;       // error: shift amount 40 is not smaller than the width 32
+
+// The shift amount is any unsigned integer, whatever the type shifted
+u8 steps = 3;
+i32 eighth = fixed >> steps;  // ok: a u8 amount shifts an i32
+
+// Unary - is for signed integers and floats
+u8 negative = -x;  // error: u8 has no negation
+
+// Bitwise operators bind tighter than comparisons
+b8 status = read_status();
+bool ready = status & 0b0000_0001 == 0b0000_0001;  // (status & 0b0000_0001) == ...
+
+// Compound assignments exist; ++ and -- do not
+mut u32 count = 0;
+count += 1;
+count +%= 1;
+low_flags |= 0x0000_0100;
+count++;  // error: there is no ++, write count += 1

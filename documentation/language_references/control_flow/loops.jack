@@ -1,0 +1,28 @@
+// while repeats while its bool condition holds
+while (uart_busy()) { }
+
+// loop never ends: the firmware main loop
+loop {
+    poll_sensors();
+}
+
+// for over a range: the same half-open a..b as slicing
+for (usize i : 0..count) { ... }
+for (u8 i : 0..256) { ... }  // error: 256 does not fit in u8
+
+// for over an array, a slice or a str: each element by value
+u8[4] samples = [1, 2, 3, 4];
+for (u8 sample : samples) { ... }
+for (char c : "hello") { ... }
+
+// With the index
+for (usize i, u8 sample : samples) { ... }
+
+// By pointer, typed like a local: in T* avoids the copy, T* writes in place
+Packet[8] packets = undefined;
+mut b8[64] buffer = undefined;
+for (in Packet* packet : packets) { ... }
+for (b8* byte : buffer) {
+    *byte = 0x00;
+}
+for (b8* byte : "hello") { ... }  // error: a str is read-only

@@ -1,0 +1,33 @@
+// main.jack
+shared u32 ticks = 0;
+shared Reading latest = undefined;
+
+interrupt(1) void timer_handler() {
+    ticks += 1;
+    latest = sample();
+}
+
+never main() {
+    // critical masks every maskable interrupt, and restores the previous state
+    // on every exit: the end of the block, return, break or fail
+    Reading r = undefined;
+    critical {
+        ticks += 1;
+        r = latest;
+    }
+
+    // Critical sections nest: an inner one restores the outer state
+    critical {
+        reset_counters();  // may contain its own critical section
+    }
+
+    loop { }
+}
+
+// Accesses to shared data never move across the boundaries of a critical
+// section. They also protect read-modify-writes of registers
+void set_output(comptime volatile Gpio* port, usize pin) {
+    critical {
+        port.moder = Moder { ..port.moder, pins[pin] = PinMode.output };
+    }
+}

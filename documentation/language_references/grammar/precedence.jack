@@ -1,0 +1,22 @@
+// Bitwise operators bind tighter than comparisons
+bool ready = status & 0b0000_0001 == 0b0000_0001;  // (status & 0b0000_0001) == 0b0000_0001
+
+// Comparisons do not chain
+bool inside = 0 < x < 10;  // error: comparisons are not associative
+bool fine = 0 < x && x < 10;
+
+// && and || do not mix without parentheses
+bool mixed = a && b || c;  // error: parenthesize && and ||
+bool clear = (a && b) || c;
+
+// try applies to the whole postfix chain
+u16 value = try sensors.primary().read();
+
+// catch is the loosest: the fallback is everything after it
+u16 safe = read_sensor() catch 0 + 1;  // read_sensor() catch (0 + 1)
+
+// After catch, (name) followed by { or match is a binding
+u16 logged = read_sensor() catch (e) {
+    log_error(e);
+    return;
+};

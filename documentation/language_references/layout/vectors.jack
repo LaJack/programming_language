@@ -1,0 +1,32 @@
+// stm32f401.jack: one field per vector, in hardware order
+public struct Vectors {
+    fn void() nmi;
+    fn void() hard_fault;
+    ...
+    fn void() tim2;
+    fn void() usart1;
+    ...
+
+    public comptime Vectors default = Vectors { nmi = default_handler, ... };
+}
+
+// main.jack: the vectors hook, an update literal from the default table
+interrupt(1) void timer_handler() { ... }
+interrupt(2) void uart_handler() { ... }
+
+comptime stm32f401.Vectors vectors = stm32f401.Vectors {
+    ..stm32f401.Vectors.default,
+    tim2 = timer_handler,
+    usart1 = uart_handler,
+};
+
+// A misspelled vector is an unknown field, not a silent fallback
+comptime stm32f401.Vectors wrong = stm32f401.Vectors { ..stm32f401.Vectors.default, usart_1 = uart_handler };  // error: Vectors has no field usart_1
+
+// Every entry is an interrupt handler, and every handler is in the table
+void helper() { ... }
+interrupt(1) void adc_handler() { ... }  // error: adc_handler is in no vector
+comptime stm32f401.Vectors bad = stm32f401.Vectors { ..stm32f401.Vectors.default, tim2 = helper };  // error: helper is not an interrupt handler
+
+// Startup places the table where the target expects it, and configures each
+// vector's priority from its handler's declaration

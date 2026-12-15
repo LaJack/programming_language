@@ -1,0 +1,55 @@
+// A plain structure places its fields at increasing addresses, like the offset
+// table of a datasheet, with no padding. Fields of several bytes are stored in
+// the target's byte order
+struct Packet {
+    u8 kind;      // byte 0
+    u8 version;   // byte 1
+    u16 length;   // bytes 2 and 3
+    b8[4] data;   // bytes 4 to 7
+}
+comptime usize size = @Packet.size;  // 8
+
+// Small fields pack inside a byte, the first one in the most significant bits
+//
+//   bit:    7     6   5   4   3   2   1   0
+//        [start][          config          ]
+struct Command {
+    b1 start;
+    b7 config;
+    u8 argument;
+}
+
+// Inside a byte, an array counts up from the least significant bits, as in a
+// backed structure
+//
+//   bit:   7   6   5   4   3   2   1   0
+//        [ mode ][leds[2]][leds[1]][leds[0]]
+struct Panel {
+    b2 mode;
+    b2[3] leds;
+}
+
+// The fields end on a byte boundary: a structure takes whole bytes
+struct Half {
+    b4 flags;
+}  // error: Half ends in the middle of a byte; add a reserved b4
+
+// A field fits within one byte, or starts on a byte boundary and takes whole
+// bytes. A gap is an error, never hidden padding
+struct Broken {
+    b4 flags;
+    u8 count;   // error: count starts in the middle of a byte
+    b4 rest;
+}
+
+struct Wide {
+    b4 mode;
+    b12 reload;  // error: reload is not whole bytes and does not fit in one
+}
+
+// A field without a name is reserved: it holds bits that cannot be named
+struct Fixed {
+    b4 flags;
+    b4;          // reserved
+    u8 count;
+}

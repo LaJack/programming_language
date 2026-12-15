@@ -1,0 +1,7 @@
+i32 add(i32 x, i32 y) {
+    return x + y;
+}
+
+// Comptime vars are replaced by their values at compile time
+comptime i32 a = add(5, 6);
+std.io.stdout.print(f"{a}");

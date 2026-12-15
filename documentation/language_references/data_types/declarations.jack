@@ -1,0 +1,13 @@
+// Every declaration states its type: there is no type inference. A literal
+// takes the type of its context
+u32 timeout = 100;
+Position origin = Position { x = 0, y = 0 };
+
+// Assignment, passing by value and returning copy the whole value. Its size is
+// known at compile time, so the cost shows in the type
+Frame received = read_frame();   // a copy of every byte of Frame
+Frame copy = received;           // another copy
+process(copy);                   // and another, if process takes Frame by value
+
+// Pointers are the only references
+process_in_place(&received);     // no copy

@@ -1,0 +1,63 @@
+struct Position {
+    i16 x;
+    i16 y;
+}
+
+// A union holds one of its members at a time, and a tag that says which.
+// void marks a member without a payload
+union Command {
+    void reset;
+    u16 set_speed;
+    Position move;
+}
+
+// Members are functions named on the type; a member without a payload is
+// written like an enum member
+Command a = Command.reset;
+Command b = Command.set_speed(1200);
+Position target = read_target();
+mut Command c = Command.move(target);  // mut: a match below changes it in place
+
+// There is no direct access: reading a payload without knowing the tag would
+// be either a hidden check or a wrong read
+u16 speed = b.set_speed;  // error: a union payload is read through match
+
+// match is the only way in. A binding names its type, like a loop variable,
+// and the type must be the member's
+match (c) {
+    Command.reset => reset_all(),
+    Command.set_speed(u16 s) => motor_speed(s),
+    Command.move(Position p) => go_to(p.x, p.y),  // p is a copy
+}
+
+// A binding can be a pointer to the payload instead of a copy: in Position*
+// avoids copying a large payload, Position* changes it in place
+match (c) {
+    Command.move(Position* p) => { p.x = 0; },
+    else => {},
+}
+
+// Leaving out the parentheses ignores the payload
+bool moving = match (c) {
+    Command.move => true,
+    else => false,
+};
+
+// Every member must be covered, or else covers the rest
+match (c) {
+    Command.reset => reset_all(),
+    Command.set_speed(u16 s) => motor_speed(s),
+}  // error: Command.move is not covered
+
+// The tag is an enum the compiler creates. Position does not fit in the rest
+// of the tag's byte, and needs an alignment of 2: the tag takes 2 bytes, then
+// the payload follows
+comptime usize size = @Command.size;  // 6: a 2-byte tag, then Position
+comptime str kind = @Command.members[1].type.name;  // "uint(16)"
+
+// A union takes whole bytes: a 1-bit tag and a 2-bit payload take one byte
+union Level {
+    void off;
+    b2 on;
+}
+comptime usize level_size = @Level.size;  // 1

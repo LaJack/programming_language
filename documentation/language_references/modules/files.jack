@@ -1,0 +1,25 @@
+// A file is a module, named by its path from the package root:
+//
+//   firmware/
+//     main.jack          main, the root module
+//     board.jack         board
+//     drivers.jack       drivers
+//     drivers/uart.jack  drivers.uart
+//     drivers/imu.jack   drivers.imu
+//
+// drivers and drivers.uart are independent modules: a directory is only a
+// namespace. A file has no module declaration
+
+// board.jack
+// A module holds declarations only, in any order
+public void start() {
+    configure();  // ok: configure is declared below
+}
+
+void configure() {
+    ...
+}
+
+mut u32 boot_count = 0;
+
+configure();  // error: a module holds declarations only

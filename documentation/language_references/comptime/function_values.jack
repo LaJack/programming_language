@@ -1,0 +1,19 @@
+void blink(u8 times) {
+    ...
+}
+
+void beep(u8 times) {
+    ...
+}
+
+// A function value is always known at compile time: a function that takes one
+// gets a specialization for each function passed, so every call has a known target
+void repeat(comptime fn void(u8) action, u8 times) {
+    action(times);
+}
+
+repeat(blink, 3);
+repeat(beep, 1);
+
+comptime fn void(u8) chosen = blink;  // ok
+fn void(u8) runtime_choice = blink;   // error: a function value must be known at compile time

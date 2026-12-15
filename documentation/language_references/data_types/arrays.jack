@@ -1,0 +1,20 @@
+u8[256] make_crc_table() {
+    ...
+}
+
+// A list literal gives every element: it must have exactly N elements
+i32[4] values = [1, 2, 3, 4];
+i32[4] short = [1, 2, 3];  // error: 3 elements for an array of 4
+
+// A repeat literal gives one value to all N elements
+b8[256] rx_buffer = [0x00; 256];
+
+// A table can be computed at compile time
+u8[256] crc_table = comptime make_crc_table();
+
+// length is a read-only field. For an array, it is known at compile time
+comptime usize count = values.length;  // 4
+
+// Indices known at compile time are checked at compile time
+i32 first = values[0];
+i32 outside = values[4];  // error: index 4 is out of bounds for an array of 4

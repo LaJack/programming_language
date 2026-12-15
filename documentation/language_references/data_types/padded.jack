@@ -1,0 +1,31 @@
+// padded asks the compiler to align each field and the size, without
+// reordering fields. Generic structures need it: their gaps depend on the
+// arguments
+padded struct Vector(comptime type T, comptime usize capacity) {
+    T[capacity] items;
+    usize length;
+}
+
+// Vector(u8, 3) on a 32-bit target:
+//   offset 0: items, 3 bytes
+//   offset 3: 1 byte of padding
+//   offset 4: length
+//   size 8, alignment 4
+comptime usize size = @(Vector(u8, 3)).size;                // 8
+comptime usize offset = @(Vector(u8, 3)).fields[1].offset;  // 32, in bits
+
+// The size is a multiple of the alignment: arrays work
+padded struct Sample {
+    u32 time;
+    u8 channel;
+}
+Sample[8] samples = undefined;  // ok: each Sample takes 8 bytes
+
+// Padding has no defined content, so no code can observe it: a padded
+// structure is program data, never a layout
+b8[8] raw = b8[8].from(samples[0]);      // error: Sample is padded
+comptime volatile Sample* s = volatile Sample*.from(0x2000_0000);  // error: Sample is padded
+padded byte_order(big) struct Wire {      // error: a padded structure has no byte order
+    u8 kind;
+    u32 value;
+}

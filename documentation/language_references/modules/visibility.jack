@@ -1,0 +1,28 @@
+// drivers/uart.jack
+// Declarations are private to their module unless declared public
+public errors UartError { timeout }
+
+public struct Config : b32 {
+    b16;
+    u16 baud_divider;  // public, like Config
+}
+
+public void send(str text) fails UartError {
+    try wait_ready();
+    ...
+}
+
+// Private: only this module calls it, so it may infer its error set
+void wait_ready() fails {
+    ...
+}
+
+// main.jack
+import drivers.uart;
+
+void greet() {
+    uart.Config config = undefined;
+    config.baud_divider = 625;   // ok: the fields of a public structure are public
+    uart.send("hello") catch ...;
+    uart.wait_ready();           // error: wait_ready is private to drivers.uart
+}

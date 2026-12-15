@@ -1,0 +1,23 @@
+// The standard library's startup code runs before main:
+//   1. reset: the hardware loads the stack pointer and jumps to startup
+//   2. early_init, if the root module declares it
+//   3. memory initialization: copy the initial values of mut globals and of
+//      functions placed in RAM, zero the rest; undefined globals are untouched
+//   4. main
+
+// main.jack
+comptime volatile Watchdog* watchdog = volatile Watchdog*.from(0x4000_3000);
+u16 unlock_key = 0x5555;
+mut u32 boot_count = 0;
+
+// early_init runs before memory initialization: it uses locals, registers and
+// immutable globals only, which are valid already
+void early_init() {
+    watchdog.key = WatchdogKey { value = unlock_key };  // ok: a register and a constant
+    u32 count = boot_count;  // error: boot_count is not initialized before main
+    configure_flash();       // error: configure_flash is placed in RAM, and not copied there yet
+}
+
+region("ram") void configure_flash() {
+    ...
+}

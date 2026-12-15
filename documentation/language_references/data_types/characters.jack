@@ -1,0 +1,25 @@
+// char is one byte of text: a UTF-8 code unit. It compares, but has no arithmetic
+char letter = 'a';
+char newline = '\n';
+char escaped = '\x41';  // 'A'
+
+bool lower = letter >= 'a' && letter <= 'z';  // ok: comparison
+char next = letter + 1;                       // error: char has no arithmetic
+
+// Conversions are explicit and reinterpret the same byte
+u8 code = u8.from(letter);    // 97
+char back = char.from(code);  // 'a'
+
+// Common operations are library functions
+char digit = '7';
+bool is_digit = digit.is_digit();  // true
+u8 value = digit.digit_value();    // 7
+char upper = letter.to_upper();    // 'A'
+
+// Indexing a str gives a char
+str word = "jack";
+char first = word[0];  // 'j'
+
+// A char is one byte, so a character outside ASCII cannot be one: it is a short str
+char accent = 'é';  // error: 'é' takes 2 bytes in UTF-8; write "é"
+str word_accent = "é";  // ok: 2 bytes

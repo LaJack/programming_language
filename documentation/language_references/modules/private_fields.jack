@@ -1,0 +1,20 @@
+// collections/vector.jack
+// private restricts a field to its module, to protect an invariant
+public padded struct Vector(comptime type T, comptime usize capacity) {
+    private T[capacity] items;
+    private usize length;   // other modules go through push and get
+}
+
+// main.jack
+import collections.vector;
+
+vector.Vector(u8, 16) line = ...;
+usize n = line.length;  // error: length is private to collections.vector
+
+// Reflection lists private fields, since sizes and offsets need them, but
+// reading one by name follows visibility
+comptime usize fields = @(vector.Vector(u8, 16)).fields.length;  // 2
+usize m = line.@("length");  // error: length is private to collections.vector
+
+// Specializations are program-wide: Vector(u8, 16) requested from any module
+// is the same type

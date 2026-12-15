@@ -1,0 +1,54 @@
+struct Packet {
+    u8 length;
+    b8[64] payload;
+}
+
+// in: the function only reads through the pointer
+u32 checksum(in Packet* packet) {
+    packet.length = 0;  // error: packet is an in parameter
+    ...
+}
+
+// *p is the value p points to. Members are reached through a pointer
+// directly: packet.length, not (*packet).length
+
+// out: the function provides the value. It cannot read it before writing it,
+// and it assigns it on every path
+void read_sensor(out u32* value) {
+    *value = 42;
+}
+
+void broken(out u32* value, bool ready) {
+    if (ready) {
+        *value = 1;
+    }
+}  // error: value is not assigned when ready is false
+
+// inout: the function reads and writes
+void increment(inout u32* counter) {
+    *counter = *counter + 1;
+}
+
+mut u32 reading = undefined;
+read_sensor(&reading);  // ok: an out parameter accepts an undefined value and assigns it
+increment(&reading);    // ok: reading is assigned
+
+mut u32 count = undefined;
+increment(&count);      // error: count is not assigned, and increment reads it through inout
+
+// Every pointer parameter declares its mode
+void reset(Packet* packet) {  // error: a pointer parameter needs in, out or inout
+    ...
+}
+
+// Slice parameters too: in makes the elements read-only
+usize sum(in u8[] data) {
+    data[0] = 0;  // error: data is an in parameter
+    ...
+}
+
+// out on a slice lets the function write the elements. Array elements are not
+// tracked, so the function is not required to write all of them
+usize receive(out b8[] buffer) {
+    ...
+}

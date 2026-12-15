@@ -1,0 +1,13 @@
+// main.jack
+// region places a function or a global in a region of the memory map
+region("ccm") mut b8[4096] scratch = undefined;  // RAM that DMA cannot reach
+
+// A function placed in a writable region is copied there at startup, for
+// example to run while flash is being programmed
+region("ram") void flash_program(in b8[] data) {
+    ...
+}
+
+region("sram3") mut b8[512] dma_buffer = undefined;  // error: the memory map has no region sram3
+
+// Data at an exact address is a region of that size at that origin

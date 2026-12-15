@@ -1,0 +1,46 @@
+// board.jack
+// At module level, a comptime if declares into the module: there is no block
+comptime if (@build.options.board.equals("nucleo_f401")) {
+    public comptime volatile Gpio* led_port = volatile Gpio*.from(0x4002_0000);
+    public comptime usize led_pin = 5;
+} else comptime if (@build.options.board.equals("bluepill")) {
+    public comptime volatile Gpio* led_port = volatile Gpio*.from(0x4001_1000);
+    public comptime usize led_pin = 13;
+} else {
+    // comptime panic stops the compilation with its message
+    comptime panic("unknown board");
+}
+
+// comptime match chooses among more cases, with the same rules
+comptime match (@target.arch) {
+    std.target.Arch.arm => {
+        public comptime usize cache_line = 32;
+    },
+    std.target.Arch.riscv => {
+        public comptime usize cache_line = 64;
+    },
+    else => {
+        comptime panic("unsupported architecture");
+    },
+}
+
+// At module level, an assertion is checked during compilation
+assert(led_pin < 16);
+assert(boot_count == 0);  // error: boot_count is not known at compile time
+mut u32 boot_count = 0;
+
+// An interrupt handler that exists on some boards only
+comptime if (@build.options.board.equals("bluepill")) {
+    public interrupt(1) void usart3_handler() {
+        ...
+    }
+}
+
+// main.jack
+import board;
+
+// A name declared in one branch exists only when that branch is taken: code
+// that uses it is guarded the same way
+comptime if (@build.options.board.equals("bluepill")) {
+    comptime usize usart3_stack = @(board.usart3_handler).stack_size;
+}

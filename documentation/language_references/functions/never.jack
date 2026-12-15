@@ -1,0 +1,18 @@
+// never: the function does not return. Every path ends in a call to another
+// never function or in a loop without break
+extern stack(8) never system_reset();
+
+never halt() {
+    loop { }
+}
+
+never reboot() {
+    save_state();
+    system_reset();
+}
+
+never broken(bool ready) {
+    if (ready) {
+        system_reset();
+    }
+}  // error: broken returns when ready is false

@@ -1,0 +1,26 @@
+// main.jack
+// A global's initializer is evaluated at compile time: no code runs before the
+// entry point, and modules have no initialization order
+mut u32 boot_count = 0;
+u8[256] crc_table = make_crc_table();  // computed at compile time, stored in flash
+
+u32 started = hal_get_tick();  // error: a global's initializer is evaluated at compile time
+
+// An immutable global with an initializer is a comptime value: other
+// initializers read it, and operations on it are evaluated at compile time
+u8 limit = 200;
+u8 margin = limit / 4;     // ok: 50
+u8 over = limit + 100;     // error: 300 does not fit in u8
+
+// An address is fixed when the program is linked: comptime code holds it as
+// an opaque value, which the linker fills in
+in u8* first_entry = &crc_table[0];            // ok: stored as is
+usize entry_address = usize.from(&crc_table[0]);  // error: an address is not known at compile time
+
+// A value known only at runtime is assigned by the entry point
+mut u32 start_tick = undefined;
+
+never main() {
+    start_tick = hal_get_tick();
+    ...
+}

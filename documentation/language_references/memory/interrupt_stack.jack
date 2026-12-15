@@ -1,0 +1,28 @@
+never main() {
+    ...
+}
+
+interrupt(2) void uart_handler() {
+    ...
+}
+
+interrupt(1) void timer_handler() {
+    ...
+}
+
+interrupt(1) void adc_handler() {
+    ...
+}
+
+// stack_size does not include interrupts: each handler has its own. The
+// compiler combines them from the priorities. Handlers of equal priority never
+// preempt each other, so each level adds its largest handler:
+//
+//   worst case = main
+//              + max(timer_handler, adc_handler)   // level 1
+//              + uart_handler                      // level 2
+//              + every unmaskable handler
+//
+// The worst case must fit in the stack region, or the build fails
+comptime usize main_stack = @main.stack_size;
+comptime usize uart_stack = @uart_handler.stack_size;

@@ -1,0 +1,16 @@
+errors SensorError { timeout, nack }
+
+// An out parameter is assigned on every path that returns successfully.
+// A path that fails does not need to assign it
+void read_sensor(out u16* value) fails SensorError {
+    if (timed_out) {
+        fail SensorError.timeout;  // ok: value is not assigned on this path
+    }
+    *value = raw;
+}
+
+void poll() fails SensorError {
+    u16 value = undefined;
+    try read_sensor(&value);
+    u16 copy = value;  // ok: read_sensor succeeded, so value is assigned
+}

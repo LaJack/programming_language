@@ -1,0 +1,24 @@
+// crc.jack
+u8[256] make_crc_table() {
+    ...
+}
+
+comptime u8[256] crc_table = make_crc_table();
+
+// Indexed at runtime: crc_table is placed in read-only memory
+u8 lookup(usize index) {
+    return crc_table[index];
+}
+
+usize sum(in u8[] data) {
+    ...
+}
+
+void fill(out u8[] data) {
+    ...
+}
+
+void check() {
+    usize total = sum(crc_table);  // ok: an in parameter accepts read-only memory
+    fill(crc_table);  // error: crc_table is in read-only memory
+}

@@ -1,0 +1,29 @@
+// == on a structure compares field by field, in declaration order. Reserved
+// fields and padding are ignored
+Position a = Position { x = 1, y = 2 };
+Position b = Position { x = 1, y = 2 };
+bool same = a == b;  // true
+
+// Arrays compare element by element, unions their tags then their payloads
+u8[4] first = [1, 2, 3, 4];
+u8[4] second = [1, 2, 3, 4];
+bool equal = first == second;  // true
+
+Command c = Command.set_speed(1200);
+bool fast = c == Command.set_speed(1200);  // true
+
+// Pointers compare addresses
+bool alias = &a == &a;  // true
+
+// Every field must support ==, and the size must be fixed: slices and str
+// compare with a visible call
+in u8[] x = first[..];
+in u8[] y = second[..];
+bool views = x == y;  // error: slices have no ==; compare their contents with a call
+
+// Only where every field is visible: a type with private fields provides
+// equals
+bool lines = line_a == line_b;  // error: Vector has private fields
+
+// Ordering stays on numbers and char
+bool before = a < b;  // error: structures have no ordering

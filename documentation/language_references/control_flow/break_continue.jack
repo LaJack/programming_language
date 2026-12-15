@@ -1,0 +1,25 @@
+// break leaves a loop, continue starts its next iteration. A label names the loop
+bool find(in u8[] grid, usize rows, usize cols, u8 target) {
+    mut bool found = false;
+    outer: for (usize row : 0..rows) {
+        for (usize col : 0..cols) {
+            if (grid[row * cols + col] == target) {
+                found = true;
+                break outer;
+            }
+        }
+    }
+    return found;
+}
+
+// Leaving an iteration runs its deferred statements, like any other scope exit
+void drain(in u8[] items) {
+    for (u8 item : items) {
+        lock();
+        defer unlock();  // runs on continue, on break and at the end of each iteration
+        if (item == 0) {
+            continue;
+        }
+        process(item);
+    }
+}

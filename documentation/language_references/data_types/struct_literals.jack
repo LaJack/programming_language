@@ -1,0 +1,47 @@
+struct Position {
+    i16 x;
+    i16 y;
+}
+
+struct Segment {
+    Position start;
+    Position end;
+}
+
+// Type { field = value, ... } builds a value. The type is always written,
+// nested literals included
+Position origin = Position { x = 0, y = 0 };
+Segment path = Segment { start = origin, end = Position { x = 10, y = -4 } };
+
+// Every named field is given, in declaration order
+Position missing = Position { x = 1 };         // error: y is not given
+Position swapped = Position { y = 2, x = 1 };  // error: x comes before y
+
+// A field may be left undefined, as in any declaration
+padded struct Buffer {
+    b8[64] data;
+    usize length;
+}
+Buffer empty = Buffer { data = undefined, length = 0 };
+
+// Reserved fields are 0
+struct TimerControl : b32 {
+    b16;
+    u8 prescaler;
+    b7;
+    bool enable;
+}
+TimerControl control = TimerControl { prescaler = 8, enable = true };
+
+// There are no default values in declarations: a reset value is a named
+// constant
+struct Moder : b32 {
+    PinMode[16] pins;
+
+    public comptime Moder reset = Moder.from(0x0C00_0000);
+}
+
+// A literal is written where every field is visible: a structure with private
+// fields is built by its own module
+import collections.vector;
+vector.Vector(u8, 4) v = vector.Vector(u8, 4) { items = undefined, length = 0 };  // error: items is private

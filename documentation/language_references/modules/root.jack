@@ -1,0 +1,16 @@
+// main.jack, the root module named by the build. It declares the entry point
+// and may declare program hooks, which replace the standard library's defaults
+
+never panic_handler(in PanicInfo* info) {  // replaces the default panic handler
+    log_to_flash(info.message, info.file, info.line);
+    system_reset();
+}
+
+never main() {
+    ...
+}
+
+// drivers/uart.jack
+never panic_handler(in PanicInfo* info) {  // error: program hooks are declared in the root module
+    ...
+}

@@ -1,0 +1,38 @@
+// An error set names the errors a function can fail with. An error is only a code
+errors SensorError { timeout, nack }
+errors BusError { busy }
+
+// A function that can fail declares it with fails
+u16 read_sensor() fails SensorError {
+    ...
+    if (timed_out) {
+        fail SensorError.timeout;
+    }
+    return raw;
+}
+
+// A declared set must contain every error the function can fail with
+u16 read_sensor_on_bus() fails SensorError, BusError {
+    try acquire_bus();          // can fail with BusError.busy
+    return try read_sensor();   // can fail with SensorError
+}
+
+u16 incomplete() fails SensorError {
+    try acquire_bus();          // error: BusError.busy is not in the declared set
+    return 0;
+}
+
+// fails takes any list of errors and error sets
+u16 read_cached() fails SensorError.timeout {
+    ...
+}
+
+u16 read_cached_on_bus() fails SensorError.timeout, BusError {
+    ...
+}
+
+// A declared list is a contract: it may contain errors the function does not
+// fail with yet, so that implementations can share one interface
+u16 read_simulated() fails SensorError {
+    return 0x0123;  // ok: never fails, but callers handle SensorError
+}

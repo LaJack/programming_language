@@ -1,0 +1,4 @@
+// Every array size is known at compile time: there are no variable-length arrays
+void handle(usize n) {
+    b8[n] buffer = undefined;  // error: array size must be known at compile time
+}

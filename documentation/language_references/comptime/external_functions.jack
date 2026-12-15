@@ -1,0 +1,5 @@
+// A call to an external function is runtime by nature
+extern stack(8) u32 hal_get_tick();
+
+u32 now = hal_get_tick();                // ok: evaluated at runtime
+comptime u32 start = hal_get_tick();     // error: hal_get_tick is an external function

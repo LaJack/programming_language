@@ -1,0 +1,18 @@
+void blink(u8 times) {
+    ...
+}
+
+void beep(u8 times) {
+    ...
+}
+
+void repeat$blink(u8 times) {
+    blink(times);
+}
+
+void repeat$beep(u8 times) {
+    beep(times);
+}
+
+repeat$blink(3);
+repeat$beep(1);

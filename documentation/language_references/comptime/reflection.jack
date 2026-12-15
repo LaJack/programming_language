@@ -1,0 +1,67 @@
+struct Array(comptime usize size) {
+    i32[size] data;
+}
+
+void process() {
+    ...
+}
+
+Array(10) values = undefined;
+
+// @name describes what the name declares: a type, a function or a variable.
+// A type with arguments or suffixes goes in parentheses: @(Array(10)).
+// Every result is known at compile time: reflection costs nothing at runtime
+comptime usize bytes = @(Array(10)).size;    // 40
+comptime usize stack = @process.stack_size;
+
+// A runtime variable can hold a copy of the result
+usize copy = @(Array(10)).size;
+
+// Every name has a name
+comptime str a = @process.name;  // "process"
+comptime str b = @values.name;   // "values"
+
+// Everything reached through @ is a description: @values.type describes Array(10)
+comptime usize same = @values.type.size;  // 40
+
+// A type description can stand where a type is expected
+@values.type other = values;  // other is an Array(10)
+
+// A type's comptime arguments are under arguments, apart from the compiler's members
+comptime usize count = @(Array(10)).arguments.size;  // 10, while @(Array(10)).size is 40
+comptime usize width = @i32.arguments.N;           // 32
+comptime str kind = @i32.generic.name;             // "int"
+
+// Aliases do not create types: @b8 describes bits(8)
+comptime str canonical = @b8.name;  // "bits(8)"
+
+// A type that is not generic is its own generic, with no arguments
+comptime str plain = @bool.generic.name;              // "bool"
+comptime usize none = @bool.arguments.N;              // error: bool has no argument N
+
+// Arrays and slices are built-in generic types
+comptime usize length = @(u8[4]).arguments.N;         // 4
+comptime str element = @(u8[]).arguments.T.name;      // "uint(8)"
+
+// A structure's fields, in declaration order
+struct Status {
+    bool enabled;
+    b7 mode;
+}
+comptime str first = @Status.fields[0].name;          // "enabled"
+comptime usize offset = @Status.fields[1].offset;     // 1: in bits, from the start
+comptime usize mode_width = @Status.fields[1].width;  // 7
+
+// A function's parameters, return type and errors
+errors SensorError { timeout, nack }
+u16 read(in Status* status, comptime u8 channel) fails SensorError {
+    ...
+}
+comptime bool reads = @read.parameters[0].mode.read;  // true: an in parameter reads
+comptime bool writes = @read.parameters[0].mode.write; // false
+comptime bool fixed = @read.parameters[1].is_comptime;  // true
+comptime str result = @read.returns.name;             // "uint(16)"
+comptime str error = @read.errors[0].name;            // "timeout"
+
+// @ applies to names and types, not to other expressions
+comptime usize sum = @(bytes + stack).size;  // error: @ applies to a name or a type

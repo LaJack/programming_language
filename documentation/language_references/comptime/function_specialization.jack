@@ -1,0 +1,8 @@
+// A comptime parameter creates a specialized version of the function for each value it is called with
+i32 add(comptime i32 x, i32 y) {
+    return x + y;
+}
+
+i32 r1 = add(5, 6);
+i32 r2 = add(5, 7);
+i32 r3 = add(3, 6);

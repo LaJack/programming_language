@@ -1,0 +1,35 @@
+// Integers: decimal, hexadecimal or binary; _ only between digits
+u32 a = 42;
+u32 b = 0x2A;
+u8 c = 0b10_1010;
+u32 d = 1_000_000;
+u32 e = 052;     // error: no leading zero, there is no octal
+u32 f = 1__000;  // error: _ goes between digits
+u32 g = 0x_2A;   // error: _ goes between digits
+
+// - written directly before a literal is part of its value
+i8 lowest = -128;  // fits in i8
+
+// Floats need a . with digits on both sides, or an exponent
+f32 h = 0.25;
+f64 i = 1.0e-3;
+f64 j = 6e9;
+f32 k = .5;    // error: a digit is needed before the .
+f32 l = 5.;    // error: a digit is needed after the .
+
+// Characters and strings share the escapes \n \r \t \0 \\ \' \" \xHH
+char newline = '\n';
+char escape = '\x1B';
+str text = "tab\there";
+
+// Strings add \u{...}, encoded as UTF-8 bytes
+str smile = "\u{1F600}";  // 4 bytes
+
+// c"..." appends a zero; f"..." formats, and {{ and }} give braces
+extern stack(16) usize strlen(in char* text);
+usize n = strlen(c"hello");
+std.io.stdout.print(f"{{count}} = {count}");  // {count} = 3
+
+// No multi-line or raw strings: a long text is several literals
+str broken = "first line
+second line";  // error: a string ends on its line

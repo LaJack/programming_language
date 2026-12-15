@@ -1,0 +1,13 @@
+// main.jack
+// An external function is assumed not to keep its pointer arguments after it
+// returns. keeps declares one it does: the argument must be static memory
+extern stack(64) keeps(buffer) void HAL_UART_Receive_DMA(inout UartHandle* h, out u8* buffer, u16 size);
+
+mut u8[64] rx = undefined;
+
+void start() {
+    HAL_UART_Receive_DMA(&huart1, &rx[0], 64);  // ok: rx is static memory
+
+    mut u8[64] local = undefined;
+    HAL_UART_Receive_DMA(&huart1, &local[0], 64);  // error: HAL_UART_Receive_DMA keeps buffer, and local ends with start
+}

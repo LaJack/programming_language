@@ -1,0 +1,13 @@
+// @build describes how the program is built
+comptime bool checked = @build.checked;        // overflow and division checks
+comptime bool assertions = @build.assertions;  // assertions are kept
+comptime bool soft = @build.soft_float;        // software floating point
+
+// options are values the build defines: bool, integers or str
+comptime str board = @build.options.board;
+comptime u32 version = @build.options.version;
+
+// Reading an option the build does not define is an error; has_option tests
+// for one. It is kept apart from options, so no option name can collide with it
+comptime u32 missing = @build.options.missing;  // error: the build defines no option missing
+comptime bool traced = @build.has_option("trace");

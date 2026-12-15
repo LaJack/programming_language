@@ -1,0 +1,8 @@
+// float(E, M) has a sign bit, E exponent bits and M mantissa bits
+float(8, 23) a = 0.5;
+f32 b = a;  // ok: f32 is an alias for float(8, 23)
+
+f16 half = 0.5;                  // float(5, 10)
+f32 single = 0.5;                // float(8, 23)
+f64 double = 3.141592653589793;  // float(11, 52)
+float(8, 7) brain = 0.5;         // bfloat16

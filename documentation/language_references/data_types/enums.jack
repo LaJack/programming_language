@@ -1,0 +1,29 @@
+// A plain enum names a set of values. Its members have no numeric value
+enum Color { red, green, blue }
+
+Color c = Color.green;  // members are always written with their enum's name
+bool same = c == Color.green;  // == and != only
+bool before = c < Color.blue;  // error: enums have no ordering
+Color next = c + 1;            // error: enums have no arithmetic
+u8 n = u8.from(c);             // error: Color has no backing type
+
+// match covers every member, or ends with else
+str label = match (c) {
+    Color.red => "warm",
+    Color.green => "calm",
+    Color.blue => "cold",
+};
+
+// Formatting writes the member's name
+std.io.stdout.print(f"{c}");  // green
+
+// Inside a structure, a plain enum takes the fewest bits that number its
+// members; on its own, whole bytes
+struct Pixel {
+    Color color;   // 2 bits
+    b6 intensity;
+}
+comptime usize alone = @Color.size;  // 1
+
+// Reflection lists the members
+comptime str second = @Color.members[1].name;  // "green"

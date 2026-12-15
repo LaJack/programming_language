@@ -1,0 +1,48 @@
+// main.jack
+// A pointer never outlives what it points to. Slices, and values that contain
+// a pointer or a slice, follow the same rule
+in u32* broken() {
+    u32 local = 5;
+    return &local;  // error: local ends with broken
+}
+
+in u8[] window() {
+    u8[16] buffer = [0; 16];
+    return buffer[..];  // error: buffer ends with window
+}
+
+// A global holds pointers to static memory only
+mut Optional(in u8*) saved = Optional(in u8*).none;
+
+void keep(in u8[] data) {
+    saved = Optional(in u8*).some(&data[0]);  // keep's summary: data is stored in a global
+}
+
+u8[16] table = [0; 16];  // static memory
+
+void caller() {
+    keep(table);  // ok
+    u8[16] local = [0; 16];
+    keep(local);  // error: local would be stored in saved, a global, through keep
+}
+
+// A pointer stored in a variable may only point to locals of the same or an
+// enclosing scope
+void scopes() {
+    u32 a = 0;
+    mut in u32* p = &a;
+    {
+        u32 x = 1;
+        p = &x;  // error: x ends with this block, and p lives longer
+    }
+
+    for (u32 i : 0..4) {
+        u32 value = i;
+        p = &value;  // error: value ends with each iteration
+    }
+
+    // A slice built from a pointer keeps the pointer's lifetime
+    u8[16] local = [0; 16];
+    in u8[] window = u8[].init(&local[0], 16);
+    keep(window);  // error: local would be stored in saved, a global, through keep
+}

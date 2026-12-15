@@ -1,0 +1,25 @@
+// main.jack
+// import a.b binds the last segment, b. as renames it
+import drivers.uart;
+import drivers.imu as motion;
+
+void stdout_write(in b8[] bytes) {
+    uart.send_bytes(bytes);
+}
+
+never main() {
+    // Names are always used qualified: the reader sees where they come from
+    uart.send("hello") catch ...;
+    motion.Reading r = motion.read() catch ...;
+
+    // std is always in scope, without an import
+    std.io.stdout.print("ready");
+
+    loop { }
+}
+
+import drivers.uart.send;    // error: import names a module; use uart.send
+import drivers.uart.*;       // error: there are no glob imports
+
+// Modules may import each other: the whole program is compiled at once.
+// A cycle between declarations is still an error

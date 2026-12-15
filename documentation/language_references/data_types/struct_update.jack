@@ -1,0 +1,14 @@
+// Type { ..base, field = value } copies every field not listed, and every
+// reserved bit, from base
+Position moved = Position { ..origin, y = 5 };
+
+// Entries can name array elements, with an index known at runtime or not.
+// A register read-modify-write is one expression: one read, one write
+gpioa.moder = Moder { ..gpioa.moder, pins[5] = PinMode.output };
+gpioa.moder = Moder { ..gpioa.moder, pins[pin] = PinMode.analog };
+
+// Starting from a reset value
+Moder modes = Moder { ..Moder.reset, pins[0] = PinMode.analog, pins[1] = PinMode.analog };
+
+// base comes first
+Position wrong = Position { y = 5, ..origin };  // error: ..base comes first

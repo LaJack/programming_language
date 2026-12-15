@@ -1,0 +1,13 @@
+// @target describes the target the program is compiled for
+comptime std.target.Arch arch = @target.arch;  // std.target.Arch.arm
+comptime str cpu = @target.cpu;                // "cortex-m4"
+comptime std.target.ByteOrder order = @target.byte_order;  // std.target.ByteOrder.little
+
+// features is a structure of bools, extended per architecture
+comptime bool fpu = @target.features.fpu;
+comptime bool divide = @target.features.divide;
+comptime bool atomics = @target.features.atomics;
+comptime bool unaligned = @target.features.unaligned_access;
+
+// The pointer size is the size of usize
+comptime usize pointer = @usize.size;  // 4

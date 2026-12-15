@@ -1,0 +1,52 @@
+// main.jack
+// stdout_write is the program hook that receives output. std.io.stdout.print
+// formats, and calls it once per piece: no buffer, no state in std
+void stdout_write(in b8[] bytes) {
+    console.send(bytes);  // a UART driver, semihosting, RTT…
+}
+
+never main() {
+    std.io.stdout.print(f"boot {count}\n");
+    // stdout_write("boot "), stdout_write("3"), stdout_write("\n")
+    loop { }
+}
+
+// main.jack, another version: ready-made write functions make the hook a
+// one-liner
+void stdout_write(in b8[] bytes) {
+    std.io.semihosting.write(bytes);
+}
+
+// main.jack, another version: an empty hook has no observable effect, so the
+// compiler removes the calls and the formatting with them
+void stdout_write(in b8[] bytes) {
+    comptime if (@build.has_option("console")) {
+        console.send(bytes);
+    }
+}
+
+// main.jack, another version: the hook cannot fail, so print never fails
+void stdout_write(in b8[] bytes) fails UartError { ... }  // error: stdout_write cannot fail
+
+// main.jack, another version: without the hook, using stdout is an error
+never main() {
+    std.io.stdout.print("ready");  // error: the root module declares no stdout_write
+    loop { }
+}
+
+// main.jack, another version: the hook is ordinary code. Printing from a
+// handler runs it in that handler's context, so a buffer it shares with main
+// is checked like any shared data
+mut b8[256] ring = undefined;
+mut usize head = 0;
+
+void stdout_write(in b8[] bytes) {
+    for (b8 byte : bytes) {
+        ring[head % 256] = byte;  // error: ring is used by main and uart_handler: declare it shared
+        head += 1;
+    }
+}
+
+interrupt(1) void uart_handler() {
+    std.io.stdout.print("rx\n");
+}

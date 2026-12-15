@@ -1,0 +1,3 @@
+std.io.stdout.print(f"uint(8): 1 bytes");
+std.io.stdout.print(f"uint(16): 2 bytes");
+std.io.stdout.print(f"uint(32): 4 bytes");

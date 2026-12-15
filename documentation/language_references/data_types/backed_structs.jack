@@ -1,0 +1,55 @@
+// A backed structure is one word, laid out like a register diagram: the first
+// field holds the most significant bits. Fields can have any width
+//
+//   bit:  15..12  11 .. 0
+//        [ mode ][ reload ]
+struct Reload : b16 {
+    b4 mode;
+    b12 reload;
+}
+
+// The fields fill the backing type exactly
+struct Short : b32 {
+    b4 mode;
+    b12 reload;
+}  // error: the fields take 16 bits, not 32
+
+// An array counts up from the lowest position: in a backed structure, from the
+// least significant bits, like a datasheet's numbering
+enum PinMode : b2 { input = 0b00, output = 0b01, alternate = 0b10, analog = 0b11 }
+struct Moder : b32 {
+    PinMode[16] pins;  // pins[0] in bits 1..0, pins[15] in bits 31..30
+}
+
+// The word is stored as one integer in the target's byte order
+comptime usize size = @Reload.size;  // 2
+comptime str backing = @Reload.backing.name;  // "bits(16)"
+
+// Reserved fields have no name. In a value built field by field they are 0; in
+// a value read from memory, they keep what was read
+struct TimerControl : b32 {
+    b16;           // reserved
+    u8 prescaler;
+    b7;            // reserved
+    bool enable;
+}
+
+TimerControl control = undefined;
+control.prescaler = 8;
+control.enable = true;   // every named field is assigned: the reserved bits are 0
+
+// .from reinterprets between a backed structure and its bits type, at no cost
+b32 raw = b32.from(control);
+TimerControl back = TimerControl.from(raw);
+
+// It fails only when an enum field does not cover every pattern
+enum Speed : b2 { low = 0b00, medium = 0b01, high = 0b11 }  // 0b10 is reserved
+struct PortSpeed : b8 {
+    b4;
+    Speed pin1;
+    Speed pin0;
+}
+PortSpeed fallback = undefined;
+fallback.pin1 = Speed.low;
+fallback.pin0 = Speed.low;
+PortSpeed speeds = PortSpeed.from(raw_speeds) catch fallback;  // EnumError.no_member

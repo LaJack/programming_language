@@ -1,0 +1,7 @@
+i32 add(i32 x, i32 y) {
+    return x + y;
+}
+
+void update(i32 x) {
+    i32 b = comptime add(x, 6);  // error: x is not known at compile time
+}

@@ -1,0 +1,24 @@
+// main.jack
+// The build lists C objects and libraries. Their .text, .rodata, .data and
+// .bss are placed by the memory map with Jack's own; other sections are
+// assigned to regions
+comptime std.layout.Memory memory = std.layout.Memory {
+    regions = [
+        std.layout.Region { name = "flash", origin = 0x0800_0000, size = 512 * 1024, kind = std.layout.RegionKind.read_only },
+        std.layout.Region { name = "ram",   origin = 0x2000_0000, size = 96 * 1024,  kind = std.layout.RegionKind.read_write },
+    ],
+    code = "flash",
+    data = "ram",
+    stack = "ram",
+    sections = [
+        std.layout.Section { name = ".ramfunc", region = "ram" },  // from the vendor's HAL
+    ],
+};
+
+// Jack's startup replaces the vendor's startup file: the vendor's SystemInit
+// is called from early_init
+extern stack(32) void SystemInit();
+
+void early_init() {
+    SystemInit();
+}

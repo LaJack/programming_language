@@ -1,0 +1,52 @@
+errors VectorError { full }
+
+// Functions and comptime constants named on a type are declared in its body.
+// Inside a generic type, its parameters are in scope, and its bare name is the
+// current specialization: here Vector means Vector(T, capacity)
+public padded struct Vector(comptime type T, comptime usize capacity) {
+    private T[capacity] items;
+    private usize length;
+
+    public comptime usize max = capacity;
+
+    public Vector init() {
+        Vector v = undefined;
+        v.length = 0;
+        return v;  // ok: items is an array, and arrays are not tracked
+    }
+
+    public void push(inout Vector* self, T item) fails VectorError {
+        if (self.length == capacity) {
+            fail VectorError.full;
+        }
+        self.items[self.length] = item;
+        self.length += 1;
+    }
+
+    public T get(in Vector* self, usize index) {
+        return self.items[index];
+    }
+}
+
+// Functions on the type are called on the type
+type Line = Vector(u8, 64);
+Line line = Line.init();
+comptime usize limit = Line.max;  // 64
+
+// Enums and unions take functions too, after their members
+enum Direction {
+    north, east, south, west,
+
+    public Direction opposite(Direction self) {
+        return match (self) {
+            Direction.north => Direction.south,
+            Direction.east => Direction.west,
+            Direction.south => Direction.north,
+            Direction.west => Direction.east,
+        };
+    }
+}
+
+// A type's functions are declared in its body only: other modules write
+// ordinary functions
+u32 u32.clamp(u32 self, u32 low, u32 high) { ... }  // error: functions are declared in their type's body

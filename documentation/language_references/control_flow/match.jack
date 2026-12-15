@@ -1,0 +1,39 @@
+// match works on integers, bits and char. Patterns are values known at
+// compile time, of the matched type
+str size = match (length) {
+    0 => "empty",
+    1, 2, 3 => "small",  // several values in one arm
+    4..64 => "medium",   // half-open: 4 to 63
+    64.. => "large",     // up to the type's maximum
+};
+
+// Exhaustive or else; overlapping arms are an error, so their order never
+// matters
+str kind = match (code) {
+    0..10 => "low",
+    5..20 => "mid",  // error: 5..10 is already covered
+    else => "other",
+};
+
+u8 small = match (byte) {
+    0..128 => 0,
+};  // error: 128.. is not covered
+
+// Bits match exact patterns, char single characters or ranges
+str mode = match (raw_mode) {
+    0b00 => "input",
+    0b01 => "output",
+    0b10, 0b11 => "other",
+};
+
+// In patterns, ..= includes its end
+bool letter = match (c) {
+    'a'..='z', 'A'..='Z' => true,
+    else => false,
+};
+
+// Several enum members in one arm
+str temperature = match (color) {
+    Color.red => "warm",
+    Color.green, Color.blue => "cool",
+};

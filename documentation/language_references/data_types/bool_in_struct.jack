@@ -1,0 +1,11 @@
+// Inside a structure, a bool takes one bit
+//
+//   bit:     7      6   5   4   3   2   1   0
+//        [enabled][            mode          ]
+struct Status {
+    bool enabled;
+    b7 mode;
+}
+
+usize size = @Status.size;  // 1
+usize alone = @bool.size;   // 1: on its own, a bool takes one byte

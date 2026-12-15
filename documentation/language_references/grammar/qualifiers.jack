@@ -1,0 +1,21 @@
+// main.jack
+// Declaration qualifiers come in any order, each at most once
+public comptime usize max = 16;
+comptime public usize same = 16;  // ok: a formatter puts them in a canonical order
+mut mut u32 twice = 0;            // error: mut is given twice
+
+// in, volatile and shared just before a type that ends in * or [] qualify
+// that pointer or slice
+mut in u8* cursor = &frame[0];                                 // mut: the variable; in: the pointer
+comptime volatile Gpio* gpioa = volatile Gpio*.from(0x4800_0000);  // volatile: the pointer
+shared u32 ticks = 0;                                          // shared: the declaration
+
+// Parentheses group a type: a shared variable that holds a slice
+shared (in u8[]) active = buffer_a[..];
+
+// Type suffixes apply from left to right
+u8*[4] pointers = undefined;  // an array of four pointers
+u8[4]* array = &bytes;        // a pointer to an array of four bytes
+
+// A function type is fn, the return type, and the parameter types
+comptime fn void(Optional(inout UartHandle*)) callback = rx_done;

@@ -1,0 +1,19 @@
+// T*.from makes a pointer from an address known at compile time.
+// Address 0 is never a pointer
+comptime u32* boot_flag = u32*.from(0x2000_0000);
+comptime u32* nothing = u32*.from(0);  // error: address 0 is not a pointer
+
+usize received = read_address();
+u32* p = u32*.from(received);  // error: the address must be known at compile time
+
+// A runtime address goes through Optional: 0 gives none
+Optional(u32*) maybe = Optional(u32*).from(received);
+
+// usize.from gives a pointer's address
+usize address = usize.from(boot_flag);  // 0x2000_0000
+
+// There is no pointer arithmetic: a slice walks memory, and its length stays
+// visible
+u32* next = boot_flag + 1;  // error: pointers have no arithmetic
+u32[] words = u32[].init(boot_flag, 4);
+u32 second = words[1];

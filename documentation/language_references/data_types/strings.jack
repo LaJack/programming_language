@@ -1,0 +1,20 @@
+// A string literal is a str: a read-only view of chars, stored in read-only memory
+str greeting = "hello";
+usize count = greeting.length;  // 5
+
+// str and u8[] are distinct types. Conversions are explicit and reinterpret the same bytes
+in u8[] bytes = u8[].from(greeting);  // a str is read-only
+str text = str.from(bytes);
+str wrong = bytes;  // error: u8[] is not str
+
+// Text is UTF-8 by convention. The compiler checks literals; nothing is checked at runtime
+str accent = "café";  // 5 bytes
+
+// There is no terminating zero: the length is known. c"..." is a pointer to
+// chars followed by a zero, for C's const char*
+extern stack(16) usize strlen(in char* text);
+usize n = strlen(c"hello");  // 5
+
+// Comparing contents is a loop, so it is a visible call, not an operator
+bool same = greeting == "hello";       // error: strings have no ==
+bool equal = greeting.equals("hello");

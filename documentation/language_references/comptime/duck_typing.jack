@@ -1,0 +1,20 @@
+// A comptime type parameter is checked when the specialization is built: the
+// type must provide every function the specialization uses
+struct DynamicArray(comptime type T, comptime type Allocator) {
+    ...
+    public void deinit(inout DynamicArray* self) {
+        self.allocator.free(self.items);
+        ...
+    }
+}
+
+errors AllocError { out_of_memory }
+
+struct Arena {
+    ...
+    public b8[] alloc(inout Arena* self, usize size) fails AllocError { ... }
+    // no free: an arena releases everything at once
+}
+
+mut DynamicArray(Sample, Arena) samples = DynamicArray(Sample, Arena).init(&arena);
+samples.deinit();  // error: Arena has no function free, needed by DynamicArray(Sample, Arena).deinit

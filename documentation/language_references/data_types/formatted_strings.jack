@@ -1,0 +1,21 @@
+u32 count = 42;
+
+// f"..." captures its placeholders. Nothing is built until something uses it.
+// An output writes each piece directly, without a buffer
+std.io.stdout.print(f"count = {count}");
+// expands at the call site to a write of "count = " and a write of count
+
+// Formatting into a string(N): the compiler checks that N covers the worst case.
+// "count = " is 8 bytes and a u32 has at most 10 digits: 18 bytes
+string(32) line = string(32).format(f"count = {count}");  // ok
+string(8) small = string(8).format(f"count = {count}");   // error: needs up to 18 bytes
+
+// A placeholder whose length is only known at runtime can be written directly,
+// but not formatted into a string(N)
+str name = read_name();
+std.io.stdout.print(f"name = {name}");                    // ok
+string(32) tag = string(32).format(f"name = {name}");     // error: the length of name has no bound
+
+// When every placeholder is known at compile time, the result is a constant
+comptime u32 limit = 100;
+std.io.stdout.print(f"limit = {limit}");  // same as "limit = 100"

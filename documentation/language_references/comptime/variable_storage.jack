@@ -1,0 +1,8 @@
+// A comptime variable has no storage at runtime
+comptime i32 a = 11;
+
+// Assigning it to a runtime variable copies its value into runtime storage
+i32 b = a;
+
+in i32* p = &b;  // ok: b is a runtime variable
+i32* q = &a;  // error: a comptime variable has no runtime address

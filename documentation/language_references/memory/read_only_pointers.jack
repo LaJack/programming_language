@@ -1,0 +1,27 @@
+// Outside parameters, a pointer type is T*, which reads and writes, or in T*,
+// which only reads
+mut u32 counter = 0;
+u32 limit = 100;
+
+u32* p = &counter;    // ok: counter is mut
+in u32* q = &limit;   // & of an immutable value gives in T*
+u32* r = &limit;      // error: limit is not mut, &limit is in u32*
+
+*p = 1;   // ok
+*q = 1;   // error: q only reads
+
+// T* converts to in T*: reducing access is always safe
+in u32* s = p;
+
+// The pointer variable itself follows the same rule: this cursor can move,
+// but not write
+u8[2] frame = [0x7E, 0x00];
+mut in u8* cursor = &frame[0];
+cursor = &frame[1];
+
+// Slices follow the same rule: T[] reads and writes, in T[] only reads
+mut b8[64] buffer = undefined;
+b8[] writable = buffer[..];      // ok: buffer is mut
+b8[4] header = [0x01, 0x02, 0x03, 0x04];
+in b8[] view = header[..];       // an immutable array gives an in slice
+b8[] wrong = header[..];         // error: header is not mut

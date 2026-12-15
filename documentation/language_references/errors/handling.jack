@@ -1,0 +1,26 @@
+errors SensorError { timeout, nack }
+
+u16 read_sensor() fails SensorError {
+    ...
+}
+
+u16 average() fails SensorError {
+    // try passes the error to the caller
+    u16 a = try read_sensor();
+    u16 b = try read_sensor();
+    return a / 2 + b / 2;  // (a + b) / 2 could overflow
+}
+
+void poll() {
+    // catch with a value: use it when the call fails
+    u16 value = read_sensor() catch 0;
+
+    // catch with a block: handle the error, then leave the scope
+    u16 other = read_sensor() catch (e) {
+        log_error(e);
+        return;
+    };
+
+    _ = read_sensor();           // error: the error of read_sensor is not handled
+    u16 again = try read_sensor();  // error: poll does not declare fails
+}

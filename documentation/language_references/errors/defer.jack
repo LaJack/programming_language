@@ -1,0 +1,17 @@
+errors StorageError { full, write_failed }
+
+void save(in u8[] record) fails StorageError {
+    flash_unlock();
+    defer flash_lock();         // runs when the scope exits, on every path
+
+    usize slot = try allocate_slot();
+    errdefer free_slot(slot);   // runs only if the scope exits with an error
+
+    try flash_write(slot, record);
+}  // on success: flash_lock(). On error from flash_write: free_slot(slot), then flash_lock()
+
+// A deferred statement cannot fail: it has nowhere to send the error
+void close() fails StorageError {
+    defer try flash_flush();  // error: a deferred statement cannot fail
+    ...
+}

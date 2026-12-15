@@ -1,0 +1,9 @@
+b8 flags = 0b1010_0000;
+
+// T.from converts between bits and integers
+u8 value = u8.from(flags);   // 160
+i8 signed = i8.from(flags);  // -96: the bits are read as two's complement
+b8 back = b8.from(value);    // 0b1010_0000
+
+// Both sides have the same width: changing the width is an integer conversion
+u32 wide = u32.from(flags);  // error: b8 and u32 have different widths

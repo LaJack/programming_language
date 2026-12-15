@@ -1,0 +1,21 @@
+// T.from keeps the meaning: the value between numbers, the bits between bits
+// and other types. Nothing converts implicitly
+u8 byte = 200;
+u32 wide = u32.from(byte);    // cannot fail: every u8 fits in a u32
+i16 signed = i16.from(byte);  // cannot fail: every u8 fits in an i16
+
+// When a value may not fit, the conversion fails with
+// ConversionError.out_of_range, and the error must be handled
+u8 back = u8.from(wide) catch 255;
+i8 small = i8.from(byte);  // error: the error is not handled
+i32 delta = read_delta();
+u32 count = u32.from(delta) catch 0;  // fails when delta is negative
+
+// T.truncate keeps the low bits, and never fails. At the same width, it
+// reinterprets the sign
+u8 low = u8.truncate(wide);         // the low 8 bits
+u32 as_unsigned = u32.truncate(delta);  // -1 gives 0xFFFF_FFFF
+u32 grow = u32.truncate(byte);      // error: truncate cannot widen, use from
+
+// Between bits and integers, from keeps the bits, at the same width
+b8 raw = b8.from(byte);

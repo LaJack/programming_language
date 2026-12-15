@@ -1,0 +1,23 @@
+// export makes a Jack function callable from C, with the C calling convention.
+// Its parameters are received from C: a pointer is an Optional, which keeps
+// its mode. Bound in a match, the payload is a local pointer: inout T* is a T*
+export("HAL_UART_RxCpltCallback") void rx_complete(Optional(inout UartHandle*) h) {
+    match (h) {
+        Optional(inout UartHandle*).some(UartHandle* handle) => receive(handle),
+        Optional(inout UartHandle*).none => panic("rx_complete: no handle"),
+    }
+}
+
+// C may pass 0
+export void on_event(inout Event* event) { ... }  // error: C may pass 0; use Optional(inout Event*)
+
+// A function cannot be required to assign through a pointer that may be absent
+export void read_level(Optional(out u32*) level) { ... }  // error: an optional pointer cannot be out; use Optional(inout u32*)
+
+// Its signature is C-compatible
+export void parse(in u8[] data) { ... }               // error: a slice cannot cross to C; pass a pointer and a length
+export void store(u32 value) fails StorageError { ... }  // error: C cannot receive an error
+export void fill(comptime usize n) { ... }            // error: C cannot pass a comptime argument
+
+// Every exported function appears in some calls (see The call graph through C)
+extern stack(96) calls(rx_complete, on_event, read_level, parse, store, fill) void hal_dispatch();

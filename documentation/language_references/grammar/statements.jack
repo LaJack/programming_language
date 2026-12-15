@@ -1,0 +1,47 @@
+// A declaration is a type, a name, and an initializer
+u32* p = &counter;  // a declaration: u32* is a type, p a name
+u32 product = a * b;
+
+// A statement that ends with a block takes no ;
+if (ready) {
+    flush();
+}
+while (busy()) { }
+critical {
+    ticks += 1;
+}
+if (ready) {
+    flush();
+};  // error: no ; after a block
+
+// Statement if, while and for need braces. else if chains
+if (ready) flush();  // error: braces are required
+if (level > 2) {
+    alarm();
+} else if (level > 1) {
+    warn();
+} else {
+    idle();
+}
+
+// Assignment is a statement, not an expression
+mut u32 x = 0;
+mut u32 y = 0;
+if (x = y) { }  // error: assignment is not an expression
+x = y = 1;      // error: assignment is not an expression
+
+// Labels name loops; defer takes a statement or a block
+outer: for (usize row : 0..rows) {
+    for (usize col : 0..cols) {
+        if (grid[row * cols + col] == 0) {
+            break outer;
+        }
+    }
+}
+
+// Every comma-separated list allows a trailing comma
+u8[3] values = [
+    1,
+    2,
+    3,
+];

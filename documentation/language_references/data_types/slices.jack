@@ -1,0 +1,41 @@
+// T[] is a slice: a built-in structure with a pointer to the first element and a length
+usize checksum(in b8[] data) {
+    usize count = data.length;  // ok: length is read-only
+    data.length = 0;            // error: length cannot be written
+    data.pointer = undefined;   // error: pointer cannot be written
+    ...
+}
+
+b8[256] rx_buffer = [0x00; 256];
+
+// a[i..j] is the slice of elements i to j - 1. Either bound can be left out
+_ = checksum(rx_buffer[0..16]);
+_ = checksum(rx_buffer[..16]);   // same as [0..16]
+_ = checksum(rx_buffer[240..]);  // same as [240..256]
+_ = checksum(rx_buffer[..]);     // every element
+
+// An array converts to a slice of all its elements
+_ = checksum(rx_buffer);         // same as rx_buffer[..]
+
+// Bounds known at compile time are checked at compile time
+_ = checksum(rx_buffer[..300]);  // error: 300 is out of bounds for an array of 256
+
+// One version of checksum serves every array size: slices are not specialized
+b8[32] tx_buffer = [0x00; 32];
+_ = checksum(tx_buffer);
+
+// A slice can be built from a pointer and a length, for example ones received from C
+b8[] received = b8[].init(c_buffer, c_length);
+
+// T[].from reinterprets a slice as another element type of the same width
+void send(in b8[] data) {
+    ...
+}
+
+u8[16] samples = [0; 16];
+in b8[] raw = b8[].from(samples);     // the same memory, viewed as raw bytes
+in i8[] signed = i8[].from(samples);
+in u16[] wide = u16[].from(samples);  // error: u8 and u16 have different widths
+
+// A read-only view stays read-only: the bytes of a str go to in parameters only
+send(b8[].from("hello"));

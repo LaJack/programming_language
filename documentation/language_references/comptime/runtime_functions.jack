@@ -1,0 +1,8 @@
+// A runtime function cannot be evaluated at compile time
+runtime u32 read_counter() {
+    ...  // reads a hardware timer
+}
+
+u32 now = read_counter();                // ok: evaluated at runtime
+comptime u32 start = read_counter();     // error: read_counter is a runtime function
+u32 later = comptime read_counter();     // error: read_counter is a runtime function

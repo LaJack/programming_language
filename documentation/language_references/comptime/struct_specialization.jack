@@ -1,0 +1,8 @@
+// Comptime parameters on a structure create specialized versions of the structure
+struct Array(comptime usize size) {
+    i32[size] data;
+}
+
+// @ is the reflection operator: @(Array(10)) describes the type Array(10)
+usize size = @(Array(10)).size;
+std.io.stdout.print(f"{size}"); // Prints 40: ten i32 of 4 bytes each

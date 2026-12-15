@@ -1,0 +1,16 @@
+bool ready = true;
+bool done = false;
+
+bool both = ready && done;
+bool either = ready || done;
+bool waiting = !ready;
+
+// Both operands are always evaluated: && and || never skip their right operand
+bool ok = ready && poll_device();  // poll_device() is called even when ready is false
+
+bool zero = 0;  // error: integers do not convert to bool
+
+// A condition must be a bool
+u8 count = 3;
+if (count != 0) { }  // ok
+if (count) { }       // error: condition must be a bool

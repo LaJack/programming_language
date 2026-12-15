@@ -1,0 +1,23 @@
+// main.jack
+// A name cannot be declared where it is already visible: no shadowing
+import drivers.uart;
+
+u32 count = 10;
+
+void reset(u32 count) {  // error: count is already declared in this module
+    ...
+}
+
+void scan() {
+    for (u32 i : 0..4) {
+        u32 i = 0;  // error: i is already declared
+    }
+    u8 uart = 0;    // error: uart names an imported module
+    u8 bits = 0;    // error: bits is provided by the language
+}
+
+// Fields and functions named on a type do not count: they are always reached
+// through a value or a type
+struct Sensor {
+    u32 count;  // ok
+}

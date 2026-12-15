@@ -1,0 +1,57 @@
+enum PinMode : b2 { input = 0b00, output = 0b01, alternate = 0b10, analog = 0b11 }
+
+// A register is a backed structure, written like its diagram
+struct Moder : b32 {
+    PinMode[16] pins;  // pins[0] in bits 1..0, like the datasheet's MODER0
+}
+
+struct Odr : b32 {
+    b16;           // reserved
+    b16 pins;
+}
+
+// A register block is a plain structure, written like its offset table
+struct Gpio {
+    Moder moder;   // 0x00
+    b32 otyper;    // 0x04
+    b32 ospeedr;   // 0x08
+    b32 pupdr;     // 0x0C
+    b32 idr;       // 0x10
+    Odr odr;       // 0x14
+}
+
+// A fixed address is a comptime pointer constant: no storage, and every use is
+// the address itself
+comptime volatile Gpio* gpioa = volatile Gpio*.from(0x4800_0000);
+
+// Every access through a volatile pointer is performed as written: never
+// merged, removed, reordered or split, and as wide as the register
+PinMode mode = gpioa.moder.pins[5];  // one 32-bit read
+
+// To use several fields from one read, copy the register
+mut Moder modes = gpioa.moder;  // one 32-bit read
+bool both = modes.pins[5] == PinMode.output && modes.pins[6] == PinMode.output;  // no access
+
+// Through a volatile pointer, each field of a block is a register, written
+// whole. A field inside a register cannot be written: the read-modify-write is
+// written out
+gpioa.moder.pins[5] = PinMode.output;  // error: pins is inside the register moder; write moder whole
+gpioa.moder = Moder { ..gpioa.moder, pins[5] = PinMode.output };  // one read, one write
+
+// Or through a mut local
+modes.pins[5] = PinMode.output;
+gpioa.moder = modes;                // one 32-bit write
+
+// An index known only at runtime is a shift, and the caller validates it
+modes.pins[pin] = PinMode.analog;
+
+// volatile combines with modes. A comptime parameter gives one version per
+// instance, each with its address as a constant
+void set_pins(comptime volatile Gpio* port, b16 pins) {
+    Odr odr = port.odr;  // one read
+    port.odr = Odr { ..odr, pins = odr.pins | pins };  // one write
+}
+set_pins(gpioa, 0b0000_0000_0010_0000);
+
+// A volatile access is runtime by nature
+comptime Moder at_build = gpioa.moder;  // error: a volatile access is runtime

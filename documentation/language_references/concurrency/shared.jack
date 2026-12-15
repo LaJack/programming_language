@@ -1,0 +1,45 @@
+// main.jack
+// A global used by more than one context must be declared shared. The compiler
+// knows which contexts use it from the call graph
+mut u32 count = 0;
+interrupt(1) void button_handler() { count += 1; }
+never main() { u32 seen = count; loop { } }  // error: count is used by main and button_handler: declare it shared
+
+// main.jack, another version
+struct Reading {
+    u32 time;
+    i16 value;
+    b8[2];
+}
+
+shared u32 ticks = 0;
+shared bool ready = false;
+shared Reading latest = undefined;
+
+interrupt(1) void timer_handler() {
+    // ok: no context that uses these can preempt timer_handler
+    ticks += 1;
+    latest = sample();
+    ready = true;
+}
+
+never main() {
+    // ok: a single whole access, performed as written. The loop reads ready
+    // on every iteration
+    while (!ready) { }
+
+    // Each access is checked on its own: an increment between these two lines
+    // is lost. The checker rules out torn accesses, not every logic race;
+    // std.atomic.swap reads and resets in one access
+    u32 now = ticks;
+    ticks = 0;
+
+    // A read-modify-write takes several instructions: timer_handler can run
+    // between them
+    ticks += 1;  // error: timer_handler can preempt this read-modify-write of ticks
+
+    // A structure takes several accesses: timer_handler can write it mid-copy
+    Reading r = latest;  // error: timer_handler can write latest during this read
+
+    loop { }
+}

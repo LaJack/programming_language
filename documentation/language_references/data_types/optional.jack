@@ -1,0 +1,31 @@
+// The standard library declares optional values as an ordinary generic union:
+//   union Optional(comptime type T) {
+//       void none;
+//       T some;
+//   }
+
+Optional(u16) found = Optional(u16).some(42);
+Optional(u16) missing = Optional(u16).none;
+
+u16 value = match (found) {
+    Optional(u16).some(u16 v) => v,
+    Optional(u16).none => 0,
+};
+
+// A pointer is never null: every pointer can be read through without a check
+u8* buffer = 0;  // error: an integer is not a pointer
+
+// Optional(T*) is exactly pointer-sized: none is stored as address 0. That is
+// the one layout the compiler special-cases. It is C's nullable pointer, and
+// the type forces a match before use
+comptime usize size = @(Optional(u8*)).size;  // the size of u8*
+
+// An external function that may return C's null pointer is declared with
+// Optional(T*)
+// C: uint8_t *hal_dma_buffer(size_t length);  // NULL when none is free
+extern stack(32) Optional(u8*) hal_dma_buffer(usize length);
+
+match (hal_dma_buffer(64)) {
+    Optional(u8*).some(u8* p) => start_transfer(p, 64),
+    Optional(u8*).none => panic("no DMA buffer"),
+}

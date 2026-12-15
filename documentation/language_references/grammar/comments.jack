@@ -1,0 +1,6 @@
+// A comment runs to the end of the line
+
+/// A documentation comment describes the declaration that follows, for tools
+public u32 read_temperature() { ... }
+
+/* There are no block comments */  // error: /* is not a comment

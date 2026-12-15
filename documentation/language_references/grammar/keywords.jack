@@ -1,0 +1,18 @@
+// Some keywords are reserved everywhere
+u32 match = 0;  // error: match is a keyword
+
+// Annotation words are reserved only in front of a declaration
+struct Task {
+    usize stack;    // ok: stack is an ordinary name here
+    u8 priority;
+}
+
+extern stack(64) void run(in Task* task);  // stack: an annotation
+
+// After a ., a keyword can name a member: the language's own members use it
+comptime str t = @values.type.name;
+comptime str e = @read.errors[0].name;
+
+// A C symbol that is a Jack keyword is reached through extern("symbol")
+import std.c;
+extern("match") stack(32) c.int c_match(in char* pattern, in char* text);

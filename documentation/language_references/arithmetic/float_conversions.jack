@@ -1,0 +1,20 @@
+// Toward a float, from rounds to nearest, as IEEE 754 specifies. It never
+// fails: a value too large becomes infinity
+i32 n = 16_777_217;
+f32 a = f32.from(n);      // 16_777_216.0: f32 has 24 bits of precision
+f64 huge = 1.0e300;
+f32 b = f32.from(huge);   // infinity
+f64 c = f64.from(a);      // exact
+
+// Toward an integer, from rounds toward zero, and fails on NaN or a value out
+// of range
+f32 up = 2.9;
+f32 down = -2.9;
+f32 large = 300.0;
+i32 d = i32.from(up) catch 0;      // 2
+i32 e = i32.from(down) catch 0;    // -2
+u8 f = u8.from(large) catch 255;   // fails with ConversionError.out_of_range
+
+// Other rounding goes through the standard library first
+f32 middle = 2.5;
+i32 g = i32.from(std.math.round(middle)) catch 0;  // 3: halfway rounds away from zero

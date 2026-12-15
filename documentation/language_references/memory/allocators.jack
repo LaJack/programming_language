@@ -1,0 +1,20 @@
+// main.jack
+// Allocators are library types: here from a library module named alloc
+import alloc;
+
+mut b8[4096] pool_memory = undefined;  // ordinary storage, placed by the linker
+
+// Parentheses after a type pass comptime arguments. The allocator type is a
+// comptime parameter, so every allocation call is resolved at compile time
+type Samples = alloc.DynamicArray(Sample, alloc.Arena);
+
+void record() fails alloc.AllocError {
+    // init builds a value
+    mut alloc.Arena arena = alloc.Arena.init(pool_memory);
+    defer arena.reset();  // an arena releases everything at once
+
+    mut Samples samples = Samples.init(&arena);
+
+    // Allocation can fail: push fails when the arena is full
+    try samples.push(take_sample());
+}

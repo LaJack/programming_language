@@ -1,0 +1,42 @@
+byte_order(big) struct IpHeader {
+    b8 version_length;
+    b8 service;
+    u16 total_length;
+    u16 identification;
+    u16 fragment;
+    u8 time_to_live;
+    u8 protocol;
+    u16 checksum;
+    b32 source;
+    b32 destination;
+}
+
+// T*.from(&array) views an array as a structure, without a copy. The array has
+// T's size and at least T's alignment: both are checked at compile time
+mut align(4) b8[20] packet = undefined;
+receive(packet);
+IpHeader* header = IpHeader*.from(&packet);
+u8 protocol = header.protocol;
+
+mut b8[20] loose = undefined;
+IpHeader* bad = IpHeader*.from(&loose);  // error: loose is aligned to 1, IpHeader needs 4
+
+mut b8[16] short = undefined;
+IpHeader* small = IpHeader*.from(&short);  // error: 16 bytes, IpHeader takes 20
+
+// The type accepts every bit pattern: a view cannot check the bytes, which can
+// change after it is made. A .from copy checks backed enums, but cannot make a
+// pointer from bytes either
+struct Node {
+    u32 value;
+    in Node* next;
+}
+mut align(4) b8[8] raw = undefined;
+Node* node = Node*.from(&raw);  // error: Node has a pointer field, which does not accept every pattern
+Node copy = Node.from(raw);     // error: Node has a pointer field, which does not accept every pattern
+
+struct Link {
+    u32 value;
+    Optional(in Link*) next;
+}
+Link link = Link.from(raw);     // error: Optional(in Link*) is a pointer: only C can pass one

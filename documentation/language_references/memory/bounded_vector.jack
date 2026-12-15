@@ -1,0 +1,8 @@
+// A runtime length up to a maximum known at compile time is an ordinary structure
+// padded: the gaps depend on T and capacity (see Structures)
+padded struct Vector(comptime type T, comptime usize capacity) {
+    T[capacity] items;
+    usize length;
+}
+
+Vector(u8, 64) line = undefined;  // 64 bytes and a length, wherever line lives

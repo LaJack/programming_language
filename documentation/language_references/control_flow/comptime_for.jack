@@ -1,0 +1,5 @@
+// comptime for is unrolled at compile time: the body is repeated for each
+// element, and each copy can use a different type
+comptime for (type T : [u8, u16, u32]) {
+    std.io.stdout.print(f"{@T.name}: {@T.size} bytes");
+}

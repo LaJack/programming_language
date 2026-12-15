@@ -1,0 +1,31 @@
+// bits(N) is N raw bits. bN is an alias for bits(N)
+bits(4) nibble = 0b1010;
+b4 same = nibble;  // ok: b4 and bits(4) are the same type
+
+// Bits are initialized from binary or hexadecimal literals that fit in N bits
+b8 flags = 0b1010_0000;
+b8 mask = 0x01;
+b8 decimal = 160;      // error: bits take binary or hexadecimal literals only
+b4 too_wide = 0x1F;    // error: 0x1F does not fit in 4 bits
+
+// Raw bits support bitwise operations only
+b8 set = flags | mask;
+b8 cleared = flags & ~mask;
+b8 toggled = flags ^ mask;
+b8 high = flags >> 4;
+
+b8 sum = flags + mask;  // error: bits have no arithmetic; convert to an integer first
+
+// Both operands must have the same width: there is no implicit conversion
+b4 low = 0b0101;
+b8 mixed = flags | low;  // error: b8 and b4 are different types
+
+// The shift amount is any unsigned integer, whatever the type shifted, and
+// smaller than the width
+u32 amount = 4;
+b8 high_nibble = flags >> amount;  // ok: a u32 amount shifts a b8
+b8 too_far = flags >> 8;  // error: shift amount 8 is not smaller than the width 8
+
+// On its own, bits(N) takes N / 8 bytes, rounded up. Inside a structure, it takes N bits
+comptime usize one = @b1.size;   // 1
+comptime usize two = @b12.size;  // 2

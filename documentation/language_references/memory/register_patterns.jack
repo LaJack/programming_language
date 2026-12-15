@@ -1,0 +1,20 @@
+// Hardware can put any pattern in a register: a type read through a volatile
+// pointer must accept every bit pattern
+enum Speed : b2 { low = 0b00, medium = 0b01, high = 0b11 }  // 0b10 is reserved
+
+struct Ospeedr : b32 {
+    ...            // pin15 to pin1
+    Speed pin0;
+}
+comptime volatile Ospeedr* ospeedr = volatile Ospeedr*.from(0x4800_0008);  // error: Speed has no member for 0b10
+
+// A reserved pattern becomes a member, and match handles it
+enum CheckedSpeed : b2 { low = 0b00, medium = 0b01, reserved = 0b10, high = 0b11 }
+
+// A register is one machine access: 1, 2, 4 or 8 bytes
+comptime volatile b24* odd = volatile b24*.from(0x4000_0000);  // error: a register is 1, 2, 4 or 8 bytes; b24 takes 3
+
+// Plain enums and unions are encoded by the compiler: they cannot be read
+// through a volatile pointer
+enum Color { red, green, blue }
+comptime volatile Color* color = volatile Color*.from(0x2000_0000);  // error: Color is a plain enum

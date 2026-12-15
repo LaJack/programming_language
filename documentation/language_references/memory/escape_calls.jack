@@ -1,0 +1,43 @@
+// main.jack
+// Across calls, the compiler computes what each function does with its
+// pointers, bottom-up over the call graph: no annotations are needed
+struct Samples {
+    Arena* arena;
+    ...
+    public Samples init(inout Arena* arena) { ... }  // the result points into arena
+}
+
+void process() {
+    mut Arena arena = Arena.init(pool_memory);
+    mut Samples samples = Samples.init(&arena);  // ok: samples does not outlive arena
+    ...
+}
+
+Samples make() {
+    mut Arena arena = Arena.init(pool_memory);
+    return Samples.init(&arena);  // error: the result points into arena, a local of make, through Samples.init
+}
+
+// A function that stores one parameter into another
+struct Holder {
+    in u32* value;
+}
+
+void attach(inout Holder* h, in u32* v) {
+    h.value = v;  // v is stored into h
+}
+
+mut Holder holder = undefined;
+
+void setup() {
+    u32 local = 1;
+    attach(&holder, &local);  // error: local would be stored in holder, a global, through attach
+
+    mut Holder scratch = undefined;
+    attach(&scratch, &local);  // ok: scratch does not outlive local
+}
+
+// Pointers from outside the language are trusted as static memory:
+// T*.from(address), Optional(T*).from(address), and pointers received from C.
+// T[].init(p, n) keeps the lifetime of p. Allocator invalidation, such as
+// using memory after an arena's reset, is not checked

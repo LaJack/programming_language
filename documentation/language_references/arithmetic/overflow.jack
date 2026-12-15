@@ -1,0 +1,19 @@
+// Overflow of +, - and * is a bug. At runtime the result wraps: it is defined,
+// costs nothing, and the compiler never assumes it cannot happen.
+// A checked build panics instead
+u8 a = 200;
+u8 b = a + 100;  // 44, or a panic in a checked build: a is not a comptime value
+
+// At compile time, overflow is always an error. An operation is evaluated at
+// compile time exactly when its operands are comptime values. A literal
+// without another operand takes the declared type
+comptime u8 c = 200 + 100;  // error: 300 does not fit in u8
+
+// +%, -% and *% wrap by intent, and are never checked
+u8 d = a +% 100;            // 44
+u16 elapsed = now -% start;  // a timer difference that may wrap
+comptime u8 e = 200 +% 100;  // 44: wrapping is not an error at compile time
+
+// Saturating and checked arithmetic are in the standard library
+u8 level = std.math.add_saturate(a, 100);  // 255
+u8 total = std.math.add_checked(a, 100) catch 255;  // fails with std.math.ArithmeticError.overflow

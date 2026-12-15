@@ -1,0 +1,15 @@
+// Division rounds toward zero; % takes the sign of the dividend
+i32 q = -7 / 2;  // -3
+i32 r = -7 % 2;  // -1
+
+// Division by zero, and MIN / -1, are bugs like overflow: an error at compile
+// time, a panic in a checked build, the target's result otherwise
+comptime u32 bad = 10 / 0;  // error: division by zero
+i8 smallest = -128;
+i8 edge = smallest / -1;    // a bug: 128 does not fit in i8
+
+// On a target without a divide instruction, division calls a library routine:
+// an ordinary call, counted in @f.stack_size
+u32 average(in u32[] values, u32 count) {
+    return sum(values) / count;
+}

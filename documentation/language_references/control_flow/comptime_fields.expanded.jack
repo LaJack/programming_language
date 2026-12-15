@@ -1,0 +1,5 @@
+void dump(in Packet* packet) {
+    std.io.stdout.print(f"kind = {packet.kind}");
+    std.io.stdout.print(f"version = {packet.version}");
+    std.io.stdout.print(f"length = {packet.length}");
+}

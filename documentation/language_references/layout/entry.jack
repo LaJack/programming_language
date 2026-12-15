@@ -1,0 +1,14 @@
+// main.jack, the root module
+// The entry point is main: no parameters, no fails, and it never returns.
+// On bare metal there is nowhere to return to
+never main() {
+    board.init();
+    loop {
+        poll();
+    }
+}
+
+// main.jack, another version
+void main() {  // error: the entry point returns never
+    ...
+}

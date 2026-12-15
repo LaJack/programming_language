@@ -1,0 +1,15 @@
+struct Packet {
+    u8 kind;
+    u8 version;
+    u16 length;
+}
+
+// x.@(name) reads the member whose name is a comptime str.
+// Description types are named in std.reflect
+void dump(in Packet* packet) {
+    comptime for (std.reflect.Field field : @Packet.fields) {
+        std.io.stdout.print(f"{field.name} = {packet.@(field.name)}");
+    }
+
+    u8 wrong = packet.@("missing");  // error: Packet has no member missing
+}

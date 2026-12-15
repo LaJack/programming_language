@@ -1,0 +1,14 @@
+// The program's panic handler replaces the standard library's default.
+// It receives the message and the source location
+never panic_handler(in PanicInfo* info) {
+    log_to_flash(info.message, info.file, info.line);
+    system_reset();
+}
+
+// panic calls the panic handler directly, for code that must never be reached
+u8 decode(u8 opcode) {
+    if (opcode < 16) {
+        return table[opcode];
+    }
+    panic("decode: opcode out of range");
+}

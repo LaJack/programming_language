@@ -1,0 +1,8 @@
+// string(N) holds up to N bytes of text and a length. It is a value: it can live
+// on the stack, in a global or in a structure, and be returned
+string(16) build_label(u8 id) {
+    return string(16).format(f"sensor {id}");  // at most 10 bytes
+}
+
+string(16) label = build_label(3);
+str view = label.text();  // a view of the first label.length bytes

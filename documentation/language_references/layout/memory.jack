@@ -1,0 +1,20 @@
+// stm32f401.jack, a chip support library. memory is a hook name, declared
+// only by the root module: the library names its map differently
+public comptime std.layout.Memory memory_map = std.layout.Memory {
+    regions = [
+        std.layout.Region { name = "flash", origin = 0x0800_0000, size = 512 * 1024, kind = std.layout.RegionKind.read_only },
+        std.layout.Region { name = "ram",   origin = 0x2000_0000, size = 96 * 1024,  kind = std.layout.RegionKind.read_write },
+    ],
+    code = "flash",   // code, immutable globals, initial values
+    data = "ram",     // mut globals; undefined ones are not zeroed
+    stack = "ram",    // the stack, at the end of the region
+    sections = [],    // sections of C objects (see C interoperability)
+};
+
+// main.jack: the memory hook
+import stm32f401;
+comptime std.layout.Memory memory = stm32f401.memory_map;
+
+// Sizes are known at compile time, so the build checks that everything fits:
+//   error: ram: 101_376 bytes needed, 98_304 available
+//          (globals 61_440, stack 39_936)

@@ -1,0 +1,46 @@
+// comptime if takes a bool known at compile time. Only the taken branch is
+// compiled; the other is parsed but not analyzed, so it can name what does not
+// exist on this target
+void delay(u32 cycles) {
+    comptime if (@target.arch == std.target.Arch.arm) {
+        std.arch.arm.delay_cycles(cycles);  // not analyzed on RISC-V
+    } else {
+        for (u32 i : 0..cycles) {
+            std.arch.no_operation();
+        }
+    }
+}
+
+// A plain if analyzes both branches, even with a constant condition
+void broken() {
+    if (@target.arch == std.target.Arch.arm) {
+        std.arch.arm.delay_cycles(10);
+    } else {
+        std.arch.riscv.delay_cycles(10);  // error on ARM: std.arch.riscv does not exist
+    }
+}
+
+// The condition must be known at compile time
+comptime if (hal_ready()) { }  // error: hal_ready is not known at compile time
+
+// else comptime if chains, and comptime match chooses among more cases
+comptime match (@target.arch) {
+    std.target.Arch.arm => std.arch.arm.wait_for_interrupt(),
+    std.target.Arch.riscv => std.arch.riscv.wait_for_interrupt(),
+    else => comptime panic("unsupported architecture"),
+}
+
+// A feature test adapts instead of failing
+comptime if (@target.features.atomics) {
+    _ = std.atomic.add(&ticks, 1);
+} else {
+    critical {
+        ticks += 1;
+    }
+}
+
+// Inside a function, the branches are blocks with their own scope
+comptime if (@build.checked) {
+    u32 marker = 0xDEAD_BEEF;
+}
+u32 copy = marker;  // error: marker is declared in the branch's block

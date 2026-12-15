@@ -1,0 +1,25 @@
+// interrupt(priority) declares an interrupt handler: an entry point with its
+// own context. A higher priority preempts a lower one; equal priorities never
+// preempt each other; main is the lowest
+interrupt(1) void timer_handler() {
+    ...
+}
+
+interrupt(2) void uart_handler() {  // can preempt timer_handler and main
+    ...
+}
+
+// A handler has no parameters, returns void, and is never called by the program
+interrupt(1) void bad(u8 channel) {  // error: an interrupt handler has no parameters
+    ...
+}
+timer_handler();  // error: an interrupt handler is called by the hardware only
+
+// The priority is comptime: startup code configures the hardware from the
+// declarations, so the hardware runs the priorities the compiler checks
+comptime usize level = @uart_handler.priority;  // 2
+
+// NMI and fault handlers cannot be masked
+interrupt(unmaskable) void nmi_handler() {
+    ...
+}

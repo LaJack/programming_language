@@ -1,0 +1,40 @@
+// A type has one namespace: fields, members, functions and constants cannot
+// share a name
+struct Timer {
+    u32 period;
+
+    public u32 period(in Timer* self) {  // error: Timer already has a field period
+        ...
+    }
+}
+
+union Command {
+    void reset;
+    u16 set_speed;
+
+    public void reset() { ... }  // error: Command already has a member reset
+}
+
+// The language's own functions cannot be declared by a type: user conversions
+// are named functions
+struct Celsius {
+    f32 degrees;
+
+    public Celsius from(Fahrenheit f) { ... }  // error: from is provided by the language
+
+    public Celsius from_fahrenheit(Fahrenheit f) {  // ok
+        ...
+    }
+}
+
+// init is only a convention: a type can have several builders
+struct Buffer {
+    ...
+    public Buffer init() { ... }
+    public Buffer zeroed() { ... }
+}
+
+// Nothing is called implicitly: no constructor runs on a declaration, no
+// destructor at the end of a scope. Cleanup is written out
+mut Uart port = Uart.open(115_200);
+defer port.close();

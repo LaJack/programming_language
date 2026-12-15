@@ -1,0 +1,9 @@
+void process() {
+    b8[64] buffer = undefined;
+    ...
+}
+
+// Every frame has a size known at compile time and there is no recursion, so the
+// compiler knows the worst-case stack usage of every function, including the
+// functions it calls
+comptime usize worst = @process.stack_size;  // at least 64

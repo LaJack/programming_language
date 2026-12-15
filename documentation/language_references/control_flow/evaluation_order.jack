@@ -1,0 +1,10 @@
+// Everything is evaluated left to right: operands, arguments, array elements,
+// literal fields, and the place on the left of = before the value on the right
+mut u32[8] values = [0; 8];
+values[next_index()] = read_sensor();  // next_index(), then read_sensor()
+
+u32 total = first() + second();  // first(), then second()
+log(first(), second());          // first(), then second()
+
+// && and || evaluate both sides, in order
+bool both = check_a() && check_b();  // check_a(), then check_b()

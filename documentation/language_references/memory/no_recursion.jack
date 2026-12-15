@@ -1,0 +1,36 @@
+// A function that runtime code calls cannot call itself, directly or through
+// other functions: its stack would have no bound
+u32 factorial(u32 n) {
+    if (n == 0) {
+        return 1;
+    }
+    return n * factorial(n - 1);  // error: factorial calls itself, and runtime code calls it
+}
+
+bool is_even(u32 n) {
+    if (n == 0) {
+        return true;
+    }
+    return is_odd(n - 1);  // error: is_even calls itself through is_odd, and runtime code calls it
+}
+
+bool is_odd(u32 n) {
+    if (n == 0) {
+        return false;
+    }
+    return is_even(n - 1);
+}
+
+u32 count = read_count();
+u32 product = factorial(count);
+bool even = is_even(count);
+
+// Comptime evaluation has no stack to bound: a cycle that only comptime code
+// reaches is allowed
+u32 fibonacci(u32 n) {
+    if (n < 2) {
+        return n;
+    }
+    return fibonacci(n - 1) + fibonacci(n - 2);
+}
+comptime u32 table_size = fibonacci(10);  // ok: 55

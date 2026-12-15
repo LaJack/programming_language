@@ -1,0 +1,9 @@
+// A type alias gives a type another name. Both names are the same type
+type Samples = DynamicArray(Sample, Arena);
+
+Samples samples = Samples.init(&arena);
+DynamicArray(Sample, Arena) same = samples;  // ok: same type
+
+// The built-in short names are aliases too, declared by the language:
+//   type b8 = bits(8);
+//   type u32 = uint(32);

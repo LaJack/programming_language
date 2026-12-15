@@ -1,0 +1,15 @@
+runtime u32 read_counter() {
+    ...  // reads a hardware timer
+}
+
+// A function that calls a runtime function does not need the qualifier
+u32 elapsed(u32 start, bool measure) {
+    if (measure) {
+        return read_counter() - start;
+    }
+    return 0;
+}
+
+u32 a = elapsed(10, true);              // ok: evaluated at runtime
+comptime u32 b = elapsed(10, false);    // ok: evaluation never reaches read_counter
+comptime u32 c = elapsed(10, true);     // error: elapsed calls read_counter, a runtime function

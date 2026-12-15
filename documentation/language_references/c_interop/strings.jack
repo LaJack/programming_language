@@ -1,0 +1,19 @@
+// c"..." is a zero-terminated literal
+extern stack(16) usize strlen(in char* text);
+usize n = strlen(c"hello");
+
+// str.from_c scans a C string for its terminating zero: an explicit loop
+extern stack(32) Optional(in char*) device_name();
+str name = match (device_name()) {
+    Optional(in char*).some(in char* p) => str.from_c(p),
+    Optional(in char*).none => "unknown",
+};
+
+// A runtime str has no terminating zero: std.c.terminate copies it into a
+// buffer and adds one. It fails if the buffer is too small
+mut char[32] buffer = undefined;
+try std.c.terminate(name, &buffer);
+usize length = strlen(&buffer[0]);
+
+// Variadic C functions, such as int printf(const char *format, ...), cannot
+// be declared: their arguments are not checked

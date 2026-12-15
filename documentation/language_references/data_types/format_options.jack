@@ -1,0 +1,12 @@
+u32 value = 160;
+b8 flags = 0b1010_0000;
+f32 ratio = 0.25;
+
+std.io.stdout.print(f"{value}");     // 160: integers are decimal by default
+std.io.stdout.print(f"{value:x}");   // a0
+std.io.stdout.print(f"{value:b}");   // 10100000
+std.io.stdout.print(f"{value:08}");  // 00000160
+std.io.stdout.print(f"{flags}");     // 0xa0: bits are hexadecimal by default
+std.io.stdout.print(f"{true}");      // true
+std.io.stdout.print(f"{ratio}");     // 0.25: the shortest exact form
+std.io.stdout.print(f"{ratio:.3}");  // 0.250

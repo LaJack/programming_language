@@ -1,0 +1,38 @@
+// A scalar's alignment is the largest power of two that divides its size, on
+// every target. An array has its element's alignment, a plain structure its
+// largest field's, and a backed structure its backing type's
+comptime usize a = @u32.alignment;       // 4
+comptime usize b = @(b8[16]).alignment;  // 1
+comptime usize odd = @b24.alignment;     // 1: b24 takes 3 bytes, so b24[N] packs 24-bit samples
+
+// A field must sit at a multiple of its alignment. A gap is a reserved field,
+// never hidden padding
+struct Message {
+    u8 kind;
+    u32 value;    // error: value is at offset 1, and u32 needs a multiple of 4
+}
+
+struct Fixed {
+    u8 kind;
+    b8[3];        // reserved
+    u32 value;    // offset 4
+}
+
+// In an array, an element's size must be a multiple of its alignment
+struct Sample {
+    u32 time;
+    u8 channel;
+}
+Sample one = undefined;           // ok: 5 bytes
+Sample[8] many = undefined;       // error: Sample takes 5 bytes, not a multiple of 4
+
+// A wire format whose fields are not aligned declares align(1). Its fields of
+// several bytes are then read and written byte by byte: the cost is declared
+align(1) byte_order(big) struct Record {
+    u8 kind;
+    u32 timestamp;  // offset 1
+}
+
+// align(N) raises the alignment of a type or a variable
+align(32) b8[512] dma_buffer = undefined;
+comptime usize c = @dma_buffer.type.alignment;  // 1: the type is unchanged

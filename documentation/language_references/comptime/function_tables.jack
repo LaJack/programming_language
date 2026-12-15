@@ -1,0 +1,16 @@
+// commands.jack
+void blink(u8 times) {
+    ...
+}
+
+void beep(u8 times) {
+    ...
+}
+
+// A table of function values known at compile time can be indexed at runtime:
+// the compiler knows every function the call can reach
+comptime fn void(u8)[2] actions = [blink, beep];
+
+void run(usize command, u8 times) {
+    actions[command](times);  // calls blink or beep
+}

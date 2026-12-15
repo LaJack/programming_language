@@ -1,0 +1,25 @@
+// A function whose first parameter is the type, or a pointer to it, can be
+// called on a value. It is the same call, resolved at compile time
+type Line = Vector(u8, 64);
+mut Line line = Line.init();
+
+try line.push(0x41);         // Line.push(&line, 0x41)
+u8 first = line.get(0);      // Line.get(&line, 0)
+try Line.push(&line, 0x42);  // the same call, written out
+
+// For a pointer receiver, & is taken automatically, and the mode is checked
+comptime Line table = Line.init();
+u8 ok = table.get(0);    // ok: get takes in; table is placed in read-only memory
+try table.push(0x43);    // error: push takes inout, and table is read-only
+
+Line pending = undefined;
+u8 never_read = pending.get(0);  // error: get reads pending, which is not assigned
+
+// Through a pointer, the pointer itself is passed
+Line* p = &line;
+try p.push(0x44);  // Line.push(p, 0x44)
+
+// A by-value receiver receives a copy
+Direction back = Direction.north.opposite();  // Direction.south
+
+// The receiver's name is free: self is a convention

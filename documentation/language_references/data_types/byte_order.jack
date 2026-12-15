@@ -1,0 +1,16 @@
+// A wire format declares its byte order. Every field of several bytes is
+// stored in that order
+byte_order(big) struct UdpHeader {
+    u16 source;
+    u16 destination;
+    u16 length;
+    u16 checksum;
+}
+
+// .from copies between a plain structure and a byte array of the same size
+b8[8] received = ...;
+UdpHeader header = UdpHeader.from(received);
+
+// On a little-endian target, reading a field swaps its bytes: the cost is
+// declared on the structure
+u16 port = header.destination;

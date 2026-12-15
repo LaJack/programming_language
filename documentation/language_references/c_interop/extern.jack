@@ -1,0 +1,8 @@
+// extern declares a C function. extern("symbol") gives its C name when the
+// Jack name differs. stack(N) is its worst-case stack (see The call graph
+// through C)
+extern("HAL_GPIO_Init") stack(64) void gpio_init(inout GpioRegs* port, in GpioInit* init);
+extern stack(8) u32 HAL_GetTick();  // the same name in Jack and C
+
+// External functions use the target's C calling convention. Calls between
+// Jack functions use whatever the compiler chooses

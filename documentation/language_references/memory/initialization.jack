@@ -1,0 +1,41 @@
+// Every declaration has an initializer
+u32 counter = 0;
+u32 missing;  // error: missing initializer; write = undefined to leave it uninitialized
+
+// undefined deliberately leaves the memory as it is: nothing is written
+mut b8[512] dma_buffer = undefined;  // filled by hardware
+
+u32 result = undefined;
+if (counter == 0) {
+    result = 1;
+} else {
+    result = 2;
+}
+u32 copy = result;  // ok: every path assigns result before this read
+
+u32 partial = undefined;
+if (counter == 0) {
+    partial = 1;
+}
+u32 other = partial;  // error: partial is not assigned when counter != 0
+
+// Passing the address to an out parameter assigns the value (see Pointer parameters)
+u32 value = undefined;
+read_sensor(&value);
+u32 reading = value;  // ok: read_sensor assigned value
+
+// Passing it to an in or inout parameter reads it: it must be assigned first.
+// Any other use of the address counts as assigning: the compiler loses track
+// of the pointer
+mut u32 target = undefined;
+u32* pointer = &target;
+u32 copy_of_target = target;  // ok: target counts as assigned
+
+// Structures are tracked field by field
+Vector(u8, 64) line = undefined;
+line.length = 0;
+usize used = line.length;  // ok: the field is assigned
+
+// Arrays are not tracked, whole or element by element: an array field may stay
+// undefined while the structure is used
+Vector(u8, 64) copy_of_line = line;  // ok: items is an array, length is assigned

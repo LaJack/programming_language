@@ -1,0 +1,27 @@
+// main.jack
+shared u32 ticks = 0;
+shared State state = State.idle;
+
+interrupt(1) void timer_handler() {
+    ticks += 1;
+}
+
+never main() {
+    // std.atomic operations are single accesses that the target guarantees to
+    // be atomic: no critical section is needed
+    u32 previous = std.atomic.add(&ticks, 1);
+    bool claimed = std.atomic.compare_exchange(&state, State.idle, State.busy);
+
+    loop { }
+}
+
+// & of a shared variable is a shared pointer, so functions stay checked
+void bump(inout shared u32* counter) {
+    _ = std.atomic.add(counter, 1);  // the previous value is discarded on purpose
+    *counter += 1;  // error: a read-modify-write through a shared pointer needs critical
+}
+
+// On a target without them, such as a Cortex-M0, there is no hidden fallback
+void count() {
+    _ = std.atomic.add(&ticks, 1);  // error on a Cortex-M0: no atomic add; use critical
+}

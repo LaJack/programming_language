@@ -1,0 +1,7 @@
+// A result cannot be ignored silently
+u32 previous = std.atomic.add(&ticks, 1);  // used
+std.atomic.add(&ticks, 1);                 // error: the result is not used
+_ = std.atomic.add(&ticks, 1);             // ok: discarded on purpose
+
+// Functions returning void or never are not affected
+flush();

@@ -1,0 +1,2567 @@
+= Jack Language Reference
+:toc: left
+:toclevels: 3
+:source-language: jack
+:ex: language_references
+
+Jack is a programming language for embedded software and bare-metal
+programming.
+
+This reference specifies the language through examples. It is a work in
+progress: sections are added as the design is decided.
+
+== Principles
+
+These rules guide every decision in this reference.
+
+* *No hidden runtime cost.* The compiler adds no work the program did not write:
+  no runtime checks, no implicit zero fill, no hidden allocation. Checks on
+  values known at compile time are done at compile time (see <<Overflow>>).
+* *Sizes are known at compile time.* Every stack frame, global variable and
+  structure has a size known at compile time, so the worst-case memory use of a
+  program can be computed.
+* *The caller validates.* A function assumes its parameters are valid. Checking
+  them is the caller's job.
+* *No implicit conversions*, except from an array to a slice of it, and from
+  a pointer or a slice to a read-only one.
+* *Comptime follows the target.* Code evaluated at compile time follows the
+  target's rules, not the rules of the machine that builds the program: sizes,
+  `usize`, layout, byte order and the widths at which arithmetic wraps are the
+  target's. A value computed at compile time is the value the program would
+  compute at runtime; where that computation is a bug, such as an overflow,
+  compile time reports an error instead.
+
+== How to read this reference
+
+* Every example is a file in `{ex}/`, included here. Once a compiler exists,
+  these files become its test suite.
+* `name.jack` is the source. `name.expanded.jack`, when it exists, shows what
+  the compiler turns it into, for example after comptime evaluation. The
+  expanded form is illustrative. Generated names such as `add$5` show the idea;
+  they are not names a program can use.
+* A line ending in `// error: ...` is one the compiler must reject.
+* `...` stands for code left out of an example.
+* The grammar is in the appendix (see <<Grammar>>).
+* An example is either a module or a snippet:
+** A module example contains a line `// name.jack`, which may go on after a
+   comma or a colon, such as `// main.jack, another version`. Each such line
+   starts a module, whose top level is module level, as in a program. Lines
+   before the first one are comments.
+** Any other example is a snippet, written for brevity. Its imports, types,
+   functions, error sets and `extern` declarations are module-level
+   declarations. Everything else, variables included, is one function body, in
+   order, which infers its error set, like a private function that declares
+   `fails` without a set. A snippet is the root module, with an entry point
+   and a `stdout_write` hook when it needs them.
+
+== Comptime execution
+
+Any function can run at compile time, except <<Runtime functions>>. Comptime
+code cannot perform I/O.
+
+=== Comptime variables
+
+A comptime variable is replaced by its value at compile time.
+
+[source]
+----
+include::{ex}/comptime/variables.jack[]
+----
+
+Becomes:
+
+[source]
+----
+include::{ex}/comptime/variables.expanded.jack[]
+----
+
+A comptime variable has no storage at runtime, so runtime code cannot take its
+address. Assigning it to a runtime variable copies the value into that
+variable's storage.
+
+[source]
+----
+include::{ex}/comptime/variable_storage.jack[]
+----
+
+When runtime code needs a comptime value in memory, the value is placed in
+read-only memory: a comptime array indexed at runtime, or any comptime value,
+such as a structure, passed to an `in` parameter or an `in` receiver. Only `in`
+parameters accept it.
+
+[source]
+----
+include::{ex}/comptime/read_only_tables.jack[]
+----
+
+=== Comptime function evaluation
+
+`comptime` before a call evaluates the call at compile time and replaces it
+with its return value. The variable that receives the value is an ordinary
+runtime variable.
+
+[source]
+----
+include::{ex}/comptime/function_evaluation.jack[]
+----
+
+Becomes:
+
+[source]
+----
+include::{ex}/comptime/function_evaluation.expanded.jack[]
+----
+
+Every argument of a `comptime` call must be known at compile time.
+
+[source]
+----
+include::{ex}/comptime/function_evaluation_runtime_argument.jack[]
+----
+
+=== Runtime functions
+
+A function declared with the `runtime` qualifier cannot be evaluated at compile
+time. It states in the declaration that the function needs the target, for
+example because it reads hardware, and the compiler reports the error where
+the function is called.
+
+[source]
+----
+include::{ex}/comptime/runtime_functions.jack[]
+----
+
+The qualifier does not propagate: a function that calls a runtime function
+does not need to be declared `runtime` itself. Comptime evaluation fails only
+if it reaches the call, and the error names the chain of calls that led there.
+
+[source]
+----
+include::{ex}/comptime/runtime_propagation.jack[]
+----
+
+A call to an external function is runtime by nature, with or without the
+qualifier. Output such as `std.io.stdout.print` is a runtime function of the
+standard library, not part of the language.
+
+[source]
+----
+include::{ex}/comptime/external_functions.jack[]
+----
+
+
+=== Comptime specialization
+
+A function with a `comptime` parameter gets a specialized version for each
+distinct value it is called with. Calls with the same value share one
+specialization.
+
+[source]
+----
+include::{ex}/comptime/function_specialization.jack[]
+----
+
+Becomes:
+
+[source]
+----
+include::{ex}/comptime/function_specialization.expanded.jack[]
+----
+
+The argument for a `comptime` parameter must be known at compile time.
+
+[source]
+----
+include::{ex}/comptime/function_specialization_runtime_argument.jack[]
+----
+
+=== Type parameters
+
+A comptime parameter can be a type. This is how Jack writes generic code: each
+type the function is called with gets its own specialization.
+
+[source]
+----
+include::{ex}/comptime/type_parameters.jack[]
+----
+
+Becomes:
+
+[source]
+----
+include::{ex}/comptime/type_parameters.expanded.jack[]
+----
+
+A type parameter is checked when the specialization is built: the type must
+provide every function the specialization uses. An error names the missing
+function and the chain of specializations that needs it.
+
+[source]
+----
+include::{ex}/comptime/duck_typing.jack[]
+----
+
+=== Function values
+
+The type of a function is its declaration with the name replaced by `fn`:
+`void blink(u8 times)` has the type `fn void(u8)`.
+
+A function value is always known at compile time. A function that takes one
+gets a specialization for each function passed to it, so every call has a known
+target and the compiler sees the whole call graph (see <<Stack>>).
+
+[source]
+----
+include::{ex}/comptime/function_values.jack[]
+----
+
+Becomes:
+
+[source]
+----
+include::{ex}/comptime/function_values.expanded.jack[]
+----
+
+A comptime array of function values can be indexed at runtime. The set of
+functions the call can reach is still known at compile time, so the call graph
+stays complete. This is the shape of an interrupt vector table or a command
+dispatch table. Like any comptime array indexed at runtime, the table is placed
+in read-only memory.
+
+[source]
+----
+include::{ex}/comptime/function_tables.jack[]
+----
+
+A function value passed to an external function is passed as its address. The
+compiler cannot see when C calls it: the extern function that runs it names it
+in `calls`, which puts it back in the call graph (see
+<<The call graph through C>>).
+
+[source]
+----
+include::{ex}/comptime/c_callbacks.jack[]
+----
+
+
+=== Structure specialization
+
+A structure with `comptime` parameters gets a specialized version for each set
+of values.
+
+Parentheses after a type name always pass comptime arguments: `bits(4)`,
+`int(32)` and `Array(10)` are types. Values are never built with `Type(...)`:
+they are built by literals (see <<Structure literals>>), and built and converted
+by functions named on the type, such as `T.init(...)` and `T.from(...)` (see
+<<Functions named on a type>>).
+
+`@T` describes the type `T` (see <<Reflection>>). `@T.size` is its size in
+bytes.
+
+[source]
+----
+include::{ex}/comptime/struct_specialization.jack[]
+----
+
+=== Reflection
+
+`@` is the reflection operator. `@name` describes what the name declares: a
+type, a function or a variable. `@` takes one name; a type written with
+arguments or suffixes, or a name reached through a module, goes in
+parentheses: `@(Array(10))`, `@(u8[4])`, `@(board.led_pin)`. What follows is
+read on the description, so `@Status.fields[0]` is the first field of
+`Status`. `@` applies to names and types, not to other expressions.
+
+Reflection is comptime-only: every result is a comptime value, so reflection
+costs nothing at runtime.
+
+Reflection keeps the compiler's information apart from the program's names:
+functions named on a type, such as `T.init`, belong to the program, while
+`@T.size` belongs to the compiler. The two can never collide. For the same
+reason, everything reached through `@` is a description: `@line.type` describes
+the type of `line`, so `@line.type.size` stays the compiler's. A type
+description can stand where a type is expected.
+
+Descriptions are values: comptime code can store them, pass them to functions
+and return them, like any other comptime value.
+
+Every member is a comptime value, written without parentheses:
+
+[cols="1,3"]
+|===
+| On | Members
+
+| any name | `name`, a `str`
+| any type | `size`, in bytes; `alignment`, in bytes; `arguments`, the comptime arguments by parameter
+  name; `generic`, the generic type it specializes
+| a structure | `fields`, in declaration order, each with `name`, `type`,
+  `offset` (in bits from the start, in declaration order) and `width` (in bits);
+  `backing`, the backing type of a backed structure
+| an error set | `errors`, each with `name`
+| an enum | `members`, each with `name`, and `value` if the enum is backed;
+  `backing`, the backing type
+| a union | `members`, each with `name` and `type` (`void` without payload);
+  `tag`, the tag enum
+| a variable | `type`
+| a function | `stack_size`, in bytes; `parameters`, each with `name`, `type`,
+  `mode` (two booleans: `read` for `in` and `inout`, `write` for `out` and
+  `inout`) and `is_comptime`; `returns`, the return
+  type; `errors`, the errors it declares or that are inferred, each with `name`
+| an interrupt handler | `priority`, the level it declares (see
+  <<Interrupt handlers>>)
+|===
+
+A type that is not generic is its own generic, and has no arguments: reading
+one is a compile error. Arrays and slices are built-in generic types:
+`@(u8[4]).arguments` holds `T` and `N`, `@(u8[]).arguments` holds `T`.
+
+Descriptions have types named in `std.reflect`: `Type`, `Field`, `Function`,
+`Parameter`, `Variable` and `Error`, so that comptime code can declare variables
+holding them.
+
+A type's comptime arguments are under `arguments`, so that a parameter named
+like a member cannot collide with it: for `Array(comptime usize size)`,
+`@(Array(10)).arguments.size` is 10 while `@(Array(10)).size` is 40. Inside the
+type's own declaration, a parameter is simply in scope by name.
+
+Aliases do not create types: `@b8` describes `bits(8)`, and a type's name is its
+canonical form, such as `"bits(8)"` or `"Array(10)"`.
+
+[source]
+----
+include::{ex}/comptime/reflection.jack[]
+----
+
+A field's `offset` counts in declaration order; which byte it lands in
+depends on the layout and the byte order (see <<Structures>>).
+
+=== Target and build
+
+`@target` and `@build` are names the compiler provides, described like any
+other name (see <<Reflection>>).
+
+`@target` describes the target: `arch` (a `std.target.Arch`, such as
+`std.target.Arch.arm` or `std.target.Arch.riscv`), `cpu` (a `str`, such as
+`"cortex-m4"`), `byte_order` (a `std.target.ByteOrder`, `little` or `big`), and `features`, a structure of `bool`s
+extended per architecture: `fpu`, `divide`, `atomics` and `unaligned_access`
+for every target. The pointer size is `@usize.size`.
+
+[source]
+----
+include::{ex}/comptime/target.jack[]
+----
+
+`@build` describes how the program is built: `checked` (see <<Overflow>>),
+`assertions` (see <<Assertions>>), `soft_float` (see
+<<Floating-point numbers>>), `comptime_limit` (see <<Stack>>), and `options`. Options are the only way to pass
+values from outside the program, such as the board or a version: typed comptime
+values, `bool`, integers or `str`, defined by the build. Reading an option the
+build does not define is an error; `@build.has_option(name)` tests for one. It
+is a comptime function value, called like any function, and kept apart from
+`options` so that no option name can collide with it.
+
+[source]
+----
+include::{ex}/comptime/build.jack[]
+----
+
+== Data types
+
+=== Declarations and copies
+
+Every declaration states its type: there is no type inference. A literal takes
+the type of its context (see <<Operators>>).
+
+Assignment, passing a parameter by value and returning a value copy the whole
+value. Its size is known at compile time, so the cost shows in the type.
+Pointers are the only references.
+
+[source]
+----
+include::{ex}/data_types/declarations.jack[]
+----
+
+=== Integers
+
+`int(N)` and `uint(N)` are built-in signed and unsigned integer types, with `N`
+a comptime `usize`. `N` is 8, 16, 32 or 64. `iN` is an alias for `int(N)` and
+`uN` for `uint(N)`.
+
+`usize` is an alias for the `uN` as wide as a pointer on the target. There is no
+`isize`.
+
+An integer literal must fit in the type it initializes. Operators and
+conversions are specified in <<Arithmetic and conversions>>.
+
+[source]
+----
+include::{ex}/data_types/integers.jack[]
+----
+
+=== Booleans
+
+`bool` holds `true` or `false`. Integers do not convert to `bool`, and every
+condition must be a `bool`.
+
+`&&` and `||` always evaluate both operands. Unlike C, they never skip the
+right operand.
+
+[source]
+----
+include::{ex}/data_types/bool.jack[]
+----
+
+Code that needs C's skipping behaviour, for example to check a pointer before
+reading through it, nests two `if` statements.
+
+On its own, a `bool` takes one byte. Inside a structure, it takes one bit.
+
+[source]
+----
+include::{ex}/data_types/bool_in_struct.jack[]
+----
+
+
+=== Floating-point numbers
+
+`float(E, M)` is a built-in floating-point type with a sign bit, `E` exponent
+bits and `M` mantissa bits, with `E` and `M` comptime `usize`. `f16`, `f32`
+and `f64` are aliases for the IEEE 754 formats `float(5, 10)`,
+`float(8, 23)` and `float(11, 52)`.
+
+Formats follow the IEEE 754 rules for rounding, infinities, NaN and subnormal
+numbers. The compiler uses the target's floating-point instructions for the
+formats it supports. Any other format is a compile error, unless the build
+enables software floating point: the standard library implements every
+`float(E, M)` in Jack, and the compiler uses it where the hardware falls short.
+On a target without a floating-point unit, that is tens of cycles per operation
+and several kilobytes of code, so the program asks for it.
+
+[source]
+----
+include::{ex}/data_types/floats.jack[]
+----
+
+
+=== Bits
+
+`bits(N)` is a built-in type holding `N` raw bits, with `N` a comptime `usize`.
+`bN` is an alias for `bits(N)`: `b1` is `bits(1)`, `b7` is `bits(7)`. Code that
+works for any width takes `comptime usize N` and uses `bits(N)`.
+
+Bits are initialized from binary or hexadecimal literals only, and the literal
+must fit in `N` bits.
+
+Bits support bitwise operations only: `&`, `|`, `^`, `~`, `<<` and `>>`. Both
+operands must have the same type: there is no implicit conversion between
+widths. A shift is the exception: its amount is any unsigned integer, whatever
+the type of the value shifted, and smaller than the width: checked at compile
+time when known, the caller's job otherwise.
+
+On its own, `bits(N)` takes `N / 8` bytes, rounded up. Inside a structure, it
+takes `N` bits.
+
+[source]
+----
+include::{ex}/data_types/bits.jack[]
+----
+
+`T.from` converts between bits and integers of the same width: a conversion
+reinterprets the same bits. Changing the width is an integer conversion.
+
+[source]
+----
+include::{ex}/data_types/bits_conversion.jack[]
+----
+
+
+=== Enums
+
+`enum Name { a, b, c }` names a set of values. Members are always written with
+their enum's name, such as `Color.red`. Enums compare with `==` and `!=`; they
+have no ordering and no arithmetic. `match` on an enum covers every member, or
+ends with `else`, as for errors. Formatting writes the member's name.
+
+A plain enum has no numeric values: the compiler numbers its members, and there
+is no conversion to or from integers. Inside a structure it takes the fewest
+bits that number its members (at least one); on its own, whole bytes, like
+`bool` and `bits(N)`.
+
+[source]
+----
+include::{ex}/data_types/enums.jack[]
+----
+
+`enum Name : T { ... }` backs the enum with a bits or integer type `T`. Every
+member states its value; values fit `T` and are distinct. `T.from(member)`
+converts a member to its value.
+
+`Name.from(value)` converts the other way. It fails with `EnumError.no_member`
+when the value matches no member, for example a reserved pattern read from
+hardware. That is the one place where raw data is checked: once a value is an
+enum, every `match` on it is safe without checks. When the members cover every
+pattern of `T`, the conversion cannot fail and needs no handling. Inside a structure, a backed enum takes the
+width of `T`, which makes register fields typed and named.
+
+[source]
+----
+include::{ex}/data_types/backed_enums.jack[]
+----
+
+There are no flag enums: a set of flags is a structure of `bool` fields, laid
+out bit by bit.
+
+=== Tagged unions
+
+`union Name { ... }` is declared like a structure, but holds one of its members
+at a time, with a tag that says which. `void` marks a member without a payload.
+
+Members are functions named on the type (see <<Functions named on a type>>):
+`Command.set_speed(1200)` builds a value, and a member without a payload is
+written like an enum member, `Command.reset`.
+
+A payload is read only through `match`: there is no direct access such as
+`c.set_speed`, which would be either a hidden check of the tag or a wrong read.
+Each arm names a member and, in parentheses, a binding that states its type,
+like a loop variable. Its type is a local's (see <<Pointers>>): the member's
+type, for a copy, or a pointer to it. `in T*` reads the payload without
+copying it, and `T*` changes it in place, which needs a `mut` union. A payload
+that is itself a pointer with a mode, such as `inout T*`, is copied as a `T*`.
+Leaving out the parentheses ignores the payload. As for errors and enums, the arms cover every member or end with
+`else`. An arm is an expression or a block; a `match` whose arms give no value
+is a statement.
+
+The tag is an enum the compiler creates, with one member per union member. The
+union is laid out like a plain structure of two fields: the tag first, then a
+payload area as wide as the largest member. The tag takes the fewest bits that
+number the members when every payload fits in the rest of its byte. Otherwise
+it takes whole bytes, at least the payload's alignment, so that the payload
+area starts aligned (see <<Structures>>). A union takes whole bytes: when the
+tag and the payload fit in less than a byte, its size is rounded up to one.
+
+[source]
+----
+include::{ex}/data_types/unions.jack[]
+----
+
+When tag values are fixed, for example by a protocol, `union Name : E { ... }`
+names a backed enum `E` as the tag. Each union member matches the enum member
+of the same name, and every enum member has one. The tag then takes the width
+of `E`'s backing type, and the payload must be aligned after it.
+
+[source]
+----
+include::{ex}/data_types/backed_unions.jack[]
+----
+
+There are no untagged unions. Viewing the same memory in two ways goes through
+explicit reinterpretation with `.from` (see <<Structures>>).
+
+==== Optional values
+
+The standard library declares optional values as an ordinary union:
+`union Optional(comptime type T) { void none; T some; }`.
+
+A pointer `T*` is never null, so every pointer can be read through without a
+check. `Optional(T*)` is exactly pointer-sized: `none` is stored as address 0.
+This is the one layout the compiler special-cases, outside the union layout
+rules. It is C's nullable pointer, and its type forces a `match` before use. A
+pointer received from C is always an `Optional(T*)` (see <<C types>>). Making
+pointers from addresses is specified in <<Pointers>>.
+
+[source]
+----
+include::{ex}/data_types/optional.jack[]
+----
+
+=== Arrays and slices
+
+`T[N]` is an array of `N` elements of type `T`, with `N` known at compile time.
+A list literal gives every element, a repeat literal `[value; N]` gives one
+value to all of them.
+
+[source]
+----
+include::{ex}/data_types/arrays.jack[]
+----
+
+`T[]` is a slice: a built-in structure holding a `pointer` to the first element
+and a `length` known at runtime. Code cannot write either field; it builds a
+slice from a pointer and a length with `T[].init(pointer, length)`. Arrays have
+a `length` field too, known at compile time.
+`a[i..j]` is the slice of elements `i` to `j - 1`. A missing start bound means
+`0`, a missing end bound means the length. An array converts to a slice of all
+its elements; nothing converts the other way. One version of a function that
+takes a slice serves every array size, so slices keep code size down where a
+comptime size parameter would create one specialization per size.
+
+`T[].from(s)` reinterprets the slice `s` as elements of type `T`: the same
+memory, viewed differently. The element types must have the same width, among
+bits, integers, floats and characters: `b8[].from` a `u8[]` or a `str` hands
+text or numbers to code that takes raw bytes. A read-only view stays read-only.
+
+Indices and bounds known at compile time are checked at compile time. At
+runtime there is no check: an access out of bounds accesses the memory at that
+address, as the program wrote it.
+
+[source]
+----
+include::{ex}/data_types/slices.jack[]
+----
+
+
+=== Type aliases
+
+`type Name = T;` gives a type another name. Both names are the same type. The
+built-in short names such as `b8` and `u32` are aliases.
+
+[source]
+----
+include::{ex}/data_types/type_aliases.jack[]
+----
+
+=== Characters
+
+`char` is one byte of text: a UTF-8 code unit. It has the size of a `u8` but is
+a distinct type. Characters compare (`==`, `!=`, `<`, `<=`, `>`, `>=`, by byte
+value) but have no arithmetic. `u8.from` and `char.from` convert between them,
+reinterpreting the same byte. Classification and case conversion, such as
+`c.is_digit()`, `c.digit_value()` and `c.to_upper()`, are library functions.
+
+A character literal such as `'a'`, `'\n'` or `'\x41'` is a `char`. A character
+outside ASCII takes several bytes in UTF-8, so it cannot be a `char`: it is
+written as a short string such as `"é"`. Decoding text into Unicode code points
+is a library operation, paid for only when a program asks for it.
+
+[source]
+----
+include::{ex}/data_types/characters.jack[]
+----
+
+=== Strings
+
+`str` is a read-only view of text: a pointer to `char` values and a length, like
+a slice. Indexing a `str` gives a `char`. A string literal is a `str` whose
+bytes are stored in read-only memory.
+
+`str` and `u8[]` are distinct types, so that text and numbers are never
+confused, for example when formatting. `str.from` and `u8[].from` convert
+between them explicitly, reinterpreting the same bytes (see
+<<Arrays and slices>>).
+
+Text is UTF-8 by convention. The compiler checks literals at compile time;
+nothing is checked at runtime. A `str` has no terminating zero, since its
+length is known. A `c"..."` literal is a pointer to `char` values followed by a
+zero byte: C's `const char*`.
+
+Comparing the contents of two strings, or of two slices, is a loop, so it is a
+visible call such as `a.equals(b)`, not an operator: `==` does not apply to
+them.
+
+[source]
+----
+include::{ex}/data_types/strings.jack[]
+----
+
+
+=== Fixed-capacity strings
+
+`string(N)` holds up to `N` bytes of text and a `length`. It is a value: it can
+live on the stack, in a global variable or in a structure, and a function can
+return it. `s.text()` gives a `str` viewing its first `length` bytes.
+
+[source]
+----
+include::{ex}/data_types/fixed_strings.jack[]
+----
+
+=== Formatted strings
+
+A formatted string `f"..."` captures its placeholders. Nothing is built until
+something uses it:
+
+* An output, such as `std.io.stdout.print`, writes each piece directly: the
+  call expands into one write per piece, with no buffer and no generic code
+  copied for each format.
+* `string(N).format(f"...")` builds the text into a `string(N)`. The compiler
+  computes the worst-case length from the types of the placeholders and checks
+  that `N` covers it, so nothing is ever cut and nothing is checked at runtime.
+  A placeholder whose length has no bound, such as a `str` known only at
+  runtime, can be written to an output but not formatted into a `string(N)`.
+
+When every placeholder is known at compile time, the result is a constant.
+
+[source]
+----
+include::{ex}/data_types/formatted_strings.jack[]
+----
+
+A placeholder can choose how its value is written. Integers are decimal by
+default, with `x` for hexadecimal, `b` for binary and a zero-padded width such
+as `08`. Bits are hexadecimal by default, since they are raw patterns. A float
+is written in the shortest form that reads back exactly, or with a fixed number
+of decimals such as `.3`. Float formatting code is large, and only linked when
+a program uses it.
+
+[source]
+----
+include::{ex}/data_types/format_options.jack[]
+----
+
+=== Structures
+
+A datasheet uses two layouts: a register diagram puts the most significant bit
+first, and an offset table lists registers at increasing addresses. Structures
+have one layout for each.
+
+A plain structure, `struct Name { ... }`, places its fields at increasing
+addresses with no padding. It describes register blocks, packets and ordinary
+data. A field either fits within one byte, or starts on a byte boundary and
+takes whole bytes; anything else is an error, never hidden padding. Small
+fields pack inside a byte, the first one in the most significant bits, and the
+fields end on a byte boundary: a structure takes whole bytes.
+
+A field without a name, such as `b4;`, is reserved: it holds bits that no code
+can name.
+
+[source]
+----
+include::{ex}/data_types/struct_layout.jack[]
+----
+
+Every type has an alignment, in bytes. A scalar's alignment is the largest
+power of two that divides its size, on every target, so that a structure valid
+on one target is valid on all of them: its size for 1, 2, 4 or 8 bytes, and 1
+for the 3 bytes of a `b24`.
+An array has its element's alignment, a plain structure its largest field's,
+and a backed structure its backing type's. Fields smaller than a byte have an
+alignment of 1.
+
+A field of a plain structure sits at a multiple of its alignment, otherwise it
+is an error: the gap is written as a reserved field. This also catches typos
+in register maps, such as a `b32` register at offset 0x06. In an array, an
+element's size must be a multiple of its alignment; a structure that is never
+used in an array does not need it.
+
+A wire format whose fields are not aligned declares `align(1)` in front of the
+structure. Its fields of several bytes are then read and written byte by byte,
+a cost declared on the structure like `byte_order`; a target that supports
+unaligned accesses may use them instead. Such a structure cannot be read
+through a volatile pointer. `align(N)` in front of a type or a variable raises
+its alignment, for example for a DMA buffer or a cache line.
+
+[source]
+----
+include::{ex}/data_types/alignment.jack[]
+----
+
+A backed structure, `struct Name : B { ... }`, is one word: a register. `B` is
+`b8`, `b16`, `b32` or `b64`, one machine access, and the fields fill it
+exactly. The first field holds the most significant bits, and fields can have
+any width.
+
+An array counts up from the lowest position: from the lowest address in a
+plain structure, and from the least significant bits in a backed structure or
+inside a byte.
+Fields follow the diagram's reading order, and arrays its numbering, so
+`moder.pins[5]` is pin 5, as in the datasheet. An index known only at runtime
+is a shift, and the caller validates it, as for any array.
+
+Reserved fields are 0 in a value built field by field, and keep what was read
+in a value read from memory, so a read-modify-write preserves them.
+
+`.from` reinterprets between a backed structure and its bits type at no cost.
+It fails with `EnumError.no_member` only when an enum field does not cover
+every pattern of its backing type.
+
+[source]
+----
+include::{ex}/data_types/backed_structs.jack[]
+----
+
+Fields of several bytes, and the word of a backed structure, are stored in the
+target's byte order. A wire format declares its own with
+`byte_order(big)` or `byte_order(little)` in front of the structure. Reading or
+writing such a field may then swap bytes: that cost is declared on the
+structure.
+
+`.from` also copies between a plain structure and a byte array of the same
+size, failing only on enum fields, as above. Which types can be made from
+bytes is specified in <<Conversions>>.
+
+[source]
+----
+include::{ex}/data_types/byte_order.jack[]
+----
+
+`padded` in front of a structure asks the compiler to arrange it: before each
+field, it inserts the smallest gap that aligns the field, and at the end it
+pads the size to a multiple of the alignment. It never reorders fields, and
+reflection gives every offset. Generic structures need it, since their gaps
+depend on their arguments: no field order aligns `Vector(T, capacity)` for
+every `T`.
+
+Padding has no defined content, so no code may observe it. A padded structure
+is program data, not a layout: it cannot be reinterpreted with `.from`, viewed
+in place, read through a volatile pointer, or given a `byte_order`. Exact
+layout stays the default, so that a forgotten `padded` is a compile error
+rather than a wrongly padded register map.
+
+[source]
+----
+include::{ex}/data_types/padded.jack[]
+----
+=== Structure literals
+
+`Type { field = value, ... }` builds a structure. `Type(...)` still passes
+only comptime arguments: braces build a value, and since every condition is in
+parentheses, `Name {` in an expression is never a block. The type is always
+written, nested literals included.
+
+A literal gives every named field, in declaration order: a register literal
+reads like its diagram, and its fields are evaluated in layout order. A field
+may be `undefined`, as in any declaration. Reserved fields are 0. Declarations
+have no default values: a reset value is a named constant.
+
+A literal is written only where every field is visible: a structure with
+`private` fields is built by its own module.
+
+[source]
+----
+include::{ex}/data_types/struct_literals.jack[]
+----
+
+`Type { ..base, field = value }` copies every field not listed, and every
+reserved bit, from `base`, which comes first. Entries can name array elements,
+such as `pins[5]`, with an index known at runtime or not. A register
+read-modify-write is then one expression: one read, one write.
+
+[source]
+----
+include::{ex}/data_types/struct_update.jack[]
+----
+
+== Arithmetic and conversions
+
+=== Overflow
+
+Overflow of `+`, `-` and `*` is a bug. At compile time it is always an error,
+since checking costs nothing there. At runtime the result wraps, in two's
+complement: it is defined, costs nothing, and the compiler never assumes that
+overflow cannot happen. A checked build (`@build.checked`) checks these
+operations and calls `panic` on overflow, the way assertions are removable but
+never assumed (see <<Assertions>>).
+
+An operation is evaluated at compile time exactly when it appears in a
+compile-time context, or when its operands are comptime values. Compile-time
+contexts include global and `comptime` initializers, `comptime` calls and
+comptime arguments, the conditions of `comptime if` and `comptime match`, the
+sources of `comptime for`, module-level assertions, array sizes, match
+patterns, backed enum values, and the arguments of annotations such as
+`stack(N)`, `align(N)` and `interrupt(N)`. Comptime values are literals, `comptime`
+declarations, immutable globals with an initializer (see <<Mutability>>),
+reflection, and expressions made only of them. Any other operation is runtime,
+even when an optimizer could compute it: `u8 b = a + 100`, with an immutable
+local `a = 200`, wraps or panics at runtime. So every compiler reports exactly the same errors. The same holds for
+every check this reference makes at compile time "when known", such as
+division by zero, indices and shift amounts.
+
+`+%`, `-%` and `*%` wrap by intent, for checksums, sequence counters and timer
+differences. They are never checked, so that a checked build does not panic on
+correct code.
+
+Saturating and checked arithmetic are in the standard library, not operators:
+`std.math.add_saturate(a, b)`, and `std.math.add_checked(a, b)`, which fails
+with `std.math.ArithmeticError.overflow`.
+
+[source]
+----
+include::{ex}/arithmetic/overflow.jack[]
+----
+
+=== Division
+
+Integer division rounds toward zero, and `%` takes the sign of the dividend.
+Division by zero, and `MIN / -1` on signed integers, are bugs like overflow:
+an error at compile time, a panic in a checked build, and otherwise whatever
+the target gives. Nothing is assumed either way.
+
+On a target without a divide instruction, such as a Cortex-M0, division calls
+a library routine. Unlike software floating point, it needs no opt-in: it is an
+ordinary call, counted in `@f.stack_size`.
+
+[source]
+----
+include::{ex}/arithmetic/division.jack[]
+----
+
+=== Operators
+
+[cols="1,3"]
+|===
+| Type | Operators
+
+| integers | `+ - * / %`, `+% -% *%`, unary `-` (signed only), comparisons,
+  `<<` and `>>`
+| bits | `& \| ^ ~ << >>`, `==` and `!=`
+| floating-point numbers | `+ - * /`, unary `-`, comparisons, following
+  IEEE 754 (`NaN != NaN`)
+| `bool` | `&& \|\| !`, `==` and `!=`
+|===
+
+Both operands of a binary operator have the same type, comparisons included,
+except the amount of a shift (see below). There is no integer promotion: `u8 + u8` is a `u8`. A literal takes the type of
+the other operand, or the declared type, and must fit in it. Integer literals
+are decimal, hexadecimal or binary, with `_` separators.
+
+Integers have no bitwise operators: masks and flags are bits, and converting
+between the two is free. Shifts on integers are arithmetic: `x << n` multiplies
+by 2^n^ with the overflow rules above, and `x >> n` divides by 2^n^ rounding
+toward negative infinity, which is an arithmetic shift for signed integers. As
+for bits, `n` is any unsigned integer, smaller than the width.
+
+Bitwise operators bind tighter than comparisons, unlike C. From the tightest:
+unary operators; `* / % *%`; `+ - +% -%`; `<< >>`; `&`; `^`; `|`; comparisons;
+`&&` and `||`, which do not mix without parentheses (see <<Precedence>>).
+
+Compound assignments such as `+=`, `+%=` and `|=` exist. `++` and `--` do not:
+`i += 1` says the same without an expression that has a side effect.
+
+[source]
+----
+include::{ex}/arithmetic/operators.jack[]
+----
+
+=== Equality
+
+`==` and `!=` work on every type of fixed size whose parts support them:
+
+* Structures compare field by field, in declaration order. Reserved fields and
+  padding are ignored. `==` is allowed only where every field is visible: a
+  type with private fields provides `equals` instead.
+* Arrays `T[N]` compare element by element.
+* Unions compare their tags, then their payloads if the tags match.
+* Pointers compare addresses.
+
+Slices and `str` have no `==`: their length is known only at runtime, and
+comparing their contents is a visible call. Bytes are never compared directly,
+since reserved bits, padding and floating-point numbers (`-0.0 == 0.0`,
+`NaN != NaN`) would make it wrong. Ordering operators stay on numbers and
+`char`.
+
+[source]
+----
+include::{ex}/arithmetic/equality.jack[]
+----
+
+=== Conversions
+
+Every conversion is written `T.from(x)`, and none is implicit. `from` keeps the
+meaning: between numbers it keeps the value, and between bits and other types
+it keeps the bits (see <<Bits>>). On arrays, slices and structures it
+reinterprets, as specified with them.
+
+Making a value from raw bytes, by a `.from` copy from a byte array of the same
+size or by a view (see <<Pointers>>), needs a type that accepts every bit
+pattern (see <<Memory-mapped I/O>>), so that no pointer, slice or invalid enum
+is made from bytes. A `.from` copy also accepts backed
+enums, which it checks: it fails with `EnumError.no_member`. A view cannot
+check, since the bytes can change after it is made. The bytes are read in
+memory order: `b32.from(bytes)`, with `b8[4] bytes`, follows the target's byte
+order.
+
+A conversion between numbers fails with `ConversionError.out_of_range` when the
+value does not fit. As for enums, when every value of the source fits in the
+target, it cannot fail and needs no handling.
+
+`T.truncate(x)` converts an integer to a narrower or equally wide integer by
+keeping its low bits. It never fails, and at the same width it reinterprets the
+sign.
+
+[source]
+----
+include::{ex}/arithmetic/conversions.jack[]
+----
+
+Toward a floating-point type, `from` rounds to nearest, as IEEE 754 specifies,
+and never fails: a value too large becomes an infinity. Toward an integer, it
+rounds toward zero and fails on NaN or a value out of range. Other rounding
+goes through the standard library first, such as `std.math.round`, which
+rounds halfway cases away from zero.
+
+[source]
+----
+include::{ex}/arithmetic/float_conversions.jack[]
+----
+
+== Memory
+
+=== Initialization
+
+Every declaration has an initializer. `undefined` is the initializer that
+deliberately leaves the memory as it is, for any type: nothing is written, and
+the contents are whatever was there. A buffer that hardware fills is declared
+`undefined`.
+
+[source]
+----
+include::{ex}/memory/initialization.jack[]
+----
+
+Reading a local variable or structure field declared `undefined` is an error
+unless every path assigns it first. A structure is tracked field by field: it
+can be assigned whole, or one field at a time. A variable that is not `mut` is
+assigned exactly once on every path (see <<Mutability>>).
+
+Passing an address to an `out` parameter assigns the variable (see
+<<Pointer parameters>>). Passing it to an `in` or `inout` parameter reads the
+variable, which must be assigned first. Any other use of the address of a `mut`
+variable, such as storing it in a pointer, counts as assigning it, because the
+compiler loses track of the pointer; the address of an immutable one is
+read-only.
+
+Array elements are not tracked: the compiler cannot know which ones a loop or a
+function has written. An array field is not tracked either, so a structure can
+hold a buffer left `undefined`.
+
+A global declared `undefined` is placed in a memory section that startup code
+does not zero. This saves boot time, and its contents survive a soft reset,
+which is useful for crash logs. Reads of globals are not checked: an interrupt
+handler can run at any moment, before the program assigns them. Globals used by
+several contexts are specified in <<Concurrency>>, and a global's initializer
+is evaluated at compile time (see <<Global initialization>>).
+
+=== Mutability
+
+Declarations are immutable unless declared `mut`: locals, globals and comptime
+variables alike. Immutability is deep: the fields and elements of an immutable
+value cannot be assigned, and only functions with an `in` or by-value receiver
+can be called on it. Parameters and loop variables are always immutable;
+pointer parameters keep their modes for what they point to.
+
+An immutable variable declared `undefined` is assigned exactly once on every
+path, and passing its address to an `out` parameter counts as that assignment.
+An immutable structure can instead be assigned one field at a time, each field
+exactly once on every path; its reserved fields are then 0 (see
+<<Structures>>). Array elements and array fields are not tracked, so filling an
+array one element at a time needs `mut`.
+
+[source]
+----
+include::{ex}/memory/mutability.jack[]
+----
+
+An immutable global is a constant in read-only memory, flash on a
+microcontroller, and its initializer is evaluated at compile time (see
+<<Global initialization>>). Its value is a comptime value: comptime code and
+other global initializers can read it, and operations on it are evaluated at
+compile time (see <<Overflow>>). An immutable global declared `undefined` or
+`extern` is not. Every context can read it without `shared`, since
+nothing writes it. A writable global is `mut`; `shared` implies `mut`. Unlike a
+comptime variable, an immutable global always has an address, which matters
+for C or a DMA engine.
+
+[source]
+----
+include::{ex}/memory/immutable_globals.jack[]
+----
+
+Outside parameters, a pointer type is `T*`, which reads and writes, or `in T*`,
+which only reads: locals, globals, fields, match bindings and loop variables
+alike. `&` of an immutable value gives an `in T*`. A `T*` converts
+implicitly to an `in T*`: reducing access is always safe. Parameters keep
+`in`, `out` and `inout`, since `out` also means "assigned by the call".
+
+Inside an `Optional` parameter, a pointer keeps its mode, as in
+`Optional(inout UartHandle*)` or `Optional(in char*)`; function types too.
+`Optional(out T*)` is an error, since a function cannot be required to assign
+through a pointer that may be absent: it is `Optional(inout T*)`. Bound in a
+`match`, the payload is a local pointer: `inout T*` is copied as a `T*`, and
+`in T*` stays `in T*` (see <<Tagged unions>>).
+
+Slices follow the same rule: `T[]` reads and writes, `in T[]` only reads. An
+immutable array, a comptime table and a `str` give only `in` slices, and
+`T[].from` keeps the access of what it reinterprets.
+
+[source]
+----
+include::{ex}/memory/read_only_pointers.jack[]
+----
+
+
+=== Stack
+
+Every array size is known at compile time: there are no variable-length arrays.
+A runtime length up to a known maximum is an ordinary structure (see
+<<Dynamic memory>>).
+
+[source]
+----
+include::{ex}/memory/no_vla.jack[]
+----
+
+A function that runtime code calls cannot call itself, directly or through
+other functions. Comptime evaluation has no stack to bound, so a cycle that
+only comptime code reaches is allowed. An evaluation that does not end is a
+compile error once it passes `@build.comptime_limit` calls and loop
+iterations: one million by default, the same for every compiler, and a build
+setting.
+
+[source]
+----
+include::{ex}/memory/no_recursion.jack[]
+----
+
+Every stack frame therefore has a size known at compile time, and since
+function values are known at compile time (see <<Function values>>), the
+compiler sees the whole runtime call graph, without cycles. It knows the worst-case
+stack usage of every function, and a program can read it through reflection.
+On a microcontroller without a memory protection unit, a stack overflow silently
+overwrites other memory; this lets a program rule it out at build time.
+
+[source]
+----
+include::{ex}/memory/stack_size.jack[]
+----
+
+`stack_size` covers a function and every function it calls. It does not
+include interrupts: each interrupt handler has its own `stack_size`. The
+compiler combines them from the handlers' priorities (see
+<<Interrupt handlers>>). Handlers of equal priority never preempt each other,
+so the worst case is `main`'s stack, plus the largest handler of each priority
+level, plus every unmaskable handler. It must fit in the stack region of the
+memory map, or the build fails (see <<Memory map>>): a program never
+overflows its stack.
+
+A handler's `stack_size` includes the registers the hardware pushes on entry
+(32 bytes on a Cortex-M, more with a floating-point unit).
+
+[source]
+----
+include::{ex}/memory/interrupt_stack.jack[]
+----
+
+
+=== Dynamic memory
+
+The language has no heap and no allocation operator. A program that does not
+use an allocator contains no allocation code.
+
+A length that changes at runtime, up to a maximum known at compile time, is an
+ordinary structure specialized by comptime parameters. The examples of this
+reference use this `Vector` as their own type; the standard library provides
+one as `std.collections.Vector`.
+
+[source]
+----
+include::{ex}/memory/bounded_vector.jack[]
+----
+
+Allocators are library types. Code that allocates takes its allocator type as a
+`comptime type` parameter, so every allocation call is resolved at compile time.
+The memory an allocator hands out comes from ordinary storage, such as a global
+array placed by the linker. Allocation can fail, and reports it as an error (see
+<<Errors>>). Memory is released by explicit calls, usually deferred (see
+<<Cleanup>>).
+
+[source]
+----
+include::{ex}/memory/allocators.jack[]
+----
+
+
+=== Pointers
+
+`T*.from(address)` makes a pointer from an address known at compile time.
+Address 0 is never a pointer, so `T*.from(0)` is an error. An address known
+only at runtime, for example read from a DMA register or received from C, goes
+through `Optional(T*).from(address)`, which gives `none` for 0 and never fails.
+`usize.from(p)` gives a pointer's address.
+
+There is no pointer arithmetic. `T[].init(p, n)` and indexing walk memory, and
+the length stays visible.
+
+[source]
+----
+include::{ex}/memory/pointers.jack[]
+----
+
+On some targets address 0 holds data, such as the vector table of a Cortex-M.
+Programs read it through the address it is mapped from, such as the start of
+flash.
+
+`T*.from(&array)` views an array as a structure in place, without a copy. The
+array has exactly `T`'s size and at least `T`'s alignment, both checked at
+compile time, and `T` accepts every bit pattern (see <<Conversions>>). Viewing a slice, whose length and address are known only at
+runtime, goes through a `.from` copy for now.
+
+[source]
+----
+include::{ex}/memory/views.jack[]
+----
+
+=== Pointer lifetimes
+
+A pointer never outlives what it points to. The rule applies to slices, and to
+any value that contains a pointer or a slice, such as a structure or an
+`Optional(T*)`. A pointer to a local cannot be returned, stored in a global,
+stored through a parameter into memory that outlives the local, or assigned to
+a variable of an enclosing scope, which covers blocks and loop iterations.
+
+The scope check is lexical: a pointer stored in a variable may only point to
+locals declared in that variable's scope or an enclosing one. It is
+conservative: when a pointer may come from two places, the shorter-lived one
+counts.
+
+A global, and anything reachable from one, holds pointers to static memory
+only: globals, fixed addresses, comptime tables in read-only memory, and
+pointers received from C. An interrupt handler can therefore never reach the
+stack of another context.
+
+[source]
+----
+include::{ex}/memory/escape.jack[]
+----
+
+Across calls, the compiler computes a summary of every function: which
+parameters its result can point into, and which parameters it can store into
+other parameters or into globals. The call graph has no cycles, so summaries
+are computed bottom-up, once per function and per specialization, and checked
+at each call with the lexical rule. Nothing is written in signatures, and an
+error names the chain of calls.
+
+Pointers from outside the language are trusted as static memory:
+`T*.from(address)`, `Optional(T*).from(address)` and pointers received from C.
+`T[].init(p, n)` keeps the lifetime of `p`: static memory for a pointer from
+outside, the local's for a pointer to a local. Two things are not covered: invalidation by an
+allocator, such as using memory after an arena's reset, which is a library
+contract; and aliasing, which is not a memory-safety issue on one core, and
+whose races between contexts are checked by <<Concurrency>>.
+
+[source]
+----
+include::{ex}/memory/escape_calls.jack[]
+----
+
+=== Memory-mapped I/O
+
+A register is a backed structure, and a register block a plain structure (see
+<<Structures>>). A fixed address is a comptime pointer constant,
+`comptime volatile Gpio* gpioa = volatile Gpio*.from(0x4800_0000);`: it has no
+storage, and every use is the address itself. A driver for several instances
+takes the instance as a `comptime` parameter, which gives one version per
+instance, each with its address as a constant.
+
+`volatile` qualifies a pointer type and combines with modes, as in
+`inout volatile Uart* uart`. Volatility belongs to the access, not to the type:
+a `Moder` copied into a local is ordinary data. Every access through a
+volatile pointer is performed exactly as written: never merged, removed,
+reordered or split. It is as wide as the register: reading one field reads the
+whole register. A register is one machine access, of 1, 2, 4 or 8 bytes: a
+type of another size, such as a `b24`, cannot be one, like an `align(1)`
+structure. To use several fields from one read, copy the register into a
+local.
+
+Through a volatile pointer, each field of a plain structure is a register, and
+a backed structure or a scalar is one. A register is written whole: writing
+`gpioa.moder` is one access, but a field inside a register, such as
+`gpioa.moder.pins[5]`, cannot be written. Such a write is really a
+read and a write: two bus accesses, which can clear write-1-to-clear flags by
+accident and lose an interrupt's change in between. The read-modify-write is
+written out instead, for example as an update literal,
+`gpioa.moder = Moder { ..gpioa.moder, pins[5] = PinMode.output };` (see
+<<Structure literals>>), inside a critical section when a handler uses the same
+register (see <<Critical sections>>). Through ordinary pointers, field writes
+are allowed.
+
+A volatile access is runtime by nature, like a call to an external function.
+
+[source]
+----
+include::{ex}/memory/registers.jack[]
+----
+
+A type accepts every bit pattern when it is made only of bits, integers,
+floating-point numbers, `bool` inside a structure (one bit), backed enums that
+cover every pattern, and arrays and structures of those. This one definition
+serves volatile reads, values made from bytes (see <<Conversions>>) and values
+received from C (see <<C types>>). Hardware can put any pattern in a register,
+so a type read through a volatile pointer must accept every bit pattern. A reserved pattern becomes a named member. Plain enums and
+unions are encoded by the compiler, and cannot be read through a volatile
+pointer.
+
+[source]
+----
+include::{ex}/memory/register_patterns.jack[]
+----
+
+== Concurrency
+
+A bare-metal program runs in several contexts: the entry point, and each
+interrupt handler, which can preempt it. Since the call graph is complete (see
+<<Stack>>), the compiler knows which functions, and so which globals, each
+context uses. It checks data races between them at compile time.
+
+=== Interrupt handlers
+
+`interrupt(priority)` in front of a function declares an interrupt handler: an
+entry point with its own context and its own `stack_size`. A handler has no
+parameters, returns `void`, cannot declare `fails`, and is never called by the
+program.
+
+The priority is comptime. A higher priority preempts a lower one, handlers of
+equal priority never preempt each other, and the entry point is the lowest.
+The numbers are levels: the target's library maps them to the hardware, for
+example inverting them for a Cortex-M. Startup code configures the hardware
+from the declarations, through `@handler.priority`, so the hardware runs the
+priorities the compiler checks. Attaching a handler to its vector is specified
+with <<Vector table>>.
+
+`interrupt(unmaskable)` declares a handler that nothing can mask, such as a
+non-maskable interrupt or a fault handler.
+
+[source]
+----
+include::{ex}/concurrency/interrupts.jack[]
+----
+
+=== Shared data
+
+A `mut` global used by more than one context must be declared `shared`;
+otherwise it is an error. `shared` implies `mut`. An immutable global needs
+neither: nothing writes it. The analysis assumes that any handler can run at any time, so
+data that the entry point prepares before enabling interrupts is initialized
+in its declaration or inside a critical section.
+
+Outside a critical section, an access to shared data is allowed when no race
+is possible:
+
+* A single whole access that the target performs in one instruction: aligned
+  and at most a word, such as a `bool` flag or a `u32` counter. It is always
+  performed as written, never cached or merged, so `while (!ready)` reads
+  `ready` on every iteration.
+* Any access in the highest-priority context that uses the variable: no
+  context using it can interrupt that one.
+
+Any other access, such as a read-modify-write, a `u64` on a 32-bit target or a
+structure, is an error when a context that can preempt it uses the same
+variable and one of the two writes it. Shared data does not need `volatile`,
+which stays for registers.
+
+[source]
+----
+include::{ex}/concurrency/shared.jack[]
+----
+
+=== Critical sections
+
+`critical { ... }` masks every maskable interrupt on entry, and restores the
+previous state on every exit: the end of the block, `return`, `break`,
+`continue` or `fail`. Critical sections nest, and work inside handlers.
+Accesses to shared data never move across their boundaries; inside, the
+compiler optimizes freely. They also protect read-modify-writes of registers
+(see <<Memory-mapped I/O>>).
+
+[source]
+----
+include::{ex}/concurrency/critical.jack[]
+----
+
+=== Atomic operations
+
+`&` of a shared variable is a `shared T*`, a pointer qualifier like
+`volatile`, so that functions taking shared data stay checked. `std.atomic`
+provides `load`, `store`, `swap`, `add`, `sub`, `and`, `or` and
+`compare_exchange`: single accesses that the target guarantees to be atomic,
+allowed anywhere. On a target that lacks one, such as a Cortex-M0 without
+exclusive accesses, it is a compile error: the program uses `critical`
+instead, rather than a hidden fallback.
+
+[source]
+----
+include::{ex}/concurrency/atomics.jack[]
+----
+
+=== Unmaskable handlers
+
+`critical` does not block an unmaskable handler. Data shared with one is
+accessed through single accesses or atomic operations only, checked the same
+way.
+
+Barriers and waiting, such as `DMB`, `DSB`, `ISB` and `WFI`, are library
+functions in `std.arch`, provided by the compiler, since there is no inline
+assembly.
+
+[source]
+----
+include::{ex}/concurrency/unmaskable.jack[]
+----
+
+== Functions
+
+=== Pointer parameters
+
+Every pointer or slice parameter declares how the function uses what it points
+to:
+
+* `in`: the function only reads it. The caller must pass an assigned value.
+* `out`: the function provides it. The caller may pass an `undefined` value.
+  The function cannot read it before writing it, and assigns it on every path
+  that returns successfully (see <<Errors and out parameters>>). After the call,
+  the caller's value counts as assigned.
+* `inout`: the function reads and writes it. The caller must pass an assigned
+  value.
+
+For a slice, `out` lets the function write the elements but does not require it
+to write all of them, since array elements are not tracked.
+
+[source]
+----
+include::{ex}/functions/pointer_parameters.jack[]
+----
+
+`*p` is the value `p` points to, and `&x` is the address of `x`. Members are
+reached through a pointer directly: `packet.length`, not `(*packet).length`.
+
+In an external function's declaration, `in T*` is C's `const T*`, and `out T*`
+and `inout T*` are C's `T*`. The compiler trusts the declaration: it cannot
+check what C does.
+
+[source]
+----
+include::{ex}/functions/external_pointer_parameters.jack[]
+----
+
+
+=== Functions that never return
+
+A function whose return type is `never` does not return: every path ends in a
+call to another `never` function or in a `loop` without `break` (see
+<<Loops>>). The compiler checks it.
+
+[source]
+----
+include::{ex}/functions/never.jack[]
+----
+
+=== Functions named on a type
+
+Functions and comptime constants named on a type are declared in the body of
+its structure, enum or union, and only there. Inside a generic type, its
+comptime parameters are in scope, and its bare name means the current
+specialization: inside `Vector(comptime type T, comptime usize capacity)`,
+`Vector` is `Vector(T, capacity)`. Functions do not change a structure's
+layout, and in an enum or a union they follow the members. Types do not
+contain other types or globals: modules provide those.
+
+Another module cannot add a function to a type: it writes an ordinary
+function. The functions of built-in types, such as `u32.from`, `char.to_upper`
+or `str.equals`, come from the language and the standard library.
+
+[source]
+----
+include::{ex}/functions/type_functions.jack[]
+----
+
+A function whose first parameter is the type, or a pointer to it, can also be
+called on a value: `line.push(x)` is `Line.push(&line, x)`. For a pointer
+receiver, `&` is taken automatically and the parameter's mode is checked as
+for any call. Through a pointer, `p.push(x)` passes `p` itself. A by-value
+receiver receives a copy. The receiver's name is free: `self` is a convention.
+The call is resolved at compile time; nothing is dispatched at runtime.
+
+[source]
+----
+include::{ex}/functions/value_calls.jack[]
+----
+
+A type has one namespace: its fields, members, functions and constants cannot
+share a name. A type cannot declare a function the language provides, such as
+`from` and `truncate`: there is no overloading, so user conversions are named
+functions, such as `Celsius.from_fahrenheit`. `init` is not reserved; it is
+the convention for building a value, and a type can have several builders.
+
+Nothing is called implicitly: no constructor runs on a declaration and no
+destructor at the end of a scope. Cleanup is written out, for example with
+`defer`.
+
+[source]
+----
+include::{ex}/functions/type_namespace.jack[]
+----
+
+=== Results
+
+A result cannot be ignored silently: a call that returns a value other than
+`void` or `never` uses it, or discards it on purpose with `_ = ...`. Errors are
+already handled explicitly (see <<Handling errors>>); a returned status or
+previous value is the other thing commonly dropped by accident.
+
+[source]
+----
+include::{ex}/functions/results.jack[]
+----
+
+== Control flow
+
+=== Evaluation order
+
+Everything is evaluated left to right: the operands of an operator, the
+arguments of a call, the elements of an array literal, the fields of a
+structure literal, and the place on the left of `=` before the value on the
+right. Since `&&` and `||` evaluate both sides, and calls can have side
+effects, the order is part of the program's meaning. The compiler may reorder
+whatever has no observable effect.
+
+[source]
+----
+include::{ex}/control_flow/evaluation_order.jack[]
+----
+
+=== Conditionals
+
+`if` and `else` take a condition that must be a `bool` (see <<Booleans>>).
+Both branches are analyzed, even when the condition is known at compile time.
+`if` is also an expression: its `else` is required, and both branches have
+the same type.
+
+[source]
+----
+include::{ex}/control_flow/conditionals.jack[]
+----
+
+=== Match
+
+`match` works on errors, enums, unions, integers, bits and `char`. An arm
+gives a value or leaves, and the arms cover every case or end with `else`.
+Patterns are values known at compile time, of the matched type. Several values
+in one arm are separated by `,`. A range `a..b` is half-open, as in slices and
+`for`, and `a..` goes up to the type's maximum. In patterns only, `a..=b`
+includes `b`, for ranges such as `'a'..='z'`. Overlapping arms are an error,
+so the order of arms never matters. A `bool` uses `if`.
+
+[source]
+----
+include::{ex}/control_flow/match.jack[]
+----
+
+=== Shadowing
+
+A name cannot be declared where it is already visible: another local in an
+enclosing scope, a parameter, a declaration of the same module, an imported
+module, or a name the language provides: a built-in type, such as `bits`,
+`u8` or `str`, or a name of the prelude, such as `Optional` or `assert` (see
+<<Imports>>). Shadowing hides bugs that type checking does not catch. Fields and
+functions named on a type do not count: they are always reached through a
+value or a type.
+
+[source]
+----
+include::{ex}/control_flow/shadowing.jack[]
+----
+
+=== Loops
+
+* `while (condition)` repeats while its `bool` condition holds.
+* `loop` never ends unless a `break` leaves it. It is the firmware main loop,
+  and the way a `never` function ends.
+* `for (T x : items)` goes through a range `a..b`, an array, a slice or a `str`.
+  The loop variable's type is written, like any declaration; a range that does
+  not fit it is a compile error. `for (usize i, T x : items)` also gives the
+  index.
+
+The separator is `:`, because `in` is a pointer mode. A loop variable is a copy
+of the element, or a pointer to it, typed like a local: `in T*` to avoid
+copying, `T*` to write the elements in place.
+
+There is no do-while: `loop` with `break` covers it. `for` has no iterator
+protocol: library types give a slice or a `str` to loop over.
+
+[source]
+----
+include::{ex}/control_flow/loops.jack[]
+----
+
+`break` leaves a loop and `continue` starts its next iteration. A label in front
+of a loop lets `break` and `continue` name an outer loop. Leaving an iteration
+runs its deferred statements, like any other scope exit.
+
+[source]
+----
+include::{ex}/control_flow/break_continue.jack[]
+----
+
+=== Comptime loops
+
+`comptime for` is unrolled at compile time: the body is repeated for each
+element, and each copy can use a different type. It goes through comptime
+arrays, including arrays of types.
+
+[source]
+----
+include::{ex}/control_flow/comptime_for.jack[]
+----
+
+Becomes:
+
+[source]
+----
+include::{ex}/control_flow/comptime_for.expanded.jack[]
+----
+
+`x.@(name)` reads the member of `x` whose name is the comptime `str` `name`. A
+name that is not a member is a compile error. With reflection, it lets a
+`comptime for` go through a structure's fields.
+
+[source]
+----
+include::{ex}/control_flow/comptime_fields.jack[]
+----
+
+Becomes:
+
+[source]
+----
+include::{ex}/control_flow/comptime_fields.expanded.jack[]
+----
+
+=== Comptime conditionals
+
+`comptime if (condition) { ... } else { ... }` takes a `bool` known at compile
+time. Only the taken branch is compiled. The other is parsed, so syntax errors
+are found everywhere, but not analyzed: it can name functions, registers or
+features that do not exist on this target. A project that supports several
+targets builds each of them to check every branch. The call graph, stack sizes
+and concurrency checks include the taken branch only. `else comptime if`
+chains. `comptime match` chooses among more cases, with the same rules.
+
+Inside a function, the branches are blocks with their own scope.
+
+[source]
+----
+include::{ex}/control_flow/comptime_if.jack[]
+----
+
+At module level, a `comptime if` or a `comptime match` declares into the
+module: its branches have no scope. This replaces C's `#if` around
+declarations, with ordinary Jack declarations and no textual inclusion. A name
+declared in one branch exists only when that branch is taken, so code that
+uses it is guarded the same way.
+
+`comptime panic("message")` evaluates `panic` at compile time, which stops the
+compilation with the message (see <<Panic>>): the way to reject an unsupported
+configuration. At module level, `assert(condition)` checks a condition during
+compilation, such as the size of a wire format; the condition must be known at
+compile time.
+
+[source]
+----
+include::{ex}/control_flow/conditional_declarations.jack[]
+----
+
+== Errors
+
+Jack separates errors from bugs:
+
+* An *error* is an expected runtime condition: a timeout, a bus that does not
+  answer, a full buffer, running out of memory. Errors are values. A function
+  declares that it can fail, and every call to it must handle the error. There
+  is no unwinding and no hidden control flow.
+* A *bug* is a broken assumption, such as a parameter the caller did not
+  validate. Bugs are caught only by checks the program writes: see
+  <<Assertions>>.
+
+=== Error sets
+
+An error set names errors. An error is only a code: it carries no other data.
+A function that can fail declares the errors it can fail with after `fails`, as
+a list of errors and error sets, and `fail` returns one of them. The declared
+list must contain every error the function can fail with. It may contain more:
+the list is a contract, so that implementations of one interface can share it
+even when some never fail with some errors.
+
+The compiler sees every error of the program, so it numbers them all at once:
+an error code fits in the smallest integer that can hold them all, and passing
+an error to the caller needs no translation. A failing function costs the same
+as a C function returning a status code.
+
+[source]
+----
+include::{ex}/errors/error_sets.jack[]
+----
+
+A private function may write `fails` without a set: the compiler infers the
+set from the body. A public function declares its set (see <<Visibility>>), so that a change deep inside a module cannot silently change
+its interface.
+
+[source]
+----
+include::{ex}/errors/inferred.jack[]
+----
+
+=== Handling errors
+
+Every call to a function that can fail handles the error:
+
+* `try f()` passes the error to the caller, which must itself declare `fails`.
+* `f() catch value` uses `value` when the call fails.
+* `f() catch (e) { ... }` runs the block when the call fails. The block leaves
+  the scope, for example with `return`.
+* `f() catch (e) match (e) { ... }` handles each error in its own arm. An arm
+  gives a value or leaves, for example with `fail e` to pass the error on. The
+  arms cover every error the call can produce, or an `else` arm covers the
+  rest.
+
+[source]
+----
+include::{ex}/errors/handling.jack[]
+----
+
+[source]
+----
+include::{ex}/errors/match.jack[]
+----
+
+The call graph is complete, so the compiler knows exactly which errors each
+call can produce. The entry point and interrupt handlers have no caller to pass
+an error to: they cannot declare `fails`, so every error is handled before it
+reaches them. An error that escapes comptime evaluation is a compile error.
+
+=== Errors and out parameters
+
+An `out` parameter is assigned on every path that returns successfully. A path
+that fails does not need to assign it.
+
+[source]
+----
+include::{ex}/errors/out_parameters.jack[]
+----
+
+=== Cleanup
+
+`defer` runs a statement when the enclosing scope exits, on every path.
+`errdefer` runs it only when the scope exits with an error. Deferred statements
+run in reverse order. A deferred statement cannot fail: it has nowhere to send
+the error.
+
+[source]
+----
+include::{ex}/errors/defer.jack[]
+----
+
+=== Assertions
+
+`assert(condition)` states an assumption. When the condition is false, the
+program's panic function runs. The program provides that function, for example
+to log and reset, or to halt for a debugger. There is no unwinding.
+
+A build can remove assertions, for example once a static analyser has proven
+them. A removed assertion's condition is not evaluated, and the compiler does
+not assume it holds. So that removing it does not change the program, the
+condition cannot have side effects: it assigns nothing, and neither it nor the
+functions it calls, directly or not, write anything but their own local
+variables, access a volatile pointer or call an external function. A volatile
+read counts, since reading a register can clear its flags. An assertion whose condition is known at compile time is
+always checked, during compilation.
+
+[source]
+----
+include::{ex}/errors/assert.jack[]
+----
+
+=== Panic
+
+A failed assertion calls the program's panic handler,
+`never panic_handler(in PanicInfo* info)`. `PanicInfo` holds the `message` and
+the source `file`, both `str` constants in read-only memory, and the `line`, a
+`u32`. The standard library provides a default
+handler that halts; a program replaces it by declaring its own in its root
+module (see <<Root module>>). A build can keep only the line number, to save the flash taken by
+messages and file names.
+
+`panic("message")` calls the handler directly, for code that must never be
+reached. `comptime panic("message")` stops the compilation instead (see
+<<Comptime conditionals>>). The handler is part of the call graph, so its stack usage counts in
+every function that can panic.
+
+[source]
+----
+include::{ex}/errors/panic.jack[]
+----
+
+== Modules
+
+=== Files and names
+
+A file is a module, named by its path from the package root:
+`drivers/uart.jack` is `drivers.uart`. A file has no module declaration, so its
+name and its location cannot disagree. A directory is only a namespace:
+`drivers.jack` and `drivers/uart.jack` are independent modules, and neither has
+special access to the other.
+
+A module holds declarations only: types, functions, globals, comptime
+constants, error sets and imports. The snippets of this reference put
+statements at the top level for brevity (see <<How to read this reference>>). Declarations
+come in any order, with no forward declarations.
+
+[source]
+----
+include::{ex}/modules/files.jack[]
+----
+
+=== Imports
+
+`import a.b;` makes module `a.b` available under its last segment, `b`.
+`import a.b as c;` names it `c`. Names from other modules are always used
+qualified, such as `uart.send`: there are no selective or glob imports, so the
+reader sees where each name comes from, and a new declaration in a module never
+collides with a name in the modules that import it.
+
+The first segment names a module of the package, a dependency named by the
+build, or `std`. `std` is always in scope, without an import; importing one of
+its modules, such as `import std.c;`, gives it a short name.
+
+A few names that the language itself relies on are in scope everywhere,
+unqualified: the prelude. It holds `Optional`, `assert`, `panic`, `PanicInfo`,
+`EnumError` and `ConversionError`. Every other name of the standard library is
+qualified, such as `std.target.Arch` or `std.math.add_saturate`.
+
+Modules may import each other: the whole program is compiled at once. A cycle
+between declarations, such as a structure containing itself, is still an
+error.
+
+[source]
+----
+include::{ex}/modules/imports.jack[]
+----
+
+=== Visibility
+
+A declaration is private to its module unless it is declared `public`. Private
+functions keep the freedoms that depend on it, such as inferring their error
+set (see <<Error sets>>).
+
+The fields of a structure and the members of an enum, a union or an error set
+have their type's visibility: registers and packets are read everywhere.
+`private` in front of a field restricts it to its module, for a module that
+protects an invariant.
+
+[source]
+----
+include::{ex}/modules/visibility.jack[]
+----
+
+Reflection lists private fields, since sizes and offsets depend on them, but
+reading one by name with `x.@(name)` follows visibility.
+
+Specialization is program-wide: `Vector(u8, 16)` requested from any module is
+the same type, and a function specialized with the same comptime arguments is
+the same function.
+
+[source]
+----
+include::{ex}/modules/private_fields.jack[]
+----
+
+=== Global initialization
+
+A global's initializer is evaluated at compile time, unless it is `undefined`.
+No code runs before the entry point: startup copies initial values and zeroes
+memory, and modules have no initialization order. A value known only at
+runtime is assigned by the entry point.
+
+Addresses are fixed only when the program is linked. Comptime code holds the
+address of a global or a function as an opaque value that the linker fills
+in: it can be stored, as in a pointer global or the vector table, but not
+converted to an integer, compared or used in arithmetic. Addresses given as
+numbers, such as `T*.from(0x2000_0000)`, are ordinary values.
+
+[source]
+----
+include::{ex}/modules/globals.jack[]
+----
+
+=== Root module
+
+The build names the root module, which declares the entry point (see
+<<Entry point>>). The root module may also declare program hooks:
+declarations that replace or complete a standard library default:
+`panic_handler` (see <<Panic>>), `early_init` (see <<Startup>>), `memory` (see
+<<Memory map>>), `vectors` (see <<Vector table>>) and `stdout_write` (see
+<<Standard output>>). The standard library fixes the list of hooks,
+and a hook declared in any other module is an error, so there is always one
+place to look.
+
+[source]
+----
+include::{ex}/modules/root.jack[]
+----
+
+== Program layout
+
+On a microcontroller, the hardware reads a vector table at a fixed address,
+loads the stack pointer and jumps to a reset handler, which initializes memory
+and calls the program. Jack describes each of these in the root module, with
+types the compiler checks.
+
+=== Entry point
+
+The entry point is `never main()` in the root module (see <<Root module>>). It
+has no parameters and cannot declare `fails`: on bare metal there is nowhere to
+return to, and returning would leave the startup code to choose silently
+between halting, looping and resetting. Hosted targets, such as tests running
+on a computer, are specified later.
+
+[source]
+----
+include::{ex}/layout/entry.jack[]
+----
+
+=== Startup
+
+The standard library provides the startup code for each target, written in
+Jack; where a target needs a register set before any code runs, such as the
+stack pointer on RISC-V, it uses a compiler intrinsic. Startup runs:
+
+. Reset: the hardware loads the stack pointer and jumps to startup.
+. `early_init()`, if the root module declares it: a program hook for what must
+  happen before memory is initialized, such as stopping a watchdog or
+  configuring clocks or external memory.
+. Memory initialization: the initial values of `mut` globals and of functions
+  placed in RAM are copied from read-only memory, and the rest is zeroed.
+  Globals declared `undefined` are not touched.
+. `main()`.
+
+`early_init` runs before globals are initialized, so it may use only locals,
+registers and immutable globals, which are in read-only memory and already
+valid. It cannot call a function placed in RAM (see <<Memory map>>), which is
+not copied there yet. The compiler checks this through the call graph. Startup is part of the
+call graph like any other code, and its stack counts.
+
+[source]
+----
+include::{ex}/layout/startup.jack[]
+----
+
+=== Memory map
+
+The memory map is a comptime `std.layout.Memory`, declared in the root module
+as the `memory` hook, usually taken from a chip support library. It lists the
+regions, each with a name, an origin, a size and a kind, and names the regions
+for code, data and the stack.
+
+The compiler places everything: code, immutable globals and initial values in
+the code region; `mut` globals in the data region, with `undefined` ones in a
+part that startup does not zero; the stack at the end of the stack region.
+Every size is known at compile time, so the build checks that everything fits,
+and fails with the numbers otherwise. The linker script is generated from the
+memory map; linking with C objects is specified with <<C interoperability>>.
+
+[source]
+----
+include::{ex}/layout/memory.jack[]
+----
+
+`region("name")` in front of a function or a global places it in a region of
+the memory map; a name that is not in the map is a compile error. A function
+placed in a writable region is copied there at startup, like an initial value,
+and its size counts in that region. Data at an exact address is a region of
+that size at that origin.
+
+[source]
+----
+include::{ex}/layout/regions.jack[]
+----
+
+=== Vector table
+
+A chip support library defines the vector table as a structure, with one
+function field per vector in hardware order, and a `default` table. The root
+module declares the `vectors` hook with an update literal (see
+<<Structure literals>>): a misspelled vector is an unknown field, never a
+silent fallback.
+
+Every entry is an `interrupt` function, and every `interrupt` function is in
+the table. Startup places the table where the target expects it, with the
+initial stack pointer on a Cortex-M, and configures each vector's priority from
+its handler's declaration, so that the hardware runs the priorities the
+compiler checks.
+
+[source]
+----
+include::{ex}/layout/vectors.jack[]
+----
+
+=== Standard output
+
+`stdout_write(in b8[] bytes)` is the program hook that receives output.
+`std.io.stdout.print` formats its argument and calls `stdout_write` once per
+piece, the literal text and each formatted value (see <<Formatted strings>>).
+The standard library holds no buffer and no state: a program that wants
+buffering writes into a ring buffer in its hook. The standard library and chip
+libraries provide ready-made write functions, such as
+`std.io.semihosting.write`, so the hook can forward in one line.
+
+There is no default: a program that uses `std.io.stdout` without declaring
+`stdout_write` is a compile error. Discarding output silently would hide why
+nothing shows, and semihosting halts a microcontroller with no debugger
+attached. An empty hook has no observable effect, so the compiler removes the
+calls and the formatting with them: a build without output is a `comptime if`
+in the hook.
+
+`stdout_write` cannot fail, so `print` never fails and logging needs no error
+handling. The hook decides what happens when output cannot keep up: block,
+drop or overwrite.
+
+The hook is ordinary code: its stack counts wherever `print` is called, and
+printing from an interrupt handler runs it in that handler's context, so data
+it shares with other contexts is checked (see <<Concurrency>>). `print` writes
+exactly what it is given, with no implicit newline. There is only `stdout`:
+input belongs to drivers.
+
+[source]
+----
+include::{ex}/layout/stdout.jack[]
+----
+
+== C interoperability
+
+=== External functions
+
+`extern` declares a C function; `extern("symbol")` gives its C name when the
+Jack name differs. External functions use the target's C calling convention,
+such as the AAPCS on ARM. Calls between Jack functions have no specified
+convention: only the C one is stable. A call to an external function is runtime
+by nature (see <<Runtime functions>>), and pointer modes map to C as specified
+in <<Pointer parameters>>.
+
+[source]
+----
+include::{ex}/c_interop/extern.jack[]
+----
+
+=== C types
+
+`std.c` gives C's target-dependent types as aliases, used after `import std.c;`:
+`c.int`, `c.long`, `c.size_t` and so on. Since aliases are transparent, `c.int` is `i32` on ARM.
+
+A C structure without padding is a plain structure; one with padding is a
+`padded` structure, whose layout is C's on the supported targets (see
+<<Structures>>). C bitfields, whose layout is implementation-defined, and C
+unions are not declared directly: a bitfield's containing integer becomes a
+backed structure through `.from`, and a union a byte array of its size and
+alignment, read with `.from` or a view.
+
+`extern struct Name;` declares an opaque C type: no fields and no size, usable
+only behind a pointer.
+
+[source]
+----
+include::{ex}/c_interop/types.jack[]
+----
+
+Everything received from C must accept every bit pattern (see
+<<Memory-mapped I/O>>): return values, `out` and `inout` parameters, external
+globals, and the parameters of a Jack function that C calls, exported or passed
+as a function value. A C enum is received as an integer and converted with
+`from`; sending a member to C is always valid. Pointers are the one exception:
+a pointer is never null and C can return 0, so a pointer received from C is an
+`Optional(T*)` (see <<Optional values>>), trusted like
+`Optional(T*).from(address)` (see <<Pointer lifetimes>>).
+
+[source]
+----
+include::{ex}/c_interop/received_values.jack[]
+----
+
+=== C strings
+
+`c"..."` is a zero-terminated literal (see <<Strings>>). `str.from_c(p)` scans a
+C string for its terminating zero, an explicit loop like `equals`.
+`std.c.terminate(text, &buffer)` copies a `str` into a buffer with a terminating
+zero, and fails if the buffer is too small. Variadic C functions, such as
+`printf`, cannot be called: their arguments are not checked, and on ARM with
+hardware floating point they travel in other registers. A fixed wrapper
+written in C covers the rare cases.
+
+[source]
+----
+include::{ex}/c_interop/strings.jack[]
+----
+
+=== Exported functions
+
+`export` makes a Jack function callable from C, with the C calling convention;
+`export("symbol")` gives its C name. Its signature is C-compatible: no `fails`,
+no comptime parameters and no slices, which become a pointer and a length. Its
+parameters are received from C, so a pointer parameter is an `Optional(T*)`
+with a mode, such as `Optional(inout UartHandle*)` (see <<C types>>).
+
+[source]
+----
+include::{ex}/c_interop/export.jack[]
+----
+
+=== The call graph through C
+
+Stack bounds and concurrency checks need the whole call graph, which stops at
+C. Two annotations on an external function reconnect it:
+
+* `stack(N)` gives the worst-case stack of the C function, in bytes. It is
+  required, so that the program's stack bound stays known. When the build
+  provides the C compiler's `-fstack-usage` output, the value is checked;
+  otherwise it is trusted, like the rest of the declaration.
+* `calls(f, ...)` lists the Jack functions the C function may call back. They
+  join the call graph there: their stack adds to `N`, and they run in the
+  caller's context, so the concurrency checks apply to them.
+
+Every Jack function whose address C holds, exported or passed as a function
+value, appears in some `calls`, so that C never calls it from a context the
+compiler does not know. Tasks created by an RTOS through C are new contexts,
+left for later.
+
+An external function is assumed not to keep its pointer arguments after it
+returns. `keeps(parameter)` declares one it does, such as a buffer handed to a
+DMA transfer: the argument must then be static memory (see
+<<Pointer lifetimes>>). It is trusted, like `stack` and `calls`.
+
+[source]
+----
+include::{ex}/c_interop/keeps.jack[]
+----
+
+External globals are declared with their qualifiers, such as
+`extern mut u32 SystemCoreClock;` or `extern shared` for one a C interrupt
+writes. The qualifiers are trusted as declared.
+
+[source]
+----
+include::{ex}/c_interop/call_graph.jack[]
+----
+
+=== Linking
+
+The build lists C object files and libraries. Their standard sections are
+placed by the memory map with Jack's own, other sections are assigned to
+regions in the memory map, and their sizes count in the check that everything
+fits (see <<Memory map>>). Jack's startup replaces the vendor's startup file: it
+initializes C's data along with Jack's, and a vendor `SystemInit()` is called
+from `early_init` (see <<Startup>>).
+
+[source]
+----
+include::{ex}/c_interop/linking.jack[]
+----
+
+== To specify
+
+Chapters that the examples above depend on, or that bare-metal code needs.
+Each one lists the main decisions to make.
+
+=== Functions
+
+Inlining and functions without prologue/epilogue. The C calling convention is
+specified with <<External functions>>; between Jack functions, it is the
+compiler's choice. Inline assembly is not supported for now.
+
+=== Annotations
+
+Annotations are qualifiers in front of a declaration, like `comptime`,
+`runtime`, `extern` and `in`. They are reserved words only in that position.
+`byte_order(big)`, `align(32)` and `padded` are specified with <<Structures>>,
+`interrupt` and `shared` with <<Concurrency>>, `public` and `private` with
+<<Modules>>, `region` with <<Program layout>>, `export`, `stack`, `calls` and
+`keeps` with <<C interoperability>>.
+
+=== Standard library
+
+The surface of the first version: `Optional`, `std.collections.Vector`, `std.math`,
+`std.atomic`, `std.arch`, `std.reflect`, `std.target`, `std.layout`, `std.c`
+and `std.io`, which the examples use. Standard output is specified in
+<<Standard output>>.
+
+== Later
+
+Ideas deliberately postponed. They are not open questions.
+
+* *Comptime file reading.* Reading files at compile time is a common way to
+  embed data, such as a font or a firmware blob, in the program. It will need
+  its own rules, such as tracking files as build dependencies.
+* *Checking globals.* The call graph is complete, so the compiler could check
+  reads of `undefined` globals from the entry point, if it knew when interrupts
+  are enabled and which globals each handler reads.
+* *Descriptions as standard structures.* A description could be an ordinary
+  Jack structure defined by the standard library, such as `std.reflect.Type`.
+  The compiler would convert its own representation into it, so that the
+  compiler's internals can change without changing the language.
+* *Building types at comptime.* The reverse of reflection: comptime code builds
+  a description and turns it into a type, for example to generate register
+  structures from a description of a peripheral.
+* *Runtime code generation.* Emulators and virtual machines need code that does
+  not exist at build time. Once the compiler is written in Jack, its interpreter
+  and code generator can be libraries a program links. Calling the generated
+  code would need one explicit escape hatch, like calling C: a call the compiler
+  cannot analyse, whose stack is accounted for separately.
+* *Single-case match.* A short form, like Rust's `if let`, that checks one
+  member of a union without a full `match`.
+* *Field reordering.* A variant of `padded` that lets the compiler sort fields
+  to save memory. The layout would no longer read from the declaration.
+* *Priority ceilings.* A critical section could raise the priority only to the
+  highest priority among the contexts using its data, as the RTIC framework
+  does, so that unrelated higher-priority interrupts keep running. It needs
+  priority masking, which a Cortex-M0 lacks, and an analysis that covers
+  registers.
+* *DMA.* Memory written by hardware, and cache maintenance on cores with a data
+  cache such as a Cortex-M7.
+* *Multi-core and RTOS tasks.* Cores and tasks are contexts too: the same
+  analysis could extend to them.
+* *Package visibility.* A level between private and public: visible to the
+  whole package but not to its users, like Rust's `pub(crate)` or Go's
+  `internal`.
+* *Configuration from the root module.* Any library, not only the standard
+  library, could read optional declarations from the root module, as Zig's
+  `@import("root")` does, with `comptime if (@root.declares(name))`. It couples
+  libraries to names in the root module; `@build.options` covers most needs
+  explicitly.
+* *Declared interfaces.* A named set of functions that a comptime type
+  parameter must provide, such as an allocator's `alloc` and `free`, checked
+  where the parameter is declared rather than where it is used. Formatting a
+  user type in `f"..."` needs the same kind of protocol.
+* *Translating C headers.* A tool that generates `extern` declarations from C
+  headers, like Zig's `@cImport`. Until then, declarations are written by hand,
+  and chip support libraries provide them.
+* *Hosted targets.* Programs running on an operating system, such as tests on
+  a computer: other signatures for `main`, and `stdout` as the operating
+  system's.
+* *More output.* Log levels, and printing into any writer, such as
+  `print_to(writer, f"...")`.
+* *Bounded loops.* Worst-case execution time, the timing counterpart of the
+  stack bound, needs an upper bound on every loop. A `for` has one; a `while`
+  could take an optional bound such as `bound(100) while (...)`.
+
+[appendix]
+== Grammar
+
+This appendix gives the lexical rules in prose and the syntax in EBNF. Every
+example in this reference parses under it, read as a module or a snippet (see
+<<How to read this reference>>), apart from lines marked `// error:` that the
+parser itself rejects, and `...`, which stands for code left out.
+
+=== Comments
+
+`//` starts a comment that runs to the end of the line. `///` starts a
+documentation comment, which describes the declaration that follows, for tools.
+There are no block comments: `/* */` cannot nest, and commenting out a block is
+a job for the editor.
+
+[source]
+----
+include::{ex}/grammar/comments.jack[]
+----
+
+=== Identifiers and keywords
+
+Source files are UTF-8. An identifier is made of ASCII letters, digits and `_`,
+and does not start with a digit; other characters appear only in comments and
+literals. A lone `_` is not an identifier: it discards a result
+(see <<Results>>). Naming conventions, `PascalCase` for types and `snake_case`
+for everything else, belong to the formatter, not to the grammar.
+
+These keywords are reserved everywhere:
+
+[source]
+----
+as break catch comptime continue critical defer else enum errdefer errors
+export extern fail fails false fn for if import in inout loop match mut never
+out private public return runtime shared struct true try type undefined union
+void volatile while
+----
+
+These are reserved only in annotation position, in front of a declaration, and
+are ordinary names elsewhere: `align`, `byte_order`, `calls`, `interrupt`,
+`keeps`, `padded`, `region`, `stack`, `unmaskable`.
+
+After a `.`, a keyword can name a member: the language's own members use it,
+such as `@values.type` or `@read.errors`. A C symbol that is a Jack keyword is
+reached through `extern("symbol")`.
+
+[source]
+----
+include::{ex}/grammar/keywords.jack[]
+----
+
+=== Literals
+
+* *Integers* are decimal, hexadecimal (`0x`) or binary (`0b`). `_` separates
+  digits and goes only between two of them. There is no octal, and no leading
+  zero except in `0` itself. A `-` written directly before a literal is part
+  of its value when checking that it fits, so `-128` fits in an `i8`.
+* *Floating-point numbers* have a `.` with digits on both sides, or an
+  exponent (`e` or `E`, with an optional sign), or both: `0.25`, `1.0e-3`,
+  `6e9`. There are no hexadecimal floats.
+* *Characters* are one byte between single quotes, such as `'a'`, or an
+  escape: `\n`, `\r`, `\t`, `\0`, `\\`, `\'`, `\"`, or `\xHH` for any byte.
+* *Strings* are between double quotes, with the same escapes plus `\u{...}`,
+  a code point encoded as UTF-8 bytes. A string ends on its line: there are no
+  multi-line or raw strings for now.
+* `c"..."` is a C string, with a terminating zero. `f"..."` is a formatted
+  string: `{expression}` and `{expression:options}` insert values, and `{{`
+  and `}}` give braces (see <<Formatted strings>>).
+
+[source]
+----
+include::{ex}/grammar/literals.jack[]
+----
+
+=== Declarations and qualifiers
+
+There is no `let`: a declaration is recognized as a type followed by a name and
+`=`. Types and expressions share their syntax, as in `Vector(u8, 4)` and
+`f(x)`, or `values[4]` and `u8[4]`: where both read the same, name resolution
+decides.
+
+Declaration qualifiers come in any order, each at most once. `in`, `out`,
+`inout`, `volatile` and `shared` written just before a type that ends in `*` or
+`[]` qualify that pointer or slice; before any other type, `shared` qualifies
+the declaration. Parentheses group a type, so `shared (in u8[]) active` is a
+shared variable that holds a slice. Type suffixes apply from left to right.
+
+[source]
+----
+include::{ex}/grammar/qualifiers.jack[]
+----
+
+=== Statements
+
+A statement that ends with a block takes no `;`, and an extra `;` is an error.
+Statement `if`, `while` and `for` take braces; `else if` chains. Assignment is
+a statement, not an expression. A label names a `for`, `while` or `loop`.
+Every comma-separated list allows a trailing comma.
+
+[source]
+----
+include::{ex}/grammar/statements.jack[]
+----
+
+=== Precedence
+
+From the tightest to the loosest:
+
+[cols="1,3"]
+|===
+| Level | Operators
+
+| postfix | `.member`, `.@(name)`, `(arguments)`, `[index]`, `[a..b]`, `{ literal }`
+| prefix | `-`, `!`, `~`, `&`, `*`, `try`, `comptime`
+| multiplicative | `*`, `/`, `%`, `*%`
+| additive | `+`, `-`, `+%`, `-%`
+| shift | `<<`, `>>`
+| bitwise and | `&`
+| bitwise xor | `^`
+| bitwise or | `\|`
+| comparison | `==`, `!=`, `<`, `\<=`, `>`, `>=`, not associative
+| logical | `&&` or `\|\|`, not mixed without parentheses
+| catch | `catch`
+|===
+
+`try` applies to the whole postfix chain after it. `catch` is the loosest: its
+fallback is everything after it. After `catch`, `(name)` followed by `{` or
+`match` is a binding. `..` is not an operator: it appears only in slices, `for`
+and `match` patterns, and `..=` only in patterns.
+
+[source]
+----
+include::{ex}/grammar/precedence.jack[]
+----
+
+=== Syntax
+
+Notation: `=` defines a rule, `|` separates alternatives, `[ ]` is optional,
+`{ }` repeats zero or more times, `( )` groups, and `"x"` is a terminal.
+Lexical tokens are in upper case.
+
+[source,ebnf]
+----
+(* Files *)
+
+file             = { top_item } ;
+top_item         = import | declaration
+                 | module_comptime_if | module_comptime_match
+                 | "comptime" expression ";"       (* comptime panic("...") *)
+                 | "assert" "(" expression ")" ";" ;
+import           = "import" name_path [ "as" IDENT ] ";" ;
+name_path        = IDENT { "." IDENT } ;
+
+module_comptime_if
+                 = "comptime" "if" "(" expression ")" module_block
+                   [ "else" ( module_comptime_if | module_block ) ] ;
+module_comptime_match
+                 = "comptime" "match" "(" expression ")"
+                   "{" module_arm { "," module_arm } [ "," ] "}" ;
+module_arm       = ( "else" | pattern { "," pattern } ) "=>" module_block ;
+module_block     = "{" { top_item } "}" ;
+
+(* Declarations *)
+
+declaration      = { qualifier }
+                   ( function | variable | struct | enum | union
+                   | error_set | type_alias ) ;
+qualifier        = "public" | "private" | "mut" | "comptime" | "runtime"
+                 | "shared"
+                 | "extern" [ "(" STRING ")" ]
+                 | "export" [ "(" STRING ")" ]
+                 | annotation ;
+annotation       = "padded"
+                 | "align" "(" expression ")"
+                 | "byte_order" "(" IDENT ")"
+                 | "region" "(" STRING ")"
+                 | "stack" "(" expression ")"
+                 | "calls" "(" ident_list ")"
+                 | "keeps" "(" ident_list ")"
+                 | "interrupt" "(" ( expression | "unmaskable" ) ")" ;
+ident_list       = IDENT { "," IDENT } [ "," ] ;
+
+variable         = type IDENT [ "=" expression ] ";" ;
+                   (* the initializer is left out only by extern *)
+type_alias       = "type" IDENT "=" type ";" ;
+
+function         = type IDENT "(" [ parameter_list ] ")" [ fails ]
+                   ( block | ";" ) ;            (* ";" only for extern *)
+parameter_list   = parameter { "," parameter } [ "," ] ;
+parameter        = [ "comptime" ] type IDENT ;
+fails            = "fails" [ name_path { "," name_path } [ "," ] ] ;
+
+struct           = "struct" IDENT [ "(" parameter_list ")" ] [ ":" type ]
+                   ( "{" { field | declaration } "}" | ";" ) ;
+                   (* ";" only for an opaque extern struct *)
+field            = [ "private" ] { annotation } type [ IDENT ] ";" ;
+enum             = "enum" IDENT [ ":" type ]
+                   "{" enum_member { "," enum_member } [ "," ]
+                   { declaration } "}" ;
+enum_member      = IDENT [ "=" expression ] ;
+union            = "union" IDENT [ "(" parameter_list ")" ] [ ":" type ]
+                   "{" { field | declaration } "}" ;
+error_set        = "errors" IDENT "{" ident_list "}" ;
+
+(* Types *)
+
+type             = { type_qualifier } type_base { type_suffix } ;
+type_qualifier   = "in" | "out" | "inout" | "volatile" | "shared" ;
+type_base        = name_path [ "(" argument_list ")" ]
+                 | "void" | "never" | "type"
+                 | "fn" type "(" [ type { "," type } [ "," ] ] ")"
+                 | "(" type ")"
+                 | description ;                (* a type description *)
+type_suffix      = "*" | "[" "]" | "[" expression "]" ;
+                   (* in "fn R(P)", the last parentheses hold the parameters;
+                      after a description, "[" indexes it: an array of a
+                      described type goes through a type alias *)
+description      = "@" ( IDENT | "(" argument ")" )
+                   { "." ( IDENT | KEYWORD ) | "[" expression "]" } ;
+
+(* Statements *)
+
+block            = "{" { statement } "}" ;
+statement        = { qualifier } type IDENT "=" expression ";"
+                 | assignment ";"
+                 | "_" "=" expression ";"
+                 | expression ";"
+                 | if_statement
+                 | [ IDENT ":" ] ( while | loop | for )
+                 | match
+                 | "critical" block
+                 | comptime_statement
+                 | "return" [ expression ] ";"
+                 | "fail" expression ";"
+                 | "break" [ IDENT ] ";"
+                 | "continue" [ IDENT ] ";"
+                 | ( "defer" | "errdefer" ) ( statement | block )
+                 | block ;
+assignment       = prefix assign_operator expression ;
+assign_operator  = "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "+%=" | "-%="
+                 | "*%=" | "&=" | "|=" | "^=" | "<<=" | ">>=" ;
+
+if_statement     = "if" "(" expression ")" block
+                   [ "else" ( if_statement | block ) ] ;
+while            = "while" "(" expression ")" block ;
+loop             = "loop" block ;
+for              = "for" "(" [ type IDENT "," ] type IDENT ":" for_source ")"
+                   block ;
+for_source       = expression [ ".." expression ] ;
+
+comptime_statement
+                 = "comptime" ( comptime_if | for | match ) ;
+comptime_if      = "if" "(" expression ")" block
+                   [ "else" ( "comptime" comptime_if | block ) ] ;
+
+(* Expressions *)
+
+expression       = logical [ "catch" catch_handler ] ;
+catch_handler    = "(" IDENT ")" ( block | match )
+                 | logical ;
+logical          = comparison [ "&&" comparison { "&&" comparison }
+                              | "||" comparison { "||" comparison } ] ;
+comparison       = bit_or [ compare_operator bit_or ] ;
+compare_operator = "==" | "!=" | "<" | "<=" | ">" | ">=" ;
+bit_or           = bit_xor { "|" bit_xor } ;
+bit_xor          = bit_and { "^" bit_and } ;
+bit_and          = shift { "&" shift } ;
+shift            = additive { ( "<<" | ">>" ) additive } ;
+additive         = multiplicative { ( "+" | "-" | "+%" | "-%" ) multiplicative } ;
+multiplicative   = prefix { ( "*" | "/" | "%" | "*%" ) prefix } ;
+prefix           = { "-" | "!" | "~" | "&" | "*" | "try" | "comptime" } postfix ;
+postfix          = primary { "." ( IDENT | KEYWORD )
+                           | "." "@" "(" expression ")"
+                           | "(" [ argument_list ] ")"
+                           | "[" expression "]"
+                           | "[" [ additive ] ".." [ additive ] "]"
+                           | "[" "]"
+                           | "*"                  (* a pointer type, before "." "," ")" *)
+                           | "{" [ literal_entries ] "}" } ;
+argument_list    = argument { "," argument } [ "," ] ;
+argument         = expression | type ;
+literal_entries  = ( ".." expression | entry ) { "," entry } [ "," ] ;
+entry            = IDENT { "[" expression "]" } "=" expression ;
+
+primary          = INTEGER | FLOAT | CHAR | STRING | C_STRING | FORMAT_STRING
+                 | "true" | "false" | "undefined"
+                 | IDENT
+                 | "@" ( IDENT | "(" argument ")" )
+                 | type_qualifier { type_qualifier } postfix   (* volatile Gpio*.from *)
+                 | "(" expression ")"
+                 | "[" [ argument_list ] "]"
+                 | "[" expression ";" expression "]"
+                 | "if" "(" expression ")" expression "else" expression
+                 | match ;
+
+match            = "match" "(" expression ")" "{" arm { "," arm } [ "," ] "}" ;
+arm              = ( "else" | pattern { "," pattern } ) "=>" arm_body ;
+pattern          = additive [ ".." [ additive ] | "..=" additive ]
+                 | postfix "(" type IDENT ")" ;  (* a union member and its binding *)
+arm_body         = expression | block
+                 | "fail" expression | "return" [ expression ]
+                 | "break" [ IDENT ] | "continue" [ IDENT ] ;
+
+(* Tokens *)
+
+IDENT            = letter { letter | digit } ;   (* not a keyword, not "_" alone *)
+letter           = "a" .. "z" | "A" .. "Z" | "_" ;
+digit            = "0" .. "9" ;
+INTEGER          = decimal | "0x" hex_digits | "0b" binary_digits ;
+decimal          = "0" | "1" .. "9" { [ "_" ] digit } ;
+hex_digits       = hex_digit { [ "_" ] hex_digit } ;
+hex_digit        = digit | "a" .. "f" | "A" .. "F" ;
+binary_digits    = ( "0" | "1" ) { [ "_" ] ( "0" | "1" ) } ;
+FLOAT            = digits "." digits [ exponent ] | digits exponent ;
+digits           = digit { [ "_" ] digit } ;
+exponent         = ( "e" | "E" ) [ "+" | "-" ] digits ;
+CHAR             = "'" ( character | escape ) "'" ;
+STRING           = '"' { character | escape | "\u{" hex_digits "}" } '"' ;
+C_STRING         = "c" STRING ;
+FORMAT_STRING    = 'f"' { character | escape | "\u{" hex_digits "}" | "{{" | "}}"
+                         | "{" expression [ ":" options ] "}" } '"' ;
+escape           = "\n" | "\r" | "\t" | "\0" | "\\" | "\'" | '\"'
+                 | "\x" hex_digit hex_digit ;
+                   (* character: any character but a line break, the quote,
+                      or a backslash; options: see Formatted strings *)
+----

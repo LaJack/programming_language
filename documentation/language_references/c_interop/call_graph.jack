@@ -1,0 +1,21 @@
+// calls lists the Jack functions a C function may call back. They join the
+// call graph there: their stack adds to the C function's, and they run in the
+// caller's context
+export("HAL_UART_RxCpltCallback") void rx_complete(Optional(inout UartHandle*) h) { ... }
+export("HAL_UART_TxCpltCallback") void tx_complete(Optional(inout UartHandle*) h) { ... }
+
+extern stack(96) calls(rx_complete, tx_complete) void HAL_UART_IRQHandler(inout UartHandle* h);
+
+interrupt(2) void usart1_handler() {
+    HAL_UART_IRQHandler(&huart1);  // rx_complete may run here, at priority 2
+}
+
+// stack is required: without it, the program's stack bound would be unknown
+extern void HAL_Delay(u32 ms);  // error: an external function declares its stack
+
+// Every Jack function whose address C holds appears in some calls
+export("HAL_ADC_ConvCpltCallback") void adc_complete(Optional(inout AdcHandle*) h) { ... }  // error: no external function calls adc_complete
+
+// External globals are declared with their qualifiers, trusted as declared
+extern mut u32 SystemCoreClock;    // written by C
+extern shared u32 uwTick;           // written by a C interrupt

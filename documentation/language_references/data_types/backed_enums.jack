@@ -1,0 +1,42 @@
+// A backed enum maps each member to a value of its backing type, a bits or
+// integer type. Every member states its value
+enum PinMode : b2 {
+    input     = 0b00,
+    output    = 0b01,
+    alternate = 0b10,
+    analog    = 0b11,
+}
+
+enum Speed : b2 {
+    low    = 0b00,
+    medium = 0b01,
+    high   = 0b11,  // 0b10 is reserved
+}
+
+enum Missing : b2 { a = 0b00, b }           // error: b does not state its value
+enum Twice : b2 { a = 0b00, b = 0b00 }      // error: a and b have the same value
+enum Wide : b2 { a = 0b00, b = 0b100 }      // error: 0b100 does not fit in b2
+
+// Converting to the backing type always succeeds
+b2 raw = b2.from(PinMode.output);  // 0b01
+
+// Converting from the backing type fails when the value matches no member
+b2 raw_speed = read_speed_bits();
+Speed speed = Speed.from(raw_speed) catch Speed.low;  // 0b10 matches no member
+Speed unchecked = Speed.from(raw_speed);             // error: the error is not handled
+
+// When the members cover every pattern of the backing type, it cannot fail
+b2 raw_mode = read_mode_bits();
+PinMode mode = PinMode.from(raw_mode);  // ok: all four patterns are members
+
+// Inside a structure, a backed enum takes the width of its backing type
+struct GpioModes {
+    PinMode pin3;  // bits 7 and 6
+    PinMode pin2;  // bits 5 and 4
+    PinMode pin1;  // bits 3 and 2
+    PinMode pin0;  // bits 1 and 0
+}
+
+// Reflection gives the backing type and each member's value
+comptime str backing = @Speed.backing.name;     // "bits(2)"
+comptime b2 high = @Speed.members[2].value;     // 0b11

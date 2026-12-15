@@ -1,0 +1,8 @@
+// in T* is C's const T*. out T* and inout T* are C's T*.
+// The compiler trusts the declaration: it cannot check what C does
+
+// C: void hal_uart_send(const uint8_t *data, size_t length);
+extern stack(48) void hal_uart_send(in u8* data, usize length);
+
+// C: void hal_adc_read(uint16_t *result);
+extern stack(24) void hal_adc_read(out u16* result);

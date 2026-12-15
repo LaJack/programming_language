@@ -1,0 +1,20 @@
+import std.c;
+
+// Everything received from C accepts every bit pattern: return values, out
+// and inout parameters, external globals, and the parameters of a Jack
+// function C calls (see Exported functions)
+enum HalStatus : c.int { ok = 0, error = 1, busy = 2, timeout = 3 }
+
+extern stack(32) HalStatus HAL_Init();  // error: HalStatus does not accept every c.int
+
+// A C enum is received as an integer, and converted with from
+extern stack(128) c.int HAL_UART_Transmit(inout UartHandle* h, in u8* data, u16 size, u32 timeout);
+HalStatus status = HalStatus.from(HAL_UART_Transmit(&huart, data.pointer, size, 100)) catch HalStatus.error;
+
+// A pointer is never null, and C can return 0: a pointer from C is an
+// Optional(T*), which accepts every pattern
+extern stack(16) u8* rx_buffer();            // error: C may return 0; use Optional(u8*)
+extern stack(16) Optional(u8*) tx_buffer();  // ok
+
+// Sending a member to C is always valid
+extern stack(16) void set_status(HalStatus status);  // ok: a parameter Jack sends

@@ -1,0 +1,32 @@
+// When tag values are fixed, for example by a protocol, the union names a
+// backed enum. Each union member matches the enum member of the same name
+enum FrameKind : u8 {
+    ping = 0x01,
+    data = 0x02,
+    ack = 0x03,
+}
+
+union Frame : FrameKind {
+    void ping;
+    b8[32] data;
+    u8 ack;  // the sequence number being acknowledged
+}
+
+// The tag takes the width of the backing type: 8 bits, then 32 bytes of
+// payload area for the largest member
+comptime usize size = @Frame.size;  // 33
+
+union Broken : FrameKind {
+    void ping;
+    b8[32] data;
+}  // error: FrameKind.ack has no union member
+
+// A backed tag keeps its width: the payload must be aligned after it
+union Misaligned : FrameKind {
+    void ping;
+    b8[32] data;
+    u16 ack;  // error: the payload is at offset 1, and u16 needs a multiple of 2
+}
+
+// Members and the tag are reached through reflection
+comptime str tag = @Frame.tag.name;  // "FrameKind"

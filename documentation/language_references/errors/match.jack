@@ -1,0 +1,26 @@
+errors SensorError { timeout, nack }
+errors BusError { busy }
+
+u16 read_sensor() fails SensorError {
+    ...
+}
+
+u16 poll() fails SensorError {
+    // match handles each error: an arm gives a value or leaves
+    u16 value = read_sensor() catch (e) match (e) {
+        SensorError.timeout => 0,  // use a value
+        SensorError.nack => fail e,  // pass it to the caller
+    };
+
+    // Every error the call can produce must be covered, or else covers the rest
+    u16 other = read_sensor() catch (e) match (e) {
+        SensorError.timeout => 0,
+    };  // error: SensorError.nack is not covered
+
+    u16 last = read_sensor() catch (e) match (e) {
+        SensorError.timeout => 0,
+        else => fail e,
+    };
+
+    return value;
+}

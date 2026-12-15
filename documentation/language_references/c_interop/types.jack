@@ -1,0 +1,32 @@
+import std.c;
+
+// std.c gives C's target-dependent types as aliases
+extern stack(16) c.int abs(c.int value);  // c.int is i32 on ARM
+
+// A C structure without padding is a plain structure
+// C: typedef struct { uint32_t Pin; uint32_t Mode; uint32_t Pull; } GPIO_InitTypeDef;
+struct GpioInit {
+    u32 pin;
+    u32 mode;
+    u32 pull;
+}
+
+// One with padding is padded: the same layout as C on the supported targets
+// C: typedef struct { uint8_t id; uint32_t value; } Record;
+padded struct Record {
+    u8 id;
+    u32 value;  // offset 4, as in C
+}
+
+// A C union is a byte array of its size and alignment, read with .from
+// C: typedef union { uint32_t word; uint8_t bytes[4]; } Word;
+struct Word {
+    align(4) b8[4] raw;
+}
+Word w = read_word();
+u32 word = u32.from(b32.from(w.raw));
+
+// An opaque C type has no fields and no size: it is used behind pointers only
+extern struct Handle;
+extern stack(64) Optional(Handle*) open_device(c.int id);
+Handle copy = undefined;  // error: Handle has no size

@@ -1,0 +1,9 @@
+[package]
+name = "jackc"
+version = "0.1.0"
+edition = "2024"
+description = "The first Jack compiler, a bootstrap written in Rust"
+license-file = "../LICENSE"
+publish = false
+
+[dependencies]

@@ -1,0 +1,93 @@
+//! The `jackc` command.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use jackc::examples;
+use jackc::parser::{Mode, parse};
+use jackc::source::Source;
+
+const USAGE: &str = "\
+usage:
+  jackc check FILE...      parse Jack modules and report errors
+  jackc examples [DIR]     check the reference's examples (default:
+                           documentation/language_references)";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("check") if args.len() > 1 => check(&args[1..]),
+        Some("examples") => run_examples(args.get(1).map(PathBuf::from)),
+        _ => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+fn check(files: &[String]) -> ExitCode {
+    let mut failed = false;
+    for file in files {
+        let text = match std::fs::read_to_string(file) {
+            Ok(text) => text,
+            Err(error) => {
+                eprintln!("{file}: {error}");
+                failed = true;
+                continue;
+            }
+        };
+        let source = Source::new(file.clone(), text);
+        let mut diags = Vec::new();
+        parse(&source.text, 0, source.text.len(), Mode::Module, &mut diags);
+        for diag in &diags {
+            eprintln!("{}", diag.render(&source));
+        }
+        failed |= !diags.is_empty();
+    }
+    if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+fn default_examples_dir() -> PathBuf {
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    here.join("../documentation/language_references")
+}
+
+fn run_examples(dir: Option<PathBuf>) -> ExitCode {
+    let dir = dir.unwrap_or_else(default_examples_dir);
+    let files = examples::collect(&dir);
+    if files.is_empty() {
+        eprintln!("no examples under {}", dir.display());
+        return ExitCode::FAILURE;
+    }
+    let (mut complete, mut unexpected, mut pending) = (0, 0, 0);
+    for path in &files {
+        let report = match examples::check_path(&dir, path) {
+            Ok(report) => report,
+            Err(error) => {
+                eprintln!("{}: {error}", path.display());
+                return ExitCode::FAILURE;
+            }
+        };
+        for diag in &report.unexpected {
+            println!("{}", diag.render(&report.source));
+        }
+        if std::env::var_os("JACKC_VERBOSE").is_some() {
+            for line in &report.covered {
+                println!("{}:{line}: covered: {}", report.source.name, report.source.line_text(*line).trim());
+            }
+        }
+        unexpected += report.unexpected.len();
+        pending += report.pending.len();
+        if report.is_complete() {
+            complete += 1;
+            if std::env::var_os("JACKC_LIST_COMPLETE").is_some() {
+                println!("complete: {}", report.source.name);
+            }
+        }
+    }
+    println!(
+        "{} examples: {complete} complete, {unexpected} unexpected errors, {pending} error lines pending",
+        files.len()
+    );
+    if unexpected == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }
+}

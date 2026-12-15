@@ -1,0 +1,45 @@
+# Examples the compiler passes completely: every `// error:` line reported,
+# no error anywhere else. One per line: the milestone it became complete at,
+# then its path under documentation/language_references. The list only grows.
+1 arithmetic/float_conversions.jack
+1 c_interop/extern.jack
+1 c_interop/linking.jack
+1 c_interop/strings.jack
+1 comptime/c_callbacks.jack
+1 comptime/function_evaluation.jack
+1 comptime/function_specialization.jack
+1 comptime/function_tables.jack
+1 comptime/struct_specialization.jack
+1 comptime/target.jack
+1 comptime/type_parameters.jack
+1 comptime/variables.jack
+1 concurrency/critical.jack
+1 control_flow/break_continue.jack
+1 control_flow/comptime_for.jack
+1 control_flow/conditionals.jack
+1 control_flow/evaluation_order.jack
+1 data_types/bool_in_struct.jack
+1 data_types/byte_order.jack
+1 data_types/declarations.jack
+1 data_types/fixed_strings.jack
+1 data_types/floats.jack
+1 data_types/format_options.jack
+1 data_types/struct_update.jack
+1 data_types/type_aliases.jack
+1 errors/inferred.jack
+1 errors/out_parameters.jack
+1 errors/panic.jack
+1 functions/external_pointer_parameters.jack
+1 functions/type_functions.jack
+1 grammar/comments.jack
+1 grammar/keywords.jack
+1 grammar/literals.jack
+1 grammar/precedence.jack
+1 grammar/qualifiers.jack
+1 grammar/statements.jack
+1 layout/memory.jack
+1 memory/allocators.jack
+1 memory/bounded_vector.jack
+1 memory/interrupt_stack.jack
+1 memory/stack_size.jack
+1 modules/files.jack

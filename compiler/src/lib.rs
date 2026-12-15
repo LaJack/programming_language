@@ -8,8 +8,9 @@ pub mod diag;
 pub mod examples;
 pub mod lexer;
 pub mod parser;
+pub mod sema;
 pub mod source;
 pub mod token;
 
 /// The last milestone of `documentation/compiler_plan.md` that is complete.
-pub const MILESTONE: u32 = 1;
+pub const MILESTONE: u32 = 2;

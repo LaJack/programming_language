@@ -1,0 +1,222 @@
+//! Checking declarations: globals, functions and their signatures, types,
+//! program hooks and the entry point.
+
+use super::resolve::int_value;
+use super::ty::{Access, Const, Ty};
+use super::{Checker, DeclId, HOOKS, TypeKind, decl_name};
+use crate::ast::{Annotation, DeclKind, TypeQualifier, TypeSuffix};
+
+impl Checker<'_> {
+    pub fn check_decl(&mut self, id: DeclId) {
+        let decl = self.decls[id].decl.clone();
+        let module = self.decls[id].module;
+        let top_level = self.decls[id].owner.is_none();
+        if top_level
+            && module != self.root
+            && let Some(name) = decl_name(&decl)
+            && HOOKS.contains(&name.name.as_str())
+        {
+            self.error(name.span, "program hooks are declared in the root module");
+        }
+        match &decl.kind {
+            DeclKind::Var { init, .. } => {
+                if decl.qualifiers.shared && decl.qualifiers.mutable {
+                    self.error(decl.span, "shared already implies mut");
+                }
+                let ty = self.global_type(id);
+                if let Some(init) = init {
+                    let ctx = self.decl_ctx(id);
+                    self.in_ctx(ctx, |c| {
+                        c.expect(init, &ty);
+                    });
+                }
+            }
+            DeclKind::Function { .. } => {
+                self.check_signature(id);
+                self.check_function_body(id);
+            }
+            DeclKind::Struct { params, .. } | DeclKind::Union { params, .. } => {
+                let tid =
+                    if params.is_some() { self.current_specialization(id) } else { self.instantiate(id, Vec::new()) };
+                self.members(tid);
+                if let DeclKind::Union { tag: Some(_), members, .. } = &decl.kind {
+                    self.check_backed_union(tid, members, decl.span);
+                }
+            }
+            DeclKind::Enum { members, .. } => {
+                let tid = self.instantiate(id, Vec::new());
+                let Some(backing) = self.types[tid].backing.clone() else { return };
+                let mut seen: Vec<(i128, String)> = Vec::new();
+                let ctx = self.instance_ctx(tid);
+                for member in members {
+                    let Some(value) = &member.value else {
+                        self.error(member.name.span, format!("{} does not state its value", member.name.name));
+                        continue;
+                    };
+                    self.in_ctx(ctx.clone(), |c| {
+                        c.expect(value, &backing);
+                    });
+                    let constant = match &value.kind {
+                        crate::ast::ExprKind::Int(text) => int_value(text).map(Const::Int).unwrap_or(Const::Unknown),
+                        _ => self.in_ctx(ctx.clone(), |c| c.const_eval(value)),
+                    };
+                    if let Const::Int(v) = constant {
+                        if let Some((_, other)) = seen.iter().find(|(w, _)| *w == v) {
+                            self.error(
+                                member.name.span,
+                                format!("{other} and {} have the same value", member.name.name),
+                            );
+                        }
+                        seen.push((v, member.name.name.clone()));
+                    }
+                }
+            }
+            DeclKind::Errors { .. } => {
+                let tid = self.instantiate(id, Vec::new());
+                self.members(tid);
+            }
+            DeclKind::TypeAlias { ty, .. } => {
+                let ctx = self.decl_ctx(id);
+                self.in_ctx(ctx, |c| c.resolve_type(ty));
+            }
+            DeclKind::Import { .. } => {}
+        }
+    }
+
+    /// A union backed by an enum: one member for each of the enum's.
+    fn check_backed_union(&mut self, tid: usize, members: &[crate::ast::Member], span: crate::source::Span) {
+        let Some(Ty::Named(tag)) = self.types[tid].backing.clone() else { return };
+        if self.types[tag].kind != TypeKind::Enum {
+            return;
+        }
+        let tag_name = self.types[tag].name.clone();
+        let tag_members: Vec<String> = self.members(tag).into_iter().filter_map(|m| m.name).collect();
+        let names: Vec<String> = members
+            .iter()
+            .filter_map(|m| match m {
+                crate::ast::Member::Field { name: Some(n), .. } => Some(n.name.clone()),
+                _ => None,
+            })
+            .collect();
+        for member in &tag_members {
+            if !names.contains(member) {
+                self.error(span, format!("{tag_name}.{member} has no union member"));
+            }
+        }
+        for member in members {
+            if let crate::ast::Member::Field { name: Some(n), .. } = member
+                && !tag_members.contains(&n.name)
+            {
+                self.error(n.span, format!("{tag_name} has no member {}", n.name));
+            }
+        }
+    }
+
+    /// The rules on a function's declaration: parameter modes, interrupt
+    /// handlers, the C boundary, the entry point and the hooks.
+    fn check_signature(&mut self, id: DeclId) {
+        let decl = self.decls[id].decl.clone();
+        let module = self.decls[id].module;
+        let DeclKind::Function { name, params, fails, .. } = &decl.kind else { return };
+        let info = self.signature(id, None);
+        let q = &decl.qualifiers;
+        let annotation = |f: fn(&Annotation) -> bool| q.annotations.iter().any(|(a, _)| f(a));
+        let external = q.external.is_some();
+        let export = q.export.is_some();
+
+        for (param, pinfo) in params.iter().zip(&info.params) {
+            let top_is_reference = matches!(param.ty.suffixes.last(), Some(TypeSuffix::Pointer | TypeSuffix::Slice));
+            let has_mode = param
+                .ty
+                .qualifiers
+                .iter()
+                .any(|q| matches!(q, TypeQualifier::In | TypeQualifier::Out | TypeQualifier::Inout));
+            if top_is_reference && !has_mode && !param.comptime {
+                self.error(param.ty.span, "a pointer parameter needs in, out or inout");
+            }
+            if self.optional_out(&pinfo.ty) {
+                self.error(param.ty.span, "an optional pointer cannot be out; use inout");
+            }
+            if export {
+                if param.comptime {
+                    self.error(param.ty.span, "C cannot pass a comptime argument");
+                } else if matches!(pinfo.ty, Ty::Slice(_)) {
+                    self.error(param.ty.span, "a slice cannot cross to C; pass a pointer and a length");
+                } else if matches!(pinfo.ty, Ty::Pointer(_)) {
+                    self.error(param.ty.span, "C may pass 0: use an Optional pointer");
+                }
+            }
+        }
+        if export && fails.is_some() {
+            self.error(name.span, "C cannot receive an error");
+        }
+        if external {
+            if !annotation(|a| matches!(a, Annotation::Stack(_))) {
+                self.error(name.span, "an external function declares its stack, with stack(N)");
+            }
+            if matches!(info.returns, Ty::Pointer(_)) {
+                self.error(name.span, "C may return 0: return an Optional pointer");
+            }
+        }
+        if annotation(|a| matches!(a, Annotation::Interrupt(_))) {
+            if !params.is_empty() {
+                self.error(name.span, "an interrupt handler has no parameters");
+            }
+            if !matches!(info.returns, Ty::Void) {
+                self.error(name.span, "an interrupt handler returns void");
+            }
+            if fails.is_some() {
+                self.error(name.span, "an interrupt handler cannot fail");
+            }
+        }
+        let top_level = self.decls[id].owner.is_none();
+        if !top_level || module != self.root || self.modules[module].snippet {
+            return;
+        }
+        match name.name.as_str() {
+            "main" => {
+                if !matches!(info.returns, Ty::Never | Ty::Unknown) {
+                    self.error(name.span, "the entry point returns never");
+                }
+                if !params.is_empty() {
+                    self.error(name.span, "the entry point has no parameters");
+                }
+                if fails.is_some() {
+                    self.error(name.span, "the entry point cannot fail");
+                }
+            }
+            "stdout_write" => {
+                if fails.is_some() {
+                    self.error(name.span, "stdout_write cannot fail");
+                }
+                let bytes = matches!(&info.params[..], [p] if matches!(&p.ty, Ty::Slice(s) if s.access == Access::In && s.to == Ty::Bits(8)));
+                if !bytes || info.returns != Ty::Void {
+                    self.error(name.span, "the hook is void stdout_write(in b8[] bytes)");
+                }
+            }
+            "panic_handler" | "early_init" if fails.is_some() => {
+                self.error(name.span, format!("{} cannot fail", name.name));
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether a type is `Optional(out T*)`.
+    fn optional_out(&self, t: &Ty) -> bool {
+        let Ty::Named(id) = t else { return false };
+        let info = &self.types[*id];
+        let is_optional = info.decl.is_some_and(|d| self.decls[d].module == 0) && info.name.starts_with("Optional(");
+        is_optional
+            && info.args.iter().any(|(_, a)| matches!(a, Const::Type(Ty::Pointer(p)) if p.access == Access::Out))
+    }
+
+    /// Using `std.io.stdout` needs the `stdout_write` hook. A snippet's root
+    /// module comes with one (see "How to read this reference").
+    pub fn check_stdout_hook(&mut self) {
+        let Some((module, span)) = self.stdout_use else { return };
+        if self.modules[module].snippet || self.items[self.root].contains_key("stdout_write") {
+            return;
+        }
+        self.error(span, "the root module declares no stdout_write");
+    }
+}

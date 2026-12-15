@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::diag::Diagnostic;
 use crate::parser::{Mode, parse};
+use crate::sema::{ModuleInput, check_program};
 use crate::source::Source;
 
 /// What an example says about a line.
@@ -27,6 +28,10 @@ pub struct Report {
     pub pending: Vec<usize>,
     /// Required error lines that were reported.
     pub covered: Vec<usize>,
+    /// Names the example leaves undeclared, which are tolerated.
+    pub undeclared: Vec<Diagnostic>,
+    /// The messages reported on marked lines, by line.
+    pub reported: Vec<(usize, String)>,
 }
 
 impl Report {
@@ -100,19 +105,41 @@ pub fn marked_lines(source: &Source) -> BTreeMap<usize, Mark> {
     marks
 }
 
+/// The name of the module a marker line starts: `drivers/uart.jack` is
+/// `drivers.uart`.
+fn module_name(marker: &str) -> String {
+    let rest = &marker["// ".len()..];
+    let end = rest.find([',', ':']).unwrap_or(rest.len());
+    rest[..end].trim_end_matches(".jack").replace('/', ".")
+}
+
 /// Compiles an example as far as the compiler goes, and returns its
-/// diagnostics.
+/// diagnostics. A module example may hold several programs: a module whose
+/// name repeats, such as `// main.jack, another version`, starts a new one.
 pub fn diagnose(source: &Source) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
+    let mut programs: Vec<Vec<ModuleInput>> = Vec::new();
     match module_ranges(source) {
         Some(ranges) => {
+            let mut current: Vec<ModuleInput> = Vec::new();
             for (start, end) in ranges {
-                parse(&source.text, start, end, Mode::Module, &mut diags);
+                let line = source.line_of(start);
+                let name = module_name(source.line_text(line));
+                if current.iter().any(|m| m.name == name) {
+                    programs.push(std::mem::take(&mut current));
+                }
+                let ast = parse(&source.text, start, end, Mode::Module, &mut diags);
+                current.push(ModuleInput { name, ast, snippet: false });
             }
+            programs.push(current);
         }
         None => {
-            parse(&source.text, 0, source.text.len(), Mode::Snippet, &mut diags);
+            let ast = parse(&source.text, 0, source.text.len(), Mode::Snippet, &mut diags);
+            programs.push(vec![ModuleInput { name: "main".into(), ast, snippet: true }]);
         }
+    }
+    for program in programs {
+        check_program(program, &mut diags);
     }
     diags
 }
@@ -124,18 +151,25 @@ pub fn check(source: Source) -> Report {
     let diags = diagnose(&source);
     let mut covered = std::collections::BTreeSet::new();
     let mut unexpected = Vec::new();
+    let mut undeclared = Vec::new();
+    let mut reported = Vec::new();
     for diag in diags {
+        if diag.undeclared {
+            undeclared.push(diag);
+            continue;
+        }
         let (first, last) = source.lines_of(diag.span);
         let hits: Vec<usize> = marks.range(first..=last).map(|(&line, _)| line).collect();
         if hits.is_empty() {
             unexpected.push(diag);
         } else {
+            reported.push((first, diag.message.clone()));
             covered.extend(hits);
         }
     }
     let required = marks.iter().filter(|(_, mark)| **mark == Mark::Required).map(|(&line, _)| line);
     let (covered_lines, pending): (Vec<usize>, Vec<usize>) = required.partition(|line| covered.contains(line));
-    Report { source, unexpected, pending, covered: covered_lines }
+    Report { source, unexpected, pending, covered: covered_lines, undeclared, reported }
 }
 
 /// Reads and checks one example; its name is relative to `root`.

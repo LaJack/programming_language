@@ -124,13 +124,34 @@ From `compiler/`:
 ## Status
 
 - Specification tagged `spec-v1-draft`.
-- **Milestone 1 done** (2026-12-15). The lexer and parser follow the grammar
-  appendix, and every example parses: 124 examples, no unexpected error, 42
-  complete. The parser reports the grammar's own errors (the 22 lines of the
-  grammar chapter and a few others), and two rules from the grammar's comments:
-  only `extern` leaves out a function body or an initializer. A missing token
-  is reported at the end of the line where it is missing. A mutation check
-  (deleting a `)` or a `;` from 237 unmarked lines) found no accepted error.
-- Next: milestone 2, names, modules and types. Decide first how examples'
-  undeclared names (`Position`, `read_sensor()`) are reported apart, as
-  "The test suite" says, so they do not hide real errors.
+- **Milestone 1 done** (2026-12-15): lexer and parser. Every example parses;
+  the parser reports the grammar's own errors, and that only `extern` leaves
+  out a function body or an initializer. A mutation check (deleting a `)` or
+  a `;` from 237 unmarked lines) found no accepted error.
+- **Milestone 2 done** (2026-12-15): names, modules and types, in
+  `src/sema/`. 124 examples, no unexpected error, 61 complete; 109 error
+  lines pending for later milestones.
+  - The checker is error-tolerant: a name nothing declares has the type
+    `Unknown`, which accepts everything. These are reported as "undeclared",
+    which the example runner counts apart and never fails on
+    (`JACKC_UNDECLARED=1` lists them; all were reviewed).
+  - The standard library is `Unknown` too, except the prelude, written in
+    Jack in `std/prelude.jack`.
+  - Bodies of generic code are checked with their type parameters
+    permissive; specialization checks them for real (milestone 4).
+  - The minimal compile-time evaluation for types (literals, constants,
+    integer arithmetic) lives in `sema/resolve.rs`, until the interpreter.
+  - Running the checker found four mistakes in the examples, now fixed:
+    escape.jack declared a local `window` in a module with a function
+    `window`; vectors.jack and entry.jack used modules without importing
+    them.
+  - Open spec point: a comptime pointer parameter, such as
+    `comptime volatile Gpio* port` in registers.jack, has no mode. The
+    checker exempts comptime parameters from "a pointer parameter needs in,
+    out or inout"; the spec should say so, or the examples change.
+- Next: milestone 3, layout and reflection. Its examples need a 32-bit
+  example target (`usize` is 4 bytes); `sema/ty.rs` fixes it for now.
+
+`JACKC_PENDING=1 cargo run -- examples` lists the pending error lines, and
+`JACKC_VERBOSE=1` the message reported on each marked line, to compare with
+its marker.

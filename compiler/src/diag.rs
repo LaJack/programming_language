@@ -6,11 +6,18 @@ use crate::source::{Source, Span};
 pub struct Diagnostic {
     pub span: Span,
     pub message: String,
+    /// A name that nothing declares. Examples leave names undeclared on
+    /// purpose, so the example runner counts these apart.
+    pub undeclared: bool,
 }
 
 impl Diagnostic {
     pub fn error(span: Span, message: impl Into<String>) -> Diagnostic {
-        Diagnostic { span, message: message.into() }
+        Diagnostic { span, message: message.into(), undeclared: false }
+    }
+
+    pub fn undeclared(span: Span, message: impl Into<String>) -> Diagnostic {
+        Diagnostic { span, message: message.into(), undeclared: true }
     }
 
     /// `file:line:column: error: message`, then the source line and a caret.

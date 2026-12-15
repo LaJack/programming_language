@@ -1,0 +1,1067 @@
+//! Checking expressions.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::resolve::{int_value, same, substitute};
+use super::ty::{self, Access, Const, Signature, Ty, TypeId};
+use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
+use crate::ast::{self, BinaryOp, CatchHandler, DeclKind, Expr, ExprKind, FormatPiece, UnaryOp};
+use crate::source::Span;
+
+/// What an expression denotes.
+#[derive(Clone, Debug)]
+pub enum Val {
+    Value(Value),
+    Type(Ty),
+    /// A generic type before its comptime arguments: `Vector`.
+    Generic(DeclId),
+    /// `int`, `uint`, `bits`, `float`, `string`.
+    BuiltinGeneric(&'static str),
+    Module(ModRef),
+    /// A function; on a value, with its receiver.
+    Func {
+        decl: DeclId,
+        instance: Option<TypeId>,
+        receiver: bool,
+    },
+    Builtin(Builtin),
+    Unknown,
+}
+
+#[derive(Clone, Debug)]
+pub struct Value {
+    pub ty: Ty,
+    /// For a place: whether it can be written.
+    pub place: Option<bool>,
+}
+
+impl Value {
+    pub fn of(ty: Ty) -> Value {
+        Value { ty, place: None }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum Builtin {
+    /// `T.from`
+    From(Ty),
+    /// `T.truncate`
+    Truncate(Ty),
+    Assert,
+    Panic,
+    /// A union member with a payload, which builds a value when called.
+    UnionMember {
+        union: TypeId,
+        payload: Ty,
+    },
+}
+
+/// A literal, or an expression made only of literals: it takes the type of
+/// its context.
+fn is_literalish(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) => true,
+        ExprKind::Paren(inner) | ExprKind::Unary(UnaryOp::Negate, inner) => is_literalish(inner),
+        ExprKind::Binary(op, l, r) => !is_comparison(*op) && is_literalish(l) && is_literalish(r),
+        _ => false,
+    }
+}
+
+fn is_comparison(op: BinaryOp) -> bool {
+    matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge)
+}
+
+/// The names of a dotted path, such as `std.io.stdout`.
+pub fn path_of(e: &Expr) -> Option<Vec<&str>> {
+    match &e.kind {
+        ExprKind::Name(name) => Some(vec![name.as_str()]),
+        ExprKind::Member(inner, member) => {
+            let mut path = path_of(inner)?;
+            path.push(member.name.as_str());
+            Some(path)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `@` can apply: a name, a path, or a type.
+fn describable(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Name(_) | ExprKind::Type(_) => true,
+        ExprKind::Member(inner, _)
+        | ExprKind::Call(inner, _)
+        | ExprKind::PointerType(inner)
+        | ExprKind::SliceType(inner)
+        | ExprKind::Index(inner, _) => describable(inner),
+        _ => false,
+    }
+}
+
+impl Checker<'_> {
+    /// The value of an expression; types, modules and the like are reported
+    /// where only a value makes sense.
+    pub fn value_of(&mut self, e: &Expr, expected: Option<&Ty>) -> Value {
+        match self.check_expr(e, expected) {
+            Val::Value(v) => v,
+            Val::Type(_) => Value::of(Ty::Type),
+            Val::Func { decl, instance, receiver: false } => {
+                let info = self.signature(decl, instance);
+                if info.params.iter().any(|p| p.comptime) {
+                    return Value::of(Ty::Unknown);
+                }
+                let params = info.params.into_iter().map(|p| p.ty).collect();
+                Value::of(Ty::Function(Rc::new(Signature { params, returns: info.returns })))
+            }
+            _ => Value::of(Ty::Unknown),
+        }
+    }
+
+    /// Checks an expression against the type its context expects.
+    pub fn expect(&mut self, e: &Expr, ty: &Ty) -> Value {
+        let v = self.value_of(e, Some(ty));
+        self.coerce(&v, ty, e.span);
+        v
+    }
+
+    /// Reports a value that does not convert implicitly to a type.
+    pub fn coerce(&mut self, v: &Value, to: &Ty, span: Span) {
+        if self.assignable(v, to) {
+            return;
+        }
+        let message = match (&v.ty, to) {
+            (Ty::IntLiteral, Ty::Bool) => "integers do not convert to bool".to_string(),
+            (Ty::IntLiteral, Ty::Pointer(_)) => "an integer is not a pointer".to_string(),
+            (Ty::Slice(_), Ty::Str) => format!("{} is not str", self.show(&v.ty)),
+            (Ty::Array(..) | Ty::Slice(_), Ty::Slice(p)) if p.access.writes() => {
+                format!("expected {}, found {}: it is read-only", self.show(to), self.show(&v.ty))
+            }
+            _ => format!("expected {}, found {}", self.show(to), self.show(&v.ty)),
+        };
+        self.error(span, message);
+    }
+
+    pub fn assignable(&self, v: &Value, to: &Ty) -> bool {
+        let from = &v.ty;
+        if from.is_unknown() || to.is_unknown() || matches!(from, Ty::Never) || same(from, to) {
+            return true;
+        }
+        match (from, to) {
+            (Ty::IntLiteral, Ty::Int { .. } | Ty::Bits(_) | Ty::Float { .. }) => true,
+            (Ty::FloatLiteral, Ty::Float { .. }) => true,
+            (Ty::Array(of, _), Ty::Slice(p)) => same(of, &p.to) && (!p.access.writes() || v.place != Some(false)),
+            (Ty::Pointer(p), Ty::Pointer(q)) | (Ty::Slice(p), Ty::Slice(q)) => {
+                same(&p.to, &q.to)
+                    && p.volatile == q.volatile
+                    && p.shared == q.shared
+                    && (p.access.writes() || !q.access.writes())
+            }
+            (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.assignable(&Value::of((**x).clone()), y),
+            _ => false,
+        }
+    }
+
+    // -------------------------------------------------------- expressions
+
+    pub fn check_expr(&mut self, e: &Expr, expected: Option<&Ty>) -> Val {
+        let value = |ty| Val::Value(Value::of(ty));
+        match &e.kind {
+            ExprKind::Int(text) => value(self.int_literal(text, false, e.span, expected)),
+            ExprKind::Unary(UnaryOp::Negate, inner) if matches!(inner.kind, ExprKind::Int(_)) => {
+                let ExprKind::Int(text) = &inner.kind else { unreachable!() };
+                value(self.int_literal(text, true, e.span, expected))
+            }
+            ExprKind::Float(_) => value(match expected {
+                Some(t @ Ty::Float { .. }) => t.clone(),
+                _ => Ty::FloatLiteral,
+            }),
+            ExprKind::Char(_) => value(Ty::Char),
+            ExprKind::Str(_) => value(Ty::Str),
+            ExprKind::CStr(_) => value(Ty::pointer(Ty::Char, Access::In)),
+            ExprKind::Bool(_) => value(Ty::Bool),
+            ExprKind::Undefined => value(expected.cloned().unwrap_or(Ty::Unknown)),
+            ExprKind::Elided => Val::Unknown,
+            ExprKind::Format(pieces) => {
+                for piece in pieces {
+                    if let FormatPiece::Placeholder { expr, .. } = piece {
+                        self.value_of(expr, None);
+                    }
+                }
+                Val::Unknown
+            }
+            ExprKind::Name(name) => self.check_name(name, e.span),
+            ExprKind::Describe(target) => {
+                if !describable(target) {
+                    self.error(e.span, "@ applies to a name or a type, not to other expressions");
+                } else if !matches!(&target.kind, ExprKind::Name(n) if n == "target" || n == "build") {
+                    self.check_expr(target, None);
+                }
+                Val::Unknown
+            }
+            ExprKind::Member(base, member) => self.check_member(e, base, member),
+            ExprKind::NamedMember(base, name) => {
+                self.check_expr(base, None);
+                self.value_of(name, None);
+                Val::Unknown
+            }
+            ExprKind::Call(callee, args) => self.check_call(e, callee, args, expected),
+            ExprKind::Index(base, index) => self.check_index(base, index),
+            ExprKind::Slice(base, low, high) => self.check_slice(base, low.as_deref(), high.as_deref()),
+            ExprKind::SliceType(inner) => match self.check_expr(inner, None) {
+                Val::Type(t) => Val::Type(Ty::slice(t, Access::ReadWrite)),
+                _ => Val::Unknown,
+            },
+            ExprKind::PointerType(inner) => match self.check_expr(inner, None) {
+                Val::Type(t) => Val::Type(Ty::pointer(t, Access::ReadWrite)),
+                _ => Val::Unknown,
+            },
+            ExprKind::Qualified(_, inner) => self.check_expr(inner, None),
+            ExprKind::Type(t) => Val::Type(self.resolve_type(t)),
+            ExprKind::StructLiteral { ty, base, entries, elided } => {
+                self.check_struct_literal(e, ty, base.as_deref(), entries, *elided)
+            }
+            ExprKind::ArrayLiteral(elements) => self.check_array_literal(e, elements, expected),
+            ExprKind::Repeat(element, count) => {
+                let (of, n) = match expected {
+                    Some(Ty::Array(of, n)) => (Some((**of).clone()), Some(*n)),
+                    _ => (None, None),
+                };
+                let element_ty = match &of {
+                    Some(of) => self.expect(element, of).ty,
+                    None => self.value_of(element, None).ty,
+                };
+                let count_value = self.const_eval(count);
+                self.value_of(count, Some(&Ty::usize()));
+                match (count_value, n) {
+                    (Const::Int(c), Some(n)) if c as u64 != n => {
+                        self.error(count.span, format!("{c} elements for an array of {n}"));
+                        value(expected.cloned().unwrap())
+                    }
+                    (Const::Int(c), _) => value(Ty::Array(Rc::new(of.unwrap_or(element_ty)), c as u64)),
+                    _ => value(expected.cloned().unwrap_or(Ty::Unknown)),
+                }
+            }
+            ExprKind::Unary(op, inner) => self.check_unary(e, *op, inner, expected),
+            ExprKind::Binary(op, l, r) => self.check_binary(e, *op, l, r, expected),
+            ExprKind::Try(inner) | ExprKind::Comptime(inner) | ExprKind::Paren(inner) => {
+                self.check_expr(inner, expected)
+            }
+            ExprKind::Catch { expr, binding, handler } => {
+                let v = self.value_of(expr, expected);
+                let ty =
+                    if v.ty == Ty::IntLiteral { expected.cloned().unwrap_or(Ty::IntLiteral) } else { v.ty.clone() };
+                self.ctx.scopes.push(HashMap::new());
+                if let Some(binding) = binding {
+                    self.declare_local(binding, Ty::Unknown, false, None);
+                }
+                match &**handler {
+                    CatchHandler::Value(fallback) => {
+                        self.expect(fallback, &ty);
+                    }
+                    CatchHandler::Block(block) => self.check_block(block),
+                    CatchHandler::Match(m) => {
+                        self.check_match(m, Some(&ty), false);
+                    }
+                }
+                self.pop_scope();
+                value(ty)
+            }
+            ExprKind::If { condition, then, otherwise } => {
+                self.expect(condition, &Ty::Bool);
+                let a = self.value_of(then, expected);
+                let target = if matches!(a.ty, Ty::IntLiteral | Ty::FloatLiteral | Ty::Never) {
+                    expected.cloned()
+                } else {
+                    Some(a.ty.clone())
+                };
+                match target {
+                    Some(t) => {
+                        self.expect(otherwise, &t);
+                        value(t)
+                    }
+                    None => value(self.value_of(otherwise, None).ty),
+                }
+            }
+            ExprKind::Match(m) => value(self.check_match(m, expected, false)),
+        }
+    }
+
+    fn int_literal(&mut self, text: &str, negative: bool, span: Span, expected: Option<&Ty>) -> Ty {
+        let Some(magnitude) = int_value(text) else { return Ty::IntLiteral };
+        let value = if negative { -magnitude } else { magnitude };
+        let shown = if negative { format!("-{text}") } else { text.to_string() };
+        match expected {
+            Some(t @ Ty::Int { signed, bits }) => {
+                let (low, high) = if *signed {
+                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                } else {
+                    (0, (1i128 << bits) - 1)
+                };
+                if value < low || value > high {
+                    let name = self.show(t);
+                    self.error(span, format!("{shown} does not fit in {name}"));
+                }
+                t.clone()
+            }
+            Some(t @ Ty::Bits(bits)) => {
+                let lower = text.to_ascii_lowercase();
+                if !(lower.starts_with("0x") || lower.starts_with("0b")) {
+                    self.error(span, "bits take binary or hexadecimal literals only");
+                } else if negative || value >= (1i128 << bits) {
+                    self.error(span, format!("{shown} does not fit in {bits} bits"));
+                }
+                t.clone()
+            }
+            Some(t @ Ty::Float { .. }) => t.clone(),
+            _ => Ty::IntLiteral,
+        }
+    }
+
+    // --------------------------------------------------------------- names
+
+    fn check_name(&mut self, name: &str, span: Span) -> Val {
+        if let Some(binding) = self.lookup_binding(name).cloned() {
+            return match binding {
+                Binding::Local { ty, mutable, .. } => Val::Value(Value { ty, place: Some(mutable) }),
+                Binding::TypeParam(t) => Val::Type(t),
+                Binding::ConstParam(ty, _) => Val::Value(Value { ty, place: Some(false) }),
+            };
+        }
+        if let Some((owner, current)) = self.ctx.owner
+            && decl_name(&self.decls[owner].decl).is_some_and(|n| n.name == name)
+        {
+            return Val::Type(Ty::Named(current));
+        }
+        if let Some(item) = self.lookup_item(self.ctx.module, name) {
+            return self.val_of_item(item);
+        }
+        if let Some(t) = ty::builtin_type(name) {
+            return Val::Type(t);
+        }
+        if let Some(g) = ty::BUILTIN_GENERICS.iter().find(|g| **g == name) {
+            return Val::BuiltinGeneric(g);
+        }
+        match name {
+            "assert" => return Val::Builtin(Builtin::Assert),
+            "panic" => return Val::Builtin(Builtin::Panic),
+            "std" => return Val::Module(ModRef::Unknown),
+            _ => {}
+        }
+        if self.ctx.ended.iter().any(|(n, _)| n == name) {
+            self.error(span, format!("`{name}` is declared in a block that has ended"));
+        } else {
+            self.undeclared(span, name);
+        }
+        Val::Unknown
+    }
+
+    pub fn val_of_item(&mut self, item: Item) -> Val {
+        match item {
+            Item::Module(m) => Val::Module(m),
+            Item::Decl(id) => self.val_of_decl(id),
+        }
+    }
+
+    fn val_of_decl(&mut self, id: DeclId) -> Val {
+        let decl = &self.decls[id].decl;
+        match &decl.kind {
+            DeclKind::Var { .. } => {
+                let writable = decl.qualifiers.mutable || decl.qualifiers.shared;
+                let comptime = decl.qualifiers.comptime;
+                let ty = self.global_type(id);
+                Val::Value(Value { ty, place: Some(writable && !comptime) })
+            }
+            DeclKind::Function { .. } => Val::Func { decl: id, instance: None, receiver: false },
+            DeclKind::Struct { params: Some(_), .. } | DeclKind::Union { params: Some(_), .. } => Val::Generic(id),
+            DeclKind::Struct { .. } | DeclKind::Union { .. } | DeclKind::Enum { .. } | DeclKind::Errors { .. } => {
+                Val::Type(Ty::Named(self.instantiate(id, Vec::new())))
+            }
+            DeclKind::TypeAlias { ty, .. } => {
+                let ty = ty.clone();
+                let ctx = self.decl_ctx(id);
+                Val::Type(self.in_ctx(ctx, |c| c.resolve_type(&ty)))
+            }
+            DeclKind::Import { .. } => Val::Unknown,
+        }
+    }
+
+    // ------------------------------------------------------------- members
+
+    fn check_member(&mut self, e: &Expr, base: &Expr, member: &ast::Ident) -> Val {
+        if path_of(e).is_some_and(|p| p == ["std", "io", "stdout"]) && self.stdout_use.is_none() {
+            self.stdout_use = Some((self.ctx.module, e.span));
+        }
+        let name = member.name.as_str();
+        match self.check_expr(base, None) {
+            Val::Module(ModRef::Unknown)
+            | Val::Unknown
+            | Val::Generic(_)
+            | Val::BuiltinGeneric(_)
+            | Val::Builtin(_) => Val::Unknown,
+            Val::Func { .. } => Val::Unknown,
+            Val::Module(ModRef::Known(m)) => match self.items[m].get(name).copied() {
+                Some(item) => {
+                    if let Item::Decl(id) = item
+                        && m != self.ctx.module
+                        && !self.decls[id].decl.qualifiers.public
+                    {
+                        let module = self.module_name(m).to_string();
+                        self.error(member.span, format!("{name} is private to {module}"));
+                    }
+                    self.val_of_item(item)
+                }
+                None => {
+                    let module = self.module_name(m).to_string();
+                    self.error(member.span, format!("{module} has no declaration {name}"));
+                    Val::Unknown
+                }
+            },
+            Val::Type(t) => self.type_member(&t, member),
+            Val::Value(v) => self.value_member(v, member),
+        }
+    }
+
+    /// `T.name`: a member, a function or a constant of a type.
+    fn type_member(&mut self, t: &Ty, member: &ast::Ident) -> Val {
+        let name = member.name.as_str();
+        match name {
+            "from" => return Val::Builtin(Builtin::From(t.clone())),
+            "truncate" => return Val::Builtin(Builtin::Truncate(t.clone())),
+            _ => {}
+        }
+        let Ty::Named(id) = t else { return Val::Unknown };
+        let id = *id;
+        let kind = self.types[id].kind;
+        let members = self.members(id);
+        if let Some(m) = members.iter().find(|m| m.name.as_deref() == Some(name)) {
+            return match kind {
+                TypeKind::Union if m.ty != Ty::Void => {
+                    Val::Builtin(Builtin::UnionMember { union: id, payload: m.ty.clone() })
+                }
+                TypeKind::Union | TypeKind::Enum | TypeKind::Errors => Val::Value(Value::of(Ty::Named(id))),
+                _ => {
+                    let type_name = self.types[id].name.clone();
+                    self.error(member.span, format!("{name} is a field: it is reached through a value of {type_name}"));
+                    Val::Unknown
+                }
+            };
+        }
+        if let Some(decl) = self.namespace_entry(id, name) {
+            return match &self.decls[decl].decl.kind {
+                DeclKind::Function { .. } => Val::Func { decl, instance: Some(id), receiver: false },
+                _ => {
+                    let ctx = self.instance_ctx(id);
+                    let ty = match &self.decls[decl].decl.kind {
+                        DeclKind::Var { ty, .. } => {
+                            let ty = ty.clone();
+                            self.in_ctx(ctx, |c| c.resolve_type(&ty))
+                        }
+                        _ => Ty::Unknown,
+                    };
+                    Val::Value(Value { ty, place: Some(false) })
+                }
+            };
+        }
+        if self.types[id].elided {
+            return Val::Unknown;
+        }
+        let type_name = self.types[id].name.clone();
+        self.error(member.span, format!("{type_name} has no member {name}"));
+        Val::Unknown
+    }
+
+    /// `x.name`: a field, or a function of the value's type called on it.
+    fn value_member(&mut self, v: Value, member: &ast::Ident) -> Val {
+        let name = member.name.as_str();
+        let (ty, writable) = match &v.ty {
+            Ty::Pointer(p) => (p.to.clone(), Some(p.access.writes())),
+            other => (other.clone(), v.place),
+        };
+        match &ty {
+            Ty::Named(id) => {
+                let id = *id;
+                let kind = self.types[id].kind;
+                let members = self.members(id);
+                if let Some(m) = members.iter().find(|m| m.name.as_deref() == Some(name)) {
+                    if kind == TypeKind::Union {
+                        self.error(member.span, "a union payload is read through match");
+                        return Val::Unknown;
+                    }
+                    if kind == TypeKind::Struct {
+                        let module = self.types[id].module;
+                        if m.private && module != self.ctx.module {
+                            let module = self.module_name(module).to_string();
+                            self.error(member.span, format!("{name} is private to {module}"));
+                        }
+                        return Val::Value(Value { ty: m.ty.clone(), place: writable });
+                    }
+                }
+                if let Some(decl) = self.namespace_entry(id, name)
+                    && matches!(self.decls[decl].decl.kind, DeclKind::Function { .. })
+                {
+                    return Val::Func { decl, instance: Some(id), receiver: true };
+                }
+                if kind == TypeKind::Opaque || self.types[id].elided {
+                    return Val::Unknown;
+                }
+                let type_name = self.types[id].name.clone();
+                self.error(member.span, format!("{type_name} has no field {name}"));
+                Val::Unknown
+            }
+            Ty::Array(_, _) if name == "length" => Val::Value(Value { ty: Ty::usize(), place: Some(false) }),
+            Ty::Slice(_) | Ty::Str if name == "length" => Val::Value(Value { ty: Ty::usize(), place: Some(false) }),
+            Ty::Slice(p) if name == "pointer" => Val::Value(Value { ty: Ty::Pointer(p.clone()), place: Some(false) }),
+            _ => Val::Unknown,
+        }
+    }
+
+    // --------------------------------------------------------------- calls
+
+    fn check_call(&mut self, e: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Ty>) -> Val {
+        match self.check_expr(callee, None) {
+            Val::Func { decl, instance, receiver } => self.call_function(e, decl, instance, receiver, args),
+            Val::Generic(decl) => {
+                let values: Vec<Const> = args.iter().map(|a| self.comptime_argument(a)).collect();
+                Val::Type(Ty::Named(self.instantiate(decl, values)))
+            }
+            Val::BuiltinGeneric(name) => {
+                let values: Vec<Const> = args.iter().map(|a| self.comptime_argument(a)).collect();
+                Val::Type(self.builtin_generic(name, &values, e.span))
+            }
+            Val::Builtin(builtin) => self.call_builtin(e, builtin, args, expected),
+            Val::Value(Value { ty: Ty::Function(sig), .. }) => {
+                if args.len() != sig.params.len() {
+                    self.error(e.span, format!("expected {} arguments, found {}", sig.params.len(), args.len()));
+                }
+                for (arg, param) in args.iter().zip(&sig.params) {
+                    self.expect(arg, param);
+                }
+                Val::Value(Value::of(sig.returns.clone()))
+            }
+            _ => {
+                for arg in args {
+                    self.check_expr(arg, None);
+                }
+                Val::Unknown
+            }
+        }
+    }
+
+    /// A comptime argument of a type: a type, or a value known at compile
+    /// time.
+    fn comptime_argument(&mut self, arg: &Expr) -> Const {
+        match self.check_expr(arg, None) {
+            Val::Type(t) => Const::Type(t),
+            _ => self.const_eval(arg),
+        }
+    }
+
+    fn call_function(
+        &mut self,
+        e: &Expr,
+        decl: DeclId,
+        instance: Option<TypeId>,
+        receiver: bool,
+        args: &[Expr],
+    ) -> Val {
+        let entry = &self.decls[decl].decl;
+        let name = decl_name(entry).map(|n| n.name.clone()).unwrap_or_default();
+        if entry.qualifiers.annotations.iter().any(|(a, _)| matches!(a, ast::Annotation::Interrupt(_))) {
+            self.error(e.span, "an interrupt handler is called by the hardware only");
+        }
+        let info = self.signature(decl, instance);
+        let params = if receiver { &info.params[1.min(info.params.len())..] } else { &info.params[..] };
+        if args.len() != params.len() {
+            self.error(e.span, format!("{name} takes {} arguments, found {}", params.len(), args.len()));
+        }
+        let mut bound: HashMap<String, Ty> = HashMap::new();
+        for (arg, param) in args.iter().zip(params) {
+            if param.type_param {
+                match self.check_expr(arg, None) {
+                    Val::Type(t) => {
+                        bound.insert(param.name.clone(), t);
+                    }
+                    Val::Unknown => {}
+                    _ => self.error(arg.span, format!("{} is a type parameter: the argument is a type", param.name)),
+                }
+                continue;
+            }
+            let ty = substitute(&param.ty, &bound);
+            // Passing an address to an out parameter is how an immutable
+            // variable declared undefined gets its one assignment.
+            if let (Ty::Pointer(p), ExprKind::Unary(UnaryOp::AddressOf, inner)) = (&ty, &arg.kind)
+                && p.access == Access::Out
+            {
+                let target = self.value_of(inner, Some(&p.to));
+                self.coerce(&Value::of(target.ty), &p.to, arg.span);
+                continue;
+            }
+            self.expect(arg, &ty);
+        }
+        Val::Value(Value::of(substitute(&info.returns, &bound)))
+    }
+
+    fn call_builtin(&mut self, e: &Expr, builtin: Builtin, args: &[Expr], expected: Option<&Ty>) -> Val {
+        let one = |c: &mut Self, what: &str| -> Option<Expr> {
+            if args.len() != 1 {
+                c.error(e.span, format!("{what} takes one argument"));
+            }
+            args.first().cloned()
+        };
+        match builtin {
+            Builtin::Assert => {
+                if let Some(arg) = one(self, "assert") {
+                    self.expect(&arg, &Ty::Bool);
+                }
+                Val::Value(Value::of(Ty::Void))
+            }
+            Builtin::Panic => {
+                if let Some(arg) = one(self, "panic") {
+                    self.expect(&arg, &Ty::Str);
+                }
+                Val::Value(Value::of(Ty::Never))
+            }
+            Builtin::UnionMember { union, payload } => {
+                if let Some(arg) = one(self, "a union member") {
+                    self.expect(&arg, &payload);
+                }
+                Val::Value(Value::of(Ty::Named(union)))
+            }
+            Builtin::From(target) => {
+                if let Some(arg) = one(self, "from") {
+                    let source = self.value_of(&arg, None);
+                    self.check_conversion(&target, &source.ty, arg.span);
+                }
+                let _ = expected;
+                Val::Value(Value::of(target))
+            }
+            Builtin::Truncate(target) => {
+                if let Some(arg) = one(self, "truncate") {
+                    let source = self.value_of(&arg, None);
+                    if let (Ty::Int { bits: to, .. }, Ty::Int { bits: from, .. }) = (&target, &source.ty)
+                        && to > from
+                    {
+                        self.error(e.span, "truncate cannot widen, use from");
+                    }
+                }
+                Val::Value(Value::of(target))
+            }
+        }
+    }
+
+    /// `T.from(x)`: between numbers it keeps the value, between bits and
+    /// other types it keeps the bits (see "Conversions").
+    fn check_conversion(&mut self, to: &Ty, from: &Ty, span: Span) {
+        if to.is_unknown() || from.is_unknown() || matches!(from, Ty::IntLiteral | Ty::FloatLiteral) {
+            return;
+        }
+        let widths = |c: &mut Self, a: &Ty, b: &Ty| {
+            if let (Some(x), Some(y)) = (a.bit_width(), b.bit_width())
+                && x != y
+            {
+                let (a, b) = (c.show(a), c.show(b));
+                c.error(span, format!("{a} and {b} have different widths"));
+            }
+        };
+        match (to, from) {
+            (Ty::Bits(_), Ty::Int { .. } | Ty::Float { .. } | Ty::Char | Ty::Bits(_))
+            | (Ty::Int { .. } | Ty::Float { .. } | Ty::Char, Ty::Bits(_)) => widths(self, from, to),
+            (Ty::Slice(p), Ty::Slice(_) | Ty::Array(_, _)) => {
+                if let Some(from_elem) = q_elem(from) {
+                    widths(self, &from_elem, &p.to);
+                }
+            }
+            (_, Ty::Named(id)) | (Ty::Named(id), _) => {
+                let id = *id;
+                if self.types[id].kind == TypeKind::Enum && self.types[id].backing.is_none() {
+                    let other = if matches!(to, Ty::Named(_)) { from } else { to };
+                    if !matches!(other, Ty::Named(_)) {
+                        let name = self.types[id].name.clone();
+                        self.error(span, format!("{name} has no backing type"));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // --------------------------------------------------- indexing, slicing
+
+    fn check_index(&mut self, base: &Expr, index: &Expr) -> Val {
+        let b = self.check_expr(base, None);
+        if let Val::Type(t) = &b {
+            return match self.const_eval(index) {
+                Const::Int(n) if n >= 0 => Val::Type(Ty::Array(Rc::new(t.clone()), n as u64)),
+                _ => Val::Type(Ty::Unknown),
+            };
+        }
+        let Val::Value(v) = b else {
+            self.value_of(index, None);
+            return Val::Unknown;
+        };
+        let i = self.value_of(index, Some(&Ty::usize()));
+        if !i.ty.is_unknown() && !i.ty.is_integer() {
+            let shown = self.show(&i.ty);
+            self.error(index.span, format!("an index is an integer, not {shown}"));
+        }
+        let constant = self.const_eval(index);
+        match &v.ty {
+            Ty::Array(of, n) => {
+                if let Const::Int(i) = constant
+                    && (i < 0 || i as u64 >= *n)
+                {
+                    self.error(index.span, format!("index {i} is out of bounds for an array of {n}"));
+                }
+                Val::Value(Value { ty: (**of).clone(), place: v.place })
+            }
+            Ty::Slice(p) => Val::Value(Value { ty: p.to.clone(), place: Some(p.access.writes()) }),
+            Ty::Str => Val::Value(Value { ty: Ty::Char, place: Some(false) }),
+            Ty::Pointer(p) => match &p.to {
+                Ty::Array(of, _) => Val::Value(Value { ty: (**of).clone(), place: Some(p.access.writes()) }),
+                _ => Val::Unknown,
+            },
+            Ty::Function(_) | Ty::Unknown | Ty::Param(_) => Val::Unknown,
+            other => {
+                let shown = self.show(other);
+                self.error(base.span, format!("{shown} cannot be indexed"));
+                Val::Unknown
+            }
+        }
+    }
+
+    fn check_slice(&mut self, base: &Expr, low: Option<&Expr>, high: Option<&Expr>) -> Val {
+        let v = self.value_of(base, None);
+        for bound in [low, high].into_iter().flatten() {
+            self.value_of(bound, Some(&Ty::usize()));
+            if let (Const::Int(b), Ty::Array(_, n)) = (self.const_eval(bound), &v.ty)
+                && (b < 0 || b as u64 > *n)
+            {
+                self.error(bound.span, format!("{b} is out of bounds for an array of {n}"));
+            }
+        }
+        let access = |writes: bool| if writes { Access::ReadWrite } else { Access::In };
+        let ty = match &v.ty {
+            Ty::Array(of, _) => Ty::slice((**of).clone(), access(v.place != Some(false))),
+            Ty::Slice(p) => Ty::Slice(p.clone()),
+            Ty::Str => Ty::Str,
+            _ => Ty::Unknown,
+        };
+        Val::Value(Value::of(ty))
+    }
+
+    // ------------------------------------------------------------ literals
+
+    fn check_struct_literal(
+        &mut self,
+        e: &Expr,
+        ty: &Expr,
+        base: Option<&Expr>,
+        entries: &[ast::Entry],
+        elided: bool,
+    ) -> Val {
+        let t = self.type_of_expr(ty);
+        let Ty::Named(id) = t else {
+            if let Some(base) = base {
+                self.value_of(base, None);
+            }
+            for entry in entries {
+                self.value_of(&entry.value, None);
+            }
+            return Val::Value(Value::of(t));
+        };
+        if let Some(base) = base {
+            self.expect(base, &t);
+        }
+        let members = self.members(id);
+        let type_name = self.types[id].name.clone();
+        if self.types[id].kind != TypeKind::Struct {
+            self.error(ty.span, format!("{type_name} is not a structure"));
+            return Val::Value(Value::of(t));
+        }
+        let module = self.types[id].module;
+        if module != self.ctx.module
+            && let Some(private) = members.iter().find(|m| m.private)
+        {
+            let field = private.name.clone().unwrap_or_default();
+            self.error(e.span, format!("{field} is private: {type_name} is built by its own module"));
+        }
+        let mut last = None;
+        let mut given = Vec::new();
+        for entry in entries {
+            let Some(position) = members.iter().position(|m| m.name.as_deref() == Some(entry.field.name.as_str()))
+            else {
+                self.error(entry.field.span, format!("{type_name} has no field {}", entry.field.name));
+                self.value_of(&entry.value, None);
+                continue;
+            };
+            if let Some((previous, previous_name)) = &last
+                && position <= *previous
+            {
+                self.error(entry.field.span, format!("{} comes before {previous_name}", entry.field.name));
+            }
+            last = Some((position, entry.field.name.clone()));
+            given.push(position);
+            let mut field_ty = members[position].ty.clone();
+            for index in &entry.indices {
+                self.value_of(index, Some(&Ty::usize()));
+                field_ty = match field_ty {
+                    Ty::Array(of, _) => (*of).clone(),
+                    _ => Ty::Unknown,
+                };
+            }
+            self.expect(&entry.value, &field_ty);
+        }
+        if base.is_none() && !elided {
+            for (i, m) in members.iter().enumerate() {
+                if let Some(name) = &m.name
+                    && !given.contains(&i)
+                {
+                    self.error(e.span, format!("{name} is not given"));
+                    break;
+                }
+            }
+        }
+        Val::Value(Value::of(t))
+    }
+
+    fn check_array_literal(&mut self, e: &Expr, elements: &[Expr], expected: Option<&Ty>) -> Val {
+        if let Some(Ty::Array(of, n)) = expected {
+            for element in elements {
+                self.expect(element, of);
+            }
+            if elements.len() as u64 != *n {
+                self.error(e.span, format!("{} elements for an array of {n}", elements.len()));
+            }
+            return Val::Value(Value::of(expected.unwrap().clone()));
+        }
+        let element_expected = match expected {
+            Some(Ty::Slice(p)) => Some(p.to.clone()),
+            _ => None,
+        };
+        let mut first = None;
+        for element in elements {
+            let v = self.value_of(element, element_expected.as_ref().or(first.as_ref()));
+            if first.is_none() {
+                first = Some(v.ty);
+            }
+        }
+        match first {
+            Some(t) => Val::Value(Value { ty: Ty::Array(Rc::new(t), elements.len() as u64), place: Some(false) }),
+            None => Val::Value(Value::of(expected.cloned().unwrap_or(Ty::Unknown))),
+        }
+    }
+
+    // ----------------------------------------------------------- operators
+
+    fn check_unary(&mut self, e: &Expr, op: UnaryOp, inner: &Expr, expected: Option<&Ty>) -> Val {
+        let value = |ty| Val::Value(Value::of(ty));
+        match op {
+            UnaryOp::Negate => {
+                let v = self.value_of(inner, expected);
+                match &v.ty {
+                    Ty::Int { signed: false, .. } => {
+                        let shown = self.show(&v.ty);
+                        self.error(e.span, format!("{shown} has no negation"));
+                    }
+                    t if t.is_unknown() || t.is_number() => {}
+                    t => {
+                        let shown = self.show(t);
+                        self.error(e.span, format!("{shown} has no negation"));
+                    }
+                }
+                value(v.ty)
+            }
+            UnaryOp::Not => {
+                self.expect(inner, &Ty::Bool);
+                value(Ty::Bool)
+            }
+            UnaryOp::BitNot => {
+                let v = self.value_of(inner, expected);
+                if v.ty.is_integer() {
+                    self.error(e.span, "integers have no bitwise operators");
+                }
+                value(v.ty)
+            }
+            UnaryOp::AddressOf => {
+                if let ExprKind::Name(name) = &inner.kind
+                    && self.is_comptime_name(name)
+                {
+                    self.error(e.span, "a comptime variable has no runtime address");
+                    return Val::Unknown;
+                }
+                let v = self.value_of(inner, None);
+                let access = if v.place == Some(false) { Access::In } else { Access::ReadWrite };
+                let shared = matches!(&inner.kind, ExprKind::Name(n) if self.is_shared_global(n));
+                let mut ty = Ty::pointer(v.ty, access);
+                if shared && let Ty::Pointer(p) = &mut ty {
+                    Rc::make_mut(p).shared = true;
+                }
+                value(ty)
+            }
+            UnaryOp::Deref => {
+                let v = self.value_of(inner, None);
+                match &v.ty {
+                    Ty::Pointer(p) => Val::Value(Value { ty: p.to.clone(), place: Some(p.access.writes()) }),
+                    t if t.is_unknown() => Val::Unknown,
+                    t => {
+                        let shown = self.show(t);
+                        self.error(e.span, format!("{shown} is not a pointer"));
+                        Val::Unknown
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether a name is a comptime variable, which has no storage at
+    /// runtime.
+    fn is_comptime_name(&self, name: &str) -> bool {
+        if let Some(binding) = self.lookup_binding(name) {
+            return matches!(binding, Binding::Local { value: Some(_), .. } | Binding::ConstParam(..));
+        }
+        match self.lookup_item(self.ctx.module, name) {
+            Some(Item::Decl(id)) => {
+                self.decls[id].decl.qualifiers.comptime && matches!(self.decls[id].decl.kind, DeclKind::Var { .. })
+            }
+            _ => false,
+        }
+    }
+
+    fn is_shared_global(&self, name: &str) -> bool {
+        if self.lookup_binding(name).is_some() {
+            return false;
+        }
+        match self.lookup_item(self.ctx.module, name) {
+            Some(Item::Decl(id)) => self.decls[id].decl.qualifiers.shared,
+            _ => false,
+        }
+    }
+
+    /// The type both operands share: a literal takes the type of the other
+    /// operand, or the expected type.
+    fn operands(&mut self, l: &Expr, r: &Expr, expected: Option<&Ty>) -> (Value, Value) {
+        if is_literalish(l) && !is_literalish(r) {
+            let b = self.value_of(r, expected);
+            let a = self.value_of(l, Some(&b.ty));
+            (a, b)
+        } else {
+            let a = self.value_of(l, expected);
+            let hint =
+                if matches!(a.ty, Ty::IntLiteral | Ty::FloatLiteral) { expected.cloned() } else { Some(a.ty.clone()) };
+            let b = self.value_of(r, hint.as_ref());
+            (a, b)
+        }
+    }
+
+    fn check_binary(&mut self, e: &Expr, op: BinaryOp, l: &Expr, r: &Expr, expected: Option<&Ty>) -> Val {
+        let value = |ty| Val::Value(Value::of(ty));
+        if matches!(op, BinaryOp::And | BinaryOp::Or) {
+            self.expect(l, &Ty::Bool);
+            self.expect(r, &Ty::Bool);
+            return value(Ty::Bool);
+        }
+        if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+            let a = self.value_of(l, expected);
+            let b = self.value_of(r, None);
+            if !b.ty.is_unknown() && !b.ty.is_unsigned_integer() {
+                let shown = self.show(&b.ty);
+                self.error(r.span, format!("a shift amount is an unsigned integer, not {shown}"));
+            }
+            if !(a.ty.is_unknown() || a.ty.is_integer() || matches!(a.ty, Ty::Bits(_))) {
+                let shown = self.show(&a.ty);
+                self.error(e.span, format!("{shown} cannot be shifted"));
+            }
+            return value(a.ty);
+        }
+        let comparison = is_comparison(op);
+        let (a, b) = self.operands(l, r, if comparison { None } else { expected });
+        let ty = match (&a.ty, &b.ty) {
+            (x, y) if x.is_unknown() || y.is_unknown() => Ty::Unknown,
+            (Ty::IntLiteral, y) if y.is_integer() || matches!(y, Ty::Bits(_) | Ty::Float { .. }) => b.ty.clone(),
+            (x, Ty::IntLiteral) if x.is_integer() || matches!(x, Ty::Bits(_) | Ty::Float { .. }) => a.ty.clone(),
+            // A literal cannot take the other operand's type: say why the
+            // operator does not apply to that type, when it does not.
+            (other, Ty::IntLiteral | Ty::FloatLiteral) | (Ty::IntLiteral | Ty::FloatLiteral, other)
+                if self.operator_error(op, &other.clone()).is_some() =>
+            {
+                let message = self.operator_error(op, &other.clone()).unwrap();
+                self.error(e.span, message);
+                return value(if comparison { Ty::Bool } else { Ty::Unknown });
+            }
+            (Ty::FloatLiteral, Ty::Float { .. }) => b.ty.clone(),
+            (Ty::Float { .. }, Ty::FloatLiteral) => a.ty.clone(),
+            (x, y) if same(x, y) || self.assignable(&b, x) => a.ty.clone(),
+            (x, y) => {
+                let (x, y) = (self.show(x), self.show(y));
+                self.error(e.span, format!("{x} and {y} are different types"));
+                return value(if comparison { Ty::Bool } else { Ty::Unknown });
+            }
+        };
+        if let Some(message) = self.operator_error(op, &ty) {
+            self.error(e.span, message);
+        }
+        value(if comparison { Ty::Bool } else { ty })
+    }
+
+    /// Why an operator does not apply to a type, if it does not.
+    pub fn operator_error(&mut self, op: BinaryOp, ty: &Ty) -> Option<String> {
+        use BinaryOp::*;
+        let arithmetic = matches!(op, Mul | Div | Rem | MulWrap | Add | Sub | AddWrap | SubWrap);
+        let bitwise = matches!(op, BitAnd | BitOr | BitXor);
+        let ordering = matches!(op, Lt | Le | Gt | Ge);
+        let equality = matches!(op, Eq | Ne);
+        let shown = self.show(ty);
+        let wrapping = matches!(op, MulWrap | AddWrap | SubWrap);
+        match ty {
+            t if t.is_unknown() => None,
+            Ty::Int { .. } | Ty::IntLiteral if bitwise => Some("integers have no bitwise operators".into()),
+            Ty::Int { .. } | Ty::IntLiteral => None,
+            Ty::Bits(_) if arithmetic || ordering => {
+                Some("bits have no arithmetic; convert to an integer first".into())
+            }
+            Ty::Bits(_) => None,
+            Ty::Float { .. } | Ty::FloatLiteral if bitwise || wrapping || op == Rem => {
+                Some(format!("{shown} has no {op:?}"))
+            }
+            Ty::Float { .. } | Ty::FloatLiteral => None,
+            Ty::Bool if equality => None,
+            Ty::Char if arithmetic || bitwise => Some("char has no arithmetic".into()),
+            Ty::Char => None,
+            Ty::Pointer(_) if arithmetic => Some("pointers have no arithmetic".into()),
+            Ty::Pointer(_) if equality => None,
+            Ty::Slice(_) if equality => Some("slices have no ==; compare their contents with a call".into()),
+            Ty::Str if equality => Some("strings have no ==; compare them with equals".into()),
+            Ty::Named(id) => {
+                let id = *id;
+                let kind = self.types[id].kind;
+                let name = self.types[id].name.clone();
+                match kind {
+                    TypeKind::Enum | TypeKind::Errors if ordering => Some("enums have no ordering".into()),
+                    TypeKind::Enum | TypeKind::Errors if !equality => Some("enums have no arithmetic".into()),
+                    TypeKind::Struct | TypeKind::Union if ordering => Some("structures have no ordering".into()),
+                    TypeKind::Struct if equality => {
+                        let private = self.members(id).iter().any(|m| m.private);
+                        if private && self.types[id].module != self.ctx.module {
+                            Some(format!("{name} has private fields: it provides equals instead"))
+                        } else {
+                            None
+                        }
+                    }
+                    _ if equality => None,
+                    _ => Some(format!("{name} has no arithmetic")),
+                }
+            }
+            Ty::Array(..) if equality => None,
+            _ => Some(format!("{shown} has no such operator")),
+        }
+    }
+}
+
+/// The element type of a slice or an array.
+fn q_elem(t: &Ty) -> Option<Ty> {
+    match t {
+        Ty::Slice(p) => Some(p.to.clone()),
+        Ty::Array(of, _) => Some((**of).clone()),
+        _ => None,
+    }
+}

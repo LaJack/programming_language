@@ -1,0 +1,18 @@
+// The prelude: the names of the standard library that the language relies on,
+// in scope everywhere without `std.` (see "Imports"). `assert` and `panic` are
+// provided by the compiler.
+
+public union Optional(comptime type T) {
+    void none;
+    T some;
+}
+
+public padded struct PanicInfo {
+    str message;
+    str file;
+    u32 line;
+}
+
+public errors EnumError { no_member }
+
+public errors ConversionError { out_of_range }

@@ -1,0 +1,464 @@
+//! Semantic analysis, milestone 2: names, modules and types.
+//!
+//! The checker is error-tolerant: a name nothing declares, or a part of the
+//! standard library not modeled yet, has the type `Ty::Unknown`, which
+//! accepts everything. So an example that leaves `Position` undeclared still
+//! gets its other lines checked.
+
+mod decl;
+mod expr;
+mod resolve;
+mod stmt;
+pub mod ty;
+
+use std::collections::HashMap;
+
+use crate::ast::{self, Decl, DeclKind, Module, Stmt, StmtKind};
+use crate::diag::Diagnostic;
+use crate::parser::{Mode, parse};
+use crate::source::Span;
+use ty::{Const, Ty, TypeId};
+
+/// One module of a program: its name (`drivers.uart`), its syntax tree,
+/// and whether it is a snippet (see "How to read this reference").
+pub struct ModuleInput {
+    pub name: String,
+    pub ast: Module,
+    pub snippet: bool,
+}
+
+const PRELUDE: &str = include_str!("../../std/prelude.jack");
+
+/// Program hooks: declared by the root module only.
+const HOOKS: &[&str] = &["panic_handler", "early_init", "memory", "vectors", "stdout_write"];
+
+/// Checks a program. The root module is `main` when there is one, the first
+/// module otherwise.
+pub fn check_program(modules: Vec<ModuleInput>, diags: &mut Vec<Diagnostic>) {
+    let mut prelude_diags = Vec::new();
+    let prelude = parse(PRELUDE, 0, PRELUDE.len(), Mode::Module, &mut prelude_diags);
+    assert!(prelude_diags.is_empty(), "the prelude does not parse: {prelude_diags:?}");
+    let mut all = vec![ModuleInput { name: "std.prelude".into(), ast: prelude, snippet: false }];
+    all.extend(modules);
+    let root = all.iter().position(|m| m.name == "main").unwrap_or(1.min(all.len() - 1));
+    let mut checker = Checker::new(all, root, diags);
+    checker.collect();
+    checker.check_all();
+}
+
+/// A module that an import names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ModRef {
+    /// One of the program's modules.
+    Known(usize),
+    /// `std`, or a module the example leaves out: its names are unknown.
+    Unknown,
+}
+
+pub type DeclId = usize;
+
+/// A declaration, wherever it is: at module level or in a type's body.
+pub struct DeclEntry {
+    pub module: usize,
+    pub decl: Decl,
+    /// The type whose body declares it.
+    pub owner: Option<DeclId>,
+    /// For a snippet, the body that is read as a function.
+    pub snippet_body: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Item {
+    Decl(DeclId),
+    Module(ModRef),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TypeKind {
+    Struct,
+    Union,
+    Enum,
+    Errors,
+    /// `extern struct Name;`
+    Opaque,
+}
+
+/// A member of a named type: a field, a union member, an enum member or an
+/// error. Reserved fields have no name.
+#[derive(Clone, Debug)]
+pub struct MemberInfo {
+    pub name: Option<String>,
+    pub ty: Ty,
+    pub private: bool,
+}
+
+/// One named type, or one specialization of a generic one.
+pub struct TypeInfo {
+    pub name: String,
+    pub kind: TypeKind,
+    pub decl: Option<DeclId>,
+    pub module: usize,
+    /// The comptime arguments, by parameter name.
+    pub args: Vec<(String, Const)>,
+    /// Filled lazily, so that types can refer to each other.
+    pub members: Option<Vec<MemberInfo>>,
+    pub backing: Option<Ty>,
+    /// The declaration leaves members out with `...`: a name it does not
+    /// show may exist.
+    pub elided: bool,
+}
+
+/// What a name means in a function body.
+#[derive(Clone, Debug)]
+pub enum Binding {
+    Local {
+        ty: Ty,
+        mutable: bool,
+        value: Option<Const>,
+        span: Span,
+    },
+    /// A comptime type parameter: a type inside the code.
+    TypeParam(Ty),
+    /// A comptime value parameter, with its value when specialized.
+    ConstParam(Ty, Const),
+}
+
+/// The context a piece of code is checked in.
+#[derive(Clone, Default)]
+pub struct Ctx {
+    pub module: usize,
+    /// Innermost last.
+    pub scopes: Vec<HashMap<String, Binding>>,
+    /// The type whose body the code is in, as a declaration and as the
+    /// current specialization.
+    pub owner: Option<(DeclId, TypeId)>,
+    pub returns: Option<Ty>,
+    /// Names declared in blocks that have ended, for a precise error.
+    pub ended: Vec<(String, Span)>,
+}
+
+pub struct Checker<'d> {
+    pub modules: Vec<ModuleInput>,
+    pub root: usize,
+    pub diags: &'d mut Vec<Diagnostic>,
+    pub decls: Vec<DeclEntry>,
+    /// Per module: its top-level names.
+    pub items: Vec<HashMap<String, Item>>,
+    /// Per type declaration: the declarations of its body, by name.
+    pub namespaces: HashMap<DeclId, HashMap<String, DeclId>>,
+    pub types: Vec<TypeInfo>,
+    pub type_names: Vec<String>,
+    pub instances: HashMap<(DeclId, Vec<Const>), TypeId>,
+    pub global_types: HashMap<DeclId, Option<Ty>>,
+    pub ctx: Ctx,
+    /// Whether some module uses `std.io.stdout`, and where first.
+    pub stdout_use: Option<(usize, Span)>,
+}
+
+impl<'d> Checker<'d> {
+    fn new(modules: Vec<ModuleInput>, root: usize, diags: &'d mut Vec<Diagnostic>) -> Self {
+        let count = modules.len();
+        Checker {
+            modules,
+            root,
+            diags,
+            decls: Vec::new(),
+            items: vec![HashMap::new(); count],
+            namespaces: HashMap::new(),
+            types: Vec::new(),
+            type_names: Vec::new(),
+            instances: HashMap::new(),
+            global_types: HashMap::new(),
+            ctx: Ctx::default(),
+            stdout_use: None,
+        }
+    }
+
+    pub fn error(&mut self, span: Span, message: impl Into<String>) {
+        self.diags.push(Diagnostic::error(span, message));
+    }
+
+    pub fn undeclared(&mut self, span: Span, name: &str) {
+        self.diags.push(Diagnostic::undeclared(span, format!("`{name}` is not declared")));
+    }
+
+    pub fn show(&self, ty: &Ty) -> String {
+        ty::TypeNames { names: &self.type_names }.show(ty)
+    }
+
+    pub fn module_name(&self, module: usize) -> &str {
+        &self.modules[module].name
+    }
+
+    // ----------------------------------------------------------- collection
+
+    /// Collects every module's top-level names, and every type's body.
+    fn collect(&mut self) {
+        for module in 0..self.modules.len() {
+            let items = std::mem::take(&mut self.modules[module].ast.items);
+            let snippet = self.modules[module].snippet;
+            let mut branches = HashMap::new();
+            self.collect_items(module, &items, snippet, None, &mut branches);
+            self.modules[module].ast.items = items;
+        }
+    }
+
+    /// `branch` identifies the `comptime if` branch the items are in, so that
+    /// the branches of one `comptime if` may declare the same names.
+    fn collect_items(
+        &mut self,
+        module: usize,
+        items: &[Stmt],
+        snippet: bool,
+        branch: Option<(usize, usize)>,
+        branches: &mut HashMap<String, Option<(usize, usize)>>,
+    ) {
+        for (index, item) in items.iter().enumerate() {
+            match &item.kind {
+                StmtKind::Decl(decl) => {
+                    let hoisted =
+                        !snippet || !matches!(decl.kind, DeclKind::Var { .. }) || decl.qualifiers.external.is_some();
+                    if hoisted {
+                        self.declare(module, decl, branch, branches);
+                    }
+                }
+                StmtKind::ComptimeIf { then, otherwise, .. } if !snippet => {
+                    let id = item.span.start;
+                    self.collect_items(module, &then.items, snippet, Some((id, 0)), branches);
+                    let mut next = otherwise.as_deref();
+                    let mut arm = 1;
+                    while let Some(stmt) = next {
+                        match &stmt.kind {
+                            StmtKind::ComptimeIf { then, otherwise, .. } => {
+                                self.collect_items(module, &then.items, snippet, Some((id, arm)), branches);
+                                next = otherwise.as_deref();
+                            }
+                            StmtKind::Block(block) => {
+                                self.collect_items(module, &block.items, snippet, Some((id, arm)), branches);
+                                next = None;
+                            }
+                            _ => next = None,
+                        }
+                        arm += 1;
+                    }
+                }
+                StmtKind::Match(m) if m.comptime && !snippet => {
+                    let id = item.span.start;
+                    for (arm, a) in m.arms.iter().enumerate() {
+                        if let ast::ArmBody::Block(block) = &a.body {
+                            self.collect_items(module, &block.items, snippet, Some((id, arm)), branches);
+                        }
+                    }
+                }
+                _ => {
+                    let _ = index;
+                }
+            }
+        }
+    }
+
+    fn declare(
+        &mut self,
+        module: usize,
+        decl: &Decl,
+        branch: Option<(usize, usize)>,
+        branches: &mut HashMap<String, Option<(usize, usize)>>,
+    ) {
+        let id = self.decls.len();
+        self.decls.push(DeclEntry { module, decl: decl.clone(), owner: None, snippet_body: false });
+        let (name, item) = match &decl.kind {
+            DeclKind::Import { path, alias } => {
+                let name = alias.as_ref().unwrap_or(path.last().unwrap()).clone();
+                (name, Item::Module(self.find_module(path)))
+            }
+            _ => match decl_name(decl) {
+                Some(name) => (name.clone(), Item::Decl(id)),
+                None => return,
+            },
+        };
+        if let DeclKind::Import { path, .. } = &decl.kind
+            && self.find_module(path) == ModRef::Unknown
+            && path[0].name != "std"
+        {
+            let full: Vec<&str> = path.iter().map(|p| p.name.as_str()).collect();
+            self.diags
+                .push(Diagnostic::undeclared(decl.span, format!("module `{}` is not in this example", full.join("."))));
+        }
+        if module > 0 && ty::is_language_name(&name.name) {
+            self.error(name.span, format!("`{}` is provided by the language", name.name));
+        }
+        match branches.get(&name.name) {
+            Some(previous) if previous.is_some() && branch.is_some() && previous.unwrap().0 == branch.unwrap().0 => {}
+            Some(_) => {
+                self.error(name.span, format!("`{}` is already declared in this module", name.name));
+                return;
+            }
+            None => {}
+        }
+        branches.insert(name.name.clone(), branch);
+        self.items[module].entry(name.name.clone()).or_insert(item);
+        self.collect_body(id);
+    }
+
+    /// Registers the declarations in a type's body, and checks that its
+    /// fields, members and functions have distinct names.
+    fn collect_body(&mut self, owner: DeclId) {
+        let decl = self.decls[owner].decl.clone();
+        let module = self.decls[owner].module;
+        let type_name = decl_name(&decl).map(|n| n.name.clone()).unwrap_or_default();
+        let mut names: HashMap<String, &'static str> = HashMap::new();
+        let mut namespace = HashMap::new();
+        let mut inner: Vec<&Decl> = Vec::new();
+        let mut fields: Vec<(String, Span, &'static str)> = Vec::new();
+        match &decl.kind {
+            DeclKind::Struct { members: Some(members), .. } | DeclKind::Union { members, .. } => {
+                let what = if matches!(decl.kind, DeclKind::Struct { .. }) { "field" } else { "member" };
+                for member in members {
+                    match member {
+                        ast::Member::Field { name: Some(name), .. } => {
+                            fields.push((name.name.clone(), name.span, what))
+                        }
+                        ast::Member::Decl(d) => inner.push(d),
+                        _ => {}
+                    }
+                }
+            }
+            DeclKind::Enum { members, decls, .. } => {
+                for member in members {
+                    fields.push((member.name.name.clone(), member.name.span, "member"));
+                }
+                inner.extend(decls.iter());
+            }
+            DeclKind::Errors { members, .. } => {
+                for member in members {
+                    fields.push((member.name.clone(), member.span, "error"));
+                }
+            }
+            _ => return,
+        }
+        for (name, span, what) in fields {
+            if let Some(previous) = names.get(&name) {
+                self.error(span, format!("{type_name} already has a {previous} {name}"));
+            } else {
+                names.insert(name, what);
+            }
+        }
+        for d in inner {
+            let Some(name) = decl_name(d) else { continue };
+            if matches!(name.name.as_str(), "from" | "truncate") {
+                self.error(name.span, format!("{} is provided by the language", name.name));
+                continue;
+            }
+            if let Some(previous) = names.get(&name.name) {
+                self.error(name.span, format!("{type_name} already has a {previous} {}", name.name));
+                continue;
+            }
+            names.insert(
+                name.name.clone(),
+                if matches!(d.kind, DeclKind::Function { .. }) { "function" } else { "constant" },
+            );
+            let id = self.decls.len();
+            self.decls.push(DeclEntry { module, decl: d.clone(), owner: Some(owner), snippet_body: false });
+            namespace.insert(name.name.clone(), id);
+        }
+        self.namespaces.insert(owner, namespace);
+    }
+
+    fn find_module(&self, path: &[ast::Ident]) -> ModRef {
+        let name: Vec<&str> = path.iter().map(|p| p.name.as_str()).collect();
+        let name = name.join(".");
+        match self.modules.iter().position(|m| m.name == name) {
+            Some(i) if i > 0 => ModRef::Known(i),
+            _ => ModRef::Unknown,
+        }
+    }
+
+    // --------------------------------------------------------------- lookup
+
+    /// Looks a name up in the current context: locals, the module, the
+    /// prelude. Built-in type names are handled by the caller.
+    pub fn lookup_binding(&self, name: &str) -> Option<&Binding> {
+        self.ctx.scopes.iter().rev().find_map(|scope| scope.get(name))
+    }
+
+    pub fn lookup_item(&self, module: usize, name: &str) -> Option<Item> {
+        self.items[module].get(name).copied().or_else(|| self.items[0].get(name).copied())
+    }
+
+    /// Runs `f` in another context, such as a declaration's module.
+    pub fn in_ctx<T>(&mut self, ctx: Ctx, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.ctx, ctx);
+        let result = f(self);
+        self.ctx = saved;
+        result
+    }
+
+    /// The context of a declaration's own module, with its owner type's
+    /// comptime parameters in scope.
+    pub fn decl_ctx(&mut self, id: DeclId) -> Ctx {
+        let module = self.decls[id].module;
+        let mut ctx = Ctx { module, ..Ctx::default() };
+        if let Some(owner) = self.decls[id].owner {
+            let current = self.current_specialization(owner);
+            let mut scope = HashMap::new();
+            if let Some(params) = decl_params(&self.decls[owner].decl) {
+                for param in params.clone() {
+                    let binding = if is_type_param(&param) {
+                        Binding::TypeParam(Ty::Param(param.name.name.clone().into()))
+                    } else {
+                        let ty = self.in_ctx(Ctx { module, ..Ctx::default() }, |c| c.resolve_type(&param.ty));
+                        Binding::ConstParam(ty, Const::Unknown)
+                    };
+                    scope.insert(param.name.name.clone(), binding);
+                }
+            }
+            ctx.scopes.push(scope);
+            ctx.owner = Some((owner, current));
+        }
+        ctx
+    }
+
+    // ------------------------------------------------------------- checking
+
+    fn check_all(&mut self) {
+        for id in 0..self.decls.len() {
+            if self.decls[id].module == 0 {
+                continue;
+            }
+            self.check_decl(id);
+        }
+        for module in 1..self.modules.len() {
+            if self.modules[module].snippet {
+                self.check_snippet_body(module);
+            } else {
+                self.check_module_statements(module);
+            }
+        }
+        self.check_stdout_hook();
+    }
+}
+
+/// The name a declaration declares, if any.
+pub fn decl_name(decl: &Decl) -> Option<&ast::Ident> {
+    match &decl.kind {
+        DeclKind::Import { .. } => None,
+        DeclKind::Var { name, .. }
+        | DeclKind::Function { name, .. }
+        | DeclKind::Struct { name, .. }
+        | DeclKind::Union { name, .. }
+        | DeclKind::Enum { name, .. }
+        | DeclKind::Errors { name, .. }
+        | DeclKind::TypeAlias { name, .. } => Some(name),
+    }
+}
+
+pub fn decl_params(decl: &Decl) -> Option<&Vec<ast::Param>> {
+    match &decl.kind {
+        DeclKind::Struct { params, .. } | DeclKind::Union { params, .. } => params.as_ref(),
+        _ => None,
+    }
+}
+
+pub fn is_type_param(param: &ast::Param) -> bool {
+    param.comptime && matches!(param.ty.base, ast::TypeBase::Type) && param.ty.suffixes.is_empty()
+}

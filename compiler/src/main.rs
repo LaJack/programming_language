@@ -59,7 +59,7 @@ fn run_examples(dir: Option<PathBuf>) -> ExitCode {
         eprintln!("no examples under {}", dir.display());
         return ExitCode::FAILURE;
     }
-    let (mut complete, mut unexpected, mut pending) = (0, 0, 0);
+    let (mut complete, mut unexpected, mut pending, mut undeclared) = (0, 0, 0, 0);
     for path in &files {
         let report = match examples::check_path(&dir, path) {
             Ok(report) => report,
@@ -71,12 +71,28 @@ fn run_examples(dir: Option<PathBuf>) -> ExitCode {
         for diag in &report.unexpected {
             println!("{}", diag.render(&report.source));
         }
+        if std::env::var_os("JACKC_PENDING").is_some() {
+            for line in &report.pending {
+                let text = report.source.line_text(*line);
+                let expected = text.find("// error").map_or("", |at| &text[at + 3..]);
+                println!("{}:{line}: {expected}", report.source.name);
+            }
+        }
         if std::env::var_os("JACKC_VERBOSE").is_some() {
-            for line in &report.covered {
-                println!("{}:{line}: covered: {}", report.source.name, report.source.line_text(*line).trim());
+            for (line, message) in &report.reported {
+                let text = report.source.line_text(*line);
+                let expected = text.find("// error").map_or("", |at| &text[at + 3..]);
+                println!("{}:{line}: {message}\n    {expected}", report.source.name);
             }
         }
         unexpected += report.unexpected.len();
+        undeclared += report.undeclared.len();
+        if std::env::var_os("JACKC_UNDECLARED").is_some() {
+            for diag in &report.undeclared {
+                let line = report.source.line_of(diag.span.start);
+                println!("{}:{line}: {}", report.source.name, diag.message);
+            }
+        }
         pending += report.pending.len();
         if report.is_complete() {
             complete += 1;
@@ -86,7 +102,8 @@ fn run_examples(dir: Option<PathBuf>) -> ExitCode {
         }
     }
     println!(
-        "{} examples: {complete} complete, {unexpected} unexpected errors, {pending} error lines pending",
+        "{} examples: {complete} complete, {unexpected} unexpected errors, {pending} error lines pending, \
+         {undeclared} undeclared names",
         files.len()
     );
     if unexpected == 0 { ExitCode::SUCCESS } else { ExitCode::FAILURE }

@@ -43,6 +43,6 @@ void scopes() {
 
     // A slice built from a pointer keeps the pointer's lifetime
     u8[16] local = [0; 16];
-    in u8[] window = u8[].init(&local[0], 16);
-    keep(window);  // error: local would be stored in saved, a global, through keep
+    in u8[] view = u8[].init(&local[0], 16);
+    keep(view);  // error: local would be stored in saved, a global, through keep
 }

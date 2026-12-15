@@ -11,6 +11,8 @@ public struct Vectors {
 }
 
 // main.jack: the vectors hook, an update literal from the default table
+import stm32f401;
+
 interrupt(1) void timer_handler() { ... }
 interrupt(2) void uart_handler() { ... }
 

@@ -1,6 +1,8 @@
 // main.jack, the root module
 // The entry point is main: no parameters, no fails, and it never returns.
 // On bare metal there is nowhere to return to
+import board;
+
 never main() {
     board.init();
     loop {

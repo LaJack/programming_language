@@ -84,8 +84,7 @@ compiler needs each part.
    padded structures, unions, byte order, and the reflection table.
 4. **Comptime interpreter.** Compile-time contexts, specialization, function
    values, `comptime if` and `match`, global initializers, addresses as opaque
-   values, `@build.comptime_limit`. Settle the open issue below before
-   starting.
+   values, `@build.comptime_limit`.
 5. **Checks within a function.** Mutability, definite assignment, pointer
    modes, results, errors and `fails`, match exhaustiveness, overflow and
    bounds on comptime values.
@@ -96,17 +95,12 @@ compiler needs each part.
    concurrency (`shared`, `critical`), pointer lifetimes, and the C call graph
    (`stack`, `calls`, `keeps`).
 
-## Open issue to settle before milestone 4
+## Settled: `@f.stack_size`
 
-`@f.stack_size` is a comptime value, but the real stack size is known only
-after code generation. If comptime code reads it and changes the program, for
-example by choosing a buffer size from it, the result depends on itself. Two
-ways out:
-
-- restrict its uses to assertions and the final stack check, which cannot
-  change the code;
-- or compute it from the compiler's own conservative estimate before
-  generating code, and check the C compiler's figure against it.
+`@f.stack_size` is known only after code generation: if comptime code could
+choose a buffer size from it, the result would depend on itself. It is read
+in assertions only, which the compiler checks after generating the code,
+with the stack region (decided 2026-12-18; see "Stack" in the spec).
 
 ## Toolchain
 
@@ -170,15 +164,15 @@ From `compiler/`:
     sizes), views, `.from` copies, and values received from C.
   - Through a volatile pointer, a write inside a register is rejected.
   - Reflection gives descriptions as comptime values (`Const::Desc`);
-    `stack_size` waits for the open issue above, `@build` and most of
+    `stack_size` waits for code generation, `@build` and most of
     `@target` for milestone 4. A comptime `assert` is checked.
   - The compiler chose what the spec leaves open; to settle in the spec:
     `string(N)` is laid out as its N bytes, then a `usize` length, padded;
     `char` accepts every bit pattern; an error set is laid out like a plain
     enum; the generics of pointers, arrays and slices have no name, and
     `float`'s arguments no parameter names.
-- Next: milestone 4, the comptime interpreter. Settle the `@f.stack_size`
-  issue first.
+- `@f.stack_size` settled (2026-12-18): read in assertions only.
+- Next: milestone 4, the comptime interpreter.
 
 `JACKC_PENDING=1 cargo run -- examples` lists the pending error lines, and
 `JACKC_VERBOSE=1` the message reported on each marked line, to compare with

@@ -6,4 +6,10 @@ void process() {
 // Every frame has a size known at compile time and there is no recursion, so the
 // compiler knows the worst-case stack usage of every function, including the
 // functions it calls
-comptime usize worst = @process.stack_size;  // at least 64
+// The real size is known once the code is generated: the program reads it in
+// assertions, which the compiler checks then
+assert(@process.stack_size >= 64);
+
+// Any other use could change the code it measures, for example a buffer sized
+// from it
+comptime usize worst = @process.stack_size;  // error: stack_size is read in assertions only

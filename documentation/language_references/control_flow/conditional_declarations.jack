@@ -42,5 +42,5 @@ import board;
 // A name declared in one branch exists only when that branch is taken: code
 // that uses it is guarded the same way
 comptime if (@build.options.board.equals("bluepill")) {
-    comptime usize usart3_stack = @(board.usart3_handler).stack_size;
+    assert(@(board.usart3_handler).stack_size <= 256);
 }

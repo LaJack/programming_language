@@ -212,7 +212,14 @@ impl Checker<'_> {
         let DeclKind::Function { name: fn_name, fails, .. } = &decl.kind else { return Val::Unknown };
         match member.name.as_str() {
             "name" => text(fn_name.name.clone()),
-            "stack_size" => Val::Const(Ty::usize(), Const::Unknown),
+            // Known once the code is generated: reading it elsewhere could
+            // change the code it measures (see "Stack").
+            "stack_size" => {
+                if !self.in_assertion {
+                    self.error(member.span, "stack_size is read in assertions only");
+                }
+                Val::Const(Ty::usize(), Const::Unknown)
+            }
             "returns" => {
                 let info = self.signature(id, None);
                 desc(Desc::Type(info.returns))

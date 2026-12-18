@@ -630,11 +630,13 @@ impl Checker<'_> {
         match builtin {
             Builtin::Assert => {
                 if let Some(arg) = one(self, "assert") {
+                    let outer = std::mem::replace(&mut self.in_assertion, true);
                     self.expect(&arg, &Ty::Bool);
                     // A condition known at compile time is checked now.
                     if self.const_eval(&arg) == Const::Bool(false) {
                         self.error(arg.span, "the assertion is false");
                     }
+                    self.in_assertion = outer;
                 }
                 Val::Value(Value::of(Ty::Void))
             }

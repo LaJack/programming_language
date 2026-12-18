@@ -173,6 +173,9 @@ pub struct Checker<'d> {
     /// Per named type: its layout, once computed; None while it is.
     pub layouts: HashMap<TypeId, Option<Rc<layout::TypeLayout>>>,
     pub evaluated: Vec<Evaluated>,
+    /// Whether the checker is in an assertion's condition, where
+    /// `@f.stack_size` may be read.
+    pub in_assertion: bool,
 }
 
 impl<'d> Checker<'d> {
@@ -193,6 +196,7 @@ impl<'d> Checker<'d> {
             stdout_use: None,
             layouts: HashMap::new(),
             evaluated: Vec::new(),
+            in_assertion: false,
         }
     }
 

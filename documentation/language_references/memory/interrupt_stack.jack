@@ -23,6 +23,6 @@ interrupt(1) void adc_handler() {
 //              + uart_handler                      // level 2
 //              + every unmaskable handler
 //
-// The worst case must fit in the stack region, or the build fails
-comptime usize main_stack = @main.stack_size;
-comptime usize uart_stack = @uart_handler.stack_size;
+// The worst case must fit in the stack region, or the build fails. A program
+// can also set its own budgets
+assert(@uart_handler.stack_size <= 256);

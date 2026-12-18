@@ -12,7 +12,7 @@ Array(10) values = undefined;
 // A type with arguments or suffixes goes in parentheses: @(Array(10)).
 // Every result is known at compile time: reflection costs nothing at runtime
 comptime usize bytes = @(Array(10)).size;    // 40
-comptime usize stack = @process.stack_size;
+assert(@process.stack_size <= 512);  // stack_size is read in assertions only
 
 // A runtime variable can hold a copy of the result
 usize copy = @(Array(10)).size;
@@ -64,4 +64,4 @@ comptime str result = @read.returns.name;             // "uint(16)"
 comptime str error = @read.errors[0].name;            // "timeout"
 
 // @ applies to names and types, not to other expressions
-comptime usize sum = @(bytes + stack).size;  // error: @ applies to a name or a type
+comptime usize sum = @(bytes + 1).size;  // error: @ applies to a name or a type

@@ -303,7 +303,7 @@ Every member is a comptime value, written without parentheses:
 | a union | `members`, each with `name` and `type` (`void` without payload);
   `tag`, the tag enum
 | a variable | `type`
-| a function | `stack_size`, in bytes; `parameters`, each with `name`, `type`,
+| a function | `stack_size`, in bytes, read in assertions only (see <<Stack>>); `parameters`, each with `name`, `type`,
   `mode` (two booleans: `read` for `in` and `inout`, `write` for `out` and
   `inout`) and `is_comptime`; `returns`, the return
   type; `errors`, the errors it declares or that are inferred, each with `name`
@@ -1118,6 +1118,11 @@ compiler sees the whole runtime call graph, without cycles. It knows the worst-c
 stack usage of every function, and a program can read it through reflection.
 On a microcontroller without a memory protection unit, a stack overflow silently
 overwrites other memory; this lets a program rule it out at build time.
+
+The real size is known only once the code is generated. So `stack_size` is
+read in assertions only, which the compiler checks after generating the code,
+as it checks the stack region. Any other use, such as a buffer sized from it,
+could change the code it measures, and is a compile error.
 
 [source]
 ----

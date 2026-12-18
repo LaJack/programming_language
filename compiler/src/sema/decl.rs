@@ -30,12 +30,20 @@ impl Checker<'_> {
                 {
                     self.error(decl.span, reason);
                 }
+                let q = &decl.qualifiers;
+                if (q.mutable || q.shared) && matches!(ty, Ty::Function(_)) {
+                    self.error(ast_ty.span, "a function value must be known at compile time: it cannot be mut");
+                }
                 if let Some(init) = init {
                     let ctx = self.decl_ctx(id);
                     self.in_ctx(ctx, |c| {
                         c.expect(init, &ty);
-                        c.record_value(decl.span, &ty, init);
                     });
+                    // A global's initializer is evaluated at compile time.
+                    if let Some(value) = self.global_value(id) {
+                        self.record_value(decl.span, &ty, &value);
+                    }
+                    self.report_global_errors(id);
                 }
             }
             DeclKind::Function { .. } => {
@@ -270,8 +278,8 @@ impl Checker<'_> {
     /// Records the value of an initializer known at compile time, for the
     /// example runner to compare with the comment that states it. A value
     /// that does not fit its type is an overflow, which milestone 5 checks.
-    pub fn record_value(&mut self, span: crate::source::Span, ty: &Ty, init: &crate::ast::Expr) {
-        let value = self.const_eval(init);
+    pub fn record_value(&mut self, span: crate::source::Span, ty: &Ty, value: &Const) {
+        let value = value.clone();
         let fits = match (&value, ty) {
             (Const::Int(v), Ty::Int { signed: true, bits }) => {
                 *v >= -(1i128 << (bits - 1)) && *v < (1i128 << (bits - 1))

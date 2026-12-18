@@ -50,13 +50,15 @@ impl Checker<'_> {
             ty = match suffix {
                 TypeSuffix::Pointer => Ty::Pointer(Rc::new(pointer(qualifiers, ty))),
                 TypeSuffix::Slice => Ty::Slice(Rc::new(pointer(qualifiers, ty))),
-                TypeSuffix::Array(length) => match self.const_eval(length) {
-                    Const::Int(n) if n >= 0 => {
-                        self.check_array_element(&ty, t.span);
-                        Ty::Array(Rc::new(ty), n as u64)
+                TypeSuffix::Array(length) => {
+                    match self.comptime_eval(length, Some(&Ty::usize()), "array size must be known at compile time") {
+                        Const::Int(n) if n >= 0 => {
+                            self.check_array_element(&ty, t.span);
+                            Ty::Array(Rc::new(ty), n as u64)
+                        }
+                        _ => Ty::Unknown,
                     }
-                    _ => Ty::Unknown,
-                },
+                }
             };
         }
         ty
@@ -173,7 +175,8 @@ impl Checker<'_> {
             Const::Bool(b) => b.to_string(),
             Const::Type(t) => self.show(t),
             Const::Str(s) => format!("{:?}", String::from_utf8_lossy(s)),
-            Const::Desc(_) | Const::List(_) | Const::Unknown => param.to_string(),
+            Const::Function(id, _) => decl_name(&self.decls[*id].decl).map_or(param.to_string(), |n| n.name.clone()),
+            _ => param.to_string(),
         }
     }
 
@@ -308,112 +311,6 @@ impl Checker<'_> {
         let resolved = self.in_ctx(ctx, |c| c.resolve_type(ty));
         self.global_types.insert(id, Some(resolved.clone()));
         resolved
-    }
-
-    // ---------------------------------------------------- comptime values
-
-    /// Evaluates what milestone 2 can: integer literals, comptime constants
-    /// and parameters, integer arithmetic, and types.
-    pub fn const_eval(&mut self, e: &Expr) -> Const {
-        match &e.kind {
-            ExprKind::Int(text) => int_value(text).map_or(Const::Unknown, Const::Int),
-            ExprKind::Bool(b) => Const::Bool(*b),
-            ExprKind::Str(s) => Const::Str(s.clone()),
-            ExprKind::Paren(inner) => self.const_eval(inner),
-            ExprKind::Unary(ast::UnaryOp::Negate, inner) => match self.const_eval(inner) {
-                Const::Int(n) => Const::Int(-n),
-                _ => Const::Unknown,
-            },
-            ExprKind::Unary(ast::UnaryOp::Not, inner) => match self.const_eval(inner) {
-                Const::Bool(b) => Const::Bool(!b),
-                _ => Const::Unknown,
-            },
-            ExprKind::Binary(op, l, r) => {
-                use ast::BinaryOp::*;
-                let (a, b) = (self.const_eval(l), self.const_eval(r));
-                if let (Const::Bool(a), Const::Bool(b)) = (&a, &b) {
-                    return match op {
-                        And => Const::Bool(*a && *b),
-                        Or => Const::Bool(*a || *b),
-                        Eq => Const::Bool(a == b),
-                        Ne => Const::Bool(a != b),
-                        _ => Const::Unknown,
-                    };
-                }
-                if let (Const::Str(a), Const::Str(b), Eq | Ne) = (&a, &b, op) {
-                    return Const::Bool((a == b) == (*op == Eq));
-                }
-                let (Const::Int(a), Const::Int(b)) = (a, b) else {
-                    return Const::Unknown;
-                };
-                let compare = |c: bool| Some(Const::Bool(c));
-                let value = match op {
-                    Eq => compare(a == b),
-                    Ne => compare(a != b),
-                    Lt => compare(a < b),
-                    Le => compare(a <= b),
-                    Gt => compare(a > b),
-                    Ge => compare(a >= b),
-                    _ => None,
-                };
-                if let Some(value) = value {
-                    return value;
-                }
-                // Wrapping needs the operands' type: the interpreter's job
-                // (milestone 4).
-                let value = match op {
-                    Add => a.checked_add(b),
-                    Sub => a.checked_sub(b),
-                    Mul => a.checked_mul(b),
-                    Div if b != 0 => Some(a / b),
-                    Rem if b != 0 => Some(a % b),
-                    Shl if (0..64).contains(&b) => a.checked_mul(1 << b),
-                    Shr if (0..64).contains(&b) => Some(a >> b),
-                    _ => None,
-                };
-                value.map_or(Const::Unknown, Const::Int)
-            }
-            ExprKind::Name(name) => {
-                if let Some(binding) = self.lookup_binding(name).cloned() {
-                    return match binding {
-                        Binding::ConstParam(_, value) => value,
-                        Binding::Local { value: Some(value), .. } => value,
-                        Binding::TypeParam(t) => Const::Type(t),
-                        Binding::Local { .. } => Const::Unknown,
-                    };
-                }
-                match self.lookup_item(self.ctx.module, name) {
-                    Some(Item::Decl(id)) => self.global_value(id),
-                    _ => self.const_type(e),
-                }
-            }
-            _ => self.const_type(e),
-        }
-    }
-
-    /// An expression as a comptime value, when checking it gives one: a
-    /// type, a description, a constant named on a type.
-    fn const_type(&mut self, e: &Expr) -> Const {
-        let saved = self.diags.len();
-        let value = match self.check_expr(e, None) {
-            super::expr::Val::Type(ty) => Const::Type(ty),
-            super::expr::Val::Const(_, value) => value,
-            _ => Const::Unknown,
-        };
-        self.diags.truncate(saved);
-        value
-    }
-
-    /// The value of a comptime constant or an immutable global, when its
-    /// initializer can be evaluated now.
-    fn global_value(&mut self, id: DeclId) -> Const {
-        let decl = self.decls[id].decl.clone();
-        let DeclKind::Var { init: Some(init), .. } = &decl.kind else { return Const::Unknown };
-        if decl.qualifiers.mutable || decl.qualifiers.shared || decl.qualifiers.external.is_some() {
-            return Const::Unknown;
-        }
-        let ctx = self.decl_ctx(id);
-        self.in_ctx(ctx, |c| c.const_eval(init))
     }
 
     /// The item a module path names, from a module: `drivers.uart.send`.

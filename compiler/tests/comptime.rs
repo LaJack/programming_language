@@ -1,0 +1,204 @@
+//! The comptime interpreter (milestone 4): evaluation, compile-time
+//! contexts, and specialization.
+
+use jackc::parser::{Mode, parse};
+use jackc::sema::ty::Const;
+use jackc::sema::{ModuleInput, check_program};
+
+/// Checks a program: its error messages, undeclared names apart, and the
+/// values of its initializers known at compile time, in order.
+fn check(text: &str, snippet: bool) -> (Vec<String>, Vec<Const>) {
+    let mut diags = Vec::new();
+    let mode = if snippet { Mode::Snippet } else { Mode::Module };
+    let ast = parse(text, 0, text.len(), mode, &mut diags);
+    let values = check_program(vec![ModuleInput { name: "main".into(), ast, snippet }], &mut diags);
+    let errors = diags.into_iter().filter(|d| !d.undeclared).map(|d| d.message).collect();
+    (errors, values.into_iter().map(|v| v.value).collect())
+}
+
+/// The last value of a snippet that must check.
+fn value(text: &str) -> Const {
+    let (errors, values) = check(text, true);
+    assert!(errors.is_empty(), "unexpected errors in {text:?}: {errors:?}");
+    values.last().cloned().unwrap_or_else(|| panic!("no value in {text:?}"))
+}
+
+fn int(text: &str) -> i128 {
+    match value(text) {
+        Const::Int(n) => n,
+        other => panic!("not an integer: {other:?}"),
+    }
+}
+
+fn rejects_in(text: &str, snippet: bool, needle: &str) {
+    let (errors, _) = check(text, snippet);
+    assert!(
+        errors.iter().any(|e| e.contains(needle)),
+        "expected an error containing {needle:?} in {text:?}, got {errors:?}"
+    );
+}
+
+fn rejects(text: &str, needle: &str) {
+    rejects_in(text, true, needle);
+}
+
+fn module_ok(text: &str) {
+    let (errors, _) = check(text, false);
+    assert!(errors.is_empty(), "unexpected errors in {text:?}: {errors:?}");
+}
+
+#[test]
+fn functions_run_at_compile_time() {
+    assert_eq!(
+        int(
+            "u32 sum(u32 n) { mut u32 total = 0; for (u32 i : 0..n) { total += i; } return total; } comptime u32 s = sum(10);"
+        ),
+        45
+    );
+    // Recursion is allowed when only comptime code reaches it.
+    assert_eq!(
+        int("u64 fact(u64 n) { if (n == 0) { return 1; } return n * fact(n - 1); } comptime u64 f = fact(10);"),
+        3628800
+    );
+    assert_eq!(int("u8 pick(bool b) { u8 x = if (b) 1 else 2; return x; } comptime u8 p = pick(false);"), 2);
+    assert_eq!(
+        int(
+            "u32 f(u32 n) { mut u32 i = 0; while (true) { i += 1; if (i == n) { break; } } return i; } comptime u32 v = f(7);"
+        ),
+        7
+    );
+    assert_eq!(int("i32 add(i32 x, i32 y) { return x + y; } i32 b = comptime add(5, 6);"), 11);
+}
+
+#[test]
+fn values_of_every_kind() {
+    let source = "struct P { i16 x; i16 y; }
+                  P make(i16 v) { mut P p = P { x = 0, y = 0 }; p.y = v; return p; }
+                  comptime P q = make(7); comptime i16 y = q.y;";
+    assert_eq!(int(source), 7);
+    let source = "u8 sum(in u8[4] a) { mut u8 t = 0; for (u8 v : a) { t += v; } return t; }
+                  comptime u8[4] data = [1, 2, 3, 4]; comptime u8 total = sum(data); ";
+    assert_eq!(int(source), 10);
+    let source = "enum Color { red, green } u8 code(Color c) { return match (c) { Color.red => 1, Color.green => 2 }; }
+                  comptime u8 g = code(Color.green);";
+    assert_eq!(int(source), 2);
+    let source = "union Shape { void none; u16 side; }
+                  u16 side(Shape s) { return match (s) { Shape.side(u16 n) => n, else => 0 }; }
+                  comptime u16 n = side(Shape.side(9));";
+    assert_eq!(int(source), 9);
+    // A method with an inout receiver changes the local it is called on.
+    let source = "struct Counter { u32 n; public void bump(inout Counter* self) { self.n += 1; } }
+                  u32 twice() { mut Counter c = Counter { n = 0 }; c.bump(); c.bump(); return c.n; }
+                  comptime u32 t = twice();";
+    assert_eq!(int(source), 2);
+    assert_eq!(value("comptime str s = \"abc\"; comptime bool same = s.equals(\"abc\");"), Const::Bool(true));
+}
+
+#[test]
+fn conversions_and_errors() {
+    assert_eq!(int("comptime u8 a = u8.from(b8.from(0xF0));"), 240);
+    assert_eq!(int("comptime i8 a = i8.from(b8.from(0xA0));"), -96);
+    assert_eq!(int("comptime u8 a = u8.from(300) catch 7;"), 7);
+    assert_eq!(int("enum S : b2 { a = 0b00, b = 0b01 } comptime b2 v = b2.from(S.b);"), 1);
+    let source = "enum S : b2 { a = 0b00 } u8 f() { S s = S.from(0b11) catch S.a; return 1; } comptime u8 v = f();";
+    assert_eq!(int(source), 1);
+    rejects("comptime u8 a = u8.from(300);", "the evaluation fails with ConversionError.out_of_range");
+    let source = "errors E { bad } u8 f(bool b) fails E { if (b) { fail E.bad; } return 1; }
+                  comptime u8 v = f(true) catch 5;";
+    assert_eq!(int(source), 5);
+}
+
+#[test]
+fn arithmetic_is_checked_at_its_width() {
+    rejects("comptime u8 c = 200 + 100;", "300 does not fit in u8");
+    assert_eq!(int("comptime u8 e = 200 +% 100;"), 44);
+    assert_eq!(int("comptime i8 e = -128 -% 1;"), 127);
+    rejects("comptime i8 a = -128; comptime i8 b = a / -1;", "128 does not fit in i8");
+    rejects("comptime u32 bad = 10 % 0;", "division by zero");
+    rejects("u32 x = 1; u32 y = x / 0;", "division by zero");
+    rejects("u16 big = 1 << 16;", "shift amount 16 is not smaller than the width 16");
+    rejects("u8 f(u8 x) { return x + 100; } comptime u8 v = f(200);", "300 does not fit in u8, in f");
+    // A runtime operand leaves the operation to runtime.
+    let (errors, _) = check("u8 a = 200; u8 b = a + 100;", true);
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn compile_time_contexts_need_known_values() {
+    rejects("void f(u32 x) { comptime u32 y = x + 1; }", "x is not known at compile time");
+    rejects("void f(usize n) { b8[n] buffer = undefined; }", "array size must be known at compile time");
+    rejects("u32 g(comptime u32 n) { return n; } void f(u32 x) { u32 y = g(x); }", "x is not known at compile time");
+    rejects("extern stack(8) u32 tick(); comptime u32 t = tick();", "tick is an external function");
+    rejects(
+        "runtime u32 read() { return 1; } u32 middle() { return read(); } u32 outer() { return middle(); } comptime u32 v = outer();",
+        "outer calls middle, which calls read, a runtime function",
+    );
+    rejects("void blink() { } fn void() f = blink;", "a function value must be known at compile time");
+    rejects("u32 forever() { loop { } } comptime u32 v = forever();", "@build.comptime_limit");
+    rejects_in("mut u32 count = 0; assert(count == 0);", false, "count is not known at compile time");
+    rejects_in(
+        "extern stack(8) u32 tick(); u32 started = tick();",
+        false,
+        "a global's initializer is evaluated at compile time",
+    );
+    rejects_in(
+        "u8[4] table = [1, 2, 3, 4]; usize at = usize.from(&table[0]);",
+        false,
+        "an address is not known at compile time",
+    );
+    module_ok("u8[4] table = [1, 2, 3, 4]; in u8* first = &table[0]; u8 limit = 200; u8 quarter = limit / 4;");
+    rejects_in("u8 limit = 200; u8 over = limit + 100;", false, "300 does not fit in u8");
+}
+
+#[test]
+fn comptime_branches_and_loops() {
+    // Only the taken branch is analyzed.
+    module_ok(
+        "comptime if (@build.options.board.equals(\"nucleo_f401\")) { u8 a = 1; } else { u8 a = undeclared_thing + true; }",
+    );
+    module_ok(
+        "comptime match (@target.arch) { std.target.Arch.arm => { u8 a = 1; }, else => { comptime panic(\"no\"); }, }",
+    );
+    rejects_in(
+        "comptime if (@target.features.fpu) { comptime panic(\"no FPU support\"); }",
+        false,
+        "comptime panic: no FPU support",
+    );
+    // A comptime for checks its body once per element.
+    let (errors, _) = check("comptime for (type T : [u8, bool]) { T x = undefined; T y = x + x; }", true);
+    assert!(errors.iter().any(|e| e.contains("bool has no arithmetic")), "{errors:?}");
+    assert!(!errors.iter().any(|e| e.contains("u8")), "{errors:?}");
+    rejects(
+        "struct P { u8 kind; } void f(in P* p) { u8 k = p.@(\"kind\"); u8 m = p.@(\"missing\"); }",
+        "P has no field missing",
+    );
+    assert_eq!(value("comptime bool t = @build.has_option(\"trace\");"), Const::Bool(false));
+    rejects("comptime u32 v = @build.options.missing;", "the build defines no option missing");
+}
+
+#[test]
+fn registers_and_addresses_are_runtime() {
+    let source = "struct R : b32 { b32 bits; } struct Block { R r; }
+                  comptime volatile Block* block = volatile Block*.from(0x4000_0000);
+                  comptime R at_build = block.r;";
+    rejects(source, "a volatile access is runtime");
+    assert_eq!(int("comptime u32* flag = u32*.from(0x2000_0000); usize a = usize.from(flag);"), 0x2000_0000);
+}
+
+#[test]
+fn specializations_are_checked() {
+    rejects(
+        "T add(comptime type T, T x, T y) { return x + y; } bool b = add(bool, true, false);",
+        "bool has no arithmetic, needed by add(bool)",
+    );
+    let (errors, _) = check("T add(comptime type T, T x, T y) { return x + y; } u8 a = add(u8, 1, 2);", true);
+    assert!(errors.is_empty(), "{errors:?}");
+    let source =
+        "struct Box(comptime type T) { T item; public T twice(in Box* self) { return self.item + self.item; } }
+                  Box(bool) b = undefined; bool t = b.twice();";
+    rejects(source, "bool has no arithmetic, needed by Box(bool).twice");
+    let source = "struct Arena { u8 used; }
+                  struct Pool(comptime type A) { A allocator; public void release(inout Pool* self) { self.allocator.free(); } }
+                  mut Pool(Arena) pool = undefined; pool.release();";
+    rejects(source, "Arena has no field free, needed by Pool(Arena).release");
+}

@@ -1,0 +1,1667 @@
+//! The comptime interpreter (milestone 4), see "Comptime execution" and
+//! "Overflow" in the spec.
+//!
+//! One evaluator serves two modes. In a compile-time context (comptime and
+//! global initializers, `comptime` calls, comptime arguments, conditions of
+//! `comptime if`, array sizes...), everything must be known: reading a
+//! runtime value is an error that names the chain of calls that led there.
+//! In runtime code, an operation is still evaluated when its operands are
+//! comptime values, so that overflow, division by zero and shift amounts
+//! are checked "when known"; anything runtime is left alone, silently.
+//!
+//! Values carry their type, so that arithmetic is checked at its width. A
+//! value the compiler cannot compute, such as a call into the standard
+//! library or code an example leaves out, is unknown and causes no error.
+
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use super::expr::{Val, path_of};
+use super::resolve::{int_value, substitute};
+use super::ty::{COMPTIME_LIMIT, Const, Ty, TypeId};
+use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
+use crate::ast::{
+    self, ArmBody, BinaryOp, Block, CatchHandler, DeclKind, Expr, ExprKind, Match, Pattern, Stmt, StmtKind, UnaryOp,
+};
+use crate::diag::Diagnostic;
+use crate::source::Span;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// A compile-time context: everything must be known.
+    Comptime,
+    /// Runtime code: only operations on comptime values are evaluated.
+    Fold,
+}
+
+/// Why an evaluation stops before giving a value.
+#[derive(Debug)]
+pub enum Stop {
+    /// The value cannot be known here; no error.
+    Unknown,
+    /// Something only the target can do, in a compile-time context.
+    /// `function` is set when it is a call; `chain` names the functions
+    /// evaluated on the way, outermost first.
+    Runtime {
+        subject: String,
+        is: String,
+        function: bool,
+        chain: Vec<String>,
+    },
+    /// An error found by evaluating, such as an overflow.
+    Error {
+        message: String,
+        span: Span,
+        chain: Vec<String>,
+    },
+    /// `comptime panic`.
+    Panic(String),
+    /// An error that is already reported.
+    Reported,
+    Return(Tv),
+    Break(Option<String>),
+    Continue(Option<String>),
+    /// An error value of the program's own, raised by `fail` or a `.from`.
+    Fail(Tv),
+}
+
+type R<T> = Result<T, Stop>;
+
+/// A value with its type.
+#[derive(Clone, Debug)]
+pub struct Tv {
+    pub value: Const,
+    pub ty: Ty,
+}
+
+impl Tv {
+    fn new(value: Const, ty: Ty) -> Tv {
+        Tv { value, ty }
+    }
+}
+
+/// The locals of a function evaluated at compile time.
+pub struct Frame {
+    scopes: Vec<HashMap<String, Slot>>,
+}
+
+#[derive(Clone, Debug)]
+struct Slot {
+    ty: Ty,
+    value: Const,
+}
+
+/// A global's value, with the errors its evaluation found: they belong to
+/// the global's declaration, which reports them.
+pub struct GlobalValue {
+    pub value: Option<Const>,
+    pub errors: Vec<Diagnostic>,
+}
+
+fn is_comparison(op: BinaryOp) -> bool {
+    matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge)
+}
+
+/// The range of an integer type, or of the patterns of a bits type.
+fn range(ty: &Ty) -> Option<(i128, i128)> {
+    match ty {
+        Ty::Int { signed: true, bits } => Some((-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)),
+        Ty::Int { signed: false, bits } | Ty::Bits(bits) => Some((0, (1i128 << bits) - 1)),
+        Ty::Char => Some((0, 255)),
+        _ => None,
+    }
+}
+
+fn fits(value: i128, ty: &Ty) -> bool {
+    range(ty).is_none_or(|(low, high)| value >= low && value <= high)
+}
+
+/// Wraps a value to a type's width, in two's complement.
+fn wrap(value: i128, ty: &Ty) -> Option<i128> {
+    let (signed, bits) = match ty {
+        Ty::Int { signed, bits } => (*signed, *bits),
+        Ty::Bits(bits) => (false, *bits),
+        _ => return None,
+    };
+    let modulus = 1i128 << bits;
+    let low = value.rem_euclid(modulus);
+    Some(if signed && low >= modulus / 2 { low - modulus } else { low })
+}
+
+fn float(value: &Const) -> Option<f64> {
+    match value {
+        Const::Float(bits) => Some(f64::from_bits(*bits)),
+        Const::Int(n) => Some(*n as f64),
+        _ => None,
+    }
+}
+
+/// Reads the value at a path of field and element indices.
+fn read_path(value: &Const, path: &[usize]) -> R<Const> {
+    let mut current = value;
+    for &index in path {
+        current = match current {
+            Const::Struct(_, fields) => fields.get(index).ok_or(Stop::Unknown)?,
+            Const::List(items) => items.get(index).ok_or(Stop::Unknown)?,
+            _ => return Err(Stop::Unknown),
+        };
+    }
+    Ok(current.clone())
+}
+
+/// Writes the value at a path of field and element indices.
+fn write_path(target: &mut Const, path: &[usize], value: Const) -> R<()> {
+    let Some((&first, rest)) = path.split_first() else {
+        *target = value;
+        return Ok(());
+    };
+    let slot = match target {
+        Const::Struct(_, fields) => Rc::make_mut(fields).get_mut(first),
+        Const::List(items) => Rc::make_mut(items).get_mut(first),
+        _ => None,
+    };
+    write_path(slot.ok_or(Stop::Unknown)?, rest, value)
+}
+
+impl Checker<'_> {
+    // ------------------------------------------------------------ entries
+
+    /// The value of an expression in runtime code, when its operands are
+    /// comptime values. Errors in the operations it evaluates are reported.
+    pub fn fold(&mut self, e: &Expr, expected: Option<&Ty>) -> Const {
+        self.entry(e, expected, Mode::Fold, "")
+    }
+
+    /// The value of an expression in a compile-time context. `context`
+    /// introduces the error when something is not known, such as "array
+    /// size must be known at compile time".
+    pub fn comptime_eval(&mut self, e: &Expr, expected: Option<&Ty>, context: &str) -> Const {
+        self.entry(e, expected, Mode::Comptime, context)
+    }
+
+    pub fn const_eval(&mut self, e: &Expr) -> Const {
+        self.fold(e, None)
+    }
+
+    fn entry(&mut self, e: &Expr, expected: Option<&Ty>, mode: Mode, context: &str) -> Const {
+        if self.frames.is_empty() {
+            self.steps = 0;
+        }
+        match self.eval(e, expected, mode) {
+            Ok(tv) => tv.value,
+            Err(stop) => {
+                self.report_stop(stop, e.span, context);
+                Const::Unknown
+            }
+        }
+    }
+
+    /// Reports why an evaluation stopped, at `span` unless the error has a
+    /// place of its own.
+    fn report_stop(&mut self, stop: Stop, span: Span, context: &str) {
+        let with_context = |message: String| {
+            if context.is_empty() { message } else { format!("{context}: {message}") }
+        };
+        match stop {
+            Stop::Runtime { subject, is, function, chain } => {
+                let message = match chain.last() {
+                    None => format!("{subject} is {is}"),
+                    Some(_) if function => {
+                        let mut calls = format!("{} calls {}", chain[0], chain.get(1).unwrap_or(&subject));
+                        for callee in chain.iter().skip(2).chain(if chain.len() > 1 { Some(&subject) } else { None }) {
+                            calls.push_str(&format!(", which calls {callee}"));
+                        }
+                        format!("{calls}, {is}")
+                    }
+                    Some(last) => format!("{subject} is {is}, in {last}"),
+                };
+                self.error(span, with_context(message));
+            }
+            Stop::Error { message, span: at, chain } => {
+                if chain.is_empty() {
+                    self.error(at, message);
+                } else {
+                    self.error(span, format!("{message}, in {}", chain.join(", called by ")));
+                }
+            }
+            Stop::Panic(message) => {
+                if self.speculative == 0 {
+                    self.error(span, format!("comptime panic: {message}"));
+                }
+            }
+            Stop::Fail(error) => {
+                let shown = self.show_value(&error);
+                self.error(span, with_context(format!("the evaluation fails with {shown}")));
+            }
+            _ => {}
+        }
+    }
+
+    /// A value as a message shows it.
+    pub fn show_value(&self, tv: &Tv) -> String {
+        match &tv.value {
+            Const::Member(id, index, _) => {
+                let member = self.types[*id].members.as_ref().and_then(|m| m.get(*index)).and_then(|m| m.name.clone());
+                format!("{}.{}", self.types[*id].name, member.unwrap_or_default())
+            }
+            Const::Int(n) => n.to_string(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    /// Stops on something runtime: an error in a compile-time context,
+    /// unknown otherwise.
+    fn runtime(&self, mode: Mode, subject: impl Into<String>, is: &str, function: bool) -> Stop {
+        match mode {
+            Mode::Comptime => Stop::Runtime { subject: subject.into(), is: is.into(), function, chain: Vec::new() },
+            Mode::Fold => Stop::Unknown,
+        }
+    }
+
+    fn fail_error(&mut self, message: String, span: Span) -> Stop {
+        Stop::Error { message, span, chain: Vec::new() }
+    }
+
+    /// A step of an evaluation: a call or a loop iteration.
+    fn step(&mut self, span: Span) -> R<()> {
+        self.steps += 1;
+        if self.steps > COMPTIME_LIMIT {
+            let message = format!("the evaluation passes @build.comptime_limit, {COMPTIME_LIMIT} calls and iterations");
+            return Err(self.fail_error(message, span));
+        }
+        Ok(())
+    }
+
+    /// Checks an expression without reporting, for what it denotes.
+    fn quiet_check(&mut self, e: &Expr, expected: Option<&Ty>) -> Val {
+        let saved = self.diags.len();
+        let val = self.check_expr(e, expected);
+        self.diags.truncate(saved);
+        val
+    }
+
+    /// The value a checked expression denotes, when it is not a runtime
+    /// value: a type, a function, a description.
+    fn val_to_tv(&mut self, val: Val) -> R<Tv> {
+        match val {
+            Val::Type(t) => Ok(Tv::new(Const::Type(t), Ty::Type)),
+            Val::Const(_, Const::Unknown) => Err(Stop::Unknown),
+            Val::Const(ty, value) => Ok(Tv::new(value, ty)),
+            Val::Func { decl, instance, receiver: false } => Ok(Tv::new(Const::Function(decl, instance), Ty::Unknown)),
+            Val::Module(ModRef::Known(m)) => Ok(Tv::new(Const::Module(m), Ty::Unknown)),
+            _ => Err(Stop::Unknown),
+        }
+    }
+
+    // ------------------------------------------------------------ globals
+
+    /// The value of a global's initializer, evaluated once in a
+    /// compile-time context.
+    pub fn global_value(&mut self, id: DeclId) -> Option<Const> {
+        if let Some(cached) = self.global_values.get(&id) {
+            return cached.value.clone();
+        }
+        let decl = self.decls[id].decl.clone();
+        let DeclKind::Var { init: Some(init), ty, .. } = &decl.kind else { return None };
+        if matches!(init.kind, ExprKind::Undefined) || decl.qualifiers.external.is_some() {
+            return None;
+        }
+        self.global_values.insert(id, GlobalValue { value: None, errors: Vec::new() });
+        let context = if decl.qualifiers.comptime || self.decls[id].owner.is_some() {
+            ""
+        } else {
+            "a global's initializer is evaluated at compile time"
+        };
+        let ctx = self.decl_ctx(id);
+        let start = self.diags.len();
+        let saved_frames = std::mem::take(&mut self.frames);
+        let saved_steps = self.steps;
+        let value = self.in_ctx(ctx, |c| {
+            let declared = c.resolve_type(ty);
+            c.steps = 0;
+            match c
+                .eval(init, Some(&declared), Mode::Comptime)
+                .and_then(|tv| c.convert_declared(tv, &declared, init.span))
+            {
+                Ok(tv) => Some(tv.value),
+                Err(stop) => {
+                    c.report_stop(stop, init.span, context);
+                    None
+                }
+            }
+        });
+        self.frames = saved_frames;
+        self.steps = saved_steps;
+        let errors = self.diags.drain(start.min(self.diags.len())..).collect();
+        let value = value.filter(|v| *v != Const::Unknown);
+        self.global_values.insert(id, GlobalValue { value: value.clone(), errors });
+        value
+    }
+
+    /// Reports the errors found evaluating a global, once: its declaration
+    /// calls this.
+    pub fn report_global_errors(&mut self, id: DeclId) {
+        let errors = match self.global_values.get_mut(&id) {
+            Some(cached) => std::mem::take(&mut cached.errors),
+            None => return,
+        };
+        for diag in errors {
+            self.error(diag.span, diag.message);
+        }
+    }
+
+    /// The value a declaration gives a name, when it is known.
+    fn eval_decl(&mut self, id: DeclId, mode: Mode) -> R<Tv> {
+        let decl = self.decls[id].decl.clone();
+        match &decl.kind {
+            DeclKind::Var { name, .. } => {
+                let q = &decl.qualifiers;
+                if q.mutable || q.shared || q.external.is_some() {
+                    return Err(self.runtime(mode, name.name.clone(), "not known at compile time", false));
+                }
+                let ty = self.global_type(id);
+                match self.global_value(id) {
+                    Some(value) => Ok(Tv::new(value, ty)),
+                    None => Err(Stop::Unknown),
+                }
+            }
+            DeclKind::Function { .. } => Ok(Tv::new(Const::Function(id, None), Ty::Unknown)),
+            _ => {
+                let val = self.val_of_item(Item::Decl(id));
+                self.val_to_tv(val)
+            }
+        }
+    }
+
+    // -------------------------------------------------------- expressions
+
+    pub fn eval(&mut self, e: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        match &e.kind {
+            ExprKind::Int(text) => {
+                let value = int_value(text).ok_or(Stop::Unknown)?;
+                Ok(Tv::new(Const::Int(value), self.literal_type(expected, true)))
+            }
+            ExprKind::Float(text) => {
+                let value: f64 = text.replace('_', "").parse().map_err(|_| Stop::Unknown)?;
+                let ty = match expected {
+                    Some(t @ Ty::Float { .. }) => t.clone(),
+                    _ => Ty::FloatLiteral,
+                };
+                Ok(Tv::new(Const::Float(value.to_bits()), ty))
+            }
+            ExprKind::Char(c) => Ok(Tv::new(Const::Int(*c as i128), Ty::Char)),
+            ExprKind::Str(s) => Ok(Tv::new(Const::Str(s.clone()), Ty::Str)),
+            ExprKind::Bool(b) => Ok(Tv::new(Const::Bool(*b), Ty::Bool)),
+            ExprKind::Undefined => Ok(Tv::new(Const::Undefined, expected.cloned().unwrap_or(Ty::Unknown))),
+            ExprKind::CStr(_) | ExprKind::Format(_) | ExprKind::Elided | ExprKind::Slice(..) => Err(Stop::Unknown),
+            ExprKind::Paren(inner) | ExprKind::Try(inner) => self.eval(inner, expected, mode),
+            ExprKind::Comptime(inner) => match self.eval(inner, expected, Mode::Comptime) {
+                Ok(tv) => Ok(tv),
+                Err(stop @ (Stop::Runtime { .. } | Stop::Error { .. } | Stop::Panic(_))) if self.frames.is_empty() => {
+                    self.report_stop(stop, inner.span, "");
+                    Err(Stop::Reported)
+                }
+                Err(stop) => Err(stop),
+            },
+            ExprKind::Name(name) => self.eval_name(e, name, mode),
+            ExprKind::Member(base, member) => self.eval_member(e, base, &member.name, mode),
+            ExprKind::NamedMember(base, name) => {
+                let Const::Str(name) = self.eval(name, Some(&Ty::Str), Mode::Comptime)?.value else {
+                    return Err(Stop::Unknown);
+                };
+                let name = String::from_utf8_lossy(&name).into_owned();
+                self.eval_member(e, base, &name, mode)
+            }
+            ExprKind::Describe(_)
+            | ExprKind::SliceType(_)
+            | ExprKind::PointerType(_)
+            | ExprKind::Qualified(..)
+            | ExprKind::Type(_) => {
+                let val = self.quiet_check(e, expected);
+                self.val_to_tv(val)
+            }
+            ExprKind::Call(callee, args) => self.eval_call(e, callee, args, expected, mode),
+            ExprKind::Index(base, index) => self.eval_index(e, base, index, mode),
+            ExprKind::StructLiteral { ty, base, entries, elided } => {
+                self.eval_struct_literal(ty, base.as_deref(), entries, *elided, mode)
+            }
+            ExprKind::ArrayLiteral(elements) => {
+                let element = match expected {
+                    Some(Ty::Array(of, _)) => Some((**of).clone()),
+                    _ => None,
+                };
+                let mut values = Vec::new();
+                let mut first = None;
+                for item in elements {
+                    let tv = self.eval(item, element.as_ref().or(first.as_ref()), mode)?;
+                    first.get_or_insert(tv.ty.clone());
+                    values.push(tv.value);
+                }
+                let of = element.or(first).unwrap_or(Ty::Unknown);
+                let n = values.len() as u64;
+                Ok(Tv::new(Const::List(Rc::new(values)), Ty::Array(Rc::new(of), n)))
+            }
+            ExprKind::Repeat(element, count) => {
+                let of = match expected {
+                    Some(Ty::Array(of, _)) => Some((**of).clone()),
+                    _ => None,
+                };
+                let tv = self.eval(element, of.as_ref(), mode)?;
+                let Const::Int(n) = self.eval(count, Some(&Ty::usize()), Mode::Comptime)?.value else {
+                    return Err(Stop::Unknown);
+                };
+                let values = vec![tv.value; n.max(0) as usize];
+                Ok(Tv::new(Const::List(Rc::new(values)), Ty::Array(Rc::new(of.unwrap_or(tv.ty)), n as u64)))
+            }
+            ExprKind::Unary(op, inner) => self.eval_unary(e, *op, inner, expected, mode),
+            ExprKind::Binary(op, l, r) => self.eval_binary(e, *op, l, r, expected, mode),
+            ExprKind::Catch { expr, binding, handler } => match self.eval(expr, expected, mode) {
+                Err(Stop::Fail(error)) => {
+                    self.push_scope();
+                    if let Some(binding) = binding {
+                        self.bind(&binding.name, error.clone());
+                    }
+                    let result = match &**handler {
+                        CatchHandler::Value(fallback) => self.eval(fallback, expected, mode),
+                        CatchHandler::Block(block) => {
+                            self.exec_block(block, mode).map(|_| Tv::new(Const::Void, Ty::Void))
+                        }
+                        CatchHandler::Match(m) => self.eval_match(m, error, expected, mode),
+                    };
+                    self.pop_frame_scope();
+                    result
+                }
+                other => other,
+            },
+            ExprKind::If { condition, then, otherwise } => match self.eval(condition, Some(&Ty::Bool), mode)?.value {
+                Const::Bool(true) => self.eval(then, expected, mode),
+                Const::Bool(false) => self.eval(otherwise, expected, mode),
+                _ => Err(Stop::Unknown),
+            },
+            ExprKind::Match(m) => {
+                let scrutinee = self.eval(&m.scrutinee, None, mode)?;
+                self.eval_match(m, scrutinee, expected, mode)
+            }
+        }
+    }
+
+    /// The type a literal takes: the expected one when it is a number type.
+    fn literal_type(&self, expected: Option<&Ty>, integer: bool) -> Ty {
+        match expected {
+            Some(t @ (Ty::Int { .. } | Ty::Bits(_))) if integer => t.clone(),
+            Some(t @ Ty::Float { .. }) => t.clone(),
+            _ if integer => Ty::IntLiteral,
+            _ => Ty::FloatLiteral,
+        }
+    }
+
+    fn eval_name(&mut self, e: &Expr, name: &str, mode: Mode) -> R<Tv> {
+        if let Some(slot) = self.frame_slot(name) {
+            return match slot.value {
+                Const::Undefined | Const::Unknown => Err(Stop::Unknown),
+                value => Ok(Tv::new(value, slot.ty)),
+            };
+        }
+        if let Some(binding) = self.lookup_binding(name).cloned() {
+            return match binding {
+                Binding::Local { value: Some(Const::Unknown), .. } | Binding::ConstParam(_, Const::Unknown) => {
+                    Err(Stop::Unknown)
+                }
+                Binding::Local { value: Some(value), ty, .. } | Binding::ConstParam(ty, value) => {
+                    Ok(Tv::new(value, ty))
+                }
+                Binding::TypeParam(t) => Ok(Tv::new(Const::Type(t), Ty::Type)),
+                Binding::Local { .. } => Err(self.runtime(mode, name, "not known at compile time", false)),
+            };
+        }
+        let in_own_type =
+            self.ctx.owner.is_some_and(|(owner, _)| decl_name(&self.decls[owner].decl).is_some_and(|n| n.name == name));
+        if !in_own_type && let Some(Item::Decl(id)) = self.lookup_item(self.ctx.module, name) {
+            return self.eval_decl(id, mode);
+        }
+        let val = self.quiet_check(e, None);
+        self.val_to_tv(val)
+    }
+
+    /// A local of the function being evaluated.
+    fn frame_slot(&self, name: &str) -> Option<Slot> {
+        let frame = self.frames.last()?;
+        frame.scopes.iter().rev().find_map(|scope| scope.get(name)).cloned()
+    }
+
+    fn push_scope(&mut self) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.scopes.push(HashMap::new());
+        }
+    }
+
+    fn pop_frame_scope(&mut self) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.scopes.pop();
+        }
+    }
+
+    fn bind(&mut self, name: &str, tv: Tv) {
+        if let Some(scope) = self.frames.last_mut().and_then(|f| f.scopes.last_mut()) {
+            scope.insert(name.to_string(), Slot { ty: tv.ty, value: tv.value });
+        }
+    }
+
+    fn eval_member(&mut self, e: &Expr, base: &Expr, name: &str, mode: Mode) -> R<Tv> {
+        // Values of the standard library the compiler knows by name.
+        if let Some(path) = path_of(e)
+            && path[0] == "std"
+            && self.lookup_binding("std").is_none()
+        {
+            if path.len() == 4 && path[1] == "target" {
+                return Ok(Tv::new(Const::Symbol(path.join(".").into()), Ty::Unknown));
+            }
+            let val = self.quiet_check(e, None);
+            return self.val_to_tv(val);
+        }
+        // An array's length is part of its type, even for a runtime array.
+        if name == "length"
+            && let Val::Const(ty, value @ Const::Int(_)) = self.quiet_check(e, None)
+        {
+            return Ok(Tv::new(value, ty));
+        }
+        let base_tv = self.eval(base, None, mode)?;
+        let member = || ast::Ident { name: name.to_string(), span: e.span };
+        match base_tv.value {
+            Const::Desc(d) => {
+                let val = self.describe_member(&d, &member());
+                self.val_to_tv(val)
+            }
+            Const::List(items) if name == "length" => Ok(Tv::new(Const::Int(items.len() as i128), Ty::usize())),
+            Const::Str(s) if name == "length" => Ok(Tv::new(Const::Int(s.len() as i128), Ty::usize())),
+            Const::Struct(id, fields) => {
+                let members = self.members(id);
+                match members.iter().position(|m| m.name.as_deref() == Some(name)) {
+                    Some(i) => match &fields[i] {
+                        Const::Undefined | Const::Unknown => Err(Stop::Unknown),
+                        value => Ok(Tv::new(value.clone(), members[i].ty.clone())),
+                    },
+                    None => Err(Stop::Unknown),
+                }
+            }
+            Const::Ref(..) => {
+                let target = self.deref(&base_tv)?;
+                let Const::Struct(id, _) = &target.value else { return Err(Stop::Unknown) };
+                let members = self.members(*id);
+                let i = members.iter().position(|m| m.name.as_deref() == Some(name)).ok_or(Stop::Unknown)?;
+                let value = read_path(&target.value, &[i])?;
+                if matches!(value, Const::Undefined | Const::Unknown) {
+                    return Err(Stop::Unknown);
+                }
+                Ok(Tv::new(value, members[i].ty.clone()))
+            }
+            Const::Pointer(_) | Const::Address(_) => Err(self.memory_access(&base_tv.ty, mode)),
+            Const::Module(m) => match self.items[m].get(name).copied() {
+                Some(Item::Decl(id)) => self.eval_decl(id, mode),
+                Some(Item::Module(ModRef::Known(m))) => Ok(Tv::new(Const::Module(m), Ty::Unknown)),
+                _ => Err(Stop::Unknown),
+            },
+            Const::Type(Ty::Named(id)) => {
+                let kind = self.types[id].kind;
+                let members = self.members(id);
+                if let Some(i) = members.iter().position(|m| m.name.as_deref() == Some(name))
+                    && matches!(kind, TypeKind::Enum | TypeKind::Errors | TypeKind::Union)
+                {
+                    return Ok(Tv::new(Const::Member(id, i, None), Ty::Named(id)));
+                }
+                let val = self.quiet_check(e, None);
+                self.val_to_tv(val)
+            }
+            Const::Type(_) => {
+                let val = self.quiet_check(e, None);
+                self.val_to_tv(val)
+            }
+            _ => Err(Stop::Unknown),
+        }
+    }
+
+    /// Reading memory through a pointer made from an address: a register,
+    /// or memory that only exists on the target.
+    fn memory_access(&self, ty: &Ty, mode: Mode) -> Stop {
+        match ty {
+            Ty::Pointer(p) if p.volatile => self.runtime(mode, "a volatile access", "runtime", false),
+            _ => self.runtime(mode, "memory at an address", "read at runtime", false),
+        }
+    }
+
+    fn deref(&mut self, pointer: &Tv) -> R<Tv> {
+        let to = match &pointer.ty {
+            Ty::Pointer(p) => p.to.clone(),
+            _ => Ty::Unknown,
+        };
+        match &pointer.value {
+            Const::Ref(frame, name, path) => {
+                let slot = self
+                    .frames
+                    .get(*frame)
+                    .and_then(|f| f.scopes.iter().rev().find_map(|s| s.get(&**name)))
+                    .cloned()
+                    .ok_or(Stop::Unknown)?;
+                Ok(Tv::new(read_path(&slot.value, path)?, to))
+            }
+            _ => Err(Stop::Unknown),
+        }
+    }
+
+    fn eval_index(&mut self, e: &Expr, base: &Expr, index: &Expr, mode: Mode) -> R<Tv> {
+        let b = self.eval(base, None, mode)?;
+        if let Const::Type(_) = b.value {
+            let val = self.quiet_check(e, None);
+            return self.val_to_tv(val);
+        }
+        let Const::Int(i) = self.eval(index, Some(&Ty::usize()), mode)?.value else { return Err(Stop::Unknown) };
+        let (items_len, element) = match (&b.value, &b.ty) {
+            (Const::List(items), Ty::Array(of, _)) => (items.len(), (**of).clone()),
+            (Const::List(items), _) => (items.len(), Ty::Unknown),
+            (Const::Str(s), _) => (s.len(), Ty::Char),
+            (Const::Pointer(_) | Const::Address(_), _) => return Err(self.memory_access(&b.ty, mode)),
+            _ => return Err(Stop::Unknown),
+        };
+        if i < 0 || i as usize >= items_len {
+            let message = format!("index {i} is out of bounds for an array of {items_len}");
+            return Err(self.fail_error(message, index.span));
+        }
+        let value = match &b.value {
+            Const::List(items) => items[i as usize].clone(),
+            Const::Str(s) => Const::Int(s[i as usize] as i128),
+            _ => unreachable!(),
+        };
+        if matches!(value, Const::Undefined | Const::Unknown) {
+            return Err(Stop::Unknown);
+        }
+        Ok(Tv::new(value, element))
+    }
+
+    fn eval_struct_literal(
+        &mut self,
+        ty: &Expr,
+        base: Option<&Expr>,
+        entries: &[ast::Entry],
+        elided: bool,
+        mode: Mode,
+    ) -> R<Tv> {
+        if elided {
+            return Err(Stop::Unknown);
+        }
+        let Val::Type(Ty::Named(id)) = self.quiet_check(ty, None) else { return Err(Stop::Unknown) };
+        if self.types[id].kind != TypeKind::Struct || self.types[id].elided {
+            return Err(Stop::Unknown);
+        }
+        let members = self.members(id);
+        let fields: Vec<Const> = match base {
+            Some(base) => match self.eval(base, Some(&Ty::Named(id)), mode)?.value {
+                Const::Struct(_, fields) => (*fields).clone(),
+                _ => return Err(Stop::Unknown),
+            },
+            None => members.iter().map(|m| if m.name.is_some() { Const::Undefined } else { Const::Int(0) }).collect(),
+        };
+        let mut value = Const::Struct(id, Rc::new(fields));
+        for entry in entries {
+            let i = members
+                .iter()
+                .position(|m| m.name.as_deref() == Some(entry.field.name.as_str()))
+                .ok_or(Stop::Unknown)?;
+            let mut path = vec![i];
+            let mut field_ty = members[i].ty.clone();
+            for index in &entry.indices {
+                let Const::Int(n) = self.eval(index, Some(&Ty::usize()), mode)?.value else {
+                    return Err(Stop::Unknown);
+                };
+                path.push(n as usize);
+                field_ty = match field_ty {
+                    Ty::Array(of, _) => (*of).clone(),
+                    _ => Ty::Unknown,
+                };
+            }
+            let v = self.eval(&entry.value, Some(&field_ty), mode)?;
+            let v = self.convert_declared(v, &field_ty, entry.value.span)?;
+            write_path(&mut value, &path, v.value)?;
+        }
+        Ok(Tv::new(value, Ty::Named(id)))
+    }
+
+    /// A value given to a declared type: a literal takes the type, and an
+    /// integer must fit it.
+    fn convert_declared(&mut self, tv: Tv, declared: &Ty, span: Span) -> R<Tv> {
+        if let Const::Int(n) = tv.value
+            && range(declared).is_some()
+        {
+            if !fits(n, declared) {
+                let shown = self.show(declared);
+                return Err(self.fail_error(format!("{n} does not fit in {shown}"), span));
+            }
+            return Ok(Tv::new(tv.value, declared.clone()));
+        }
+        if declared.is_unknown() || matches!(declared, Ty::Type) {
+            return Ok(tv);
+        }
+        Ok(Tv::new(tv.value, declared.clone()))
+    }
+
+    fn eval_unary(&mut self, e: &Expr, op: UnaryOp, inner: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        match op {
+            UnaryOp::Negate => {
+                let tv = self.eval(inner, expected, mode)?;
+                match tv.value {
+                    Const::Int(n) => self.checked(-n, &tv.ty, e.span),
+                    Const::Float(bits) => Ok(Tv::new(Const::Float((-f64::from_bits(bits)).to_bits()), tv.ty)),
+                    _ => Err(Stop::Unknown),
+                }
+            }
+            UnaryOp::Not => match self.eval(inner, Some(&Ty::Bool), mode)?.value {
+                Const::Bool(b) => Ok(Tv::new(Const::Bool(!b), Ty::Bool)),
+                _ => Err(Stop::Unknown),
+            },
+            UnaryOp::BitNot => {
+                let tv = self.eval(inner, expected, mode)?;
+                match (&tv.value, &tv.ty) {
+                    (Const::Int(n), Ty::Bits(bits)) => {
+                        Ok(Tv::new(Const::Int(!n & ((1i128 << bits) - 1)), tv.ty.clone()))
+                    }
+                    _ => Err(Stop::Unknown),
+                }
+            }
+            UnaryOp::AddressOf => self.address_of(inner, mode),
+            UnaryOp::Deref => {
+                let pointer = self.eval(inner, None, mode)?;
+                match pointer.value {
+                    Const::Ref(..) => self.deref(&pointer),
+                    Const::Pointer(_) | Const::Address(_) => Err(self.memory_access(&pointer.ty, mode)),
+                    _ => Err(Stop::Unknown),
+                }
+            }
+        }
+    }
+
+    /// `&x`: a pointer to a local of the evaluation, or the address of a
+    /// global, which the linker fills in.
+    fn address_of(&mut self, inner: &Expr, mode: Mode) -> R<Tv> {
+        if let Ok((frame, name, path, ty)) = self.place(inner, mode) {
+            let pointer = Ty::pointer(ty, super::ty::Access::ReadWrite);
+            return Ok(Tv::new(Const::Ref(frame, name.into(), Rc::new(path)), pointer));
+        }
+        let mut root = inner;
+        while let ExprKind::Member(base, _) | ExprKind::Index(base, _) | ExprKind::Paren(base) = &root.kind {
+            root = base;
+        }
+        if let ExprKind::Name(name) = &root.kind
+            && self.lookup_binding(name).is_none()
+            && let Some(Item::Decl(id)) = self.lookup_item(self.ctx.module, name)
+            && matches!(self.decls[id].decl.kind, DeclKind::Var { .. })
+        {
+            let ty = match self.quiet_check(inner, None) {
+                Val::Value(v) => v.ty,
+                _ => Ty::Unknown,
+            };
+            return Ok(Tv::new(Const::Address(name.as_str().into()), Ty::pointer(ty, super::ty::Access::ReadWrite)));
+        }
+        match &root.kind {
+            ExprKind::Name(name) if self.lookup_binding(name).is_some() => {
+                Err(self.runtime(mode, name.clone(), "not known at compile time", false))
+            }
+            _ => Err(Stop::Unknown),
+        }
+    }
+
+    /// Where an assignable expression lives in the evaluation: its frame,
+    /// the local's name, the path inside it, and its type.
+    fn place(&mut self, target: &Expr, mode: Mode) -> R<(usize, String, Vec<usize>, Ty)> {
+        match &target.kind {
+            ExprKind::Paren(inner) => self.place(inner, mode),
+            ExprKind::Name(name) => {
+                let slot = self.frame_slot(name).ok_or(Stop::Unknown)?;
+                Ok((self.frames.len() - 1, name.clone(), Vec::new(), slot.ty))
+            }
+            ExprKind::Unary(UnaryOp::Deref, pointer) => self.place_of_pointer(pointer, mode),
+            ExprKind::Member(base, member) => {
+                let (frame, name, mut path, ty) = match self.place(base, mode) {
+                    Ok(place) => place,
+                    Err(_) => self.place_of_pointer(base, mode)?,
+                };
+                let ty = match ty {
+                    Ty::Pointer(p) => {
+                        // A local holding a pointer: follow it.
+                        let pointer = self.eval(base, None, mode)?;
+                        let Const::Ref(frame, name, inner) = pointer.value else { return Err(Stop::Unknown) };
+                        let Ty::Named(id) = p.to.clone() else { return Err(Stop::Unknown) };
+                        let members = self.members(id);
+                        let i = members
+                            .iter()
+                            .position(|m| m.name.as_deref() == Some(member.name.as_str()))
+                            .ok_or(Stop::Unknown)?;
+                        let mut path = (*inner).clone();
+                        path.push(i);
+                        return Ok((frame, name.to_string(), path, members[i].ty.clone()));
+                    }
+                    other => other,
+                };
+                let Ty::Named(id) = ty else { return Err(Stop::Unknown) };
+                let members = self.members(id);
+                let i = members
+                    .iter()
+                    .position(|m| m.name.as_deref() == Some(member.name.as_str()))
+                    .ok_or(Stop::Unknown)?;
+                path.push(i);
+                Ok((frame, name, path, members[i].ty.clone()))
+            }
+            ExprKind::Index(base, index) => {
+                let (frame, name, mut path, ty) = self.place(base, mode)?;
+                let Const::Int(i) = self.eval(index, Some(&Ty::usize()), mode)?.value else {
+                    return Err(Stop::Unknown);
+                };
+                let Ty::Array(of, n) = ty else { return Err(Stop::Unknown) };
+                if i < 0 || i as u64 >= n {
+                    return Err(self.fail_error(format!("index {i} is out of bounds for an array of {n}"), index.span));
+                }
+                path.push(i as usize);
+                Ok((frame, name, path, (*of).clone()))
+            }
+            _ => Err(Stop::Unknown),
+        }
+    }
+
+    fn place_of_pointer(&mut self, pointer: &Expr, mode: Mode) -> R<(usize, String, Vec<usize>, Ty)> {
+        let p = self.eval(pointer, None, mode)?;
+        match (&p.value, &p.ty) {
+            (Const::Ref(frame, name, path), Ty::Pointer(to)) => {
+                Ok((*frame, name.to_string(), (**path).clone(), to.to.clone()))
+            }
+            (Const::Pointer(_) | Const::Address(_), _) => Err(self.memory_access(&p.ty, mode)),
+            _ => Err(Stop::Unknown),
+        }
+    }
+
+    fn store(&mut self, target: &Expr, value: Const, mode: Mode) -> R<()> {
+        let (frame, name, path, _) = self.place(target, mode)?;
+        let slot = self.frames[frame].scopes.iter_mut().rev().find_map(|s| s.get_mut(&name)).ok_or(Stop::Unknown)?;
+        write_path(&mut slot.value, &path, value)
+    }
+
+    /// An integer result checked against its type: overflow is an error at
+    /// compile time.
+    fn checked(&mut self, value: i128, ty: &Ty, span: Span) -> R<Tv> {
+        if !fits(value, ty) {
+            let shown = self.show(ty);
+            return Err(self.fail_error(format!("{value} does not fit in {shown}"), span));
+        }
+        Ok(Tv::new(Const::Int(value), ty.clone()))
+    }
+
+    fn eval_binary(&mut self, e: &Expr, op: BinaryOp, l: &Expr, r: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        use BinaryOp::*;
+        if matches!(op, And | Or) {
+            let a = self.eval(l, Some(&Ty::Bool), mode)?;
+            let b = self.eval(r, Some(&Ty::Bool), mode)?;
+            return match (a.value, b.value) {
+                (Const::Bool(a), Const::Bool(b)) => {
+                    Ok(Tv::new(Const::Bool(if op == And { a && b } else { a || b }), Ty::Bool))
+                }
+                _ => Err(Stop::Unknown),
+            };
+        }
+        let comparison = is_comparison(op);
+        let shift = matches!(op, Shl | Shr);
+        let hint = if comparison { None } else { expected };
+        // A literal takes the type of the other operand.
+        let left_literal = matches!(l.kind, ExprKind::Int(_) | ExprKind::Float(_));
+        let (a, b) = if left_literal && !shift {
+            let b = self.eval(r, hint, mode);
+            let typed =
+                b.as_ref().ok().map(|b| b.ty.clone()).filter(|t| !matches!(t, Ty::IntLiteral | Ty::FloatLiteral));
+            let a = self.eval(l, typed.as_ref().or(hint), mode);
+            (a, b)
+        } else {
+            let a = self.eval(l, hint, mode);
+            let typed =
+                a.as_ref().ok().map(|a| a.ty.clone()).filter(|t| !matches!(t, Ty::IntLiteral | Ty::FloatLiteral));
+            let b = if shift { self.eval(r, None, mode) } else { self.eval(r, typed.as_ref().or(hint), mode) };
+            (a, b)
+        };
+        // The divisor and the shift amount are checked when known, whatever
+        // the other operand.
+        if let Ok(Tv { value: Const::Int(n), .. }) = &b {
+            let n = *n;
+            if matches!(op, Div | Rem) && n == 0 {
+                return Err(self.fail_error("division by zero".into(), e.span));
+            }
+            if shift {
+                let shifted = match &a {
+                    Ok(a) => a.ty.clone(),
+                    Err(_) => match self.quiet_check(l, hint) {
+                        Val::Value(v) => v.ty,
+                        _ => Ty::Unknown,
+                    },
+                };
+                let width = match shifted {
+                    Ty::Int { bits, .. } | Ty::Bits(bits) => Some(bits as i128),
+                    _ => None,
+                };
+                if let Some(width) = width
+                    && n >= width
+                {
+                    return Err(
+                        self.fail_error(format!("shift amount {n} is not smaller than the width {width}"), e.span)
+                    );
+                }
+            }
+        }
+        let (a, b) = (a?, b?);
+        if matches!(a.value, Const::Unknown | Const::Undefined) || matches!(b.value, Const::Unknown | Const::Undefined)
+        {
+            return Err(Stop::Unknown);
+        }
+        if matches!(op, Eq | Ne) {
+            let equal = self.equal(&a.value, &b.value)?;
+            return Ok(Tv::new(Const::Bool(equal == (op == Eq)), Ty::Bool));
+        }
+        if let (Const::Float(_), _) | (_, Const::Float(_)) = (&a.value, &b.value) {
+            return self.float_binary(op, &a, &b);
+        }
+        let (Const::Int(x), Const::Int(y)) = (&a.value, &b.value) else { return Err(Stop::Unknown) };
+        let (x, y) = (*x, *y);
+        if comparison {
+            let result = match op {
+                Lt => x < y,
+                Le => x <= y,
+                Gt => x > y,
+                _ => x >= y,
+            };
+            return Ok(Tv::new(Const::Bool(result), Ty::Bool));
+        }
+        let ty = if shift || !matches!(a.ty, Ty::IntLiteral) { a.ty.clone() } else { b.ty.clone() };
+        let ty = if matches!(ty, Ty::IntLiteral) { self.literal_type(expected, true) } else { ty };
+        let too_large = |c: &mut Self| c.fail_error("the value is too large".into(), e.span);
+        let bits = matches!(ty, Ty::Bits(_));
+        let mask = |v: i128| match &ty {
+            Ty::Bits(n) => v & ((1i128 << n) - 1),
+            _ => v,
+        };
+        let value = match op {
+            Add => x.checked_add(y).ok_or_else(|| too_large(self))?,
+            Sub => x.checked_sub(y).ok_or_else(|| too_large(self))?,
+            Mul => x.checked_mul(y).ok_or_else(|| too_large(self))?,
+            Div => x / y,
+            Rem => x % y,
+            AddWrap | SubWrap | MulWrap => {
+                let raw = match op {
+                    AddWrap => x.wrapping_add(y),
+                    SubWrap => x.wrapping_sub(y),
+                    _ => x.wrapping_mul(y),
+                };
+                let wrapped = wrap(raw, &ty).ok_or(Stop::Unknown)?;
+                return Ok(Tv::new(Const::Int(wrapped), ty));
+            }
+            Shl if bits => mask(x << y),
+            Shl => x
+                .checked_mul(1i128.checked_shl(y as u32).ok_or_else(|| too_large(self))?)
+                .ok_or_else(|| too_large(self))?,
+            Shr => x >> y,
+            BitAnd => x & y,
+            BitOr => x | y,
+            BitXor => x ^ y,
+            _ => return Err(Stop::Unknown),
+        };
+        self.checked(value, &ty, e.span)
+    }
+
+    fn float_binary(&mut self, op: BinaryOp, a: &Tv, b: &Tv) -> R<Tv> {
+        use BinaryOp::*;
+        let (Some(x), Some(y)) = (float(&a.value), float(&b.value)) else { return Err(Stop::Unknown) };
+        let ty = if matches!(a.ty, Ty::Float { .. }) { a.ty.clone() } else { b.ty.clone() };
+        let value = match op {
+            Add => x + y,
+            Sub => x - y,
+            Mul => x * y,
+            Div => x / y,
+            Lt | Le | Gt | Ge => {
+                let result = match op {
+                    Lt => x < y,
+                    Le => x <= y,
+                    Gt => x > y,
+                    _ => x >= y,
+                };
+                return Ok(Tv::new(Const::Bool(result), Ty::Bool));
+            }
+            _ => return Err(Stop::Unknown),
+        };
+        Ok(Tv::new(Const::Float(value.to_bits()), ty))
+    }
+
+    /// Whether two values are equal; unknown when a part is.
+    fn equal(&self, a: &Const, b: &Const) -> R<bool> {
+        match (a, b) {
+            (Const::Unknown | Const::Undefined, _) | (_, Const::Unknown | Const::Undefined) => Err(Stop::Unknown),
+            (Const::Float(x), Const::Float(y)) => Ok(f64::from_bits(*x) == f64::from_bits(*y)),
+            (Const::List(x), Const::List(y)) | (Const::Struct(_, x), Const::Struct(_, y)) => {
+                if x.len() != y.len() {
+                    return Ok(false);
+                }
+                for (p, q) in x.iter().zip(y.iter()) {
+                    if !self.equal(p, q)? {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            }
+            (Const::Member(t, i, p), Const::Member(u, j, q)) => {
+                if t != u || i != j {
+                    return Ok(false);
+                }
+                match (p, q) {
+                    (Some(p), Some(q)) => self.equal(p, q),
+                    _ => Ok(true),
+                }
+            }
+            (Const::Address(_), _) | (_, Const::Address(_)) => Err(Stop::Unknown),
+            _ => Ok(a == b),
+        }
+    }
+
+    // --------------------------------------------------------------- calls
+
+    fn eval_call(&mut self, e: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        // Methods called on a value, and the conversions named on a type.
+        if let ExprKind::Member(base, member) = &callee.kind {
+            let name = member.name.as_str();
+            let base_tv = match self.eval(base, None, mode) {
+                Ok(tv) => tv,
+                Err(Stop::Unknown) => {
+                    // Still evaluate the arguments: a comptime argument
+                    // must be known whatever the receiver.
+                    return Err(Stop::Unknown);
+                }
+                Err(stop) => return Err(stop),
+            };
+            match (&base_tv.value, name) {
+                (Const::Type(t), "from" | "truncate") => {
+                    let [arg] = args else { return Err(Stop::Unknown) };
+                    let value = self.eval(arg, None, mode)?;
+                    let t = t.clone();
+                    return if name == "from" {
+                        self.convert(&t, value, e.span, mode)
+                    } else {
+                        self.truncate(&t, value)
+                    };
+                }
+                (Const::Type(Ty::Named(id)), _) if self.types[*id].kind == TypeKind::Union => {
+                    let id = *id;
+                    let members = self.members(id);
+                    if let Some(i) = members.iter().position(|m| m.name.as_deref() == Some(name)) {
+                        let [arg] = args else { return Err(Stop::Unknown) };
+                        let payload = self.eval(arg, Some(&members[i].ty), mode)?;
+                        let payload = self.convert_declared(payload, &members[i].ty, arg.span)?;
+                        return Ok(Tv::new(Const::Member(id, i, Some(Rc::new(payload.value))), Ty::Named(id)));
+                    }
+                }
+                (Const::Str(s), "equals") => {
+                    let [arg] = args else { return Err(Stop::Unknown) };
+                    let other = self.eval(arg, Some(&Ty::Str), mode)?;
+                    let Const::Str(t) = other.value else { return Err(Stop::Unknown) };
+                    return Ok(Tv::new(Const::Bool(*s == t), Ty::Bool));
+                }
+                (Const::Type(_) | Const::Module(_) | Const::Desc(_), _) => {}
+                _ => {
+                    // A function named on the value's type, with the value
+                    // as receiver.
+                    let receiver_type = match &base_tv.ty {
+                        Ty::Pointer(p) => p.to.clone(),
+                        other => other.clone(),
+                    };
+                    if let Ty::Named(id) = receiver_type
+                        && let Some(decl) = self.namespace_entry(id, name)
+                    {
+                        let info = self.signature(decl, Some(id));
+                        let receiver = match info.params.first().map(|p| &p.ty) {
+                            Some(Ty::Pointer(_)) if !matches!(base_tv.ty, Ty::Pointer(_)) => {
+                                self.address_of(base, mode)?
+                            }
+                            _ => base_tv,
+                        };
+                        if mode == Mode::Fold {
+                            return Err(Stop::Unknown);
+                        }
+                        let mut values = vec![receiver];
+                        for (arg, param) in args.iter().zip(info.params.iter().skip(1)) {
+                            values.push(self.eval(arg, Some(&param.ty), mode)?);
+                        }
+                        return self.call(decl, Some(id), values, e.span, mode);
+                    }
+                    return Err(Stop::Unknown);
+                }
+            }
+        }
+        if let ExprKind::Name(name) = &callee.kind
+            && self.frame_slot(name).is_none()
+            && self.lookup_binding(name).is_none()
+            && self.lookup_item(self.ctx.module, name).is_none()
+        {
+            match name.as_str() {
+                "panic" => {
+                    if mode == Mode::Fold {
+                        return Err(Stop::Unknown);
+                    }
+                    let message = match args.first().map(|a| self.eval(a, Some(&Ty::Str), mode)) {
+                        Some(Ok(Tv { value: Const::Str(s), .. })) => String::from_utf8_lossy(&s).into_owned(),
+                        _ => String::new(),
+                    };
+                    return Err(Stop::Panic(message));
+                }
+                "assert" => {
+                    let [arg] = args else { return Err(Stop::Unknown) };
+                    return match self.eval(arg, Some(&Ty::Bool), mode)?.value {
+                        Const::Bool(false) => Err(self.fail_error("the assertion is false".into(), arg.span)),
+                        _ => Ok(Tv::new(Const::Void, Ty::Void)),
+                    };
+                }
+                _ => {}
+            }
+        }
+        let f = match self.eval(callee, None, mode) {
+            Ok(f) => f,
+            Err(Stop::Unknown) => {
+                let val = self.quiet_check(e, expected);
+                return self.val_to_tv(val);
+            }
+            Err(stop) => return Err(stop),
+        };
+        match f.value {
+            Const::Function(decl, instance) => {
+                let info = self.signature(decl, instance);
+                let mut values = Vec::new();
+                let mut bound: HashMap<String, Ty> = HashMap::new();
+                for (arg, param) in args.iter().zip(&info.params) {
+                    let expected = substitute(&param.ty, &bound);
+                    let param_mode = if param.comptime { Mode::Comptime } else { mode };
+                    let value = self.eval(arg, Some(&expected), param_mode)?;
+                    if param.type_param
+                        && let Const::Type(t) = &value.value
+                    {
+                        bound.insert(param.name.clone(), t.clone());
+                    }
+                    values.push(value);
+                }
+                if mode == Mode::Fold {
+                    return Err(Stop::Unknown);
+                }
+                self.call(decl, instance, values, e.span, mode)
+            }
+            Const::Symbol(s) if &*s == "@build.has_option" => {
+                let [arg] = args else { return Err(Stop::Unknown) };
+                let Const::Str(name) = self.eval(arg, Some(&Ty::Str), mode)?.value else { return Err(Stop::Unknown) };
+                let defined = super::ty::reference_option(&String::from_utf8_lossy(&name)).is_some();
+                Ok(Tv::new(Const::Bool(defined), Ty::Bool))
+            }
+            Const::Type(_) => {
+                // A specialization of a generic type.
+                let val = self.quiet_check(e, expected);
+                self.val_to_tv(val)
+            }
+            _ => Err(Stop::Unknown),
+        }
+    }
+
+    /// Calls a function at compile time.
+    fn call(&mut self, decl: DeclId, instance: Option<TypeId>, args: Vec<Tv>, span: Span, mode: Mode) -> R<Tv> {
+        let entry = self.decls[decl].decl.clone();
+        let DeclKind::Function { name, params, body, .. } = &entry.kind else { return Err(Stop::Unknown) };
+        let fn_name = name.name.clone();
+        if entry.qualifiers.external.is_some() {
+            return Err(self.runtime(mode, fn_name, "an external function", true));
+        }
+        if entry.qualifiers.runtime {
+            return Err(self.runtime(mode, fn_name, "a runtime function", true));
+        }
+        let Some(body) = body else { return Err(Stop::Unknown) };
+        self.step(span)?;
+        if self.frames.len() > 200 {
+            return Err(self.fail_error("the evaluation nests calls too deeply".into(), span));
+        }
+        let info = self.signature(decl, instance);
+        let mut ctx = match instance {
+            Some(instance) => self.instance_ctx(instance),
+            None => self.decl_ctx(decl),
+        };
+        let mut scope = HashMap::new();
+        let mut frame = Frame { scopes: vec![HashMap::new()] };
+        let mut bound: HashMap<String, Ty> = HashMap::new();
+        for ((param, pinfo), arg) in params.iter().zip(&info.params).zip(args) {
+            if pinfo.type_param {
+                let Const::Type(t) = arg.value else { return Err(Stop::Unknown) };
+                bound.insert(param.name.name.clone(), t.clone());
+                scope.insert(param.name.name.clone(), Binding::TypeParam(t));
+                continue;
+            }
+            let ty = substitute(&pinfo.ty, &bound);
+            let arg = self.convert_declared(arg, &ty, span)?;
+            frame.scopes[0].insert(param.name.name.clone(), Slot { ty, value: arg.value });
+        }
+        let returns = substitute(&info.returns, &bound);
+        ctx.scopes.push(scope);
+        ctx.returns = Some(returns.clone());
+        self.frames.push(frame);
+        let result = self.in_ctx(ctx, |c| c.exec_block(body, Mode::Comptime));
+        self.frames.pop();
+        let with_chain = |mut chain: Vec<String>| {
+            chain.insert(0, fn_name.clone());
+            chain
+        };
+        match result {
+            Ok(()) => Ok(Tv::new(Const::Void, Ty::Void)),
+            Err(Stop::Return(tv)) => self.convert_declared(tv, &returns, span),
+            Err(Stop::Runtime { subject, is, function, chain }) => {
+                Err(Stop::Runtime { subject, is, function, chain: with_chain(chain) })
+            }
+            Err(Stop::Error { message, span, chain }) => Err(Stop::Error { message, span, chain: with_chain(chain) }),
+            Err(Stop::Break(_) | Stop::Continue(_)) => Err(Stop::Unknown),
+            Err(other) => Err(other),
+        }
+    }
+
+    // ---------------------------------------------------------- conversions
+
+    /// `T.from(x)` at compile time: it keeps the value between numbers, the
+    /// bits between bits and other types, and fails as at runtime.
+    fn convert(&mut self, to: &Ty, arg: Tv, span: Span, mode: Mode) -> R<Tv> {
+        let result = |v: Const| Ok(Tv::new(v, to.clone()));
+        match (to, &arg.ty, &arg.value) {
+            (_, _, Const::Unknown | Const::Undefined) => Err(Stop::Unknown),
+            (Ty::Int { .. } | Ty::Bits(_) | Ty::Char, Ty::Pointer(_), Const::Pointer(address)) => {
+                result(Const::Int(*address as i128))
+            }
+            (Ty::Int { .. }, _, Const::Address(_)) => {
+                Err(self.fail_error("an address is not known at compile time: the linker fixes it".into(), span))
+            }
+            (Ty::Pointer(_), _, Const::Int(address)) => result(Const::Pointer(*address as u64)),
+            (Ty::Named(id), _, Const::Int(address)) if self.optional_pointer(*id) => {
+                let id = *id;
+                let members = self.members(id);
+                let none = members.iter().position(|m| m.name.as_deref() == Some("none")).unwrap_or(0);
+                let some = members.iter().position(|m| m.name.as_deref() == Some("some")).unwrap_or(1);
+                result(if *address == 0 {
+                    Const::Member(id, none, None)
+                } else {
+                    Const::Member(id, some, Some(Rc::new(Const::Pointer(*address as u64))))
+                })
+            }
+            (Ty::Named(id), _, Const::Int(v)) if self.types[*id].kind == TypeKind::Enum => {
+                let id = *id;
+                let values = self.enum_values(id);
+                match values.iter().position(|w| *w == Some(*v)) {
+                    Some(i) => result(Const::Member(id, i, None)),
+                    None => Err(self.prelude_error("EnumError", "no_member")),
+                }
+            }
+            (Ty::Int { .. } | Ty::Bits(_), Ty::Named(id), Const::Member(_, i, None))
+                if self.types[*id].kind == TypeKind::Enum =>
+            {
+                let values = self.enum_values(*id);
+                values.get(*i).copied().flatten().map_or(Err(Stop::Unknown), |v| result(Const::Int(v)))
+            }
+            (Ty::Int { signed, bits }, Ty::Bits(_), Const::Int(v)) => {
+                // Reinterprets the same bits.
+                let v = if *signed && *v >= 1i128 << (bits - 1) { v - (1i128 << bits) } else { *v };
+                result(Const::Int(v))
+            }
+            (Ty::Bits(bits), Ty::Int { .. } | Ty::IntLiteral, Const::Int(v)) => {
+                result(Const::Int(v.rem_euclid(1i128 << bits)))
+            }
+            (Ty::Int { .. } | Ty::Char, _, Const::Int(v)) => {
+                if fits(*v, to) {
+                    result(Const::Int(*v))
+                } else {
+                    Err(self.prelude_error("ConversionError", "out_of_range"))
+                }
+            }
+            (Ty::Float { .. }, _, Const::Int(v)) => result(Const::Float((*v as f64).to_bits())),
+            (Ty::Float { .. }, _, Const::Float(bits)) => result(Const::Float(*bits)),
+            (Ty::Int { .. }, _, Const::Float(bits)) => {
+                let x = f64::from_bits(*bits).trunc();
+                if x.is_nan() || !fits(x as i128, to) {
+                    Err(self.prelude_error("ConversionError", "out_of_range"))
+                } else {
+                    result(Const::Int(x as i128))
+                }
+            }
+            _ => {
+                let _ = mode;
+                Err(Stop::Unknown)
+            }
+        }
+    }
+
+    fn truncate(&mut self, to: &Ty, arg: Tv) -> R<Tv> {
+        match arg.value {
+            Const::Int(v) => Ok(Tv::new(Const::Int(wrap(v, to).ok_or(Stop::Unknown)?), to.clone())),
+            _ => Err(Stop::Unknown),
+        }
+    }
+
+    /// An error of the prelude, such as `EnumError.no_member`, as a failure.
+    fn prelude_error(&mut self, set: &str, member: &str) -> Stop {
+        let Some(Item::Decl(decl)) = self.lookup_item(0, set) else { return Stop::Unknown };
+        let id = self.instantiate(decl, Vec::new());
+        let members = self.members(id);
+        let i = members.iter().position(|m| m.name.as_deref() == Some(member)).unwrap_or(0);
+        Stop::Fail(Tv::new(Const::Member(id, i, None), Ty::Named(id)))
+    }
+
+    // ----------------------------------------------------------- statements
+
+    pub fn exec_block(&mut self, block: &Block, mode: Mode) -> R<()> {
+        self.push_scope();
+        let mut deferred: Vec<(&Stmt, bool)> = Vec::new();
+        let mut result = Ok(());
+        for stmt in &block.items {
+            if let StmtKind::Defer { on_error, body } = &stmt.kind {
+                deferred.push((body, *on_error));
+                continue;
+            }
+            result = self.exec_stmt(stmt, mode);
+            if result.is_err() {
+                break;
+            }
+        }
+        let failing = matches!(result, Err(Stop::Fail(_)));
+        for (body, on_error) in deferred.into_iter().rev() {
+            if on_error && !failing {
+                continue;
+            }
+            if let Err(stop) = self.exec_stmt(body, mode) {
+                result = Err(stop);
+            }
+        }
+        self.pop_frame_scope();
+        result
+    }
+
+    fn exec_stmt(&mut self, stmt: &Stmt, mode: Mode) -> R<()> {
+        match &stmt.kind {
+            StmtKind::Decl(decl) => {
+                if let DeclKind::Var { ty, name, init } = &decl.kind {
+                    let declared = self.resolve_type(ty);
+                    let value = match init {
+                        Some(init) => {
+                            let tv = self.eval(init, Some(&declared), mode)?;
+                            self.convert_declared(tv, &declared, init.span)?.value
+                        }
+                        None => Const::Undefined,
+                    };
+                    self.bind(&name.name, Tv::new(value, declared));
+                }
+                Ok(())
+            }
+            StmtKind::Expr(e) | StmtKind::Discard(e) => self.eval(e, None, mode).map(|_| ()),
+            StmtKind::Assign { target, op, value } => {
+                let (_, _, _, ty) = self.place(target, mode)?;
+                let new = match op {
+                    ast::AssignOp::Assign => {
+                        let tv = self.eval(value, Some(&ty), mode)?;
+                        self.convert_declared(tv, &ty, value.span)?
+                    }
+                    other => {
+                        let binary = compound(*other);
+                        let e = Expr {
+                            kind: ExprKind::Binary(binary, Box::new(target.clone()), Box::new(value.clone())),
+                            span: stmt.span,
+                        };
+                        self.eval(&e, Some(&ty), mode)?
+                    }
+                };
+                self.store(target, new.value, mode)
+            }
+            StmtKind::If { condition, then, otherwise } | StmtKind::ComptimeIf { condition, then, otherwise } => {
+                match self.eval(condition, Some(&Ty::Bool), mode)?.value {
+                    Const::Bool(true) => self.exec_block(then, mode),
+                    Const::Bool(false) => match otherwise {
+                        Some(otherwise) => self.exec_stmt(otherwise, mode),
+                        None => Ok(()),
+                    },
+                    _ => Err(Stop::Unknown),
+                }
+            }
+            StmtKind::While { label, condition, body } => loop {
+                self.step(stmt.span)?;
+                match self.eval(condition, Some(&Ty::Bool), mode)?.value {
+                    Const::Bool(true) => {}
+                    Const::Bool(false) => return Ok(()),
+                    _ => return Err(Stop::Unknown),
+                }
+                if self.loop_body(body, label, mode)? {
+                    return Ok(());
+                }
+            },
+            StmtKind::Loop { label, body } => loop {
+                self.step(stmt.span)?;
+                if self.loop_body(body, label, mode)? {
+                    return Ok(());
+                }
+            },
+            StmtKind::For(f) => self.exec_for(f, stmt.span, mode),
+            StmtKind::Match(m) => {
+                let scrutinee = self.eval(&m.scrutinee, None, mode)?;
+                self.eval_match(m, scrutinee, None, mode).map(|_| ())
+            }
+            StmtKind::Block(block) | StmtKind::Critical(block) => self.exec_block(block, mode),
+            StmtKind::Return(value) => {
+                let returns = self.ctx.returns.clone();
+                let tv = match value {
+                    Some(v) => self.eval(v, returns.as_ref(), mode)?,
+                    None => Tv::new(Const::Void, Ty::Void),
+                };
+                Err(Stop::Return(tv))
+            }
+            StmtKind::Fail(e) => {
+                let error = self.eval(e, None, mode)?;
+                Err(Stop::Fail(error))
+            }
+            StmtKind::Break(label) => Err(Stop::Break(label.as_ref().map(|l| l.name.clone()))),
+            StmtKind::Continue(label) => Err(Stop::Continue(label.as_ref().map(|l| l.name.clone()))),
+            StmtKind::Defer { .. } => Ok(()),
+            StmtKind::Elided => Err(Stop::Unknown),
+        }
+    }
+
+    /// Runs a loop's body once; true when the loop ends.
+    fn loop_body(&mut self, body: &Block, label: &Option<ast::Ident>, mode: Mode) -> R<bool> {
+        let ours = |l: &Option<String>| l.is_none() || l.as_deref() == label.as_ref().map(|l| l.name.as_str());
+        match self.exec_block(body, mode) {
+            Ok(()) => Ok(false),
+            Err(Stop::Break(l)) if ours(&l) => Ok(true),
+            Err(Stop::Continue(l)) if ours(&l) => Ok(false),
+            Err(stop) => Err(stop),
+        }
+    }
+
+    fn exec_for(&mut self, f: &ast::For, span: Span, mode: Mode) -> R<()> {
+        let declared = self.resolve_type(&f.element.0);
+        let elements: Vec<Tv> = match &f.range_end {
+            Some(end) => {
+                let (Const::Int(low), Const::Int(high)) =
+                    (self.eval(&f.source, Some(&declared), mode)?.value, self.eval(end, Some(&declared), mode)?.value)
+                else {
+                    return Err(Stop::Unknown);
+                };
+                if high - low > COMPTIME_LIMIT as i128 {
+                    return Err(self.fail_error("the evaluation passes @build.comptime_limit".into(), span));
+                }
+                (low..high).map(|i| Tv::new(Const::Int(i), declared.clone())).collect()
+            }
+            None => {
+                let source = self.eval(&f.source, None, mode)?;
+                let element = match &source.ty {
+                    Ty::Array(of, _) => (**of).clone(),
+                    Ty::Str => Ty::Char,
+                    _ => declared.clone(),
+                };
+                match source.value {
+                    Const::List(items) => items.iter().map(|v| Tv::new(v.clone(), element.clone())).collect(),
+                    Const::Str(s) => s.iter().map(|b| Tv::new(Const::Int(*b as i128), Ty::Char)).collect(),
+                    _ => return Err(Stop::Unknown),
+                }
+            }
+        };
+        for (i, element) in elements.into_iter().enumerate() {
+            self.step(span)?;
+            self.push_scope();
+            if let Some((ty, name)) = &f.index {
+                let ty = self.resolve_type(ty);
+                self.bind(&name.name, Tv::new(Const::Int(i as i128), ty));
+            }
+            self.bind(&f.element.1.name, element);
+            let done = self.loop_body(&f.body, &f.label, mode);
+            self.pop_frame_scope();
+            if done? {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Evaluates a `match`: the first arm whose pattern matches.
+    fn eval_match(&mut self, m: &Match, scrutinee: Tv, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        for arm in &m.arms {
+            let mut bound = None;
+            let mut matched = arm.patterns.is_empty();
+            for pattern in &arm.patterns {
+                if let Some(binding) = self.pattern_matches(pattern, &scrutinee, mode)? {
+                    matched = true;
+                    bound = binding;
+                    break;
+                }
+            }
+            if !matched {
+                continue;
+            }
+            self.push_scope();
+            if let Some((name, tv)) = bound {
+                self.bind(&name, tv);
+            }
+            let result = match &arm.body {
+                ArmBody::Expr(e) => self.eval(e, expected, mode),
+                ArmBody::Block(block) => self.exec_block(block, mode).map(|_| Tv::new(Const::Void, Ty::Void)),
+                ArmBody::Fail(e) => {
+                    let error = self.eval(e, None, mode)?;
+                    Err(Stop::Fail(error))
+                }
+                ArmBody::Return(value) => {
+                    let returns = self.ctx.returns.clone();
+                    let tv = match value {
+                        Some(v) => self.eval(v, returns.as_ref(), mode)?,
+                        None => Tv::new(Const::Void, Ty::Void),
+                    };
+                    Err(Stop::Return(tv))
+                }
+                ArmBody::Break(label) => Err(Stop::Break(label.as_ref().map(|l| l.name.clone()))),
+                ArmBody::Continue(label) => Err(Stop::Continue(label.as_ref().map(|l| l.name.clone()))),
+            };
+            self.pop_frame_scope();
+            return result;
+        }
+        Err(Stop::Unknown)
+    }
+
+    /// Whether a pattern matches a value: None when it does not, and the
+    /// binding it makes when it does.
+    #[allow(clippy::type_complexity)]
+    pub fn pattern_matches(
+        &mut self,
+        pattern: &Pattern,
+        scrutinee: &Tv,
+        mode: Mode,
+    ) -> R<Option<Option<(String, Tv)>>> {
+        match pattern {
+            Pattern::Value(e) => {
+                let value = self.eval(e, Some(&scrutinee.ty), mode)?;
+                let equal = match (&value.value, &scrutinee.value) {
+                    // A union member without its payload matches the tag.
+                    (Const::Member(t, i, None), Const::Member(u, j, _)) => t == u && i == j,
+                    _ => self.equal(&value.value, &scrutinee.value)?,
+                };
+                Ok(equal.then_some(None))
+            }
+            Pattern::Range { low, high, inclusive } => {
+                let Const::Int(v) = scrutinee.value else { return Err(Stop::Unknown) };
+                let Const::Int(l) = self.eval(low, Some(&scrutinee.ty), mode)?.value else { return Err(Stop::Unknown) };
+                let above = v >= l;
+                let below = match high {
+                    Some(high) => {
+                        let Const::Int(h) = self.eval(high, Some(&scrutinee.ty), mode)?.value else {
+                            return Err(Stop::Unknown);
+                        };
+                        if *inclusive { v <= h } else { v < h }
+                    }
+                    None => true,
+                };
+                Ok((above && below).then_some(None))
+            }
+            Pattern::Binding { member, ty, name } => {
+                let Const::Member(t, i, None) = self.eval(member, Some(&scrutinee.ty), mode)?.value else {
+                    return Err(Stop::Unknown);
+                };
+                let Const::Member(u, j, Some(payload)) = &scrutinee.value else { return Ok(None) };
+                if t != *u || i != *j {
+                    return Ok(None);
+                }
+                let declared = self.resolve_type(ty);
+                if matches!(declared, Ty::Pointer(_)) {
+                    return Err(Stop::Unknown);
+                }
+                Ok(Some(Some((name.name.clone(), Tv::new((**payload).clone(), declared)))))
+            }
+        }
+    }
+}
+
+impl Checker<'_> {
+    /// The arm a `comptime match` takes, when its value is known.
+    pub fn comptime_arm(&mut self, m: &Match) -> Option<usize> {
+        if self.frames.is_empty() {
+            self.steps = 0;
+        }
+        let scrutinee = match self.eval(&m.scrutinee, None, Mode::Comptime) {
+            Ok(tv) => tv,
+            Err(stop) => {
+                self.report_stop(stop, m.scrutinee.span, "");
+                return None;
+            }
+        };
+        for (index, arm) in m.arms.iter().enumerate() {
+            if arm.patterns.is_empty() {
+                return Some(index);
+            }
+            for pattern in &arm.patterns {
+                match self.pattern_matches(pattern, &scrutinee, Mode::Comptime) {
+                    Ok(Some(_)) => return Some(index),
+                    Ok(None) => {}
+                    Err(_) => return None,
+                }
+            }
+        }
+        None
+    }
+}
+
+fn compound(op: ast::AssignOp) -> BinaryOp {
+    use ast::AssignOp as A;
+    match op {
+        A::Add => BinaryOp::Add,
+        A::Sub => BinaryOp::Sub,
+        A::Mul => BinaryOp::Mul,
+        A::Div => BinaryOp::Div,
+        A::Rem => BinaryOp::Rem,
+        A::AddWrap => BinaryOp::AddWrap,
+        A::SubWrap => BinaryOp::SubWrap,
+        A::MulWrap => BinaryOp::MulWrap,
+        A::BitAnd => BinaryOp::BitAnd,
+        A::BitOr => BinaryOp::BitOr,
+        A::BitXor => BinaryOp::BitXor,
+        A::Shl => BinaryOp::Shl,
+        A::Shr => BinaryOp::Shr,
+        A::Assign => BinaryOp::Eq,
+    }
+}

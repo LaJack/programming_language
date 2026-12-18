@@ -203,9 +203,24 @@ impl Checker<'_> {
             }
             ExprKind::Member(base, member) => self.check_member(e, base, member),
             ExprKind::NamedMember(base, name) => {
-                self.check_expr(base, None);
-                self.value_of(name, None);
-                Val::Unknown
+                self.expect(name, &Ty::Str);
+                match self.comptime_eval(name, Some(&Ty::Str), "") {
+                    Const::Str(text) => {
+                        let member = ast::Ident { name: String::from_utf8_lossy(&text).into_owned(), span: name.span };
+                        let saved = self.ctx.clone();
+                        let result = match self.check_expr(base, None) {
+                            Val::Value(v) => self.value_member(v, &member),
+                            Val::Type(t) => self.type_member(&t, &member),
+                            _ => Val::Unknown,
+                        };
+                        self.ctx = saved;
+                        result
+                    }
+                    _ => {
+                        self.check_expr(base, None);
+                        Val::Unknown
+                    }
+                }
             }
             ExprKind::Call(callee, args) => self.check_call(e, callee, args, expected),
             ExprKind::Index(base, index) => self.check_index(base, index),
@@ -249,8 +264,15 @@ impl Checker<'_> {
             }
             ExprKind::Unary(op, inner) => self.check_unary(e, *op, inner, expected),
             ExprKind::Binary(op, l, r) => self.check_binary(e, *op, l, r, expected),
-            ExprKind::Try(inner) | ExprKind::Comptime(inner) | ExprKind::Paren(inner) => {
-                self.check_expr(inner, expected)
+            ExprKind::Try(inner) | ExprKind::Paren(inner) => self.check_expr(inner, expected),
+            // Evaluated at compile time, and replaced by its value.
+            ExprKind::Comptime(inner) => {
+                let checked = self.check_expr(inner, expected);
+                let value = self.comptime_eval(inner, expected, "");
+                match checked {
+                    Val::Value(v) => Val::Const(v.ty, value),
+                    other => other,
+                }
             }
             ExprKind::Catch { expr, binding, handler } => {
                 let v = self.value_of(expr, expected);
@@ -398,6 +420,13 @@ impl Checker<'_> {
             self.stdout_use = Some((self.ctx.module, e.span));
         }
         let name = member.name.as_str();
+        if let Some(path) = path_of(e)
+            && path.len() == 4
+            && path[..2] == ["std", "target"]
+            && self.lookup_binding("std").is_none()
+        {
+            return Val::Const(Ty::Unknown, Const::Symbol(path.join(".").into()));
+        }
         match self.check_expr(base, None) {
             Val::Module(ModRef::Unknown)
             | Val::Unknown
@@ -474,7 +503,8 @@ impl Checker<'_> {
                     if entry.qualifiers.comptime
                         && let Some(init) = init
                     {
-                        let value = self.in_ctx(ctx, |c| c.const_eval(init));
+                        let declared = ty.clone();
+                        let value = self.in_ctx(ctx, |c| c.comptime_eval(init, Some(&declared), ""));
                         return Val::Const(ty, value);
                     }
                     Val::Value(Value { ty, place: Some(false) })
@@ -548,6 +578,18 @@ impl Checker<'_> {
                 Val::Type(self.builtin_generic(name, &values, e.span))
             }
             Val::Builtin(builtin) => self.call_builtin(e, builtin, args, expected),
+            Val::Const(_, Const::Symbol(s)) if &*s == "@build.has_option" => {
+                for arg in args {
+                    self.expect(arg, &Ty::Str);
+                }
+                let value = match args.first().map(|a| self.comptime_eval(a, Some(&Ty::Str), "")) {
+                    Some(Const::Str(name)) => {
+                        Const::Bool(ty::reference_option(&String::from_utf8_lossy(&name)).is_some())
+                    }
+                    _ => Const::Unknown,
+                };
+                Val::Const(Ty::Bool, value)
+            }
             Val::Value(Value { ty: Ty::Function(sig), .. }) => {
                 if args.len() != sig.params.len() {
                     self.error(e.span, format!("expected {} arguments, found {}", sig.params.len(), args.len()));
@@ -571,7 +613,7 @@ impl Checker<'_> {
     fn comptime_argument(&mut self, arg: &Expr) -> Const {
         match self.check_expr(arg, None) {
             Val::Type(t) => Const::Type(t),
-            _ => self.const_eval(arg),
+            _ => self.comptime_eval(arg, None, ""),
         }
     }
 
@@ -616,7 +658,12 @@ impl Checker<'_> {
                 continue;
             }
             self.expect(arg, &ty);
+            // The argument of a comptime parameter is known at compile time.
+            if param.comptime {
+                self.comptime_eval(arg, Some(&ty), "");
+            }
         }
+        self.check_specialization(decl, instance, &bound, e.span);
         Val::Value(Value::of(substitute(&info.returns, &bound)))
     }
 
@@ -632,8 +679,14 @@ impl Checker<'_> {
                 if let Some(arg) = one(self, "assert") {
                     let outer = std::mem::replace(&mut self.in_assertion, true);
                     self.expect(&arg, &Ty::Bool);
-                    // A condition known at compile time is checked now.
-                    if self.const_eval(&arg) == Const::Bool(false) {
+                    // A condition known at compile time is checked now; at
+                    // module level, it must be known.
+                    let value = if self.module_level {
+                        self.comptime_eval(&arg, Some(&Ty::Bool), "")
+                    } else {
+                        self.fold(&arg, Some(&Ty::Bool))
+                    };
+                    if value == Const::Bool(false) {
                         self.error(arg.span, "the assertion is false");
                     }
                     self.in_assertion = outer;
@@ -721,7 +774,8 @@ impl Checker<'_> {
         let is_byte = |t: &Ty| matches!(t, Ty::Bits(8) | Ty::Int { bits: 8, .. });
         match (to, from) {
             (Ty::Pointer(p), f) if f.is_integer() => {
-                if self.const_eval(arg) == Const::Int(0) {
+                let address = self.comptime_eval(arg, Some(&Ty::usize()), "the address must be known at compile time");
+                if address == Const::Int(0) {
                     self.error(arg.span, "address 0 is not a pointer");
                 }
                 if p.volatile
@@ -1104,6 +1158,8 @@ impl Checker<'_> {
                 let shown = self.show(&a.ty);
                 self.error(e.span, format!("{shown} cannot be shifted"));
             }
+            // Operations on comptime values are evaluated at compile time.
+            self.fold(e, Some(&a.ty));
             return value(a.ty);
         }
         let comparison = is_comparison(op);
@@ -1132,6 +1188,9 @@ impl Checker<'_> {
         };
         if let Some(message) = self.operator_error(op, &ty) {
             self.error(e.span, message);
+        } else {
+            // Operations on comptime values are evaluated at compile time.
+            self.fold(e, if comparison { None } else { Some(&ty) });
         }
         value(if comparison { Ty::Bool } else { ty })
     }
@@ -1158,6 +1217,7 @@ impl Checker<'_> {
             }
             Ty::Float { .. } | Ty::FloatLiteral => None,
             Ty::Bool if equality => None,
+            Ty::Bool if arithmetic || ordering => Some("bool has no arithmetic".into()),
             Ty::Char if arithmetic || bitwise => Some("char has no arithmetic".into()),
             Ty::Char => None,
             Ty::Pointer(_) if arithmetic => Some("pointers have no arithmetic".into()),

@@ -1,7 +1,7 @@
 //! Source text, byte spans and line lookup.
 
 /// A byte range in a source text.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Span {
     pub start: usize,
     pub end: usize,

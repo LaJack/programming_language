@@ -7,6 +7,7 @@
 //! gets its other lines checked.
 
 mod decl;
+pub mod eval;
 mod expr;
 mod layout;
 mod reflect;
@@ -176,6 +177,21 @@ pub struct Checker<'d> {
     /// Whether the checker is in an assertion's condition, where
     /// `@f.stack_size` may be read.
     pub in_assertion: bool,
+    /// The functions being evaluated at compile time, innermost last.
+    pub frames: Vec<eval::Frame>,
+    /// Calls and loop iterations of the current evaluation.
+    pub steps: u64,
+    pub global_values: HashMap<DeclId, eval::GlobalValue>,
+    /// Inside a branch whose comptime condition is not known: both branches
+    /// are checked, and a comptime panic is not reported.
+    pub speculative: u32,
+    /// Checking a module's top-level statements, where an assertion is a
+    /// compile-time context.
+    pub module_level: bool,
+    /// The specializations checked, with the errors found in each.
+    #[allow(clippy::type_complexity)]
+    pub specializations: HashMap<(DeclId, Option<TypeId>, Vec<(String, Ty)>), Vec<String>>,
+    pub generic_errors: HashMap<DeclId, std::collections::HashSet<(Span, String)>>,
 }
 
 impl<'d> Checker<'d> {
@@ -197,6 +213,13 @@ impl<'d> Checker<'d> {
             layouts: HashMap::new(),
             evaluated: Vec::new(),
             in_assertion: false,
+            frames: Vec::new(),
+            steps: 0,
+            global_values: HashMap::new(),
+            speculative: 0,
+            module_level: false,
+            specializations: HashMap::new(),
+            generic_errors: HashMap::new(),
         }
     }
 
@@ -209,7 +232,10 @@ impl<'d> Checker<'d> {
     }
 
     pub fn undeclared(&mut self, span: Span, name: &str) {
-        self.diags.push(Diagnostic::undeclared(span, format!("`{name}` is not declared")));
+        let message = format!("`{name}` is not declared");
+        if !self.diags.iter().any(|d| d.span == span && d.message == message) {
+            self.diags.push(Diagnostic::undeclared(span, message));
+        }
     }
 
     pub fn show(&self, ty: &Ty) -> String {

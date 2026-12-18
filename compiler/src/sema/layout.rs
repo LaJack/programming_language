@@ -169,7 +169,7 @@ impl Checker<'_> {
             Annotation::Align(e) => Some(e.clone()),
             _ => None,
         })?;
-        match self.const_eval(&expr) {
+        match self.comptime_eval(&expr, Some(&Ty::usize()), "") {
             Const::Int(n) if n > 0 && (n as u64).is_power_of_two() => Some(n as u64),
             Const::Int(_) => {
                 self.error(expr.span, "an alignment is a power of two");
@@ -383,7 +383,7 @@ impl Checker<'_> {
             .iter()
             .map(|m| match &m.value {
                 Some(ast::Expr { kind: ast::ExprKind::Int(text), .. }) => int_value(text),
-                Some(e) => match self.in_ctx(ctx.clone(), |c| c.const_eval(e)) {
+                Some(e) => match self.in_ctx(ctx.clone(), |c| c.comptime_eval(e, None, "")) {
                     Const::Int(n) => Some(n),
                     _ => None,
                 },

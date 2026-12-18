@@ -4,7 +4,10 @@
 use std::rc::Rc;
 
 use super::expr::{Val, path_of};
-use super::ty::{Access, Const, Desc, REFERENCE_CPU, Ty, TypeId};
+use super::ty::{
+    Access, COMPTIME_LIMIT, Const, Desc, REFERENCE_ASSERTIONS, REFERENCE_CHECKED, REFERENCE_CPU, REFERENCE_SOFT_FLOAT,
+    Ty, TypeId, reference_option,
+};
 use super::{Checker, DeclId, TypeKind, decl_name, decl_params};
 use crate::ast::{self, Annotation, DeclKind, Expr, ExprKind};
 
@@ -20,6 +23,10 @@ fn size(n: u64) -> Val {
     Val::Const(Ty::usize(), Const::Int(n as i128))
 }
 
+fn symbol(name: &str) -> Val {
+    Val::Const(Ty::Unknown, Const::Symbol(name.into()))
+}
+
 fn list(items: Vec<Const>) -> Val {
     Val::Const(Ty::Unknown, Const::List(Rc::new(items)))
 }
@@ -29,7 +36,7 @@ impl Checker<'_> {
     pub fn describe(&mut self, target: &Expr) -> Val {
         match &target.kind {
             ExprKind::Name(n) if n == "target" => return desc(Desc::Target),
-            ExprKind::Name(n) if n == "build" => return Val::Unknown,
+            ExprKind::Name(n) if n == "build" => return desc(Desc::Build),
             _ => {}
         }
         match self.check_expr(target, None) {
@@ -64,8 +71,34 @@ impl Checker<'_> {
             Desc::Arguments(t) => self.argument(t, member),
             Desc::Target => match name {
                 "cpu" => text(REFERENCE_CPU),
-                "arch" | "byte_order" | "features" => Val::Unknown,
+                "arch" => symbol("std.target.Arch.arm"),
+                "byte_order" => symbol("std.target.ByteOrder.little"),
+                "features" => desc(Desc::Features),
                 _ => self.no_description_member("the target", member),
+            },
+            // A Cortex-M4 with a floating-point unit.
+            Desc::Features => match name {
+                "fpu" | "divide" | "atomics" | "unaligned_access" => Val::Const(Ty::Bool, Const::Bool(true)),
+                _ => {
+                    self.error(member.span, format!("the target has no feature {name}"));
+                    Val::Unknown
+                }
+            },
+            Desc::Build => match name {
+                "checked" => Val::Const(Ty::Bool, Const::Bool(REFERENCE_CHECKED)),
+                "assertions" => Val::Const(Ty::Bool, Const::Bool(REFERENCE_ASSERTIONS)),
+                "soft_float" => Val::Const(Ty::Bool, Const::Bool(REFERENCE_SOFT_FLOAT)),
+                "comptime_limit" => Val::Const(Ty::usize(), Const::Int(COMPTIME_LIMIT as i128)),
+                "options" => desc(Desc::Options),
+                "has_option" => Val::Const(Ty::Unknown, Const::Symbol("@build.has_option".into())),
+                _ => self.no_description_member("the build", member),
+            },
+            Desc::Options => match reference_option(name) {
+                Some((ty, value)) => Val::Const(ty, value),
+                None => {
+                    self.error(member.span, format!("the build defines no option {name}"));
+                    Val::Unknown
+                }
             },
             Desc::Record(entries) => match entries.iter().find(|(n, _, _)| *n == name) {
                 Some((_, ty, value)) => Val::Const(ty.clone(), value.clone()),
@@ -293,7 +326,7 @@ impl Checker<'_> {
                 match priority {
                     Some(Some(e)) => {
                         let ctx = self.decl_ctx(id);
-                        let value = self.in_ctx(ctx, |c| c.const_eval(&e));
+                        let value = self.in_ctx(ctx, |c| c.comptime_eval(&e, None, ""));
                         Val::Const(Ty::usize(), value)
                     }
                     Some(None) => Val::Unknown,

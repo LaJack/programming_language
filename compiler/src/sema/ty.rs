@@ -197,9 +197,33 @@ pub enum Const {
     Str(Vec<u8>),
     /// What `@` gives: a description (see "Reflection").
     Desc(Rc<Desc>),
-    /// A list of descriptions, such as `@Status.fields`.
+    /// An array, or a list of descriptions such as `@Status.fields`.
     List(Rc<Vec<Const>>),
-    /// Known at compile time, but not computed before milestone 4.
+    /// A floating-point number, as the bits of an f64.
+    Float(u64),
+    /// A structure's fields, in declaration order, reserved ones included.
+    Struct(TypeId, Rc<Vec<Const>>),
+    /// An enum member, an error, or a union member with its payload, by
+    /// index in the type's members.
+    Member(TypeId, usize, Option<Rc<Const>>),
+    /// A function, with the specialization of the type that names it.
+    Function(usize, Option<TypeId>),
+    /// A pointer made from an address known at compile time.
+    Pointer(u64),
+    /// The address of a global: an opaque value the linker fills in.
+    Address(Rc<str>),
+    /// A pointer to a local of a comptime evaluation: its frame, its name,
+    /// and the path of field and element indices inside it.
+    Ref(usize, Rc<str>, Rc<Vec<usize>>),
+    Module(usize),
+    /// A value of the standard library the compiler knows by name, such as
+    /// `std.target.Arch.arm`.
+    Symbol(Rc<str>),
+    /// `undefined`: a value not assigned yet.
+    Undefined,
+    Void,
+    /// Not known: a runtime value, or a part of the program or of the
+    /// standard library the compiler cannot evaluate.
     Unknown,
 }
 
@@ -215,8 +239,12 @@ pub enum Desc {
     },
     /// A type's comptime arguments, by parameter name.
     Arguments(Ty),
-    /// `@target`.
+    /// `@target`, and its `features`.
     Target,
+    Features,
+    /// `@build`, and its `options`.
+    Build,
+    Options,
     /// A description made of named members, such as a field or a
     /// parameter: each member's name, type and value.
     Record(Vec<(&'static str, Ty, Const)>),
@@ -237,6 +265,21 @@ impl Const {
 /// code generation on.
 pub const POINTER_BYTES: u64 = 4;
 pub const REFERENCE_CPU: &str = "cortex-m4";
+
+/// The reference build the examples are checked with: a checked build that
+/// keeps assertions, and the options the examples read.
+pub const REFERENCE_CHECKED: bool = true;
+pub const REFERENCE_ASSERTIONS: bool = true;
+pub const REFERENCE_SOFT_FLOAT: bool = false;
+pub const COMPTIME_LIMIT: u64 = 1_000_000;
+
+pub fn reference_option(name: &str) -> Option<(Ty, Const)> {
+    match name {
+        "board" => Some((Ty::Str, Const::Str(b"nucleo_f401".to_vec()))),
+        "version" => Some((Ty::IntLiteral, Const::Int(1))),
+        _ => None,
+    }
+}
 
 /// The built-in type a name denotes, if any: `u8`, `bits`, `usize`, `b24`...
 /// Generic built-ins (`int`, `uint`, `bits`, `float`, `string`) return None:

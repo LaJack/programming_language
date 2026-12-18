@@ -58,11 +58,19 @@ impl Checker<'_> {
                     }
                     let t = self.resolve_type(ty);
                     self.check_sized(&t, ty.span);
+                    let comptime = decl.qualifiers.comptime;
+                    if !comptime && matches!(t, Ty::Function(_)) {
+                        self.error(ty.span, "a function value must be known at compile time: declare it comptime");
+                    }
+                    let mut known = None;
                     if let Some(init) = init {
                         self.expect(init, &t);
-                        self.record_value(decl.span, &t, init);
+                        let v =
+                            if comptime { self.comptime_eval(init, Some(&t), "") } else { self.fold(init, Some(&t)) };
+                        self.record_value(decl.span, &t, &v);
+                        known = Some(v);
                     }
-                    let value = if decl.qualifiers.comptime { init.as_ref().map(|i| self.const_eval(i)) } else { None };
+                    let value = if comptime { Some(known.unwrap_or(Const::Unknown)) } else { None };
                     let mutable = (decl.qualifiers.mutable || decl.qualifiers.shared) && !decl.qualifiers.comptime;
                     let align = self.align_annotation(&decl.qualifiers.annotations);
                     self.declare_local(name, t, mutable, value);
@@ -108,13 +116,23 @@ impl Checker<'_> {
                     self.check_stmt(otherwise);
                 }
             }
-            StmtKind::ComptimeIf { condition, then, otherwise } => {
-                self.expect(condition, &Ty::Bool);
-                self.check_block(then);
-                if let Some(otherwise) = otherwise {
-                    self.check_stmt(otherwise);
+            // Only the taken branch is analyzed.
+            StmtKind::ComptimeIf { condition, then, otherwise } => match self.comptime_condition(condition) {
+                Some(true) => self.check_block(then),
+                Some(false) => {
+                    if let Some(otherwise) = otherwise {
+                        self.check_stmt(otherwise);
+                    }
                 }
-            }
+                None => {
+                    self.speculative += 1;
+                    self.check_block(then);
+                    if let Some(otherwise) = otherwise {
+                        self.check_stmt(otherwise);
+                    }
+                    self.speculative -= 1;
+                }
+            },
             StmtKind::While { condition, body, .. } => {
                 self.expect(condition, &Ty::Bool);
                 self.check_block(body);
@@ -149,6 +167,9 @@ impl Checker<'_> {
     }
 
     fn check_for(&mut self, f: &ast::For) {
+        if f.comptime && self.check_comptime_for(f) {
+            return;
+        }
         self.ctx.scopes.push(HashMap::new());
         let declared = self.resolve_type(&f.element.0);
         if let Some(end) = &f.range_end {
@@ -198,11 +219,19 @@ impl Checker<'_> {
     /// Checks a `match`, and returns the type of its value.
     pub fn check_match(&mut self, m: &Match, expected: Option<&Ty>, statement: bool) -> Ty {
         let scrutinee = self.value_of(&m.scrutinee, None);
+        // A comptime match analyzes the arm it takes only.
+        let taken = if m.comptime { self.comptime_arm(m) } else { None };
+        let speculative = m.comptime && taken.is_none();
+        self.speculative += speculative as u32;
         let mut result = expected.cloned().filter(|t| !matches!(t, Ty::IntLiteral));
-        for arm in &m.arms {
+        for (index, arm) in m.arms.iter().enumerate() {
             self.ctx.scopes.push(HashMap::new());
             for pattern in &arm.patterns {
                 self.check_pattern(pattern, &scrutinee.ty);
+            }
+            if taken.is_some_and(|t| t != index) {
+                self.pop_scope();
+                continue;
             }
             match &arm.body {
                 ArmBody::Expr(e) => {
@@ -236,6 +265,7 @@ impl Checker<'_> {
             }
             self.pop_scope();
         }
+        self.speculative -= speculative as u32;
         if statement { Ty::Void } else { result.unwrap_or(Ty::Unknown) }
     }
 
@@ -331,25 +361,147 @@ impl Checker<'_> {
         }
     }
 
+    /// `comptime for`: the body is checked once per element, with the
+    /// element as a comptime value, so that each copy can use a different
+    /// type. False when the elements are not known.
+    fn check_comptime_for(&mut self, f: &ast::For) -> bool {
+        let declared = self.resolve_type(&f.element.0);
+        let elements = match self.comptime_eval(&f.source, None, "") {
+            Const::List(items) => (*items).clone(),
+            _ => return false,
+        };
+        for (i, element) in elements.into_iter().enumerate() {
+            self.ctx.scopes.push(HashMap::new());
+            if let Some((ty, name)) = &f.index {
+                let t = self.resolve_type(ty);
+                self.declare_local(name, t, false, Some(Const::Int(i as i128)));
+            }
+            match (&declared, element) {
+                (Ty::Type, Const::Type(t)) => {
+                    self.check_param_name(&f.element.1);
+                    self.ctx.scopes.last_mut().unwrap().insert(f.element.1.name.clone(), Binding::TypeParam(t));
+                }
+                (_, value) => self.declare_local(&f.element.1, declared.clone(), false, Some(value)),
+            }
+            self.check_block(&f.body);
+            self.pop_scope();
+        }
+        true
+    }
+
+    // ------------------------------------------------------ specialization
+
+    /// Checks the specialization a call reaches, once: a type parameter is
+    /// checked when the specialization is built (see "Type parameters").
+    /// Its errors that the generic check does not report are reported at
+    /// the call, with the specialization that needs them.
+    pub fn check_specialization(
+        &mut self,
+        decl: usize,
+        instance: Option<ty::TypeId>,
+        bound: &HashMap<String, Ty>,
+        span: crate::source::Span,
+    ) {
+        let generic_type = instance.is_some_and(|i| !self.types[i].args.is_empty());
+        if (bound.is_empty() && !generic_type) || self.decls[decl].decl.qualifiers.external.is_some() {
+            return;
+        }
+        let concrete_args = instance.is_none_or(|i| {
+            self.types[i].args.iter().all(|(_, a)| match a {
+                Const::Type(t) => is_concrete(t),
+                Const::Unknown => false,
+                _ => true,
+            })
+        });
+        if !concrete_args || !bound.values().all(is_concrete) {
+            return;
+        }
+        let mut key: Vec<(String, Ty)> = bound.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        key.sort_by(|a, b| a.0.cmp(&b.0));
+        let key = (decl, instance, key);
+        if !self.specializations.contains_key(&key) {
+            self.specializations.insert(key.clone(), Vec::new());
+            let generic = self.generic_errors(decl);
+            let start = self.diags.len();
+            let saved_speculative = std::mem::replace(&mut self.speculative, 0);
+            self.check_body(decl, instance, bound);
+            self.speculative = saved_speculative;
+            let found: Vec<String> = self
+                .diags
+                .drain(start..)
+                .filter(|d| !d.undeclared && !generic.contains(&(d.span, d.message.clone())))
+                .map(|d| d.message)
+                .collect();
+            self.specializations.insert(key.clone(), found);
+        }
+        let messages = self.specializations[&key].clone();
+        if messages.is_empty() {
+            return;
+        }
+        let name = crate::sema::decl_name(&self.decls[decl].decl).map(|n| n.name.clone()).unwrap_or_default();
+        let needed_by = match instance {
+            Some(i) if generic_type => format!("{}.{name}", self.types[i].name),
+            _ => {
+                let mut types: Vec<_> = key.2.iter().map(|(_, t)| self.show(t)).collect();
+                types.sort();
+                format!("{name}({})", types.join(", "))
+            }
+        };
+        for message in messages {
+            self.error(span, format!("{message}, needed by {needed_by}"));
+        }
+    }
+
+    /// The errors the generic check of a function's body reports, which a
+    /// specialization leaves to it.
+    fn generic_errors(&mut self, decl: usize) -> std::collections::HashSet<(crate::source::Span, String)> {
+        if let Some(errors) = self.generic_errors.get(&decl) {
+            return errors.clone();
+        }
+        self.generic_errors.insert(decl, Default::default());
+        let start = self.diags.len();
+        self.speculative += 1;
+        self.check_function_body(decl);
+        self.speculative -= 1;
+        let errors: std::collections::HashSet<_> = self.diags.drain(start..).map(|d| (d.span, d.message)).collect();
+        self.generic_errors.insert(decl, errors.clone());
+        errors
+    }
+
     // --------------------------------------------------------------- bodies
 
     /// A function's body, with its parameters in scope.
     pub fn check_function_body(&mut self, id: usize) {
+        self.check_body(id, None, &HashMap::new());
+    }
+
+    /// A function's body: generic, with its type parameters permissive, or
+    /// one specialization, with the type's arguments and the types `bound`
+    /// to the function's type parameters.
+    fn check_body(&mut self, id: usize, instance: Option<ty::TypeId>, bound: &HashMap<String, Ty>) {
         let decl = self.decls[id].decl.clone();
         let DeclKind::Function { params, body: Some(body), .. } = &decl.kind else { return };
-        let info = self.signature(id, None);
-        let ctx = self.decl_ctx(id);
+        let info = self.signature(id, instance);
+        let ctx = match instance {
+            Some(instance) => self.instance_ctx(instance),
+            None => self.decl_ctx(id),
+        };
+        let info = super::resolve::FnInfo {
+            params: info
+                .params
+                .into_iter()
+                .map(|p| super::resolve::ParamInfo { ty: super::resolve::substitute(&p.ty, bound), ..p })
+                .collect(),
+            returns: super::resolve::substitute(&info.returns, bound),
+        };
         self.in_ctx(ctx, |c| {
             c.ctx.returns = Some(info.returns.clone());
             c.ctx.scopes.push(HashMap::new());
             for (param, info) in params.iter().zip(&info.params) {
                 if info.type_param {
                     c.check_param_name(&param.name);
-                    c.ctx
-                        .scopes
-                        .last_mut()
-                        .unwrap()
-                        .insert(param.name.name.clone(), Binding::TypeParam(Ty::Param(param.name.name.clone().into())));
+                    let t = bound.get(&param.name.name).cloned().unwrap_or(Ty::Param(param.name.name.clone().into()));
+                    c.ctx.scopes.last_mut().unwrap().insert(param.name.name.clone(), Binding::TypeParam(t));
                 } else if param.comptime {
                     c.check_param_name(&param.name);
                     c.ctx
@@ -403,31 +555,74 @@ impl Checker<'_> {
     fn check_module_items(&mut self, items: &[Stmt]) {
         for item in items {
             match &item.kind {
-                StmtKind::ComptimeIf { condition, then, otherwise } => {
-                    self.expect(condition, &Ty::Bool);
-                    self.check_module_items(&then.items);
-                    if let Some(otherwise) = otherwise {
-                        self.check_module_items(std::slice::from_ref(otherwise));
+                StmtKind::ComptimeIf { condition, then, otherwise } => match self.comptime_condition(condition) {
+                    Some(true) => self.check_module_items(&then.items),
+                    Some(false) => {
+                        if let Some(otherwise) = otherwise {
+                            self.check_module_items(std::slice::from_ref(otherwise));
+                        }
                     }
-                }
+                    None => {
+                        self.speculative += 1;
+                        self.check_module_items(&then.items);
+                        if let Some(otherwise) = otherwise {
+                            self.check_module_items(std::slice::from_ref(otherwise));
+                        }
+                        self.speculative -= 1;
+                    }
+                },
                 StmtKind::Block(block) => self.check_module_items(&block.items),
                 StmtKind::Match(m) => {
                     let scrutinee = self.value_of(&m.scrutinee, None);
-                    for arm in &m.arms {
+                    let taken = self.comptime_arm(m);
+                    self.speculative += taken.is_none() as u32;
+                    for (index, arm) in m.arms.iter().enumerate() {
                         for pattern in &arm.patterns {
                             self.check_pattern(pattern, &scrutinee.ty);
                         }
-                        if let ArmBody::Block(block) = &arm.body {
-                            self.check_module_items(&block.items);
+                        if taken.is_some_and(|t| t != index) {
+                            continue;
+                        }
+                        match &arm.body {
+                            ArmBody::Block(block) => self.check_module_items(&block.items),
+                            ArmBody::Expr(e) => self.check_module_expr(e),
+                            _ => {}
                         }
                     }
+                    self.speculative -= taken.is_none() as u32;
                 }
-                StmtKind::Expr(e) => {
-                    self.value_of(e, None);
-                }
+                StmtKind::Expr(e) => self.check_module_expr(e),
                 _ => {}
             }
         }
+    }
+
+    /// A statement at module level, such as an assertion: a compile-time
+    /// context.
+    fn check_module_expr(&mut self, e: &ast::Expr) {
+        let outer = std::mem::replace(&mut self.module_level, true);
+        self.value_of(e, None);
+        self.module_level = outer;
+    }
+
+    /// The value of a `comptime if` condition, when it is known.
+    fn comptime_condition(&mut self, condition: &ast::Expr) -> Option<bool> {
+        self.expect(condition, &Ty::Bool);
+        match self.comptime_eval(condition, Some(&Ty::Bool), "") {
+            Const::Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+}
+
+/// A type that names no type parameter and nothing unknown.
+fn is_concrete(t: &Ty) -> bool {
+    match t {
+        Ty::Unknown | Ty::Param(_) => false,
+        Ty::Pointer(p) | Ty::Slice(p) => is_concrete(&p.to),
+        Ty::Array(of, _) => is_concrete(of),
+        Ty::Function(sig) => sig.params.iter().all(is_concrete) && is_concrete(&sig.returns),
+        _ => true,
     }
 }
 

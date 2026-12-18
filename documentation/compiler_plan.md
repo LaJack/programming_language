@@ -159,7 +159,7 @@ From `compiler/`:
   - Layout covers plain, packed, padded, backed and aligned structures,
     unions and their tags, `Optional(T*)`, enums, arrays and their element
     rule. Errors are reported on the declaration; a generic structure's
-    errors wait for specialization (milestone 4).
+    layout errors are not reported per specialization yet.
   - "Accepts every bit pattern" serves volatile pointers (with the register
     sizes), views, `.from` copies, and values received from C.
   - Through a volatile pointer, a write inside a register is rejected.
@@ -172,7 +172,37 @@ From `compiler/`:
     enum; the generics of pointers, arrays and slices have no name, and
     `float`'s arguments no parameter names.
 - `@f.stack_size` settled (2026-12-18): read in assertions only.
-- Next: milestone 4, the comptime interpreter.
+- **Milestone 4 done** (2026-12-18): the comptime interpreter, in
+  `sema/eval.rs`. 88 examples complete, no unexpected error, 65 error lines
+  pending; 72 stated values, none wrong, 19 not computed (runtime values,
+  or the standard library).
+  - One evaluator, two modes: compile-time contexts (comptime and global
+    initializers, `comptime` calls, comptime arguments, conditions, array
+    sizes, annotations, module-level assertions), where a runtime value is
+    an error naming the chain of calls; and runtime code, where operations
+    on comptime values are still evaluated, so overflow, division by zero
+    and shift amounts are checked when known. Values carry their type.
+  - Functions run at compile time with locals, loops, `match`, structures,
+    unions, errors and `catch`, `defer`, and `inout` receivers (pointers to
+    the evaluation's locals). Addresses of globals are opaque values;
+    `@build.comptime_limit` bounds calls and iterations.
+  - `comptime if` and `comptime match` analyze the taken branch only, in
+    functions and at module level; `comptime for` checks its body once per
+    element; `x.@(name)` reads a member by name.
+  - Specializations: a call to generic code checks the specialization it
+    reaches, once, and reports what the generic check does not, "needed by"
+    the specialization.
+  - A global's evaluation errors and a type's layout errors belong to its
+    declaration, which reports them, so a quiet re-check cannot lose them.
+  - The reference build: `checked` and `assertions` on, `soft_float` off,
+    options `board = "nucleo_f401"` and `version = 1` (`ty.rs`).
+    `@target.arch` is `std.target.Arch.arm`, with every feature.
+  - Still pending here, because the examples leave names out:
+    duck_typing.jack (the structure's fields are elided), comptime_if.jack
+    and globals.jack (`hal_ready`, `hal_get_tick` undeclared). At module
+    level, every branch of a `comptime if` is still declared; only the
+    analysis follows the taken one.
+- Next: milestone 5, checks within a function.
 
 `JACKC_PENDING=1 cargo run -- examples` lists the pending error lines, and
 `JACKC_VERBOSE=1` the message reported on each marked line, to compare with

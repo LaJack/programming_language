@@ -84,9 +84,9 @@ fn tool(command: &mut Command, what: &str) -> Result<(), Vec<String>> {
 }
 
 /// Builds the program in `dir` for QEMU's Cortex-A72: clang compiles the
-/// generated C and the program's own C files, ld.lld links them with the
-/// generated linker script. Returns the ELF image.
-pub fn build_a72(dir: &Path, extra: Vec<SourceFile>) -> Result<PathBuf, Vec<String>> {
+/// generated C, the program's own C files and `extra_c`, and ld.lld links
+/// them with the generated linker script. Returns the ELF image.
+pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Result<PathBuf, Vec<String>> {
     let mut files = sources(dir)?;
     files.extend(extra);
     let generated = files_to_c(files, ty::A72)?;
@@ -110,6 +110,7 @@ pub fn build_a72(dir: &Path, extra: Vec<SourceFile>) -> Result<PathBuf, Vec<Stri
     ];
     let mut objects = Vec::new();
     let mut c_files = vec![c];
+    c_files.extend(extra_c.iter().cloned());
     for entry in std::fs::read_dir(dir).map_err(|e| vec![e.to_string()])?.flatten() {
         if entry.path().extension().is_some_and(|e| e == "c") {
             c_files.push(entry.path());
@@ -130,7 +131,7 @@ pub fn build_a72(dir: &Path, extra: Vec<SourceFile>) -> Result<PathBuf, Vec<Stri
 pub fn run_qemu(elf: &Path, seconds: u32) -> Result<Run, Vec<String>> {
     let run = Command::new("timeout")
         .arg(seconds.to_string())
-        .args(["qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a72", "-m", "128M"])
+        .args(["qemu-system-aarch64", "-M", "virt,gic-version=3", "-cpu", "cortex-a72", "-m", "128M"])
         .args(["-display", "none", "-monitor", "none", "-serial", "stdio", "-kernel"])
         .arg(elf)
         .output()

@@ -652,6 +652,7 @@ impl<'d> Checker<'d> {
             }
         }
         self.check_stdout_hook();
+        self.check_vectors();
     }
 }
 

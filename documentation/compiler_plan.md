@@ -32,20 +32,24 @@ bug: fix the spec in its own commit, with the reason.
 ## Target notes: Cortex-A72
 
 The spec's program layout examples are written for a Cortex-M. On the A72,
-milestone 6 has to settle, and possibly feed back into the spec:
+milestone 6 settled:
 
 - the exception vector table is code (16 entries at `VBAR_EL1`), and
-  interrupts arrive through the GIC: the `vectors` hook becomes the GIC's
-  dispatch table, behind std entry stubs;
-- priorities map to GIC priority registers;
-- startup sets the stack pointer itself, chooses the exception level (EL3 on
-  the board, EL1 or EL2 under QEMU), and parks the secondary cores until
-  multi-core is specified;
+  interrupts arrive through the GIC: the `vectors` hook is the GIC's
+  dispatch table, behind entry stubs (in the spec's "Vector table");
+- priorities map to GIC priority registers, level n being 0xF0 - 16n, and
+  unmaskable handlers are the GIC's group 0, the fast interrupts;
+- startup sets the stack pointer itself and parks the secondary cores until
+  multi-core is specified; it runs at EL1 under QEMU.
+
+Still open, for the board and for later milestones:
+
+- the exception level: EL3 or EL2 on the board, depending on its firmware;
 - there is no flash: code and immutable globals live in DRAM, read-only only
   once the MMU is on;
-- with the MMU off, memory is Device memory: unaligned accesses fault, and
-  exclusive accesses (`std.atomic`) may not work, so a minimal MMU setup is
-  likely part of startup.
+- with the MMU off, memory is Device memory: unaligned accesses fault (the C
+  is compiled with `-mstrict-align`), and exclusive accesses (`std.atomic`)
+  may not work, so a minimal MMU setup is likely part of startup.
 
 ## The test suite
 
@@ -236,7 +240,7 @@ From `compiler/`:
   - Pending here because the examples leave names out: equality.jack,
     struct_literals.jack, value_calls.jack:13, mutability.jack:17,
     error_sets.jack:21, match.jack:20, assert.jack:26 and 29, results.jack.
-- **Milestone 6 in progress** (2026-12-18): C generation, in
+- **Milestone 6 done** (2026-12-18): C generation, in
   `sema/cgen.rs`, with the runtime in `runtime/jack.h` and the build steps
   in `src/build.rs`. Done: the host program (7 programs in tests/programs),
   and `never main()` blinking an LED on QEMU's Cortex-A72
@@ -261,16 +265,33 @@ From `compiler/`:
   - `std.layout` is a standard library module written in Jack
     (`std/layout.jack`); the linker script is generated from the root's
     `memory` hook. `undefined` globals go to `.noinit`.
-  - Not yet: the vector table and interrupt handlers on the A72 (the GIC
-    dispatch behind the `vectors` hook, see "Target notes"), and with them
-    `critical`, which is a plain block while no interrupt is enabled.
-    Startup is assembly that the compiler emits, until the standard library
-    writes it in Jack with intrinsics. The generator reports, as a compile
+  - Interrupts on the A72 (decided 2026-12-18, in the spec's "Vector
+    table"): the `vectors` hook is the GICv3's table, one field per
+    interrupt number. The generated exception vector table saves the
+    registers a C function may change and the return state; the dispatch
+    acknowledges, runs the handler with higher priorities enabled, and
+    ends the interrupt. Level n is GIC priority 0xF0 - 16n; unmaskable
+    handlers are group 0, the fast interrupts. Startup configures each
+    line from the table, with the GIC's addresses from the chip support
+    library (`gic_distributor`, `gic_redistributor`). `critical` masks IRQ
+    and restores DAIF on every exit; `shared` scalars are accessed as
+    written. The checker enforces that every entry of the table is an
+    interrupt handler and every handler is in the table.
+  - tests/qemu: blink, interrupts (an unmaskable handler runs inside
+    `critical`, a maskable one waits for its end; checked to fail when
+    `critical` does not mask) and preemption (a level 2 handler preempts a
+    level 1 one). The chip support library is tests/qemu/qemu_virt.jack,
+    with C for the PSCI call and the timers' system registers.
+  - Still to do: startup is assembly and C that the compiler emits, until
+    the standard library writes it in Jack with intrinsics. On the
+    LX2160A, startup must also handle the exception level the board boots
+    in, and its GIC's addresses. The generator reports, as a compile
     error, what it does not support yet: `comptime for`, function values at
     runtime, `==` on aggregates, float formatting, `string(N).format`,
     external globals, and code left out with `...`.
   - A parser defect seen on the way: `void out() {}` (`out` is a keyword)
     reports its error on the next declaration's `public`.
+- Next: milestone 7, whole-program analyses.
 
 `JACKC_PENDING=1 cargo run -- examples` lists the pending error lines, and
 `JACKC_VERBOSE=1` the message reported on each marked line, to compare with

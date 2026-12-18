@@ -152,6 +152,32 @@ static inline JACK_UNUSED uint64_t jack_f64_bits(double f) {
 #define JACK_SHL(T, U, a, n, width) ((uintmax_t)(n) >= (width) ? (T)0 : (T)(U)((U)(a) << (n)))
 #define JACK_SHR(T, a, n, width) ((uintmax_t)(n) >= (width) ? (T)((a) < 0 ? -1 : 0) : (T)((a) >> (n)))
 
+/* -------------------------------------------------- critical sections */
+
+/* Masks interrupts and returns the previous state; accesses to shared data
+ * never move across either end. On the host, no interrupt runs. */
+#ifdef JACK_BARE_METAL
+static inline JACK_UNUSED uint64_t jack_critical_enter(void) {
+    uint64_t state;
+    __asm__ volatile("mrs %0, daif\n\tmsr daifset, #2" : "=r"(state) : : "memory");
+    return state;
+}
+
+static inline JACK_UNUSED void jack_critical_exit(uint64_t state) {
+    __asm__ volatile("msr daif, %0" : : "r"(state) : "memory");
+}
+#else
+static inline JACK_UNUSED uint64_t jack_critical_enter(void) {
+    __asm__ volatile("" : : : "memory");
+    return 0;
+}
+
+static inline JACK_UNUSED void jack_critical_exit(uint64_t state) {
+    (void)state;
+    __asm__ volatile("" : : : "memory");
+}
+#endif
+
 /* -------------------------------------------------------- formatting */
 
 /* Writes v in `base`, at least `width` digits; returns the length. */

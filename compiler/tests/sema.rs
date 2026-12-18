@@ -197,3 +197,24 @@ fn unknown_names_do_not_cascade() {
     assert!(diags.iter().all(|d| d.undeclared), "{diags:?}");
     assert_eq!(diags.len(), 3, "read_sensor, and Position twice");
 }
+
+#[test]
+fn the_vector_table() {
+    let table = "interrupt(1) void fallback() { }
+                 struct Vectors { fn void() timer; fn void() uart; }";
+    let ok = format!(
+        "{table}\ninterrupt(2) void tick() {{ }}\n\
+         comptime Vectors vectors = Vectors {{ timer = tick, uart = fallback }};\nnever main() {{ loop {{ }} }}"
+    );
+    assert_eq!(program(&[("main", &ok)], false), Vec::<String>::new());
+    let helper = format!(
+        "{table}\nvoid helper() {{ }}\n\
+         comptime Vectors vectors = Vectors {{ timer = helper, uart = fallback }};\nnever main() {{ loop {{ }} }}"
+    );
+    assert_eq!(program(&[("main", &helper)], false), ["helper is not an interrupt handler"]);
+    let missing = format!(
+        "{table}\ninterrupt(1) void adc() {{ }}\n\
+         comptime Vectors vectors = Vectors {{ timer = fallback, uart = fallback }};\nnever main() {{ loop {{ }} }}"
+    );
+    assert_eq!(program(&[("main", &missing)], false), ["adc is in no vector"]);
+}

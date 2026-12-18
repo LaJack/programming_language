@@ -3,7 +3,7 @@
 
 use super::resolve::int_value;
 use super::ty::{Access, Const, Ty};
-use super::{Checker, DeclId, HOOKS, TypeKind, decl_name};
+use super::{Checker, DeclId, HOOKS, Item, TypeKind, decl_name};
 use crate::ast::{Annotation, DeclKind, TypeQualifier, TypeSuffix};
 
 impl Checker<'_> {
@@ -318,6 +318,49 @@ impl Checker<'_> {
         let is_optional = info.decl.is_some_and(|d| self.decls[d].module == 0) && info.name.starts_with("Optional(");
         is_optional
             && info.args.iter().any(|(_, a)| matches!(a, Const::Type(Ty::Pointer(p)) if p.access == Access::Out))
+    }
+
+    /// The functions of a vector table's value, in order: one per vector,
+    /// arrays standing for runs of vectors; None for an empty entry.
+    pub fn table_entries(value: &Const) -> Vec<Option<DeclId>> {
+        let mut out = Vec::new();
+        fn walk(c: &Const, out: &mut Vec<Option<DeclId>>) {
+            match c {
+                Const::Struct(_, fields) => fields.iter().for_each(|f| walk(f, out)),
+                Const::List(items) => items.iter().for_each(|i| walk(i, out)),
+                Const::Function(decl, _) => out.push(Some(*decl)),
+                _ => out.push(None),
+            }
+        }
+        walk(value, &mut out);
+        out
+    }
+
+    /// The `vectors` hook: every entry is an interrupt handler, and every
+    /// interrupt handler is in the table (see "Vector table").
+    pub fn check_vectors(&mut self) {
+        let Some(Item::Decl(hook)) = self.items[self.root].get("vectors").copied() else { return };
+        let Some(value) = self.global_value(hook) else { return };
+        let entries: Vec<DeclId> = Self::table_entries(&value).into_iter().flatten().collect();
+        let span = self.decls[hook].decl.span;
+        let is_handler = |c: &Self, id: DeclId| {
+            c.decls[id].decl.qualifiers.annotations.iter().any(|(a, _)| matches!(a, Annotation::Interrupt(_)))
+        };
+        let mut reported = Vec::new();
+        for &id in &entries {
+            if !is_handler(self, id) && !reported.contains(&id) {
+                reported.push(id);
+                let name = decl_name(&self.decls[id].decl).map(|n| n.name.clone()).unwrap_or_default();
+                self.error(span, format!("{name} is not an interrupt handler"));
+            }
+        }
+        let first_user = self.modules.iter().position(|m| !m.name.starts_with("std.")).unwrap_or(0);
+        for id in 0..self.decls.len() {
+            if self.decls[id].module >= first_user && is_handler(self, id) && !entries.contains(&id) {
+                let name = decl_name(&self.decls[id].decl).unwrap().clone();
+                self.error(name.span, format!("{} is in no vector", name.name));
+            }
+        }
     }
 
     /// Using `std.io.stdout` needs the `stdout_write` hook. A snippet's root

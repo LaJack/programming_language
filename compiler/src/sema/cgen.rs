@@ -63,10 +63,148 @@ __asm__(
     "    b.hs 6f\n"
     "    str xzr, [x0], #8\n"
     "    b 5b\n"
-    "6:  bl jack_start\n"
+    "6:  ldr x0, =jack_exception_vectors\n"
+    "    msr vbar_el1, x0\n"
+    "    isb\n"
+    "    bl jack_interrupts_init\n"
+    "    msr daifclr, #3\n"
+    "    bl jack_start\n"
     "7:  wfe\n"
     "    b 7b\n"
     ".text\n");
+
+/* The exception vector table: interrupts go to the GIC's dispatch, anything
+ * else is unexpected. An entry saves the registers a C function may change,
+ * and the return state, so that a higher priority can preempt it. */
+#define JACK_SAVE \
+    "    sub sp, sp, #768\n" \
+    "    stp x0, x1, [sp, #0]\n    stp x2, x3, [sp, #16]\n    stp x4, x5, [sp, #32]\n" \
+    "    stp x6, x7, [sp, #48]\n    stp x8, x9, [sp, #64]\n    stp x10, x11, [sp, #80]\n" \
+    "    stp x12, x13, [sp, #96]\n    stp x14, x15, [sp, #112]\n    stp x16, x17, [sp, #128]\n" \
+    "    stp x18, x29, [sp, #144]\n    str x30, [sp, #160]\n" \
+    "    mrs x0, elr_el1\n    mrs x1, spsr_el1\n    stp x0, x1, [sp, #176]\n" \
+    "    mrs x0, fpsr\n    mrs x1, fpcr\n    stp x0, x1, [sp, #192]\n" \
+    "    stp q0, q1, [sp, #256]\n    stp q2, q3, [sp, #288]\n    stp q4, q5, [sp, #320]\n" \
+    "    stp q6, q7, [sp, #352]\n    stp q8, q9, [sp, #384]\n    stp q10, q11, [sp, #416]\n" \
+    "    stp q12, q13, [sp, #448]\n    stp q14, q15, [sp, #480]\n    stp q16, q17, [sp, #512]\n" \
+    "    stp q18, q19, [sp, #544]\n    stp q20, q21, [sp, #576]\n    stp q22, q23, [sp, #608]\n" \
+    "    stp q24, q25, [sp, #640]\n    stp q26, q27, [sp, #672]\n    stp q28, q29, [sp, #704]\n" \
+    "    stp q30, q31, [sp, #736]\n"
+#define JACK_RESTORE \
+    "    ldp q0, q1, [sp, #256]\n    ldp q2, q3, [sp, #288]\n    ldp q4, q5, [sp, #320]\n" \
+    "    ldp q6, q7, [sp, #352]\n    ldp q8, q9, [sp, #384]\n    ldp q10, q11, [sp, #416]\n" \
+    "    ldp q12, q13, [sp, #448]\n    ldp q14, q15, [sp, #480]\n    ldp q16, q17, [sp, #512]\n" \
+    "    ldp q18, q19, [sp, #544]\n    ldp q20, q21, [sp, #576]\n    ldp q22, q23, [sp, #608]\n" \
+    "    ldp q24, q25, [sp, #640]\n    ldp q26, q27, [sp, #672]\n    ldp q28, q29, [sp, #704]\n" \
+    "    ldp q30, q31, [sp, #736]\n" \
+    "    ldp x0, x1, [sp, #192]\n    msr fpsr, x0\n    msr fpcr, x1\n" \
+    "    ldp x0, x1, [sp, #176]\n    msr elr_el1, x0\n    msr spsr_el1, x1\n" \
+    "    ldp x0, x1, [sp, #0]\n    ldp x2, x3, [sp, #16]\n    ldp x4, x5, [sp, #32]\n" \
+    "    ldp x6, x7, [sp, #48]\n    ldp x8, x9, [sp, #64]\n    ldp x10, x11, [sp, #80]\n" \
+    "    ldp x12, x13, [sp, #96]\n    ldp x14, x15, [sp, #112]\n    ldp x16, x17, [sp, #128]\n" \
+    "    ldp x18, x29, [sp, #144]\n    ldr x30, [sp, #160]\n" \
+    "    add sp, sp, #768\n    eret\n"
+#define JACK_UNEXPECTED "    .balign 128\n    b jack_unexpected\n"
+
+__asm__(
+    ".section .text.vectors, \"ax\"\n"
+    ".balign 2048\n"
+    "jack_exception_vectors:\n"
+    JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED
+    JACK_UNEXPECTED
+    "    .balign 128\n    b jack_irq_entry\n"
+    "    .balign 128\n    b jack_fiq_entry\n"
+    JACK_UNEXPECTED
+    JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED
+    JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED
+    "jack_irq_entry:\n" JACK_SAVE "    bl jack_irq\n" JACK_RESTORE
+    "jack_fiq_entry:\n" JACK_SAVE "    bl jack_fiq\n" JACK_RESTORE
+    ".text\n");
+
+#define JACK_SYSREG_READ(name) ({ uint64_t jack_v; __asm__ volatile("mrs %0, " name : "=r"(jack_v)); jack_v; })
+#define JACK_SYSREG_WRITE(name, v) __asm__ volatile("msr " name ", %0" : : "r"((uint64_t)(v)) : "memory")
+#define JACK_ICC_SRE_EL1 "S3_0_C12_C12_5"
+#define JACK_ICC_PMR_EL1 "S3_0_C4_C6_0"
+#define JACK_ICC_BPR1_EL1 "S3_0_C12_C12_3"
+#define JACK_ICC_BPR0_EL1 "S3_0_C12_C8_3"
+#define JACK_ICC_IGRPEN0_EL1 "S3_0_C12_C12_6"
+#define JACK_ICC_IGRPEN1_EL1 "S3_0_C12_C12_7"
+#define JACK_ICC_IAR0_EL1 "S3_0_C12_C8_0"
+#define JACK_ICC_EOIR0_EL1 "S3_0_C12_C8_1"
+#define JACK_ICC_IAR1_EL1 "S3_0_C12_C12_0"
+#define JACK_ICC_EOIR1_EL1 "S3_0_C12_C12_1"
+
+static inline JACK_UNUSED void jack_mmio32(uint64_t address, uint32_t value) {
+    *(volatile uint32_t *)(uintptr_t)address = value;
+}
+
+static inline JACK_UNUSED uint32_t jack_mmio32_read(uint64_t address) {
+    return *(volatile uint32_t *)(uintptr_t)address;
+}
+
+/* Configures the GICv3 from the table: each handler's group, priority and
+ * routing to core 0, then enables its line. */
+void jack_interrupts_init(void) {
+    if (JACK_VECTORS == 0) return;
+    uint64_t sgi = JACK_GICR + 0x10000;
+    jack_mmio32(JACK_GICR + 0x14, jack_mmio32_read(JACK_GICR + 0x14) & ~2u);
+    while (jack_mmio32_read(JACK_GICR + 0x14) & 4u) {
+    }
+    JACK_SYSREG_WRITE(JACK_ICC_SRE_EL1, JACK_SYSREG_READ(JACK_ICC_SRE_EL1) | 1);
+    __asm__ volatile("isb");
+    JACK_SYSREG_WRITE(JACK_ICC_PMR_EL1, 0xff);
+    JACK_SYSREG_WRITE(JACK_ICC_BPR0_EL1, 0);
+    JACK_SYSREG_WRITE(JACK_ICC_BPR1_EL1, 0);
+    jack_mmio32(JACK_GICD, (1u << 4) | (1u << 1) | 1u);
+    while (jack_mmio32_read(JACK_GICD) & (1u << 31)) {
+    }
+    for (unsigned id = 0; id < JACK_VECTORS; id++) {
+        if (jack_vectors[id] == 0) continue;
+        uint32_t bit = 1u << (id % 32);
+        uint32_t group1 = jack_group0[id] ? 0 : bit;
+        if (id < 32) {
+            jack_mmio32(sgi + 0x80, (jack_mmio32_read(sgi + 0x80) & ~bit) | group1);
+            *(volatile uint8_t *)(uintptr_t)(sgi + 0x400 + id) = jack_priority[id];
+            jack_mmio32(sgi + 0x100, bit);
+        } else {
+            uint64_t group = JACK_GICD + 0x80 + 4 * (id / 32);
+            jack_mmio32(group, (jack_mmio32_read(group) & ~bit) | group1);
+            *(volatile uint8_t *)(uintptr_t)(JACK_GICD + 0x400 + id) = jack_priority[id];
+            *(volatile uint64_t *)(uintptr_t)(JACK_GICD + 0x6000 + 8 * id) = 0;
+            jack_mmio32(JACK_GICD + 0x100 + 4 * (id / 32), bit);
+        }
+    }
+    JACK_SYSREG_WRITE(JACK_ICC_IGRPEN0_EL1, 1);
+    JACK_SYSREG_WRITE(JACK_ICC_IGRPEN1_EL1, 1);
+    __asm__ volatile("isb");
+}
+
+/* An interrupt: its handler runs with higher priorities enabled; the GIC
+ * signals only those while it runs. */
+void jack_irq(void) {
+    uint64_t iar = JACK_SYSREG_READ(JACK_ICC_IAR1_EL1);
+    uint32_t id = (uint32_t)(iar & 0xffffff);
+    if (id >= 1020) return;
+    if (id < JACK_VECTORS && jack_vectors[id]) {
+        __asm__ volatile("msr daifclr, #2" : : : "memory");
+        jack_vectors[id]();
+        __asm__ volatile("msr daifset, #2" : : : "memory");
+    }
+    JACK_SYSREG_WRITE(JACK_ICC_EOIR1_EL1, iar);
+}
+
+/* A fast interrupt: an unmaskable handler. */
+void jack_fiq(void) {
+    uint64_t iar = JACK_SYSREG_READ(JACK_ICC_IAR0_EL1);
+    uint32_t id = (uint32_t)(iar & 0xffffff);
+    if (id >= 1020) return;
+    if (id < JACK_VECTORS && jack_vectors[id]) jack_vectors[id]();
+    JACK_SYSREG_WRITE(JACK_ICC_EOIR0_EL1, iar);
+}
+
+void jack_unexpected(void) {
+    jack_panic("unexpected exception", 20, "startup", 0);
+}
 
 void *memcpy(void *destination, const void *source, size_t n) {
     uint8_t *d = destination;
@@ -150,6 +288,14 @@ struct Fallible {
     value: Option<String>,
 }
 
+/// What runs when a scope exits: a deferred statement, with whether it
+/// runs only on error, or C, such as the end of a critical section.
+#[derive(Clone)]
+enum Deferred {
+    Jack(Stmt, bool),
+    C(String),
+}
+
 /// The state of a generation.
 pub struct Gen {
     pub platform: Platform,
@@ -166,7 +312,7 @@ pub struct Gen {
     statics: usize,
     tmp: usize,
     // The function being generated.
-    defers: Vec<Vec<(Stmt, bool)>>,
+    defers: Vec<Vec<Deferred>>,
     loops: Vec<(usize, Option<String>, usize)>,
     fails: bool,
     result: bool,
@@ -245,6 +391,11 @@ impl Checker<'_> {
         };
         let entry = self.fn_name(&mut g, FnKey { decl: main, instance: None, bound: Vec::new(), values: Vec::new() });
         let panic = self.gen_panic(&mut g);
+        if platform == Platform::BareMetal
+            && let Err(u) = self.gen_interrupts(&mut g)
+        {
+            g.unsupported.push(u);
+        }
         let linker_script = match platform {
             Platform::Host => None,
             Platform::BareMetal => match self.linker_script() {
@@ -268,6 +419,9 @@ impl Checker<'_> {
         }
         let mut out = String::new();
         out.push_str("/* Generated by jackc from Jack sources: do not edit. */\n");
+        if platform == Platform::BareMetal {
+            out.push_str("#define JACK_BARE_METAL 1\n");
+        }
         out.push_str(RUNTIME);
         out.push('\n');
         for (size, align) in &g.blobs {
@@ -287,6 +441,85 @@ impl Checker<'_> {
             let _ = writeln!(out, "\nJACK_NORETURN void jack_start(void) {{\n    {entry}();\n}}");
         }
         Some((out, linker_script))
+    }
+
+    /// The interrupt controller's table, from the root's `vectors` hook:
+    /// a handler, a priority and a group per interrupt number, and the
+    /// controller's addresses, which the chip support library gives (see
+    /// "Vector table").
+    fn gen_interrupts(&mut self, g: &mut Gen) -> R<()> {
+        let root = self.root;
+        let Some(Item::Decl(hook)) = self.items[root].get("vectors").copied() else {
+            g.data.push_str(
+                "#define JACK_VECTORS 0\nstatic void (*const jack_vectors[1])(void) = {0};\n\
+                 static const uint8_t jack_priority[1] = {0};\nstatic const uint8_t jack_group0[1] = {0};\n\
+                 #define JACK_GICD 0\n#define JACK_GICR 0\n",
+            );
+            return Ok(());
+        };
+        let span = self.decls[hook].decl.span;
+        let Some(value) = self.global_value(hook) else {
+            return unsupported(span, "a vector table that is not known at compile time");
+        };
+        let Const::Struct(table, _) = &value else { return unsupported(span, "this vector table") };
+        let library = self.types[*table].module;
+        let address = |c: &mut Self, name: &str| -> R<i128> {
+            match c.items[library].get(name).copied() {
+                Some(Item::Decl(id)) => match c.global_value(id) {
+                    Some(Const::Int(a)) => Ok(a),
+                    _ => unsupported(span, format!("{name}, which is not known at compile time")),
+                },
+                _ => unsupported(span, format!("a chip support library without {name}")),
+            }
+        };
+        let distributor = address(self, "gic_distributor")?;
+        let redistributor = address(self, "gic_redistributor")?;
+        let entries = Self::table_entries(&value);
+        let mut handlers = Vec::new();
+        let mut priorities = Vec::new();
+        let mut groups = Vec::new();
+        for entry in &entries {
+            let Some(decl) = *entry else {
+                handlers.push("0".to_string());
+                priorities.push("0".to_string());
+                groups.push("0".to_string());
+                continue;
+            };
+            let name = self.fn_name(g, FnKey { decl, instance: None, bound: Vec::new(), values: Vec::new() });
+            let priority = self.decls[decl].decl.qualifiers.annotations.iter().find_map(|(a, _)| match a {
+                ast::Annotation::Interrupt(p) => Some(p.clone()),
+                _ => None,
+            });
+            // Levels count up, the GIC's priorities count down: level n is
+            // 0xF0 - 16n, and unmaskable handlers are group 0, the fast
+            // interrupts.
+            let (byte, group0) = match priority {
+                Some(Some(e)) => {
+                    let ctx = self.decl_ctx(decl);
+                    match self.in_ctx(ctx, |c| c.comptime_eval(&e, Some(&Ty::usize()), "")) {
+                        Const::Int(level) => ((0xF0 - 16 * level).clamp(0x10, 0xF0), 0),
+                        _ => return unsupported(e.span, "a priority not known at compile time"),
+                    }
+                }
+                Some(None) => (0, 1),
+                None => return unsupported(span, "a vector that is not an interrupt handler"),
+            };
+            handlers.push(name);
+            priorities.push(byte.to_string());
+            groups.push(group0.to_string());
+        }
+        let n = entries.len().max(1);
+        let _ = write!(
+            g.data,
+            "#define JACK_VECTORS {}\nstatic void (*const jack_vectors[{n}])(void) = {{{}}};\n\
+             static const uint8_t jack_priority[{n}] = {{{}}};\nstatic const uint8_t jack_group0[{n}] = {{{}}};\n\
+             #define JACK_GICD {distributor:#x}ULL\n#define JACK_GICR {redistributor:#x}ULL\n",
+            entries.len(),
+            handlers.join(", "),
+            priorities.join(", "),
+            groups.join(", ")
+        );
+        Ok(())
     }
 
     /// The linker script, from the root's `memory` hook (see "Memory map").
@@ -606,8 +839,13 @@ impl Checker<'_> {
     // --------------------------------------------------------- statements
 
     fn gen_block(&mut self, g: &mut Gen, block: &Block, depth: usize) -> R<String> {
+        self.gen_block_with(g, block, depth, Vec::new())
+    }
+
+    /// A block whose scope starts with what it runs on exit.
+    fn gen_block_with(&mut self, g: &mut Gen, block: &Block, depth: usize, exits: Vec<Deferred>) -> R<String> {
         self.ctx.scopes.push(HashMap::new());
-        g.defers.push(Vec::new());
+        g.defers.push(exits);
         let mut out = String::new();
         let mut result = Ok(());
         for stmt in &block.items {
@@ -621,9 +859,11 @@ impl Checker<'_> {
         }
         let defers = g.defers.pop().unwrap_or_default();
         if result.is_ok() {
-            for (stmt, on_error) in defers.iter().rev() {
-                if !on_error {
-                    out.push_str(&self.gen_stmt(g, stmt, depth)?);
+            for deferred in defers.iter().rev() {
+                match deferred {
+                    Deferred::Jack(stmt, false) => out.push_str(&self.gen_stmt(g, stmt, depth)?),
+                    Deferred::Jack(_, true) => {}
+                    Deferred::C(code) => out.push_str(&format!("{}{code}", "    ".repeat(depth))),
                 }
             }
         }
@@ -635,11 +875,15 @@ impl Checker<'_> {
     /// path that leaves them; `failing` runs errdefers too.
     fn gen_defers(&mut self, g: &mut Gen, from: usize, failing: bool, depth: usize) -> R<String> {
         let mut out = String::new();
-        let scopes: Vec<Vec<(Stmt, bool)>> = g.defers[from..].to_vec();
+        let scopes: Vec<Vec<Deferred>> = g.defers[from..].to_vec();
         for scope in scopes.iter().rev() {
-            for (stmt, on_error) in scope.iter().rev() {
-                if !on_error || failing {
-                    out.push_str(&self.gen_stmt(g, stmt, depth)?);
+            for deferred in scope.iter().rev() {
+                match deferred {
+                    Deferred::Jack(stmt, on_error) if !on_error || failing => {
+                        out.push_str(&self.gen_stmt(g, stmt, depth)?)
+                    }
+                    Deferred::Jack(..) => {}
+                    Deferred::C(code) => out.push_str(&format!("{}{code}", "    ".repeat(depth))),
                 }
             }
         }
@@ -712,8 +956,14 @@ impl Checker<'_> {
                     _ => return unsupported(condition.span, "a comptime condition that is not known"),
                 }
             }
-            StmtKind::Block(block) | StmtKind::Critical(block) => {
-                format!("{pad}{{\n{}{pad}}}\n", self.gen_block(g, block, depth + 1)?)
+            StmtKind::Block(block) => format!("{pad}{{\n{}{pad}}}\n", self.gen_block(g, block, depth + 1)?),
+            // Masks interrupts, and restores the previous state on every
+            // exit of the block.
+            StmtKind::Critical(block) => {
+                let state = g.temp("daif");
+                let exit = Deferred::C(format!("jack_critical_exit({state});\n"));
+                let inner = self.gen_block_with(g, block, depth + 1, vec![exit])?;
+                format!("{pad}{{\n{pad}    uint64_t {state} = jack_critical_enter();\n{inner}{pad}}}\n")
             }
             StmtKind::While { label, condition, body } => {
                 let id = g.temp("loop");
@@ -785,7 +1035,7 @@ impl Checker<'_> {
             }
             StmtKind::Defer { on_error, body } => {
                 if let Some(scope) = g.defers.last_mut() {
-                    scope.push(((**body).clone(), *on_error));
+                    scope.push(Deferred::Jack((**body).clone(), *on_error));
                 }
                 String::new()
             }
@@ -1139,7 +1389,12 @@ impl Checker<'_> {
                 match self.lookup_item(self.ctx.module, name) {
                     Some(Item::Decl(id)) if matches!(self.decls[id].decl.kind, DeclKind::Var { .. }) => {
                         let global = self.global(g, id, e.span)?;
-                        Ok(Place { base: Base::Mem(global), ty, sub: None, volatile: false, big: false })
+                        // Shared data is accessed as written, never cached:
+                        // one access when it fits in one.
+                        let scalar =
+                            !self.is_blob(&ty) && self.layout(&ty).is_some_and(|l| matches!(l.size, 1 | 2 | 4 | 8));
+                        let volatile = self.decls[id].decl.qualifiers.shared && scalar;
+                        Ok(Place { base: Base::Mem(global), ty, sub: None, volatile, big: false })
                     }
                     _ => unsupported(e.span, format!("{name} as a place")),
                 }

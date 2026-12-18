@@ -1,0 +1,3 @@
+interrupts on a Cortex-A72
+in critical: watchdog 1, ticks 0
+after critical: ticks 3

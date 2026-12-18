@@ -1,0 +1,43 @@
+// A higher priority preempts a running handler: the level 1 handler waits
+// for the level 2 one, which can only run by preempting it.
+import qemu_virt;
+
+comptime std.layout.Memory memory = qemu_virt.memory_map;
+
+comptime qemu_virt.Vectors vectors = qemu_virt.Vectors {
+    ..qemu_virt.Vectors.default,
+    virtual_timer = low,
+    physical_timer = high,
+};
+
+shared u32 low_done = 0;
+shared u32 high_runs = 0;
+shared u32 high_seen_by_low = 0;
+
+interrupt(1) void low() {
+    qemu_virt.virtual_timer_stop();
+    qemu_virt.physical_timer_start(10);
+    while (high_runs == 0) {
+    }
+    high_seen_by_low = high_runs;
+    low_done = 1;
+}
+
+interrupt(2) void high() {
+    qemu_virt.physical_timer_stop();
+    high_runs += 1;
+}
+
+void stdout_write(in b8[] bytes) {
+    for (b8 byte : bytes) {
+        qemu_virt.put(byte);
+    }
+}
+
+never main() {
+    qemu_virt.virtual_timer_start(10);
+    while (low_done == 0) {
+    }
+    std.io.stdout.print(f"low saw high run {high_seen_by_low} time inside it\n");
+    qemu_virt.qemu_power_off();
+}

@@ -14,4 +14,4 @@ pub mod source;
 pub mod token;
 
 /// The last milestone of `documentation/compiler_plan.md` that is complete.
-pub const MILESTONE: u32 = 5;
+pub const MILESTONE: u32 = 6;

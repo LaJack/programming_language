@@ -275,8 +275,14 @@ impl Checker<'_> {
     /// Checks an expression without reporting, for what it denotes.
     fn quiet_check(&mut self, e: &Expr, expected: Option<&Ty>) -> Val {
         let saved = self.diags.len();
+        let flow = self.flow.clone();
+        let failures = self.failures.len();
+        let receiver = self.receiver.take();
         let val = self.check_expr(e, expected);
         self.diags.truncate(saved);
+        self.flow = flow;
+        self.failures.truncate(failures);
+        self.receiver = receiver;
         val
     }
 

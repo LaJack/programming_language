@@ -89,3 +89,16 @@
 4 memory/pointers.jack
 4 memory/registers.jack
 4 modules/private_fields.jack
+5 arithmetic/conversions.jack
+5 data_types/backed_enums.jack
+5 data_types/formatted_strings.jack
+5 data_types/slices.jack
+5 data_types/unions.jack
+5 errors/defer.jack
+5 errors/handling.jack
+5 errors/match.jack
+5 functions/never.jack
+5 functions/pointer_parameters.jack
+5 memory/initialization.jack
+5 memory/read_only_pointers.jack
+5 modules/imports.jack

@@ -36,9 +36,11 @@ impl Checker<'_> {
                 }
                 if let Some(init) = init {
                     let ctx = self.decl_ctx(id);
+                    let failures = self.failures.len();
                     self.in_ctx(ctx, |c| {
                         c.expect(init, &ty);
                     });
+                    self.flush_failures(failures);
                     // A global's initializer is evaluated at compile time.
                     if let Some(value) = self.global_value(id) {
                         self.record_value(decl.span, &ty, &value);
@@ -102,7 +104,22 @@ impl Checker<'_> {
                 let ctx = self.decl_ctx(id);
                 self.in_ctx(ctx, |c| c.resolve_type(ty));
             }
-            DeclKind::Import { .. } => {}
+            // `import drivers.uart.send` next to `import drivers.uart`:
+            // the path names a declaration of a module, not a module.
+            DeclKind::Import { path, .. } => {
+                if self.find_module(path) == super::ModRef::Unknown && path.len() > 1 {
+                    let prefix: Vec<&str> = path[..path.len() - 1].iter().map(|p| p.name.as_str()).collect();
+                    let imported = self.decls.iter().any(|d| {
+                        d.module == module
+                            && matches!(&d.decl.kind, DeclKind::Import { path: other, .. }
+                                if other.iter().map(|p| p.name.as_str()).eq(prefix.iter().copied()))
+                    });
+                    if imported {
+                        let shown = format!("{}.{}", prefix.last().unwrap(), path.last().unwrap().name);
+                        self.error(decl.span, format!("import names a module; use {shown}"));
+                    }
+                }
+            }
         }
     }
 

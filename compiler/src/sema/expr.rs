@@ -53,6 +53,8 @@ pub enum Builtin {
     Truncate(Ty),
     Assert,
     Panic,
+    /// `string(N).format`
+    Format(u64),
     /// A union member with a payload, which builds a value when called.
     UnionMember {
         union: TypeId,
@@ -264,7 +266,21 @@ impl Checker<'_> {
             }
             ExprKind::Unary(op, inner) => self.check_unary(e, *op, inner, expected),
             ExprKind::Binary(op, l, r) => self.check_binary(e, *op, l, r, expected),
-            ExprKind::Try(inner) | ExprKind::Paren(inner) => self.check_expr(inner, expected),
+            ExprKind::Paren(inner) => self.check_expr(inner, expected),
+            // try passes the error to the caller.
+            ExprKind::Try(inner) => {
+                let v = self.check_expr(inner, expected);
+                match self.take_failure(inner) {
+                    Some(errs) => self.propagate(&errs, e.span),
+                    // Even a call the compiler does not know cannot fail in a
+                    // deferred statement.
+                    None if self.in_defer > 0 => {
+                        self.error(e.span, "a deferred statement cannot fail: it has nowhere to send the error")
+                    }
+                    None => {}
+                }
+                v
+            }
             // Evaluated at compile time, and replaced by its value.
             ExprKind::Comptime(inner) => {
                 let checked = self.check_expr(inner, expected);
@@ -278,17 +294,34 @@ impl Checker<'_> {
                 let v = self.value_of(expr, expected);
                 let ty =
                     if v.ty == Ty::IntLiteral { expected.cloned().unwrap_or(Ty::IntLiteral) } else { v.ty.clone() };
+                // catch handles the error of the expression it applies to.
+                let errs = self.take_failure(expr);
                 self.ctx.scopes.push(HashMap::new());
                 if let Some(binding) = binding {
-                    self.declare_local(binding, Ty::Unknown, false, None);
+                    let set = errs.as_ref().and_then(|errs| {
+                        let first = errs.items.first()?.0;
+                        (!errs.unknown && errs.items.iter().all(|(s, _)| *s == first)).then_some(Ty::Named(first))
+                    });
+                    self.declare_local(binding, set.unwrap_or(Ty::Unknown), false, None);
+                    self.set_kind(&binding.name, super::LocalKind::Binding);
+                    self.caught.insert(binding.span, errs.clone().unwrap_or_else(super::failures::Errs::unknown));
                 }
                 match &**handler {
                     CatchHandler::Value(fallback) => {
                         self.expect(fallback, &ty);
                     }
-                    CatchHandler::Block(block) => self.check_block(block),
+                    // The block runs on failure, and leaves the scope.
+                    CatchHandler::Block(block) => {
+                        let before = self.flow.clone();
+                        self.check_block(block);
+                        if self.flow.reach.is_some() && !self.function_elided {
+                            let closing = Span { start: block.span.end.saturating_sub(1), end: block.span.end };
+                            self.error(closing, "a catch block leaves the scope: end it with return, break or fail");
+                        }
+                        self.flow = before;
+                    }
                     CatchHandler::Match(m) => {
-                        self.check_match(m, Some(&ty), false);
+                        self.check_match_caught(m, Some(&ty), false, errs.as_ref());
                     }
                 }
                 self.pop_scope();
@@ -350,7 +383,12 @@ impl Checker<'_> {
     fn check_name(&mut self, name: &str, span: Span) -> Val {
         if let Some(binding) = self.lookup_binding(name).cloned() {
             return match binding {
-                Binding::Local { ty, mutable, .. } => Val::Value(Value { ty, place: Some(mutable) }),
+                Binding::Local { ty, mutable, span: declared, .. } => {
+                    if self.no_read == 0 && self.tracked.get(&declared).is_some_and(|t| !t.out) {
+                        self.flow_read(declared, None, span, |n, w| format!("{n} is not assigned{w}"));
+                    }
+                    Val::Value(Value { ty, place: Some(mutable) })
+                }
                 Binding::TypeParam(t) => Val::Type(t),
                 Binding::ConstParam(ty, _) => Val::Value(Value { ty, place: Some(false) }),
             };
@@ -415,7 +453,74 @@ impl Checker<'_> {
 
     // ------------------------------------------------------------- members
 
+    /// `x.name`. On a tracked local, reading a field reads that field
+    /// only, and a call keeps the receiver for its mode to be checked.
     fn check_member(&mut self, e: &Expr, base: &Expr, member: &ast::Ident) -> Val {
+        let tracked = match &base.kind {
+            ExprKind::Name(n) => self.tracked_local(n),
+            _ => None,
+        };
+        let calling = std::mem::replace(&mut self.calling, false);
+        self.no_read += 1;
+        let val = self.check_member_inner(e, base, member);
+        self.no_read -= 1;
+        // A function the compiler does not know, called on a tracked local:
+        // it reads its receiver.
+        if calling
+            && matches!(val, Val::Unknown)
+            && let Some(span) = tracked
+            && self.no_read == 0
+        {
+            let f = member.name.clone();
+            self.flow_read(span, None, e.span, |n, w| format!("{f} reads {n}, which is not assigned{w}"));
+            return val;
+        }
+        if let Val::Func { receiver: true, .. } = &val {
+            let receiver = self.receiver_of(base, tracked);
+            self.receiver = Some(receiver);
+        } else if let Some(span) = tracked {
+            if self.no_read == 0 && matches!(val, Val::Value(_) | Val::Unknown) {
+                self.flow_read(span, Some(&member.name), e.span, |n, w| format!("{n} is not assigned{w}"));
+            }
+        } else if self.no_read == 0 {
+            // Not a tracked local: the base is read as usual.
+            self.read_base(base);
+        }
+        val
+    }
+
+    /// Reads a member's base for definite assignment, after its member was
+    /// resolved without reading it.
+    fn read_base(&mut self, base: &Expr) {
+        match &base.kind {
+            ExprKind::Name(name) => {
+                if let Some(Binding::Local { span, .. }) = self.lookup_binding(name).cloned()
+                    && self.tracked.get(&span).is_some_and(|t| !t.out)
+                {
+                    self.flow_read(span, None, base.span, |n, w| format!("{n} is not assigned{w}"));
+                }
+            }
+            ExprKind::Member(inner, _) | ExprKind::Index(inner, _) | ExprKind::Paren(inner) => self.read_base(inner),
+            _ => {}
+        }
+    }
+
+    /// The value a function is called on.
+    fn receiver_of(&mut self, base: &Expr, tracked: Option<crate::source::Span>) -> super::Receiver {
+        self.no_read += 1;
+        let saved = self.diags.len();
+        let v = self.value_of(base, None);
+        self.diags.truncate(saved);
+        self.no_read -= 1;
+        let (pointer, writable) = match &v.ty {
+            Ty::Pointer(p) => (true, Some(p.access.writes())),
+            _ => (false, v.place),
+        };
+        let comptime = matches!(&base.kind, ExprKind::Name(n) if self.is_comptime_name(n));
+        super::Receiver { name: super::flow::render(base), writable, comptime, pointer, tracked }
+    }
+
+    fn check_member_inner(&mut self, e: &Expr, base: &Expr, member: &ast::Ident) -> Val {
         if path_of(e).is_some_and(|p| p == ["std", "io", "stdout"]) && self.stdout_use.is_none() {
             self.stdout_use = Some((self.ctx.module, e.span));
         }
@@ -471,6 +576,10 @@ impl Checker<'_> {
         match name {
             "from" => return Val::Builtin(Builtin::From(t.clone())),
             "truncate" => return Val::Builtin(Builtin::Truncate(t.clone())),
+            "format" if matches!(t, Ty::StringN(_)) => {
+                let Ty::StringN(n) = t else { unreachable!() };
+                return Val::Builtin(Builtin::Format(*n));
+            }
             _ => {}
         }
         let Ty::Named(id) = t else { return Val::Unknown };
@@ -567,7 +676,10 @@ impl Checker<'_> {
     // --------------------------------------------------------------- calls
 
     fn check_call(&mut self, e: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Ty>) -> Val {
-        match self.check_expr(callee, None) {
+        self.calling = matches!(callee.kind, ExprKind::Member(..));
+        let checked = self.check_expr(callee, None);
+        self.calling = false;
+        match checked {
             Val::Func { decl, instance, receiver } => self.call_function(e, decl, instance, receiver, args),
             Val::Generic(decl) => {
                 let values: Vec<Const> = args.iter().map(|a| self.comptime_argument(a)).collect();
@@ -600,7 +712,18 @@ impl Checker<'_> {
                 Val::Value(Value::of(sig.returns.clone()))
             }
             _ => {
+                // A function the compiler does not know: an address passed
+                // to it may be an out parameter, which assigns.
                 for arg in args {
+                    if let Some((span, field)) = self.tracked_address(arg)
+                        && matches!(arg.kind, ExprKind::Unary(UnaryOp::AddressOf, _))
+                    {
+                        self.no_read += 1;
+                        self.check_expr(arg, None);
+                        self.no_read -= 1;
+                        self.flow_assign(span, field.as_deref(), arg.span);
+                        continue;
+                    }
                     self.check_expr(arg, None);
                 }
                 Val::Unknown
@@ -635,6 +758,10 @@ impl Checker<'_> {
         if args.len() != params.len() {
             self.error(e.span, format!("{name} takes {} arguments, found {}", params.len(), args.len()));
         }
+        if receiver && let Some(r) = self.receiver.take() {
+            let first = info.params.first().map(|p| p.ty.clone());
+            self.check_receiver(&name, &r, first.as_ref(), e.span);
+        }
         let mut bound: HashMap<String, Ty> = HashMap::new();
         for (arg, param) in args.iter().zip(params) {
             if param.type_param {
@@ -650,11 +777,32 @@ impl Checker<'_> {
             let ty = substitute(&param.ty, &bound);
             // Passing an address to an out parameter is how an immutable
             // variable declared undefined gets its one assignment.
+            let tracked = self.tracked_address(arg);
             if let (Ty::Pointer(p), ExprKind::Unary(UnaryOp::AddressOf, inner)) = (&ty, &arg.kind)
                 && p.access == Access::Out
             {
+                self.no_read += 1;
                 let target = self.value_of(inner, Some(&p.to));
+                self.no_read -= 1;
                 self.coerce(&Value::of(target.ty), &p.to, arg.span);
+                if let Some((span, field)) = tracked {
+                    self.flow_assign(span, field.as_deref(), arg.span);
+                }
+                continue;
+            }
+            if let (Ty::Pointer(p), Some((span, field))) = (&ty, tracked) {
+                self.no_read += 1;
+                self.expect(arg, &ty);
+                self.no_read -= 1;
+                if p.access == Access::Out {
+                    self.flow_assign(span, field.as_deref(), arg.span);
+                } else {
+                    let mode = mode_name(p.access);
+                    let f = name.clone();
+                    self.flow_read(span, field.as_deref(), arg.span, |n, w| {
+                        format!("{n} is not assigned{w}, and {f} reads it through {mode}")
+                    });
+                }
                 continue;
             }
             self.expect(arg, &ty);
@@ -664,7 +812,82 @@ impl Checker<'_> {
             }
         }
         self.check_specialization(decl, instance, &bound, e.span);
-        Val::Value(Value::of(substitute(&info.returns, &bound)))
+        if let Some(errs) = self.call_errors(decl) {
+            self.register_failure(e.span, errs, Some(name));
+        }
+        let returns = substitute(&info.returns, &bound);
+        if returns == Ty::Never {
+            self.flow_stop();
+        }
+        Val::Value(Value::of(returns))
+    }
+
+    /// Whether a callee is a function the compiler does not know: left out
+    /// of the example, or in the standard library.
+    pub fn callee_unknown(&mut self, callee: &Expr) -> bool {
+        let saved = self.diags.len();
+        let flow = self.flow.clone();
+        let receiver = self.receiver.take();
+        let val = self.check_expr(callee, None);
+        self.diags.truncate(saved);
+        self.flow = flow;
+        self.receiver = receiver;
+        matches!(val, Val::Unknown) || matches!(val, Val::Value(v) if v.ty.is_unknown())
+    }
+
+    /// The receiver of a call: a pointer receiver writes only a `mut`
+    /// value, and reads only an assigned one.
+    fn check_receiver(&mut self, f: &str, r: &super::Receiver, first: Option<&Ty>, span: crate::source::Span) {
+        let x = r.name.clone();
+        match first {
+            Some(Ty::Pointer(q)) => {
+                let mode = mode_name(q.access);
+                if q.access.writes() && !r.pointer {
+                    if r.comptime {
+                        self.error(span, format!("{f} takes {mode}, and {x} is read-only"));
+                    } else if r.writable == Some(false) {
+                        self.error(span, format!("{f} takes {mode}, and {x} is not mut"));
+                    }
+                }
+                if let Some(t) = r.tracked {
+                    if q.access == Access::Out {
+                        self.flow_assign(t, None, span);
+                    } else {
+                        let f = f.to_string();
+                        self.flow_read(t, None, span, |n, w| format!("{f} reads {n}, which is not assigned{w}"));
+                    }
+                }
+            }
+            _ => {
+                if let Some(t) = r.tracked {
+                    let f = f.to_string();
+                    self.flow_read(t, None, span, |n, w| format!("{f} reads {n}, which is not assigned{w}"));
+                }
+            }
+        }
+    }
+
+    /// `&x` or `&x.field` of a tracked local, or an `out` parameter passed
+    /// on: what passing it to a pointer parameter reads or assigns.
+    fn tracked_address(&self, arg: &Expr) -> Option<(crate::source::Span, Option<String>)> {
+        match &arg.kind {
+            ExprKind::Unary(UnaryOp::AddressOf, inner) => match &inner.kind {
+                ExprKind::Name(n) => {
+                    let span = self.tracked_local(n)?;
+                    (!self.tracked[&span].out).then_some((span, None))
+                }
+                ExprKind::Member(base, m) => match &base.kind {
+                    ExprKind::Name(n) => Some((self.tracked_local(n)?, Some(m.name.clone()))),
+                    _ => None,
+                },
+                _ => None,
+            },
+            ExprKind::Name(n) => {
+                let span = self.tracked_local(n)?;
+                self.tracked[&span].out.then_some((span, None))
+            }
+            _ => None,
+        }
     }
 
     fn call_builtin(&mut self, e: &Expr, builtin: Builtin, args: &[Expr], expected: Option<&Ty>) -> Val {
@@ -679,6 +902,7 @@ impl Checker<'_> {
                 if let Some(arg) = one(self, "assert") {
                     let outer = std::mem::replace(&mut self.in_assertion, true);
                     self.expect(&arg, &Ty::Bool);
+                    self.check_assertion_effects(&arg);
                     // A condition known at compile time is checked now; at
                     // module level, it must be known.
                     let value = if self.module_level {
@@ -693,10 +917,17 @@ impl Checker<'_> {
                 }
                 Val::Value(Value::of(Ty::Void))
             }
+            Builtin::Format(capacity) => {
+                if let Some(arg) = one(self, "format") {
+                    self.check_format_bound(&arg, capacity, e.span);
+                }
+                Val::Value(Value::of(Ty::StringN(capacity)))
+            }
             Builtin::Panic => {
                 if let Some(arg) = one(self, "panic") {
                     self.expect(&arg, &Ty::Str);
                 }
+                self.flow_stop();
                 Val::Value(Value::of(Ty::Never))
             }
             Builtin::UnionMember { union, payload } => {
@@ -710,6 +941,9 @@ impl Checker<'_> {
                     let source = self.value_of(&arg, None);
                     self.check_conversion(&target, &source.ty, arg.span);
                     self.check_reinterpretation(&target, &source.ty, &arg, e.span);
+                    if let Some(errs) = self.conversion_errors(&target, &source.ty) {
+                        self.register_failure(e.span, errs, None);
+                    }
                 }
                 let _ = expected;
                 Val::Value(Value::of(target))
@@ -759,6 +993,105 @@ impl Checker<'_> {
                         self.error(span, format!("{name} has no backing type"));
                     }
                 }
+            }
+            _ => {}
+        }
+    }
+
+    /// Formatting into a `string(N)`: N covers the longest text the
+    /// placeholders can give (see "Formatted strings").
+    fn check_format_bound(&mut self, arg: &Expr, capacity: u64, span: Span) {
+        let ExprKind::Format(pieces) = &arg.kind else {
+            self.expect(arg, &Ty::Str);
+            return;
+        };
+        self.value_of(arg, None);
+        let mut longest: u64 = 0;
+        for piece in pieces {
+            match piece {
+                FormatPiece::Text(text) => longest += text.len() as u64,
+                FormatPiece::Placeholder { expr, options } => {
+                    // Format options are not modeled yet.
+                    if options.is_some() {
+                        return;
+                    }
+                    let saved = self.diags.len();
+                    let value = self.fold(expr, None);
+                    self.diags.truncate(saved);
+                    let bound = match value {
+                        Const::Int(v) => Some(v.to_string().len() as u64),
+                        Const::Str(s) => Some(s.len() as u64),
+                        Const::Bool(b) => Some(b.to_string().len() as u64),
+                        _ => match self.quiet_value_type(expr) {
+                            Ty::Int { signed, bits } => {
+                                let (low, high) = if signed {
+                                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
+                                } else {
+                                    (0, (1i128 << bits) - 1)
+                                };
+                                Some(low.to_string().len().max(high.to_string().len()) as u64)
+                            }
+                            Ty::Bool => Some(5),
+                            Ty::Char => Some(1),
+                            Ty::StringN(n) => Some(n),
+                            Ty::Named(id) if self.types[id].kind == TypeKind::Enum => {
+                                let members = self.members(id);
+                                members.iter().filter_map(|m| m.name.as_ref()).map(|n| n.len() as u64).max()
+                            }
+                            Ty::Str | Ty::Slice(_) => {
+                                let name = super::flow::render(expr);
+                                self.error(expr.span, format!("the length of {name} has no bound"));
+                                return;
+                            }
+                            _ => None,
+                        },
+                    };
+                    match bound {
+                        Some(b) => longest += b,
+                        None => return,
+                    }
+                }
+            }
+        }
+        if longest > capacity {
+            self.error(span, format!("needs up to {longest} bytes, and string({capacity}) holds {capacity}"));
+        }
+    }
+
+    /// An assertion's condition has no side effects, so that removing the
+    /// assertion does not change the program (see "Assertions").
+    fn check_assertion_effects(&mut self, e: &Expr) {
+        match &e.kind {
+            ExprKind::Call(callee, args) => {
+                let saved = self.diags.len();
+                let callee_val = self.check_expr(callee, None);
+                self.diags.truncate(saved);
+                if let Val::Func { decl, instance, receiver: false } = callee_val {
+                    let name = decl_name(&self.decls[decl].decl).map(|n| n.name.clone()).unwrap_or_default();
+                    if self.decls[decl].decl.qualifiers.external.is_some() {
+                        self.error(e.span, format!("{name} is an external function: a condition has no side effects"));
+                    }
+                    let info = self.signature(decl, instance);
+                    for (arg, param) in args.iter().zip(&info.params) {
+                        if let Ty::Pointer(p) | Ty::Slice(p) = &param.ty
+                            && p.access.writes()
+                        {
+                            let target = match &arg.kind {
+                                ExprKind::Unary(UnaryOp::AddressOf, inner) => super::flow::render(inner),
+                                _ => super::flow::render(arg),
+                            };
+                            self.error(e.span, format!("{name} writes through {target}"));
+                        }
+                    }
+                }
+                for arg in args {
+                    self.check_assertion_effects(arg);
+                }
+            }
+            ExprKind::Unary(_, inner) | ExprKind::Paren(inner) => self.check_assertion_effects(inner),
+            ExprKind::Binary(_, l, r) => {
+                self.check_assertion_effects(l);
+                self.check_assertion_effects(r);
             }
             _ => {}
         }
@@ -1076,7 +1409,20 @@ impl Checker<'_> {
                     self.error(e.span, "a comptime variable has no runtime address");
                     return Val::Unknown;
                 }
+                // Any other use of the address of a mut local counts as
+                // assigning it; an immutable one is read through it.
+                if self.no_read == 0
+                    && let Some((span, field)) = self.tracked_address(e)
+                {
+                    if self.tracked[&span].mutable {
+                        self.flow_assign(span, field.as_deref(), e.span);
+                    } else {
+                        self.flow_read(span, field.as_deref(), e.span, |n, w| format!("{n} is not assigned{w}"));
+                    }
+                }
+                self.no_read += 1;
                 let v = self.value_of(inner, None);
+                self.no_read -= 1;
                 let access = if v.place == Some(false) { Access::In } else { Access::ReadWrite };
                 let shared = matches!(&inner.kind, ExprKind::Name(n) if self.is_shared_global(n));
                 let mut ty = Ty::pointer(v.ty, access);
@@ -1086,6 +1432,14 @@ impl Checker<'_> {
                 value(ty)
             }
             UnaryOp::Deref => {
+                // What an out parameter points to is read only once assigned.
+                if self.no_read == 0
+                    && let ExprKind::Name(n) = &inner.kind
+                    && let Some(span) = self.tracked_local(n)
+                    && self.tracked[&span].out
+                {
+                    self.flow_read(span, None, e.span, |n, w| format!("{n} is read before it is assigned{w}"));
+                }
                 let v = self.value_of(inner, None);
                 match &v.ty {
                     Ty::Pointer(p) => Val::Value(Value { ty: p.to.clone(), place: Some(p.access.writes()) }),
@@ -1247,6 +1601,16 @@ impl Checker<'_> {
             Ty::Array(..) if equality => None,
             _ => Some(format!("{shown} has no such operator")),
         }
+    }
+}
+
+/// A pointer parameter's mode, as messages name it.
+fn mode_name(access: Access) -> &'static str {
+    match access {
+        Access::In => "in",
+        Access::Out => "out",
+        Access::Inout => "inout",
+        Access::ReadWrite => "a writable pointer",
     }
 }
 

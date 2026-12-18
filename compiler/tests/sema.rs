@@ -151,7 +151,10 @@ fn modules_and_visibility() {
     let errors = program(
         &[
             ("drivers.uart", uart),
-            ("main", "import drivers.uart;\nnever main() { uart.Config c = undefined; u8 s = c.secret; loop { } }"),
+            (
+                "main",
+                "import drivers.uart;\nvoid read(in uart.Config* c) { u8 s = c.secret; }\nnever main() { loop { } }",
+            ),
         ],
         false,
     );

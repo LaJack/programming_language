@@ -4,9 +4,10 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::expr::{Builtin, Val};
+use super::flow::{Flow, LoopFlow};
 use super::resolve::same;
 use super::ty::{self, Access, Const, Ty};
-use super::{Binding, Checker, Ctx, Item, TypeKind};
+use super::{Binding, Checker, Ctx, Item, LocalKind, TypeKind};
 use crate::ast::{self, ArmBody, Block, DeclKind, Match, Pattern, Stmt, StmtKind};
 
 impl Checker<'_> {
@@ -44,11 +45,22 @@ impl Checker<'_> {
             }
         }
         if let Some(scope) = self.ctx.scopes.last_mut() {
-            scope.insert(n.to_string(), Binding::Local { ty, mutable, value, span: name.span, align: None });
+            scope.insert(
+                n.to_string(),
+                Binding::Local { ty, mutable, value, span: name.span, align: None, kind: LocalKind::Local },
+            );
         }
     }
 
+    /// Checks a statement. A call that can fail and that the statement
+    /// does not handle is reported at its end.
     pub fn check_stmt(&mut self, stmt: &Stmt) {
+        let failures = self.failures.len();
+        self.check_stmt_inner(stmt);
+        self.flush_failures(failures);
+    }
+
+    fn check_stmt_inner(&mut self, stmt: &Stmt) {
         match &stmt.kind {
             // Other declarations in a snippet's body are hoisted to its module.
             StmtKind::Decl(decl) => {
@@ -70,10 +82,19 @@ impl Checker<'_> {
                         self.record_value(decl.span, &t, &v);
                         known = Some(v);
                     }
-                    let value = if comptime { Some(known.unwrap_or(Const::Unknown)) } else { None };
-                    let mutable = (decl.qualifiers.mutable || decl.qualifiers.shared) && !decl.qualifiers.comptime;
+                    let mutable = decl.qualifiers.mutable || decl.qualifiers.shared;
+                    // A comptime mut variable changes as the code runs: its
+                    // value is known at compile time, but not here.
+                    let value = match comptime {
+                        true if mutable => Some(Const::Unknown),
+                        true => Some(known.clone().unwrap_or(Const::Unknown)),
+                        false => None,
+                    };
                     let align = self.align_annotation(&decl.qualifiers.annotations);
-                    self.declare_local(name, t, mutable, value);
+                    self.declare_local(name, t.clone(), mutable, value);
+                    if !comptime && init.as_ref().is_some_and(|i| matches!(i.kind, ast::ExprKind::Undefined)) {
+                        self.track(name.span, &name.name, &t, mutable, false);
+                    }
                     if let Some(Binding::Local { align: slot, .. }) =
                         self.ctx.scopes.last_mut().and_then(|scope| scope.get_mut(&name.name))
                     {
@@ -82,28 +103,40 @@ impl Checker<'_> {
                 }
             }
             StmtKind::Expr(e) => {
+                // A function the compiler does not know may never return.
+                if let ast::ExprKind::Call(callee, _) = &e.kind
+                    && self.callee_unknown(callee)
+                {
+                    let v = self.value_of(e, None);
+                    let _ = v;
+                    self.flow.uncertain = true;
+                    return;
+                }
                 let v = self.value_of(e, None);
                 if !matches!(v.ty, Ty::Void | Ty::Never | Ty::Unknown | Ty::Param(_)) && is_call(e) {
                     self.error(e.span, "the result is not used: use it, or discard it with `_ =`");
                 }
             }
             StmtKind::Assign { target, op, value } => {
-                let t = self.value_of(target, None);
+                let (ty, assigned) = self.check_target(target, *op != ast::AssignOp::Assign);
                 self.check_register_write(target);
                 match op {
                     ast::AssignOp::Assign => {
-                        self.expect(value, &t.ty);
+                        self.expect(value, &ty);
                     }
                     ast::AssignOp::Shl | ast::AssignOp::Shr => {
                         self.value_of(value, None);
                     }
                     other => {
-                        self.expect(value, &t.ty);
+                        self.expect(value, &ty);
                         let binary = compound_operator(*other);
-                        if let Some(message) = self.operator_error(binary, &t.ty) {
+                        if let Some(message) = self.operator_error(binary, &ty) {
                             self.error(stmt.span, message);
                         }
                     }
+                }
+                if let Some((span, field)) = assigned {
+                    self.flow_assign(span, field.as_deref(), target.span);
                 }
             }
             StmtKind::Discard(e) => {
@@ -111,10 +144,7 @@ impl Checker<'_> {
             }
             StmtKind::If { condition, then, otherwise } => {
                 self.expect(condition, &Ty::Bool);
-                self.check_block(then);
-                if let Some(otherwise) = otherwise {
-                    self.check_stmt(otherwise);
-                }
+                self.check_branches(condition, then, otherwise.as_deref());
             }
             // Only the taken branch is analyzed.
             StmtKind::ComptimeIf { condition, then, otherwise } => match self.comptime_condition(condition) {
@@ -126,19 +156,22 @@ impl Checker<'_> {
                 }
                 None => {
                     self.speculative += 1;
-                    self.check_block(then);
-                    if let Some(otherwise) = otherwise {
-                        self.check_stmt(otherwise);
-                    }
+                    self.check_branches(condition, then, otherwise.as_deref());
                     self.speculative -= 1;
                 }
             },
-            StmtKind::While { condition, body, .. } => {
+            StmtKind::While { condition, body, label } => {
                 self.expect(condition, &Ty::Bool);
-                self.check_block(body);
+                let forever = self.fold(condition, Some(&Ty::Bool)) == Const::Bool(true);
+                let leaves = (!forever).then(|| super::flow::condition(condition, false));
+                self.check_loop(label.as_ref(), leaves, |c| c.check_block(body));
             }
-            StmtKind::Loop { body, .. } | StmtKind::Critical(body) | StmtKind::Block(body) => self.check_block(body),
-            StmtKind::For(f) => self.check_for(f),
+            StmtKind::Loop { body, label } => self.check_loop(label.as_ref(), None, |c| c.check_block(body)),
+            StmtKind::Critical(body) | StmtKind::Block(body) => self.check_block(body),
+            StmtKind::For(f) => {
+                let leaves = Some("the loop does not run".to_string());
+                self.check_loop(f.label.as_ref(), leaves, |c| c.check_for(f));
+            }
             StmtKind::Match(m) => {
                 self.check_match(m, None, true);
             }
@@ -157,13 +190,71 @@ impl Checker<'_> {
                     }
                     _ => {}
                 }
+                self.check_out_parameters(stmt.span);
+                self.flow_stop();
             }
-            StmtKind::Fail(e) => {
-                self.value_of(e, None);
+            StmtKind::Fail(e) => self.check_fail(e, stmt.span),
+            // A deferred statement runs when the scope exits: it is checked
+            // here, but does not change what follows.
+            StmtKind::Defer { body, .. } => {
+                let saved = self.flow.clone();
+                self.in_defer += 1;
+                self.check_stmt(body);
+                self.in_defer -= 1;
+                self.flow = saved;
             }
-            StmtKind::Defer { body, .. } => self.check_stmt(body),
-            StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Elided => {}
+            StmtKind::Break(label) => self.flow_jump(label.as_ref(), true),
+            StmtKind::Continue(label) => self.flow_jump(label.as_ref(), false),
+            StmtKind::Elided => self.flow_elided(),
         }
+    }
+
+    /// `fail e`: the function passes the error to its caller.
+    pub fn check_fail(&mut self, e: &ast::Expr, span: crate::source::Span) {
+        self.value_of(e, None);
+        let errs = self.fail_errors(e);
+        self.propagate(&errs, span);
+        self.flow_stop();
+    }
+
+    /// The branches of an `if`: each path, then where they join.
+    fn check_branches(&mut self, condition: &ast::Expr, then: &Block, otherwise: Option<&Stmt>) {
+        let before = self.flow.clone();
+        self.path.push(super::flow::condition(condition, true));
+        self.check_block(then);
+        self.path.pop();
+        let after_then = std::mem::replace(&mut self.flow, before);
+        self.path.push(super::flow::condition(condition, false));
+        if let Some(otherwise) = otherwise {
+            self.check_stmt(otherwise);
+        }
+        self.path.pop();
+        let after_else = std::mem::take(&mut self.flow);
+        self.flow = Flow::merge(vec![
+            (after_then, Some(super::flow::condition(condition, true))),
+            (after_else, Some(super::flow::condition(condition, false))),
+        ]);
+    }
+
+    /// A loop: it may run zero times when `leaves` says how it ends
+    /// without running, and it leaves through `break`.
+    fn check_loop(&mut self, label: Option<&ast::Ident>, leaves: Option<String>, check: impl FnOnce(&mut Self)) {
+        let before = self.flow.clone();
+        let label = label.map(|l| l.name.clone());
+        self.loops.push(LoopFlow { label, exits: Vec::new(), continue_exits: leaves.is_some() });
+        check(self);
+        let lp = self.loops.pop().unwrap();
+        let end = std::mem::take(&mut self.flow);
+        let mut paths = Vec::new();
+        if leaves.is_some() {
+            paths.push((before, leaves));
+            paths.push((end, None));
+        }
+        paths.extend(lp.exits.into_iter().map(|f| (f, None)));
+        if paths.is_empty() {
+            paths.push((Flow::default(), None));
+        }
+        self.flow = Flow::merge(paths);
     }
 
     fn check_for(&mut self, f: &ast::For) {
@@ -210,22 +301,46 @@ impl Checker<'_> {
         if let Some((ty, name)) = &f.index {
             let t = self.resolve_type(ty);
             self.declare_local(name, t, false, None);
+            self.set_kind(&name.name, LocalKind::LoopVar);
         }
         self.declare_local(&f.element.1, declared, false, None);
+        self.set_kind(&f.element.1.name, LocalKind::LoopVar);
         self.check_block(&f.body);
         self.pop_scope();
     }
 
+    /// Marks what declares a local, for the rules on assigning it.
+    pub fn set_kind(&mut self, name: &str, kind: LocalKind) {
+        if let Some(Binding::Local { kind: slot, .. }) = self.ctx.scopes.last_mut().and_then(|s| s.get_mut(name)) {
+            *slot = kind;
+        }
+    }
+
     /// Checks a `match`, and returns the type of its value.
     pub fn check_match(&mut self, m: &Match, expected: Option<&Ty>, statement: bool) -> Ty {
+        self.check_match_caught(m, expected, statement, None)
+    }
+
+    /// Checks a `match`; on an error a `catch` holds, `caught` gives the
+    /// errors the arms must cover.
+    pub fn check_match_caught(
+        &mut self,
+        m: &Match,
+        expected: Option<&Ty>,
+        statement: bool,
+        caught: Option<&super::failures::Errs>,
+    ) -> Ty {
         let scrutinee = self.value_of(&m.scrutinee, None);
         // A comptime match analyzes the arm it takes only.
         let taken = if m.comptime { self.comptime_arm(m) } else { None };
         let speculative = m.comptime && taken.is_none();
         self.speculative += speculative as u32;
+        let before = self.flow.clone();
+        let mut paths = Vec::new();
         let mut result = expected.cloned().filter(|t| !matches!(t, Ty::IntLiteral));
         for (index, arm) in m.arms.iter().enumerate() {
             self.ctx.scopes.push(HashMap::new());
+            self.flow = before.clone();
             for pattern in &arm.patterns {
                 self.check_pattern(pattern, &scrutinee.ty);
             }
@@ -233,6 +348,15 @@ impl Checker<'_> {
                 self.pop_scope();
                 continue;
             }
+            let shown = if arm.patterns.is_empty() {
+                "no other arm matches".to_string()
+            } else {
+                let patterns: Vec<String> = arm.patterns.iter().map(pattern_text).collect();
+                format!("{} is {}", super::flow::render(&m.scrutinee), patterns.join(" or "))
+            };
+            self.path.push(shown.clone());
+            // In an arm, a caught error is one of the arm's errors.
+            let narrowed = caught.and_then(|errs| self.narrow_caught(m, index, errs));
             match &arm.body {
                 ArmBody::Expr(e) => {
                     let v = match &result {
@@ -245,9 +369,7 @@ impl Checker<'_> {
                     }
                 }
                 ArmBody::Block(block) => self.check_block(block),
-                ArmBody::Fail(e) => {
-                    self.value_of(e, None);
-                }
+                ArmBody::Fail(e) => self.check_fail(e, e.span),
                 ArmBody::Return(value) => {
                     if let Some(value) = value {
                         let returns = self.ctx.returns.clone();
@@ -260,13 +382,63 @@ impl Checker<'_> {
                             }
                         }
                     }
+                    self.check_out_parameters(arm.span);
+                    self.flow_stop();
                 }
-                ArmBody::Break(_) | ArmBody::Continue(_) => {}
+                ArmBody::Break(label) => self.flow_jump(label.as_ref(), true),
+                ArmBody::Continue(label) => self.flow_jump(label.as_ref(), false),
             }
+            if let Some((span, previous)) = narrowed {
+                self.caught.insert(span, previous);
+            }
+            self.path.pop();
+            paths.push((std::mem::take(&mut self.flow), Some(shown)));
             self.pop_scope();
         }
+        let exhaustive = self.check_coverage(m, &scrutinee.ty, caught) || taken.is_some();
+        if !exhaustive {
+            paths.push((before, Some("no arm matches".into())));
+        }
+        self.flow = Flow::merge(paths);
         self.speculative -= speculative as u32;
         if statement { Ty::Void } else { result.unwrap_or(Ty::Unknown) }
+    }
+
+    /// Narrows the error a `catch` binding holds to an arm's patterns, or
+    /// to what the other arms leave for `else`. Returns the binding and its
+    /// errors before.
+    fn narrow_caught(
+        &mut self,
+        m: &Match,
+        index: usize,
+        errs: &super::failures::Errs,
+    ) -> Option<(crate::source::Span, super::failures::Errs)> {
+        let ast::ExprKind::Name(name) = &m.scrutinee.kind else { return None };
+        let Some(Binding::Local { span, .. }) = self.lookup_binding(name).cloned() else { return None };
+        let previous = self.caught.get(&span)?.clone();
+        let members_of = |c: &mut Self, arm: &ast::Arm| -> Option<Vec<(usize, usize)>> {
+            let mut items = Vec::new();
+            for pattern in &arm.patterns {
+                let Pattern::Value(e) = pattern else { return None };
+                match c.fold(e, None) {
+                    Const::Member(t, i, None) => items.push((t, i)),
+                    _ => return None,
+                }
+            }
+            Some(items)
+        };
+        let arm = &m.arms[index];
+        let items = if arm.patterns.is_empty() {
+            let mut covered = Vec::new();
+            for other in &m.arms {
+                covered.extend(members_of(self, other)?);
+            }
+            errs.items.iter().copied().filter(|i| !covered.contains(i)).collect()
+        } else {
+            members_of(self, arm)?
+        };
+        self.caught.insert(span, super::failures::Errs { items, unknown: errs.unknown });
+        Some((span, previous))
     }
 
     fn check_pattern(&mut self, pattern: &Pattern, scrutinee: &Ty) {
@@ -298,6 +470,7 @@ impl Checker<'_> {
                     }
                 }
                 self.declare_local(name, declared, false, None);
+                self.set_kind(&name.name, LocalKind::Binding);
             }
         }
     }
@@ -494,9 +667,15 @@ impl Checker<'_> {
                 .collect(),
             returns: super::resolve::substitute(&info.returns, bound),
         };
+        let fails = self.fn_fails(id);
+        let fn_name = decl_name_of(&decl);
+        let saved = self.enter_body();
         self.in_ctx(ctx, |c| {
             c.ctx.returns = Some(info.returns.clone());
+            c.ctx.function = Some(fn_name.clone());
+            c.ctx.fails = fails;
             c.ctx.scopes.push(HashMap::new());
+            let mut outs = Vec::new();
             for (param, info) in params.iter().zip(&info.params) {
                 if info.type_param {
                     c.check_param_name(&param.name);
@@ -511,10 +690,62 @@ impl Checker<'_> {
                         .insert(param.name.name.clone(), Binding::ConstParam(info.ty.clone(), Const::Unknown));
                 } else {
                     c.declare_local(&param.name, info.ty.clone(), false, None);
+                    c.set_kind(&param.name.name, LocalKind::Param);
+                    outs.push((param.name.clone(), info.ty.clone()));
                 }
             }
+            c.track_out_parameters(&outs);
             c.check_block(body);
+            c.check_body_end(&fn_name, &info.returns, body);
         });
+        self.leave_body(saved);
+    }
+
+    /// What reaches the end of a body: a `never` function that returns, a
+    /// function that returns no value, an `out` parameter not assigned.
+    fn check_body_end(&mut self, name: &str, returns: &Ty, body: &Block) {
+        let Some(path) = self.flow.reach.clone() else { return };
+        if self.function_elided {
+            return;
+        }
+        let closing = crate::source::Span { start: body.span.end.saturating_sub(1), end: body.span.end };
+        let when = super::flow::when(&path);
+        if self.flow.uncertain {
+            return;
+        }
+        match returns {
+            Ty::Never => self.error(closing, format!("{name} returns{when}")),
+            _ if self.flow.uncertain => {}
+            Ty::Void | Ty::Unknown | Ty::Param(_) => {}
+            _ => self.error(closing, format!("{name} ends without returning a value{when}")),
+        }
+        self.check_out_parameters(closing);
+    }
+
+    /// Starts the flow analysis of a body; returns the state to restore.
+    pub fn enter_body(&mut self) -> BodyState {
+        BodyState {
+            flow: std::mem::replace(&mut self.flow, Flow::start()),
+            tracked: std::mem::take(&mut self.tracked),
+            loops: std::mem::take(&mut self.loops),
+            elided: std::mem::replace(&mut self.function_elided, false),
+            failures: std::mem::take(&mut self.failures),
+            in_defer: std::mem::replace(&mut self.in_defer, 0),
+            path: std::mem::take(&mut self.path),
+        }
+    }
+
+    pub fn leave_body(&mut self, saved: BodyState) {
+        let failures = self.failures.len();
+        let _ = failures;
+        self.flush_failures(0);
+        self.flow = saved.flow;
+        self.tracked = saved.tracked;
+        self.loops = saved.loops;
+        self.function_elided = saved.elided;
+        self.failures = saved.failures;
+        self.in_defer = saved.in_defer;
+        self.path = saved.path;
     }
 
     fn check_param_name(&mut self, name: &ast::Ident) {
@@ -528,7 +759,15 @@ impl Checker<'_> {
     /// A snippet's statements, read as one function body.
     pub fn check_snippet_body(&mut self, module: usize) {
         let items = std::mem::take(&mut self.modules[module].ast.items);
-        let ctx = Ctx { module, scopes: vec![HashMap::new()], ..Ctx::default() };
+        // The body infers its error set (see "How to read this reference").
+        let ctx = Ctx {
+            module,
+            scopes: vec![HashMap::new()],
+            function: Some("the example".into()),
+            fails: super::failures::Fails::Inferred,
+            ..Ctx::default()
+        };
+        let saved = self.enter_body();
         self.in_ctx(ctx, |c| {
             for item in &items {
                 let hoisted = match &item.kind {
@@ -540,6 +779,7 @@ impl Checker<'_> {
                 }
             }
         });
+        self.leave_body(saved);
         self.modules[module].ast.items = items;
     }
 
@@ -601,7 +841,9 @@ impl Checker<'_> {
     /// context.
     fn check_module_expr(&mut self, e: &ast::Expr) {
         let outer = std::mem::replace(&mut self.module_level, true);
+        let failures = self.failures.len();
         self.value_of(e, None);
+        self.flush_failures(failures);
         self.module_level = outer;
     }
 
@@ -612,6 +854,35 @@ impl Checker<'_> {
             Const::Bool(b) => Some(b),
             _ => None,
         }
+    }
+}
+
+/// The state of the enclosing body's flow analysis, while a nested body
+/// is checked.
+pub struct BodyState {
+    flow: Flow,
+    tracked: HashMap<crate::source::Span, super::flow::Tracked>,
+    loops: Vec<LoopFlow>,
+    elided: bool,
+    failures: Vec<super::failures::Failure>,
+    in_defer: u32,
+    path: Vec<String>,
+}
+
+fn decl_name_of(decl: &ast::Decl) -> String {
+    super::decl_name(decl).map(|n| n.name.clone()).unwrap_or_default()
+}
+
+/// A pattern as messages show it.
+fn pattern_text(pattern: &Pattern) -> String {
+    use super::flow::render;
+    match pattern {
+        Pattern::Value(e) => render(e),
+        Pattern::Range { low, high, inclusive } => {
+            let op = if *inclusive { "..=" } else { ".." };
+            format!("{}{op}{}", render(low), high.as_ref().map(render).unwrap_or_default())
+        }
+        Pattern::Binding { member, .. } => render(member),
     }
 }
 

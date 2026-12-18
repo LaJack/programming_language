@@ -6,10 +6,14 @@
 //! accepts everything. So an example that leaves `Position` undeclared still
 //! gets its other lines checked.
 
+mod coverage;
 mod decl;
 pub mod eval;
 mod expr;
+pub mod failures;
+pub mod flow;
 mod layout;
+mod mutability;
 mod reflect;
 mod resolve;
 mod stmt;
@@ -134,11 +138,39 @@ pub enum Binding {
         span: Span,
         /// `align(N)` on the declaration.
         align: Option<u64>,
+        kind: LocalKind,
     },
     /// A comptime type parameter: a type inside the code.
     TypeParam(Ty),
     /// A comptime value parameter, with its value when specialized.
     ConstParam(Ty, Const),
+}
+
+/// What declares a local, for the rules on assigning it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum LocalKind {
+    #[default]
+    Local,
+    Param,
+    LoopVar,
+    /// A `match` or `catch` binding.
+    Binding,
+}
+
+/// A value a function is called on, kept for the call to check the
+/// receiver's mode.
+#[derive(Clone, Debug)]
+pub struct Receiver {
+    /// The receiver as written, for messages.
+    pub name: String,
+    /// Whether it can be written; None when not known.
+    pub writable: Option<bool>,
+    /// A comptime value, placed in read-only memory.
+    pub comptime: bool,
+    /// Already a pointer: it is passed as is.
+    pub pointer: bool,
+    /// A tracked local, for definite assignment.
+    pub tracked: Option<Span>,
 }
 
 /// The context a piece of code is checked in.
@@ -153,6 +185,9 @@ pub struct Ctx {
     pub returns: Option<Ty>,
     /// Names declared in blocks that have ended, for a precise error.
     pub ended: Vec<(String, Span)>,
+    /// The function whose body this is, and what it says about failing.
+    pub function: Option<String>,
+    pub fails: failures::Fails,
 }
 
 pub struct Checker<'d> {
@@ -192,6 +227,26 @@ pub struct Checker<'d> {
     #[allow(clippy::type_complexity)]
     pub specializations: HashMap<(DeclId, Option<TypeId>, Vec<(String, Ty)>), Vec<String>>,
     pub generic_errors: HashMap<DeclId, std::collections::HashSet<(Span, String)>>,
+    /// Definite assignment and reachability in the current body.
+    pub flow: flow::Flow,
+    pub tracked: HashMap<Span, flow::Tracked>,
+    pub loops: Vec<flow::LoopFlow>,
+    /// The body leaves code out with `...`: it may return anywhere.
+    pub function_elided: bool,
+    /// Above 0 while checking an expression that is written or whose
+    /// address is taken, not read.
+    pub no_read: u32,
+    /// Calls that can fail, not handled yet.
+    pub failures: Vec<failures::Failure>,
+    /// The errors each `catch` binding holds, by its declaration.
+    pub caught: HashMap<Span, failures::Errs>,
+    /// Above 0 inside a deferred statement, which cannot fail.
+    pub in_defer: u32,
+    pub receiver: Option<Receiver>,
+    /// The member being checked is called: it is a function, not a field.
+    pub calling: bool,
+    /// The conditions of the branches being checked, outermost first.
+    pub path: Vec<String>,
 }
 
 impl<'d> Checker<'d> {
@@ -220,6 +275,17 @@ impl<'d> Checker<'d> {
             module_level: false,
             specializations: HashMap::new(),
             generic_errors: HashMap::new(),
+            flow: flow::Flow::default(),
+            tracked: HashMap::new(),
+            loops: Vec::new(),
+            function_elided: false,
+            no_read: 0,
+            failures: Vec::new(),
+            caught: HashMap::new(),
+            in_defer: 0,
+            receiver: None,
+            calling: false,
+            path: Vec::new(),
         }
     }
 

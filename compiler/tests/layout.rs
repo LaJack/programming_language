@@ -169,7 +169,7 @@ fn bit_patterns() {
     );
     // A .from copy checks backed enums; a view cannot.
     ints(
-        "enum K : b8 { a = 0x00 } struct M { K kind; } b8[1] raw = undefined; M m = M.from(raw); comptime usize n = 1;",
+        "enum K : b8 { a = 0x00 } struct M { K kind; } b8[1] raw = undefined; M m = M.from(raw) catch M { kind = K.a }; comptime usize n = 1;",
     );
     rejects(
         "enum K : b8 { a = 0x00 } struct M { K kind; } mut b8[1] raw = undefined; M* m = M*.from(&raw);",

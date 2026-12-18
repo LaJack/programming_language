@@ -202,7 +202,32 @@ From `compiler/`:
     and globals.jack (`hal_ready`, `hal_get_tick` undeclared). At module
     level, every branch of a `comptime if` is still declared; only the
     analysis follows the taken one.
-- Next: milestone 5, checks within a function.
+- **Milestone 5 done** (2026-12-18): checks within a function. 101 examples
+  complete, no unexpected error, 36 error lines pending.
+  - Definite assignment and reachability (`sema/flow.rs`): a flow
+    analysis run as the checker walks a body. Locals declared `undefined`
+    are tracked, structures field by field and arrays not at all, and so
+    is what an `out` parameter points to. Branches merge by prefixing their
+    condition, which gives "partial is not assigned when counter != 0".
+    `never` functions, functions that end without a value, and `out`
+    parameters are checked at the end of a body and at each `return`.
+  - Mutability (`sema/mutability.rs`): `mut`, parameters, loop variables,
+    `in` pointers and slices, slice fields, and the mode of a receiver.
+  - Errors (`sema/failures.rs`): a call that can fail registers a pending
+    failure, which `try` or `catch` takes; one left at the end of its
+    statement is not handled. Conversions that may not fit fail. `try`
+    checks the declared set; a caught error is narrowed in each arm.
+  - `match` (`sema/coverage.rs`): overlapping and missing arms, by intervals
+    for integers, bits and char, by members otherwise.
+  - Also: `string(N).format` bounds, side effects in assertions, an import
+    that names a declaration instead of a module.
+  - Tolerance: a call to a function the compiler does not know may never
+    return, and an address passed to one may be an `out` parameter.
+  - The check found a mistake in escape_calls.jack, fixed in its own commit.
+  - Pending here because the examples leave names out: equality.jack,
+    struct_literals.jack, value_calls.jack:13, mutability.jack:17,
+    error_sets.jack:21, match.jack:20, assert.jack:26 and 29, results.jack.
+- Next: milestone 6, C generation.
 
 `JACKC_PENDING=1 cargo run -- examples` lists the pending error lines, and
 `JACKC_VERBOSE=1` the message reported on each marked line, to compare with

@@ -1997,6 +1997,15 @@ compiler checks.
 include::{ex}/layout/vectors.jack[]
 ----
 
+Where interrupts arrive through an interrupt controller, such as the GIC of a
+Cortex-A, the hardware's own vector table is code of the standard library, and
+the structure is the controller's table: one field per interrupt number, in
+order, with an array field standing for a run of numbers. The library's entry
+code acknowledges an interrupt, runs its handler with higher priorities
+enabled, and ends it; unmaskable handlers are the controller's fast interrupts,
+which `critical` does not mask. The chip support library gives the
+controller's addresses.
+
 === Standard output
 
 `stdout_write(in b8[] bytes)` is the program hook that receives output.

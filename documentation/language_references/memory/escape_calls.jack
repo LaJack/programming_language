@@ -33,7 +33,7 @@ void setup() {
     u32 local = 1;
     attach(&holder, &local);  // error: local would be stored in holder, a global, through attach
 
-    mut Holder scratch = undefined;
+    mut Holder scratch = Holder { value = &local };
     attach(&scratch, &local);  // ok: scratch does not outlive local
 }
 

@@ -82,7 +82,7 @@ pub struct Signature {
 
 impl Ty {
     pub fn usize() -> Ty {
-        Ty::Int { signed: false, bits: POINTER_BYTES as u32 * 8 }
+        Ty::Int { signed: false, bits: pointer_bytes() as u32 * 8 }
     }
 
     pub fn is_unknown(&self) -> bool {
@@ -260,11 +260,42 @@ impl Const {
     }
 }
 
+/// What the checker needs to know about the target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Target {
+    pub name: &'static str,
+    pub pointer_bytes: u64,
+    pub cpu: &'static str,
+    /// The member of `std.target.Arch`.
+    pub arch: &'static str,
+}
+
 /// The reference target the examples are written for: a 32-bit Cortex-M4,
-/// little-endian (see compiler_plan.md). The real target only matters from
-/// code generation on.
-pub const POINTER_BYTES: u64 = 4;
-pub const REFERENCE_CPU: &str = "cortex-m4";
+/// little-endian (see compiler_plan.md).
+pub const REFERENCE: Target =
+    Target { name: "reference", pointer_bytes: 4, cpu: "cortex-m4", arch: "std.target.Arch.arm" };
+/// The computer the compiler runs on, for tests: 64-bit, little-endian.
+pub const HOST: Target = Target { name: "host", pointer_bytes: 8, cpu: "host", arch: "std.target.Arch.host" };
+/// The Cortex-A72 of an LX2160A, or of QEMU's virt machine.
+pub const A72: Target =
+    Target { name: "qemu-a72", pointer_bytes: 8, cpu: "cortex-a72", arch: "std.target.Arch.aarch64" };
+
+thread_local! {
+    static TARGET: std::cell::Cell<Target> = const { std::cell::Cell::new(REFERENCE) };
+}
+
+/// The target of the program being checked.
+pub fn target() -> Target {
+    TARGET.with(|t| t.get())
+}
+
+pub fn set_target(target: Target) {
+    TARGET.with(|t| t.set(target));
+}
+
+pub fn pointer_bytes() -> u64 {
+    target().pointer_bytes
+}
 
 /// The reference build the examples are checked with: a checked build that
 /// keeps assertions, and the options the examples read.
@@ -316,8 +347,11 @@ pub fn c_type(name: &str) -> Option<Ty> {
         "uchar" => (false, 8),
         "short" => (true, 16),
         "ushort" => (false, 16),
-        "int" | "long" | "ptrdiff_t" | "intptr_t" => (true, 32),
-        "uint" | "ulong" | "size_t" | "uintptr_t" => (false, 32),
+        "int" => (true, 32),
+        "uint" => (false, 32),
+        // C's long and the pointer-sized types follow the target.
+        "long" | "ptrdiff_t" | "intptr_t" => (true, pointer_bytes() as u32 * 8),
+        "ulong" | "size_t" | "uintptr_t" => (false, pointer_bytes() as u32 * 8),
         "longlong" => (true, 64),
         "ulonglong" => (false, 64),
         _ => return None,

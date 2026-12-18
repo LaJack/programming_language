@@ -1,0 +1,15 @@
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+u8 add(u8 a, u8 b) {
+    return a + b;
+}
+
+never main() {
+    std.io.stdout.print(f"{add(100, 100)}\n");
+    std.io.stdout.print(f"{add(200, 100)}\n");
+    host.exit(0);
+}

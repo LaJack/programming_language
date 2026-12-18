@@ -6,6 +6,7 @@
 //! accepts everything. So an example that leaves `Position` undeclared still
 //! gets its other lines checked.
 
+pub mod cgen;
 mod coverage;
 mod decl;
 pub mod eval;
@@ -39,6 +40,27 @@ pub struct ModuleInput {
 
 const PRELUDE: &str = include_str!("../../std/prelude.jack");
 
+/// The modules of the standard library written in Jack, after the prelude.
+const STD_MODULES: &[(&str, &str)] = &[("std.layout", include_str!("../../std/layout.jack"))];
+
+/// The prelude, module 0, then the standard library's modules.
+fn standard_modules() -> Vec<ModuleInput> {
+    let mut modules = Vec::new();
+    for (name, text) in [("std.prelude", PRELUDE)].iter().chain(STD_MODULES) {
+        let mut diags = Vec::new();
+        let ast = parse(text, 0, text.len(), Mode::Module, &mut diags);
+        assert!(diags.is_empty(), "{name} does not parse: {diags:?}");
+        modules.push(ModuleInput { name: name.to_string(), ast, snippet: false });
+    }
+    modules
+}
+
+/// The root: `main`, or the first module of the program.
+fn root_of(all: &[ModuleInput]) -> usize {
+    let first = 1 + STD_MODULES.len();
+    all.iter().position(|m| m.name == "main").unwrap_or(first.min(all.len() - 1))
+}
+
 /// Program hooks: declared by the root module only.
 const HOOKS: &[&str] = &["panic_handler", "early_init", "memory", "vectors", "stdout_write"];
 
@@ -49,15 +71,79 @@ pub struct Evaluated {
     pub value: Const,
 }
 
+/// One file of a build: its module name and its text.
+pub struct SourceFile {
+    pub name: String,
+    pub path: String,
+    pub text: String,
+}
+
+/// What a build gives: the C, unless errors were reported, and the
+/// errors with their file and line.
+pub struct BuildOutput {
+    pub c: Option<String>,
+    pub linker_script: Option<String>,
+    pub errors: Vec<String>,
+}
+
+/// Builds a program for a target: checks it, then generates C. The files
+/// are concatenated, so that spans are unique; each error names its file.
+pub fn build_program(files: &[SourceFile], target: ty::Target, platform: cgen::Platform) -> BuildOutput {
+    ty::set_target(target);
+    let mut text = String::new();
+    let mut ranges = Vec::new();
+    for file in files {
+        let start = text.len();
+        text.push_str(&file.text);
+        text.push('\n');
+        ranges.push((start, text.len()));
+    }
+    let mut diags = Vec::new();
+    let mut modules = Vec::new();
+    for (file, (start, end)) in files.iter().zip(&ranges) {
+        let ast = parse(&text, *start, *end, Mode::Module, &mut diags);
+        modules.push(ModuleInput { name: file.name.clone(), ast, snippet: false });
+    }
+    let mut c = None;
+    let mut linker_script = None;
+    if diags.is_empty() {
+        let mut all = standard_modules();
+        let standard = all.len();
+        all.extend(modules);
+        let root = root_of(&all);
+        let mut checker = Checker::new(all, root, &mut diags);
+        checker.source_text = text.clone().into();
+        checker.module_starts = std::iter::repeat_n(usize::MAX, standard).chain(ranges.iter().map(|r| r.0)).collect();
+        checker.collect();
+        checker.check_all();
+        if checker.diags.is_empty()
+            && let Some((code, script)) = checker.generate(platform)
+        {
+            c = Some(code);
+            linker_script = script;
+        }
+    }
+    ty::set_target(ty::REFERENCE);
+    let errors = diags
+        .iter()
+        .map(|d| {
+            let index = ranges.iter().position(|(s, e)| d.span.start >= *s && d.span.start < *e).unwrap_or(0);
+            let (start, _) = ranges.get(index).copied().unwrap_or((0, 0));
+            let line = text[start..d.span.start.min(text.len())].matches('\n').count() + 1;
+            let path = files.get(index).map_or("?", |f| f.path.as_str());
+            format!("{path}:{line}: error: {}", d.message)
+        })
+        .collect();
+    BuildOutput { c, linker_script, errors }
+}
+
 /// Checks a program. The root module is `main` when there is one, the first
 /// module otherwise.
 pub fn check_program(modules: Vec<ModuleInput>, diags: &mut Vec<Diagnostic>) -> Vec<Evaluated> {
-    let mut prelude_diags = Vec::new();
-    let prelude = parse(PRELUDE, 0, PRELUDE.len(), Mode::Module, &mut prelude_diags);
-    assert!(prelude_diags.is_empty(), "the prelude does not parse: {prelude_diags:?}");
-    let mut all = vec![ModuleInput { name: "std.prelude".into(), ast: prelude, snippet: false }];
+    ty::set_target(ty::REFERENCE);
+    let mut all = standard_modules();
     all.extend(modules);
-    let root = all.iter().position(|m| m.name == "main").unwrap_or(1.min(all.len() - 1));
+    let root = root_of(&all);
     let mut checker = Checker::new(all, root, diags);
     checker.collect();
     checker.check_all();
@@ -69,7 +155,9 @@ pub fn check_program(modules: Vec<ModuleInput>, diags: &mut Vec<Diagnostic>) -> 
 pub enum ModRef {
     /// One of the program's modules.
     Known(usize),
-    /// `std.c`: C's types on the reference target.
+    /// `std` itself: its modules written in Jack are known.
+    Std,
+    /// `std.c`: C's types on the target.
     StdC,
     /// `std`, or a module the example leaves out: its names are unknown.
     Unknown,
@@ -247,6 +335,10 @@ pub struct Checker<'d> {
     pub calling: bool,
     /// The conditions of the branches being checked, outermost first.
     pub path: Vec<String>,
+    /// For a build: the text of every module, one after the other, and
+    /// where each starts (the prelude is module 0, at 0).
+    pub source_text: Rc<str>,
+    pub module_starts: Vec<usize>,
 }
 
 impl<'d> Checker<'d> {
@@ -286,6 +378,8 @@ impl<'d> Checker<'d> {
             receiver: None,
             calling: false,
             path: Vec::new(),
+            source_text: "".into(),
+            module_starts: Vec::new(),
         }
     }
 

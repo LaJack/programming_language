@@ -1,0 +1,183 @@
+//! Building programs (milestone 6): from a directory of Jack modules to C,
+//! and for the host, to a program that runs.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use crate::sema::cgen::Platform;
+use crate::sema::ty::{self, Target};
+use crate::sema::{SourceFile, build_program};
+
+pub fn target(name: &str) -> Option<Target> {
+    match name {
+        "host" => Some(ty::HOST),
+        "qemu-a72" => Some(ty::A72),
+        _ => None,
+    }
+}
+
+/// The modules of a program: every `.jack` file under `dir`, named by its
+/// path, `drivers/uart.jack` being `drivers.uart`.
+pub fn sources(dir: &Path) -> Result<Vec<SourceFile>, Vec<String>> {
+    let mut files = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let entries = std::fs::read_dir(&d).map_err(|e| vec![format!("{}: {e}", d.display())])?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "jack") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    let mut out = Vec::new();
+    for path in files {
+        let text = std::fs::read_to_string(&path).map_err(|e| vec![format!("{}: {e}", path.display())])?;
+        let relative = path.strip_prefix(dir).unwrap_or(&path);
+        let name = relative.with_extension("").to_string_lossy().replace(['/', '\\'], ".");
+        out.push(SourceFile { name, path: path.display().to_string(), text });
+    }
+    if !out.iter().any(|f| f.name == "main") {
+        return Err(vec![format!("{}: no main.jack, the root module", dir.display())]);
+    }
+    Ok(out)
+}
+
+/// C, and for a bare-metal target the linker script.
+pub struct Generated {
+    pub c: String,
+    pub linker_script: Option<String>,
+}
+
+/// Compiles the program in `dir` to C.
+pub fn to_c(dir: &Path, target: Target) -> Result<Generated, Vec<String>> {
+    files_to_c(sources(dir)?, target)
+}
+
+/// Compiles a program's files to C.
+pub fn files_to_c(files: Vec<SourceFile>, target: Target) -> Result<Generated, Vec<String>> {
+    let platform = if target == ty::HOST { Platform::Host } else { Platform::BareMetal };
+    let output = build_program(&files, target, platform);
+    match output.c {
+        Some(c) if output.errors.is_empty() => Ok(Generated { c, linker_script: output.linker_script }),
+        _ => Err(output.errors),
+    }
+}
+
+/// A fresh directory for a build's files.
+fn work_dir() -> Result<PathBuf, Vec<String>> {
+    let work = std::env::temp_dir().join(format!("jackc-{}-{}", std::process::id(), unique()));
+    std::fs::create_dir_all(&work).map_err(|e| vec![e.to_string()])?;
+    Ok(work)
+}
+
+fn tool(command: &mut Command, what: &str) -> Result<(), Vec<String>> {
+    let output = command.output().map_err(|e| vec![format!("{what}: {e}")])?;
+    if !output.status.success() {
+        let message = String::from_utf8_lossy(&output.stderr).into_owned();
+        return Err(vec![format!("{what} failed:\n{message}")]);
+    }
+    Ok(())
+}
+
+/// Builds the program in `dir` for QEMU's Cortex-A72: clang compiles the
+/// generated C and the program's own C files, ld.lld links them with the
+/// generated linker script. Returns the ELF image.
+pub fn build_a72(dir: &Path, extra: Vec<SourceFile>) -> Result<PathBuf, Vec<String>> {
+    let mut files = sources(dir)?;
+    files.extend(extra);
+    let generated = files_to_c(files, ty::A72)?;
+    let work = work_dir()?;
+    let c = work.join("program.c");
+    let script = work.join("program.ld");
+    std::fs::write(&c, &generated.c).map_err(|e| vec![e.to_string()])?;
+    std::fs::write(&script, generated.linker_script.unwrap_or_default()).map_err(|e| vec![e.to_string()])?;
+    let flags = [
+        "--target=aarch64-none-elf",
+        "-mcpu=cortex-a72",
+        "-std=gnu11",
+        "-O2",
+        "-ffreestanding",
+        "-fno-builtin",
+        "-mstrict-align",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-c",
+    ];
+    let mut objects = Vec::new();
+    let mut c_files = vec![c];
+    for entry in std::fs::read_dir(dir).map_err(|e| vec![e.to_string()])?.flatten() {
+        if entry.path().extension().is_some_and(|e| e == "c") {
+            c_files.push(entry.path());
+        }
+    }
+    for (i, file) in c_files.iter().enumerate() {
+        let object = work.join(format!("object{i}.o"));
+        tool(Command::new("clang").args(flags).arg("-o").arg(&object).arg(file), "clang")?;
+        objects.push(object);
+    }
+    let elf = work.join("program.elf");
+    tool(Command::new("ld.lld").arg("-T").arg(&script).arg("-o").arg(&elf).args(&objects), "ld.lld")?;
+    Ok(elf)
+}
+
+/// Runs an image on QEMU's virt machine with a Cortex-A72, its UART on
+/// standard output, for at most `seconds`.
+pub fn run_qemu(elf: &Path, seconds: u32) -> Result<Run, Vec<String>> {
+    let run = Command::new("timeout")
+        .arg(seconds.to_string())
+        .args(["qemu-system-aarch64", "-M", "virt", "-cpu", "cortex-a72", "-m", "128M"])
+        .args(["-display", "none", "-monitor", "none", "-serial", "stdio", "-kernel"])
+        .arg(elf)
+        .output()
+        .map_err(|e| vec![format!("qemu-system-aarch64: {e}")])?;
+    Ok(Run { stdout: run.stdout, status: run.status.code().unwrap_or(-1) })
+}
+
+pub struct Run {
+    pub stdout: Vec<u8>,
+    pub status: i32,
+}
+
+/// Builds the program in `dir` for this computer, compiles it with clang
+/// and runs it.
+pub fn run_host(dir: &Path) -> Result<Run, Vec<String>> {
+    run_host_files(sources(dir)?)
+}
+
+/// Builds a program's files for this computer, and runs it.
+pub fn run_host_files(files: Vec<SourceFile>) -> Result<Run, Vec<String>> {
+    let c = files_to_c(files, ty::HOST)?.c;
+    let work = work_dir()?;
+    let source = work.join("program.c");
+    let binary = work.join("program");
+    std::fs::write(&source, c).map_err(|e| vec![e.to_string()])?;
+    let compiled = Command::new("clang")
+        .args(["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-o"])
+        .arg(&binary)
+        .arg(&source)
+        .output()
+        .map_err(|e| vec![format!("clang: {e}")])?;
+    if !compiled.status.success() {
+        let message = String::from_utf8_lossy(&compiled.stderr).into_owned();
+        return Err(vec![format!("clang rejected the generated C ({}):\n{message}", source.display())]);
+    }
+    let run = Command::new(&binary).output().map_err(|e| vec![e.to_string()])?;
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(Run { stdout: run.stdout, status: run.status.code().unwrap_or(-1) })
+}
+
+fn unique() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The directory of the test programs.
+pub fn programs_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/programs")
+}

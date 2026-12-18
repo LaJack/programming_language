@@ -317,7 +317,7 @@ impl Checker<'_> {
     pub fn module_item(&self, module: ModRef, name: &str) -> Option<Item> {
         match module {
             ModRef::Known(m) => self.items[m].get(name).copied(),
-            ModRef::StdC | ModRef::Unknown => None,
+            ModRef::Std | ModRef::StdC | ModRef::Unknown => None,
         }
     }
 

@@ -1,0 +1,69 @@
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+T larger(comptime type T, T a, T b) {
+    return if (a > b) a else b;
+}
+
+u32 scale(comptime u32 factor, u32 x) {
+    return factor * x;
+}
+
+errors VectorError { full }
+
+padded struct Vector(comptime type T, comptime usize capacity) {
+    T[capacity] items;
+    usize length;
+
+    public comptime usize max = capacity;
+
+    public Vector init() {
+        mut Vector v = undefined;
+        v.length = 0;
+        return v;
+    }
+
+    public void push(inout Vector* self, T item) fails VectorError {
+        if (self.length == capacity) {
+            fail VectorError.full;
+        }
+        self.items[self.length] = item;
+        self.length += 1;
+    }
+
+    public T get(in Vector* self, usize index) {
+        return self.items[index];
+    }
+}
+
+u8[16] make_table() {
+    mut u8[16] table = undefined;
+    for (u8 i : 0..16) {
+        table[i] = i * i;
+    }
+    return table;
+}
+
+comptime u8[16] squares = make_table();
+
+void fill(inout Vector(u16, 3)* v) fails VectorError {
+    try v.push(10);
+    try v.push(20);
+    try v.push(30);
+    try v.push(40);
+}
+
+never main() {
+    std.io.stdout.print(f"{larger(u8, 3, 9)} {larger(i32, -1, -5)} {scale(3, 7)}\n");
+    mut Vector(u16, 3) v = Vector(u16, 3).init();
+    fill(&v) catch (e) match (e) {
+        VectorError.full => std.io.stdout.print("full\n"),
+    };
+    std.io.stdout.print(f"{v.length} {v.get(1)} {Vector(u16, 3).max}\n");
+    usize index = 7;
+    std.io.stdout.print(f"{squares[index]} {squares[3]}\n");
+    host.exit(0);
+}

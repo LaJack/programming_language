@@ -1,0 +1,6 @@
+empty small medium large
+warm cool green
+45
+1 3 5 7 
+0:3 1:1 2:4 3:1 = 12
+3 1 1

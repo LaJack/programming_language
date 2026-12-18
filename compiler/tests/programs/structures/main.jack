@@ -1,0 +1,73 @@
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+// Small fields pack inside a byte, the first in the most significant bits
+struct Command {
+    b1 start;
+    b7 config;
+    u8 argument;
+}
+
+// A backed structure: the first field holds the most significant bits
+struct Reload : b16 {
+    b4 mode;
+    b12 reload;
+}
+
+enum PinMode : b2 { input = 0b00, output = 0b01, alternate = 0b10, analog = 0b11 }
+
+struct Moder : b32 {
+    PinMode[16] pins;
+}
+
+byte_order(big) struct Header {
+    u16 source;
+    u16 length;
+}
+
+padded struct Sample {
+    u8 channel;
+    u32 time;
+}
+
+struct Point {
+    i16 x;
+    i16 y;
+}
+
+Point moved(in Point* p, i16 dx) {
+    return Point { x = p.x + dx, y = p.y };
+}
+
+never main() {
+    mut Command c = Command { start = 0b1, config = 0b000_0101, argument = 7 };
+    b16 raw = b16.from(c);
+    std.io.stdout.print(f"{raw} {c.config} {c.argument}\n");
+    c.config = 0b111_1111;
+    std.io.stdout.print(f"{b16.from(c)}\n");
+
+    Reload r = Reload { mode = 0x3, reload = 0x0AB };
+    std.io.stdout.print(f"{b16.from(r)} {r.reload}\n");
+
+    mut Moder m = Moder.from(0x0000_0000);
+    m.pins[5] = PinMode.output;
+    m.pins[0] = PinMode.analog;
+    std.io.stdout.print(f"{b32.from(m)} {m.pins[5]}\n");
+
+    b8[4] bytes = [0x12, 0x34, 0x00, 0x08];
+    Header h = Header.from(bytes);
+    std.io.stdout.print(f"{h.source:x} {h.length}\n");
+
+    Sample s = Sample { channel = 3, time = 1000 };
+    std.io.stdout.print(f"{@Sample.size} {s.time} {s.channel}\n");
+
+    mut Point p = Point { x = 1, y = 2 };
+    p = moved(&p, 40);
+    Point q = Point { ..p, y = -5 };
+    Point[2] points = [p, q];
+    std.io.stdout.print(f"{points[0].x} {points[1].y} {@Point.size}\n");
+    host.exit(0);
+}

@@ -1,0 +1,40 @@
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+struct Position {
+    i16 x;
+    i16 y;
+}
+
+union Command {
+    void reset;
+    u16 set_speed;
+    Position move;
+}
+
+str run(in Command* c) {
+    return match (*c) {
+        Command.reset => "reset",
+        Command.set_speed(u16 s) => if (s > 1000) "fast" else "slow",
+        Command.move(Position p) => if (p.x > 0) "right" else "left",
+    };
+}
+
+u16 speed_or(Optional(u16) value, u16 fallback) {
+    return match (value) {
+        Optional(u16).some(u16 v) => v,
+        Optional(u16).none => fallback,
+    };
+}
+
+never main() {
+    Command a = Command.reset;
+    Command b = Command.set_speed(1200);
+    Command c = Command.move(Position { x = -3, y = 4 });
+    std.io.stdout.print(f"{run(&a)} {run(&b)} {run(&c)} {@Command.size}\n");
+    std.io.stdout.print(f"{speed_or(Optional(u16).some(42), 0)} {speed_or(Optional(u16).none, 5)}\n");
+    host.exit(0);
+}

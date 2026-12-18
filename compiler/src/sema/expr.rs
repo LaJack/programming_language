@@ -410,7 +410,7 @@ impl Checker<'_> {
         match name {
             "assert" => return Val::Builtin(Builtin::Assert),
             "panic" => return Val::Builtin(Builtin::Panic),
-            "std" => return Val::Module(ModRef::Unknown),
+            "std" => return Val::Module(ModRef::Std),
             _ => {}
         }
         if self.ctx.ended.iter().any(|(n, _)| n == name) {
@@ -533,6 +533,13 @@ impl Checker<'_> {
             return Val::Const(Ty::Unknown, Const::Symbol(path.join(".").into()));
         }
         match self.check_expr(base, None) {
+            Val::Module(ModRef::Std) => match name {
+                "c" => Val::Module(ModRef::StdC),
+                _ => match self.modules.iter().position(|m| m.name == format!("std.{name}")) {
+                    Some(i) => Val::Module(ModRef::Known(i)),
+                    None => Val::Module(ModRef::Unknown),
+                },
+            },
             Val::Module(ModRef::Unknown)
             | Val::Unknown
             | Val::Generic(_)

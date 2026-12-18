@@ -1,0 +1,52 @@
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+errors SensorError { timeout, nack }
+errors BusError { busy }
+
+u16 read_sensor(u8 attempt) fails SensorError {
+    if (attempt == 0) {
+        fail SensorError.timeout;
+    }
+    if (attempt == 1) {
+        fail SensorError.nack;
+    }
+    return 100 * u16.from(attempt);
+}
+
+u16 average(u8 a, u8 b) fails SensorError {
+    u16 x = try read_sensor(a);
+    u16 y = try read_sensor(b);
+    return x / 2 + y / 2;
+}
+
+void cleanup(str what) {
+    std.io.stdout.print(f"cleanup {what}\n");
+}
+
+u16 guarded(u8 attempt) fails SensorError {
+    defer cleanup("always");
+    errdefer cleanup("on error");
+    return try read_sensor(attempt);
+}
+
+never main() {
+    u16 a = read_sensor(0) catch 7;
+    u16 b = average(2, 4) catch 0;
+    u16 c = read_sensor(1) catch (e) match (e) {
+        SensorError.timeout => 1,
+        SensorError.nack => 2,
+    };
+    std.io.stdout.print(f"{a} {b} {c}\n");
+    u16 d = guarded(3) catch 0;
+    u16 f = guarded(0) catch 9;
+    std.io.stdout.print(f"{d} {f}\n");
+    u32 wide = 300;
+    u8 narrow = u8.from(wide) catch 255;
+    i8 fits = i8.from(wide - 250) catch 0;
+    std.io.stdout.print(f"{narrow} {fits}\n");
+    host.exit(0);
+}

@@ -4,6 +4,7 @@
 //! in `documentation/language_references.adoc`.
 
 pub mod ast;
+pub mod build;
 pub mod diag;
 pub mod examples;
 pub mod lexer;

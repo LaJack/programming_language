@@ -6,7 +6,7 @@
 use std::rc::Rc;
 
 use super::resolve::int_value;
-use super::ty::{Const, POINTER_BYTES, Ty, TypeId};
+use super::ty::{Const, Ty, TypeId, pointer_bytes};
 use super::{Checker, TypeKind};
 use crate::ast::{self, Annotation, DeclKind};
 use crate::source::Span;
@@ -79,16 +79,16 @@ impl Checker<'_> {
                 let size = (*n as u64).div_ceil(8);
                 Layout { size, align: natural_alignment(size), bits: *n as u64 }
             }
-            Ty::Pointer(_) | Ty::Function(_) => Layout::bytes(POINTER_BYTES),
+            Ty::Pointer(_) | Ty::Function(_) => Layout::bytes(pointer_bytes()),
             // A pointer and a length.
             Ty::Str | Ty::Slice(_) => {
-                Layout { size: 2 * POINTER_BYTES, align: POINTER_BYTES, bits: 16 * POINTER_BYTES }
+                Layout { size: 2 * pointer_bytes(), align: pointer_bytes(), bits: 16 * pointer_bytes() }
             }
             // Laid out like a padded structure of the bytes, then a usize
             // length: the compiler's choice, which the spec leaves open.
             Ty::StringN(n) => {
-                let size = n.next_multiple_of(POINTER_BYTES) + POINTER_BYTES;
-                Layout { size, align: POINTER_BYTES, bits: size * 8 }
+                let size = n.next_multiple_of(pointer_bytes()) + pointer_bytes();
+                Layout { size, align: pointer_bytes(), bits: size * 8 }
             }
             Ty::Array(of, n) => {
                 let e = self.layout(of)?;
@@ -304,7 +304,7 @@ impl Checker<'_> {
 
     fn union_layout(&mut self, id: TypeId, errors: &mut Vec<(Span, String)>) -> Option<TypeLayout> {
         if self.optional_pointer(id) {
-            return Some(TypeLayout { layout: Some(Layout::bytes(POINTER_BYTES)), fields: Vec::new() });
+            return Some(TypeLayout { layout: Some(Layout::bytes(pointer_bytes())), fields: Vec::new() });
         }
         let fields = self.fields(id)?;
         if self.types[id].elided {

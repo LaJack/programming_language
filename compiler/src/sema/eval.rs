@@ -554,7 +554,9 @@ impl Checker<'_> {
     }
 
     fn eval_member(&mut self, e: &Expr, base: &Expr, name: &str, mode: Mode) -> R<Tv> {
-        // Values of the standard library the compiler knows by name.
+        // Values of the standard library the compiler knows by name; the
+        // modules written in Jack are read like the program's.
+        let mut std_base = None;
         if let Some(path) = path_of(e)
             && path[0] == "std"
             && self.lookup_binding("std").is_none()
@@ -562,8 +564,14 @@ impl Checker<'_> {
             if path.len() == 4 && path[1] == "target" {
                 return Ok(Tv::new(Const::Symbol(path.join(".").into()), Ty::Unknown));
             }
-            let val = self.quiet_check(e, None);
-            return self.val_to_tv(val);
+            match self.quiet_check(base, None) {
+                Val::Type(t) => std_base = Some(Tv::new(Const::Type(t), Ty::Type)),
+                Val::Module(ModRef::Known(m)) => std_base = Some(Tv::new(Const::Module(m), Ty::Unknown)),
+                _ => {
+                    let val = self.quiet_check(e, None);
+                    return self.val_to_tv(val);
+                }
+            }
         }
         // An array's length is part of its type, even for a runtime array.
         if name == "length"
@@ -571,7 +579,10 @@ impl Checker<'_> {
         {
             return Ok(Tv::new(value, ty));
         }
-        let base_tv = self.eval(base, None, mode)?;
+        let base_tv = match std_base {
+            Some(tv) => tv,
+            None => self.eval(base, None, mode)?,
+        };
         let member = || ast::Ident { name: name.to_string(), span: e.span };
         match base_tv.value {
             Const::Desc(d) => {
@@ -1391,11 +1402,11 @@ impl Checker<'_> {
                 if let DeclKind::Var { ty, name, init } = &decl.kind {
                     let declared = self.resolve_type(ty);
                     let value = match init {
+                        Some(Expr { kind: ExprKind::Undefined, .. }) | None => self.undefined_value(&declared),
                         Some(init) => {
                             let tv = self.eval(init, Some(&declared), mode)?;
                             self.convert_declared(tv, &declared, init.span)?.value
                         }
-                        None => Const::Undefined,
                     };
                     self.bind(&name.name, Tv::new(value, declared));
                 }
@@ -1469,6 +1480,26 @@ impl Checker<'_> {
             StmtKind::Continue(label) => Err(Stop::Continue(label.as_ref().map(|l| l.name.clone()))),
             StmtKind::Defer { .. } => Ok(()),
             StmtKind::Elided => Err(Stop::Unknown),
+        }
+    }
+
+    /// An `undefined` value with its shape, so that its elements and fields
+    /// can be assigned one by one.
+    fn undefined_value(&mut self, ty: &Ty) -> Const {
+        match ty {
+            Ty::Array(of, n) => {
+                let element = self.undefined_value(of);
+                Const::List(Rc::new(vec![element; *n as usize]))
+            }
+            Ty::Named(id) if self.types[*id].kind == TypeKind::Struct && !self.types[*id].elided => {
+                let members = self.members(*id);
+                let fields = members
+                    .iter()
+                    .map(|m| if m.name.is_some() { self.undefined_value(&m.ty) } else { Const::Int(0) })
+                    .collect();
+                Const::Struct(*id, Rc::new(fields))
+            }
+            _ => Const::Undefined,
         }
     }
 

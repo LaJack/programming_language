@@ -1,0 +1,24 @@
+// The first program on the Cortex-A72: prints through the UART, blinks GPIO
+// line 0 three times and reads the line back, then powers off.
+import qemu_virt;
+
+comptime std.layout.Memory memory = qemu_virt.memory_map;
+
+void stdout_write(in b8[] bytes) {
+    for (b8 byte : bytes) {
+        qemu_virt.put(byte);
+    }
+}
+
+never main() {
+    std.io.stdout.print("Jack on a Cortex-A72\n");
+    qemu_virt.gpio.direction = 0x0000_0001;
+    for (u32 i : 0..3) {
+        qemu_virt.gpio.data = 0x0000_0001;
+        b32 on = qemu_virt.gpio.data;
+        qemu_virt.gpio.data = 0x0000_0000;
+        b32 off = qemu_virt.gpio.data;
+        std.io.stdout.print(f"blink {i}: led {on}, then {off}\n");
+    }
+    qemu_virt.qemu_power_off();
+}

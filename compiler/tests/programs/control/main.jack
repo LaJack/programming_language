@@ -1,0 +1,62 @@
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+enum Color { red, green, blue }
+
+str describe(u8 length) {
+    return match (length) {
+        0 => "empty",
+        1, 2, 3 => "small",
+        4..64 => "medium",
+        64.. => "large",
+    };
+}
+
+str temperature(Color c) {
+    return match (c) {
+        Color.red => "warm",
+        Color.green, Color.blue => "cool",
+    };
+}
+
+u32 sum_to(u32 n) {
+    mut u32 total = 0;
+    for (u32 i : 0..n) {
+        total += i;
+    }
+    return total;
+}
+
+never main() {
+    std.io.stdout.print(f"{describe(0)} {describe(2)} {describe(10)} {describe(200)}\n");
+    std.io.stdout.print(f"{temperature(Color.red)} {temperature(Color.blue)} {Color.green}\n");
+    std.io.stdout.print(f"{sum_to(10)}\n");
+    mut u32 i = 0;
+    outer: loop {
+        i += 1;
+        if (i % 2 == 0) {
+            continue;
+        }
+        if (i > 7) {
+            break outer;
+        }
+        std.io.stdout.print(f"{i} ");
+    }
+    std.io.stdout.print("\n");
+    u8[4] values = [3, 1, 4, 1];
+    mut u32 product = 1;
+    for (usize index, u8 v : values) {
+        product *= u32.from(v);
+        std.io.stdout.print(f"{index}:{v} ");
+    }
+    std.io.stdout.print(f"= {product}\n");
+    in u8[] tail = values[1..];
+    while (product > 1) {
+        product /= 2;
+    }
+    std.io.stdout.print(f"{tail.length} {tail[0]} {product}\n");
+    host.exit(0);
+}

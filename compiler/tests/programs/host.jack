@@ -1,0 +1,10 @@
+// host.jack: what test programs on the host need, through C's functions.
+// Added to every program of tests/programs.
+import std.c;
+
+extern stack(64) c.long write(c.int fd, in b8* bytes, usize length);
+public extern stack(64) never exit(c.int status);
+
+public void write_bytes(in b8[] bytes) {
+    _ = write(1, bytes.pointer, bytes.length);
+}

@@ -1,0 +1,2560 @@
+//! C generation (milestone 6): the checked program as one C file, compiled
+//! by clang (see compiler_plan.md, "Decisions").
+//!
+//! Scalars are C scalars. Structures, unions, arrays and `string(N)` are
+//! byte blobs of their exact Jack size and alignment, and every field is
+//! read and written through a load or a store that names its offset, width
+//! and byte order: the layout is Jack's, never C's. Pointers are
+//! `uint8_t*`; slices and `str` are a pointer and a length.
+//!
+//! The generator walks the program from `main` and the hooks, and emits
+//! each function, or each specialization of a generic one, once. It asks
+//! the checker for types and the interpreter for comptime values, so the
+//! checked program and the generated one cannot disagree. Anything it does
+//! not support yet is a compile error that says so, never wrong C.
+
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::Write as _;
+
+use super::eval::Mode;
+use super::expr::{Builtin, Val, path_of};
+use super::failures::Fails;
+use super::ty::{Const, Ty, TypeId};
+use super::{Binding, Checker, DeclId, Item, LocalKind, TypeKind, decl_name};
+use crate::ast::{
+    self, ArmBody, BinaryOp, Block, CatchHandler, DeclKind, Expr, ExprKind, FormatPiece, Match, Pattern, Stmt,
+    StmtKind, UnaryOp,
+};
+use crate::source::Span;
+
+const RUNTIME: &str = include_str!("../../runtime/jack.h");
+
+/// What a bare-metal AArch64 program needs before `main`: the standard
+/// library's startup, written in assembly until it is written in Jack (see
+/// "Startup"), and the memory functions C code calls.
+const BARE_METAL: &str = r#"
+/* Startup: core 0 runs, the others wait; the stack is set, the FP/SIMD
+ * unit enabled, initial values copied and the rest zeroed, then main runs. */
+__asm__(
+    ".section .text.start, \"ax\"\n"
+    ".global _start\n"
+    "_start:\n"
+    "    mrs x0, mpidr_el1\n"
+    "    and x0, x0, #0xff\n"
+    "    cbz x0, 2f\n"
+    "1:  wfe\n"
+    "    b 1b\n"
+    "2:  ldr x0, =__stack_top\n"
+    "    mov sp, x0\n"
+    "    mov x0, #(3 << 20)\n"
+    "    msr cpacr_el1, x0\n"
+    "    isb\n"
+    "    ldr x0, =__data_load\n"
+    "    ldr x1, =__data_start\n"
+    "    ldr x2, =__data_end\n"
+    "3:  cmp x1, x2\n"
+    "    b.hs 4f\n"
+    "    ldr x3, [x0], #8\n"
+    "    str x3, [x1], #8\n"
+    "    b 3b\n"
+    "4:  ldr x0, =__bss_start\n"
+    "    ldr x1, =__bss_end\n"
+    "5:  cmp x0, x1\n"
+    "    b.hs 6f\n"
+    "    str xzr, [x0], #8\n"
+    "    b 5b\n"
+    "6:  bl jack_start\n"
+    "7:  wfe\n"
+    "    b 7b\n"
+    ".text\n");
+
+void *memcpy(void *destination, const void *source, size_t n) {
+    uint8_t *d = destination;
+    const uint8_t *s = source;
+    while (n--) *d++ = *s++;
+    return destination;
+}
+
+void *memset(void *destination, int value, size_t n) {
+    uint8_t *d = destination;
+    while (n--) *d++ = (uint8_t)value;
+    return destination;
+}
+"#;
+
+/// A construct the generator does not handle yet.
+pub struct Unsupported {
+    pub span: Span,
+    pub what: String,
+}
+
+type R<T> = Result<T, Unsupported>;
+
+fn unsupported<T>(span: Span, what: impl Into<String>) -> R<T> {
+    Err(Unsupported { span, what: what.into() })
+}
+
+/// What the generated program runs on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    /// The computer the compiler runs on, for tests: `int main` calls the
+    /// entry point.
+    Host,
+    /// A bare-metal target: startup code calls the entry point.
+    BareMetal,
+}
+
+/// One function to emit: a declaration, the specialization of the type
+/// that names it, and the values of its comptime parameters.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct FnKey {
+    decl: DeclId,
+    instance: Option<TypeId>,
+    bound: Vec<(String, Ty)>,
+    values: Vec<(String, Const)>,
+}
+
+/// Where a value lives.
+#[derive(Clone, Debug)]
+enum Base {
+    /// A C variable holding a scalar.
+    Scalar(String),
+    /// Memory: a `uint8_t*` expression to the value's first byte.
+    Mem(String),
+}
+
+/// Bits inside a container: a byte, or a backed structure's word.
+#[derive(Clone, Debug)]
+struct Sub {
+    /// The container's size in bytes.
+    container: u64,
+    /// The first bit, counted from the container's most significant bit.
+    start: String,
+    width: u64,
+}
+
+#[derive(Clone, Debug)]
+struct Place {
+    base: Base,
+    ty: Ty,
+    sub: Option<Sub>,
+    volatile: bool,
+    big: bool,
+}
+
+/// A call that can fail: statements that run it, then the variables that
+/// hold its error code and its value.
+struct Fallible {
+    setup: String,
+    error: String,
+    value: Option<String>,
+}
+
+/// The state of a generation.
+pub struct Gen {
+    pub platform: Platform,
+    pub checked: bool,
+    pub assertions: bool,
+    blobs: BTreeSet<(u64, u64)>,
+    protos: String,
+    functions: String,
+    data: String,
+    queue: Vec<FnKey>,
+    names: HashMap<FnKey, String>,
+    globals: HashMap<DeclId, String>,
+    errors: HashMap<(TypeId, usize), u16>,
+    statics: usize,
+    tmp: usize,
+    // The function being generated.
+    defers: Vec<Vec<(Stmt, bool)>>,
+    loops: Vec<(usize, Option<String>, usize)>,
+    fails: bool,
+    result: bool,
+    file: String,
+    unsupported: Vec<Unsupported>,
+}
+
+impl Gen {
+    fn temp(&mut self, what: &str) -> String {
+        self.tmp += 1;
+        format!("jack_{what}{}", self.tmp)
+    }
+
+    fn blob(&mut self, size: u64, align: u64) -> String {
+        let size = size.max(1);
+        self.blobs.insert((size, align));
+        format!("jb_{size}_{align}")
+    }
+}
+
+/// A C string literal holding these bytes.
+fn c_string(bytes: &[u8]) -> String {
+    let mut out = String::from("\"");
+    for &b in bytes {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            0x20..=0x7E => out.push(b as char),
+            _ => {
+                let _ = write!(out, "\\{b:03o}");
+            }
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn slice_literal(bytes: &[u8]) -> String {
+    format!("((jack_slice){{(uint8_t *){}, {}}})", c_string(bytes), bytes.len())
+}
+
+fn mangle(text: &str) -> String {
+    text.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
+}
+
+impl Checker<'_> {
+    /// Generates the program's C, and for a bare-metal target its linker
+    /// script; None after reporting what is not supported. The program
+    /// must have checked without errors.
+    pub fn generate(&mut self, platform: Platform) -> Option<(String, Option<String>)> {
+        let mut g = Gen {
+            platform,
+            checked: super::ty::REFERENCE_CHECKED,
+            assertions: super::ty::REFERENCE_ASSERTIONS,
+            blobs: BTreeSet::new(),
+            protos: String::new(),
+            functions: String::new(),
+            data: String::new(),
+            queue: Vec::new(),
+            names: HashMap::new(),
+            globals: HashMap::new(),
+            errors: HashMap::new(),
+            statics: 0,
+            tmp: 0,
+            defers: Vec::new(),
+            loops: Vec::new(),
+            fails: false,
+            result: false,
+            file: String::new(),
+            unsupported: Vec::new(),
+        };
+        let root = self.root;
+        let Some(Item::Decl(main)) = self.items[root].get("main").copied() else {
+            self.error(Span { start: 0, end: 0 }, "the root module declares no main");
+            return None;
+        };
+        let entry = self.fn_name(&mut g, FnKey { decl: main, instance: None, bound: Vec::new(), values: Vec::new() });
+        let panic = self.gen_panic(&mut g);
+        let linker_script = match platform {
+            Platform::Host => None,
+            Platform::BareMetal => match self.linker_script() {
+                Ok(script) => Some(script),
+                Err(u) => {
+                    g.unsupported.push(u);
+                    None
+                }
+            },
+        };
+        while let Some(key) = g.queue.pop() {
+            if let Err(u) = self.gen_function(&mut g, &key) {
+                g.unsupported.push(u);
+            }
+        }
+        if !g.unsupported.is_empty() {
+            for u in std::mem::take(&mut g.unsupported) {
+                self.error(u.span, format!("the C generator does not support {} yet", u.what));
+            }
+            return None;
+        }
+        let mut out = String::new();
+        out.push_str("/* Generated by jackc from Jack sources: do not edit. */\n");
+        out.push_str(RUNTIME);
+        out.push('\n');
+        for (size, align) in &g.blobs {
+            let _ = writeln!(out, "typedef struct {{ _Alignas({align}) uint8_t b[{size}]; }} jb_{size}_{align};");
+        }
+        out.push('\n');
+        out.push_str(&g.protos);
+        out.push('\n');
+        out.push_str(&g.data);
+        out.push('\n');
+        out.push_str(&g.functions);
+        out.push_str(&panic);
+        if platform == Platform::Host {
+            let _ = writeln!(out, "\nint main(void) {{\n    {entry}();\n}}");
+        } else {
+            out.push_str(BARE_METAL);
+            let _ = writeln!(out, "\nJACK_NORETURN void jack_start(void) {{\n    {entry}();\n}}");
+        }
+        Some((out, linker_script))
+    }
+
+    /// The linker script, from the root's `memory` hook (see "Memory map").
+    fn linker_script(&mut self) -> R<String> {
+        let nowhere = Span { start: 0, end: 0 };
+        let root = self.root;
+        let Some(Item::Decl(hook)) = self.items[root].get("memory").copied() else {
+            return unsupported(nowhere, "a bare-metal program without a memory hook");
+        };
+        let span = self.decls[hook].decl.span;
+        let Some(Const::Struct(_, fields)) = self.global_value(hook) else {
+            return unsupported(span, "a memory map that is not known at compile time");
+        };
+        let text = |c: &Const| match c {
+            Const::Str(s) => Some(String::from_utf8_lossy(s).into_owned()),
+            _ => None,
+        };
+        let (Some(Const::List(regions)), Some(code), Some(data), Some(stack)) =
+            (fields.first(), text(&fields[1]), text(&fields[2]), text(&fields[3]))
+        else {
+            return unsupported(span, "this memory map");
+        };
+        let mut memory = String::from("MEMORY\n{\n");
+        for region in regions.iter() {
+            let Const::Struct(_, r) = region else { return unsupported(span, "this region") };
+            let (Some(name), Const::Int(origin), Const::Int(size), Const::Member(_, kind, _)) =
+                (text(&r[0]), &r[1], &r[2], &r[3])
+            else {
+                return unsupported(span, "a region not known at compile time");
+            };
+            let access = if *kind == 0 { "rx" } else { "rwx" };
+            let _ = writeln!(memory, "    {name} ({access}) : ORIGIN = {origin:#x}, LENGTH = {size:#x}");
+        }
+        memory.push_str("}\n");
+        let mut extra = String::new();
+        if let Some(Const::List(sections)) = fields.get(4) {
+            for section in sections.iter() {
+                let Const::Struct(_, s) = section else { continue };
+                if let (Some(name), Some(region)) = (text(&s[0]), text(&s[1])) {
+                    let _ = writeln!(extra, "    {name} : {{ KEEP(*({name} {name}.*)) }} > {region}");
+                }
+            }
+        }
+        Ok(format!(
+            "/* Generated by jackc from the memory hook: do not edit. */\nENTRY(_start)\n{memory}\nSECTIONS\n{{\n    \
+             .text : {{ KEEP(*(.text.start)) *(.text .text.*) }} > {code}\n    \
+             .rodata : ALIGN(16) {{ *(.rodata .rodata.*) }} > {code}\n    \
+             .data : ALIGN(16) {{ __data_start = .; *(.data .data.*) . = ALIGN(16); __data_end = .; }} > {data} AT > {code}\n    \
+             __data_load = LOADADDR(.data);\n    \
+             .bss (NOLOAD) : ALIGN(16) {{ __bss_start = .; *(.bss .bss.* COMMON) . = ALIGN(16); __bss_end = .; }} > {data}\n    \
+             .noinit (NOLOAD) : ALIGN(16) {{ *(.noinit .noinit.*) }} > {data}\n{extra}    \
+             __stack_top = ORIGIN({stack}) + LENGTH({stack});\n    \
+             /DISCARD/ : {{ *(.comment) *(.note .note.*) }}\n}}\n"
+        ))
+    }
+
+    /// The panic handler the runtime calls: the program's hook, or the
+    /// standard library's default, which prints through `stdout_write`.
+    fn gen_panic(&mut self, g: &mut Gen) -> String {
+        let halt = match g.platform {
+            Platform::Host => "    extern JACK_NORETURN void exit(int);\n    exit(101);\n",
+            Platform::BareMetal => "    for (;;) {\n    }\n",
+        };
+        let mut body = String::new();
+        let root = self.root;
+        let hook = |c: &mut Self, name: &str| match c.items[root].get(name).copied() {
+            Some(Item::Decl(id)) => Some(id),
+            _ => None,
+        };
+        if let Some(handler) = hook(self, "panic_handler") {
+            let name = self.fn_name(g, FnKey { decl: handler, instance: None, bound: Vec::new(), values: Vec::new() });
+            let Some(Item::Decl(info_decl)) = self.lookup_item(0, "PanicInfo") else { return String::new() };
+            let info = self.instantiate(info_decl, Vec::new());
+            let layout = self.type_layout(info);
+            let size = layout.layout.map_or(1, |l| l.size);
+            let align = layout.layout.map_or(1, |l| l.align);
+            let blob = g.blob(size, align);
+            let offset = |i: usize| layout.fields.get(i).map_or(0, |f| f.0 / 8);
+            let _ = write!(
+                body,
+                "    {blob} info;\n    memset(&info, 0, sizeof info);\n    jack_slice m = {{(uint8_t *)message, length}};\n    \
+                 jack_slice f = {{(uint8_t *)file, file_length}};\n    memcpy(info.b + {}, &m, sizeof m);\n    \
+                 memcpy(info.b + {}, &f, sizeof f);\n    jack_st(info.b + {}, 4, 0, line);\n    {name}(info.b);\n",
+                offset(0),
+                offset(1),
+                offset(2)
+            );
+        } else if let Some(write) = hook(self, "stdout_write") {
+            let name = self.fn_name(g, FnKey { decl: write, instance: None, bound: Vec::new(), values: Vec::new() });
+            let _ = write!(
+                body,
+                "    {name}({});\n    {name}((jack_slice){{(uint8_t *)message, length}});\n    {name}({});\n    \
+                 {name}((jack_slice){{(uint8_t *)file, file_length}});\n    {name}({});\n    uint8_t digits[24];\n    \
+                 {name}((jack_slice){{digits, jack_fmt_u(digits, line, 10, 0)}});\n    {name}({});\n",
+                slice_literal(b"panic: "),
+                slice_literal(b" at "),
+                slice_literal(b":"),
+                slice_literal(b"\n")
+            );
+        }
+        format!(
+            "\nJACK_NORETURN void jack_panic_at(const char *message, uintptr_t length, const char *file, \
+             uintptr_t file_length, uint32_t line) {{\n    (void)message; (void)length; (void)file; (void)file_length; \
+             (void)line;\n{body}{halt}}}\n"
+        )
+    }
+
+    // -------------------------------------------------------------- names
+
+    /// A function's C name; the first use queues it for generation.
+    fn fn_name(&mut self, g: &mut Gen, key: FnKey) -> String {
+        if let Some(name) = g.names.get(&key) {
+            return name.clone();
+        }
+        let decl = &self.decls[key.decl];
+        let q = &decl.decl.qualifiers;
+        let base = decl_name(&decl.decl).map(|n| n.name.clone()).unwrap_or_default();
+        let name = if let Some(symbol) = &q.external {
+            symbol.as_ref().map_or(base.clone(), |s| String::from_utf8_lossy(s).into_owned())
+        } else if let Some(symbol) = &q.export {
+            symbol.as_ref().map_or(base.clone(), |s| String::from_utf8_lossy(s).into_owned())
+        } else {
+            let module = mangle(&self.modules[decl.module].name);
+            let owner = decl.owner.and_then(|o| decl_name(&self.decls[o].decl)).map(|n| format!("{}_", n.name));
+            let special = key.instance.is_some_and(|i| !self.types[i].args.is_empty())
+                || !key.bound.is_empty()
+                || !key.values.is_empty();
+            let suffix = if special { format!("_s{}", g.names.len()) } else { String::new() };
+            format!("j_{module}_{}{base}{suffix}", owner.unwrap_or_default())
+        };
+        g.names.insert(key.clone(), name.clone());
+        g.queue.push(key);
+        name
+    }
+
+    /// An error's code: every error of the program is numbered once.
+    fn error_code(&mut self, g: &mut Gen, item: (TypeId, usize)) -> u16 {
+        let next = g.errors.len() as u16 + 1;
+        *g.errors.entry(item).or_insert(next)
+    }
+
+    fn line(&self, span: Span) -> usize {
+        match self.module_starts.get(self.ctx.module) {
+            Some(&start) if span.start >= start => {
+                self.source_text[start..span.start.min(self.source_text.len())].matches('\n').count() + 1
+            }
+            _ => 0,
+        }
+    }
+
+    /// The file and line a panic reports.
+    fn whereabouts(&self, g: &Gen, span: Span) -> String {
+        format!("{}, {}", c_string(g.file.as_bytes()), self.line(span))
+    }
+
+    // -------------------------------------------------------------- types
+
+    fn ctype(&mut self, g: &mut Gen, ty: &Ty, span: Span) -> R<String> {
+        Ok(match ty {
+            Ty::Void | Ty::Never => "void".into(),
+            Ty::Bool | Ty::Char => "uint8_t".into(),
+            Ty::Int { signed, bits } => format!("{}int{bits}_t", if *signed { "" } else { "u" }),
+            Ty::IntLiteral => "int64_t".into(),
+            Ty::Bits(n) => format!("uint{}_t", [8, 16, 32, 64].into_iter().find(|b| b >= n).unwrap_or(64)),
+            Ty::Float { exponent: 8, mantissa: 23 } => "float".into(),
+            Ty::Float { exponent: 11, mantissa: 52 } | Ty::FloatLiteral => "double".into(),
+            Ty::Pointer(_) => "uint8_t *".into(),
+            Ty::Slice(_) | Ty::Str => "jack_slice".into(),
+            Ty::Named(id) => match self.types[*id].kind {
+                TypeKind::Errors => "uint16_t".into(),
+                TypeKind::Enum => {
+                    let size = self.layout(ty).map_or(1, |l| l.size);
+                    format!("uint{}_t", [8, 16, 32, 64].into_iter().find(|b| *b >= size * 8).unwrap_or(64))
+                }
+                TypeKind::Union if self.optional_pointer(*id) => "uint8_t *".into(),
+                TypeKind::Struct | TypeKind::Union => match self.layout(ty) {
+                    Some(l) => g.blob(l.size, l.align),
+                    None => return unsupported(span, format!("{} without a known layout", self.show(ty))),
+                },
+                TypeKind::Opaque => return unsupported(span, "an opaque type outside a pointer"),
+            },
+            Ty::Array(..) | Ty::StringN(_) => match self.layout(ty) {
+                Some(l) => g.blob(l.size, l.align),
+                None => return unsupported(span, "an array without a known size"),
+            },
+            other => return unsupported(span, format!("values of type {}", self.show(other))),
+        })
+    }
+
+    fn is_blob(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Array(..) | Ty::StringN(_) => true,
+            Ty::Named(id) => {
+                matches!(self.types[*id].kind, TypeKind::Struct | TypeKind::Union) && !self.optional_pointer(*id)
+            }
+            _ => false,
+        }
+    }
+
+    /// The type of an expression, as the checker sees it here.
+    fn ty_of(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
+        let saved = self.diags.len();
+        let flow = std::mem::take(&mut self.flow);
+        let failures = self.failures.len();
+        let ty = self.value_of(e, expected).ty;
+        self.diags.truncate(saved);
+        self.flow = flow;
+        self.failures.truncate(failures);
+        self.receiver = None;
+        ty
+    }
+
+    /// What a callee or a name denotes, without reporting.
+    fn val_of(&mut self, e: &Expr) -> Val {
+        let saved = self.diags.len();
+        let flow = std::mem::take(&mut self.flow);
+        let failures = self.failures.len();
+        let val = self.check_expr(e, None);
+        self.diags.truncate(saved);
+        self.flow = flow;
+        self.failures.truncate(failures);
+        self.receiver = None;
+        val
+    }
+
+    fn struct_big(&self, id: TypeId) -> bool {
+        let Some(decl) = self.types[id].decl else { return false };
+        self.decls[decl]
+            .decl
+            .qualifiers
+            .annotations
+            .iter()
+            .any(|(a, _)| matches!(a, ast::Annotation::ByteOrder(o) if o.name == "big"))
+    }
+
+    // ---------------------------------------------------------- functions
+
+    fn gen_function(&mut self, g: &mut Gen, key: &FnKey) -> R<()> {
+        let entry = self.decls[key.decl].decl.clone();
+        let DeclKind::Function { params, body, .. } = &entry.kind else { return Ok(()) };
+        let name = g.names[key].clone();
+        let info = self.signature(key.decl, key.instance);
+        let bound: HashMap<String, Ty> = key.bound.iter().cloned().collect();
+        let returns = super::resolve::substitute(&info.returns, &bound);
+        let fails = !matches!(self.fn_fails(key.decl), Fails::Cannot);
+        let module = self.decls[key.decl].module;
+        let ret = self.ctype(g, &returns, entry.span)?;
+        let mut ctx = match key.instance {
+            Some(instance) => self.instance_ctx(instance),
+            None => self.decl_ctx(key.decl),
+        };
+        let mut scope = HashMap::new();
+        let mut cparams = Vec::new();
+        for (param, pinfo) in params.iter().zip(&info.params) {
+            let pname = &param.name.name;
+            if pinfo.type_param {
+                let t = bound.get(pname).cloned().unwrap_or(Ty::Unknown);
+                scope.insert(pname.clone(), Binding::TypeParam(t));
+                continue;
+            }
+            let ty = super::resolve::substitute(&pinfo.ty, &bound);
+            if pinfo.comptime {
+                let value = key.values.iter().find(|(n, _)| n == pname).map_or(Const::Unknown, |(_, v)| v.clone());
+                scope.insert(pname.clone(), Binding::ConstParam(ty, value));
+                continue;
+            }
+            let ct = self.ctype(g, &ty, param.ty.span)?;
+            cparams.push(format!("{ct} l_{pname}"));
+            scope.insert(
+                pname.clone(),
+                Binding::Local {
+                    ty,
+                    mutable: false,
+                    value: None,
+                    span: param.name.span,
+                    align: None,
+                    kind: LocalKind::Param,
+                },
+            );
+        }
+        let external = entry.qualifiers.external.is_some();
+        let result = fails && returns != Ty::Void;
+        if result {
+            cparams.push(format!("{ret} *jack_result"));
+        }
+        let cret = if fails { "uint16_t".to_string() } else { ret.clone() };
+        let noreturn = if returns == Ty::Never { "JACK_NORETURN " } else { "" };
+        let linkage = if external || entry.qualifiers.export.is_some() { "" } else { "static " };
+        let signature = format!(
+            "{noreturn}{linkage}{cret} {name}({})",
+            if cparams.is_empty() { "void".to_string() } else { cparams.join(", ") }
+        );
+        let _ = writeln!(g.protos, "{signature};");
+        if external {
+            return Ok(());
+        }
+        let Some(body) = body else { return Ok(()) };
+        ctx.scopes.push(scope);
+        ctx.returns = Some(returns.clone());
+        let file = format!("{}.jack", self.modules[module].name.replace('.', "/"));
+        let saved = (std::mem::take(&mut g.defers), std::mem::take(&mut g.loops), g.fails, g.result);
+        g.fails = fails;
+        g.result = result;
+        g.file = file;
+        let code = self.in_ctx(ctx, |c| c.gen_block(g, body, 1));
+        (g.defers, g.loops, g.fails, g.result) = saved;
+        let mut code = code?;
+        if fails {
+            code.push_str("    return 0;\n");
+        } else if !matches!(returns, Ty::Void) {
+            code.push_str("    __builtin_unreachable();\n");
+        }
+        let _ = write!(g.functions, "\n{signature} {{\n{code}}}\n");
+        Ok(())
+    }
+
+    // --------------------------------------------------------- statements
+
+    fn gen_block(&mut self, g: &mut Gen, block: &Block, depth: usize) -> R<String> {
+        self.ctx.scopes.push(HashMap::new());
+        g.defers.push(Vec::new());
+        let mut out = String::new();
+        let mut result = Ok(());
+        for stmt in &block.items {
+            match self.gen_stmt(g, stmt, depth) {
+                Ok(code) => out.push_str(&code),
+                Err(u) => {
+                    result = Err(u);
+                    break;
+                }
+            }
+        }
+        let defers = g.defers.pop().unwrap_or_default();
+        if result.is_ok() {
+            for (stmt, on_error) in defers.iter().rev() {
+                if !on_error {
+                    out.push_str(&self.gen_stmt(g, stmt, depth)?);
+                }
+            }
+        }
+        self.ctx.scopes.pop();
+        result.map(|_| out)
+    }
+
+    /// The deferred statements of the scopes from `from` outward, run on a
+    /// path that leaves them; `failing` runs errdefers too.
+    fn gen_defers(&mut self, g: &mut Gen, from: usize, failing: bool, depth: usize) -> R<String> {
+        let mut out = String::new();
+        let scopes: Vec<Vec<(Stmt, bool)>> = g.defers[from..].to_vec();
+        for scope in scopes.iter().rev() {
+            for (stmt, on_error) in scope.iter().rev() {
+                if !on_error || failing {
+                    out.push_str(&self.gen_stmt(g, stmt, depth)?);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn bind_local(&mut self, name: &ast::Ident, ty: Ty, mutable: bool, value: Option<Const>, kind: LocalKind) {
+        if let Some(scope) = self.ctx.scopes.last_mut() {
+            scope.insert(name.name.clone(), Binding::Local { ty, mutable, value, span: name.span, align: None, kind });
+        }
+    }
+
+    fn gen_stmt(&mut self, g: &mut Gen, stmt: &Stmt, depth: usize) -> R<String> {
+        let pad = "    ".repeat(depth);
+        Ok(match &stmt.kind {
+            StmtKind::Decl(decl) => {
+                let DeclKind::Var { ty, name, init } = &decl.kind else {
+                    return unsupported(stmt.span, "a declaration inside a function");
+                };
+                let t = self.resolve_type(ty);
+                let comptime = decl.qualifiers.comptime;
+                let mutable = decl.qualifiers.mutable || decl.qualifiers.shared;
+                if comptime {
+                    let value = match init {
+                        Some(init) => self.comptime_eval(init, Some(&t), ""),
+                        None => Const::Unknown,
+                    };
+                    self.bind_local(name, t.clone(), mutable, Some(value.clone()), LocalKind::Local);
+                    // A comptime value has no storage; a function value or a
+                    // type is only used at compile time.
+                    if matches!(t, Ty::Function(_) | Ty::Type) || matches!(value, Const::Function(..)) {
+                        return Ok(String::new());
+                    }
+                    let ct = self.ctype(g, &t, ty.span)?;
+                    let literal = self.const_value(g, &value, &t, stmt.span)?;
+                    return Ok(format!("{pad}const {ct} l_{} = {literal};\n", name.name));
+                }
+                let ct = self.ctype(g, &t, ty.span)?;
+                let code = match init {
+                    Some(Expr { kind: ExprKind::Undefined, .. }) | None => format!("{pad}{ct} l_{};\n", name.name),
+                    Some(init) => {
+                        let value = self.gen_expr(g, init, Some(&t))?;
+                        format!("{pad}{ct} l_{} = {value};\n", name.name)
+                    }
+                };
+                self.bind_local(name, t, mutable, None, LocalKind::Local);
+                code
+            }
+            StmtKind::Expr(e) | StmtKind::Discard(e) => {
+                let code = self.gen_expr(g, e, None)?;
+                format!("{pad}(void)({code});\n")
+            }
+            StmtKind::Assign { target, op, value } => self.gen_assign(g, target, *op, value, &pad, stmt.span)?,
+            StmtKind::If { condition, then, otherwise } => {
+                let c = self.gen_expr(g, condition, Some(&Ty::Bool))?;
+                let mut out = format!("{pad}if ({c}) {{\n{}", self.gen_block(g, then, depth + 1)?);
+                if let Some(otherwise) = otherwise {
+                    let _ = write!(out, "{pad}}} else {{\n{}", self.gen_stmt(g, otherwise, depth + 1)?);
+                }
+                format!("{out}{pad}}}\n")
+            }
+            // Only the taken branch is compiled.
+            StmtKind::ComptimeIf { condition, then, otherwise } => {
+                match self.comptime_eval(condition, Some(&Ty::Bool), "") {
+                    Const::Bool(true) => format!("{pad}{{\n{}{pad}}}\n", self.gen_block(g, then, depth + 1)?),
+                    Const::Bool(false) => match otherwise {
+                        Some(otherwise) => self.gen_stmt(g, otherwise, depth)?,
+                        None => String::new(),
+                    },
+                    _ => return unsupported(condition.span, "a comptime condition that is not known"),
+                }
+            }
+            StmtKind::Block(block) | StmtKind::Critical(block) => {
+                format!("{pad}{{\n{}{pad}}}\n", self.gen_block(g, block, depth + 1)?)
+            }
+            StmtKind::While { label, condition, body } => {
+                let id = g.temp("loop");
+                g.loops.push((g.tmp, label.as_ref().map(|l| l.name.clone()), g.defers.len()));
+                let c = self.gen_expr(g, condition, Some(&Ty::Bool))?;
+                let inner = self.gen_block(g, body, depth + 1)?;
+                g.loops.pop();
+                format!(
+                    "{pad}for (;;) {{\n{pad}    if (!({c})) break;\n{inner}{pad}{id}_continue: __attribute__((unused));\n{pad}}}\n{pad}{id}_break: __attribute__((unused));\n"
+                )
+            }
+            StmtKind::Loop { label, body } => {
+                let id = g.temp("loop");
+                g.loops.push((g.tmp, label.as_ref().map(|l| l.name.clone()), g.defers.len()));
+                let inner = self.gen_block(g, body, depth + 1)?;
+                g.loops.pop();
+                format!(
+                    "{pad}for (;;) {{\n{inner}{pad}{id}_continue: __attribute__((unused));\n{pad}}}\n{pad}{id}_break: __attribute__((unused));\n"
+                )
+            }
+            StmtKind::For(f) => self.gen_for(g, f, depth)?,
+            StmtKind::Match(m) => self.gen_match_stmt(g, m, depth)?,
+            StmtKind::Return(value) => {
+                let mut out = String::new();
+                let returns = self.ctx.returns.clone().unwrap_or(Ty::Void);
+                let held = match value {
+                    Some(v) => {
+                        let ct = self.ctype(g, &returns, v.span)?;
+                        let code = self.gen_expr(g, v, Some(&returns))?;
+                        let _ = writeln!(out, "{pad}{ct} jack_return = {code};");
+                        true
+                    }
+                    None => false,
+                };
+                out.push_str(&self.gen_defers(g, 0, false, depth)?);
+                match (g.fails, held && g.result) {
+                    (true, true) => {
+                        let _ = writeln!(out, "{pad}*jack_result = jack_return;\n{pad}return 0;");
+                    }
+                    (true, false) => {
+                        let _ = writeln!(out, "{pad}return 0;");
+                    }
+                    (false, _) if held => {
+                        let _ = writeln!(out, "{pad}return jack_return;");
+                    }
+                    (false, _) => {
+                        let _ = writeln!(out, "{pad}return;");
+                    }
+                }
+                format!("{pad}{{\n{out}{pad}}}\n")
+            }
+            StmtKind::Fail(e) => {
+                let code = self.gen_expr(g, e, None)?;
+                let defers = self.gen_defers(g, 0, true, depth + 1)?;
+                format!(
+                    "{pad}{{\n{pad}    uint16_t jack_error = {code};\n{defers}{pad}    return jack_error;\n{pad}}}\n"
+                )
+            }
+            StmtKind::Break(label) | StmtKind::Continue(label) => {
+                let wanted = label.as_ref().map(|l| l.name.as_str());
+                let Some(&(id, _, scopes)) =
+                    g.loops.iter().rev().find(|(_, l, _)| wanted.is_none() || l.as_deref() == wanted)
+                else {
+                    return unsupported(stmt.span, "a jump outside a loop");
+                };
+                let defers = self.gen_defers(g, scopes, false, depth)?;
+                let what = if matches!(stmt.kind, StmtKind::Break(_)) { "break" } else { "continue" };
+                format!("{defers}{pad}goto jack_loop{id}_{what};\n")
+            }
+            StmtKind::Defer { on_error, body } => {
+                if let Some(scope) = g.defers.last_mut() {
+                    scope.push(((**body).clone(), *on_error));
+                }
+                String::new()
+            }
+            StmtKind::Elided => return unsupported(stmt.span, "code left out with ..."),
+        })
+    }
+
+    fn gen_assign(
+        &mut self,
+        g: &mut Gen,
+        target: &Expr,
+        op: ast::AssignOp,
+        value: &Expr,
+        pad: &str,
+        span: Span,
+    ) -> R<String> {
+        let place = self.gen_place(g, target)?;
+        let ty = place.ty.clone();
+        let code = if op == ast::AssignOp::Assign {
+            self.gen_expr(g, value, Some(&ty))?
+        } else {
+            let current = self.load_place(g, &place, span)?;
+            let operand = self.gen_expr(g, value, Some(&ty))?;
+            let binary = match op {
+                ast::AssignOp::Add => BinaryOp::Add,
+                ast::AssignOp::Sub => BinaryOp::Sub,
+                ast::AssignOp::Mul => BinaryOp::Mul,
+                ast::AssignOp::Div => BinaryOp::Div,
+                ast::AssignOp::Rem => BinaryOp::Rem,
+                ast::AssignOp::AddWrap => BinaryOp::AddWrap,
+                ast::AssignOp::SubWrap => BinaryOp::SubWrap,
+                ast::AssignOp::MulWrap => BinaryOp::MulWrap,
+                ast::AssignOp::BitAnd => BinaryOp::BitAnd,
+                ast::AssignOp::BitOr => BinaryOp::BitOr,
+                ast::AssignOp::BitXor => BinaryOp::BitXor,
+                ast::AssignOp::Shl => BinaryOp::Shl,
+                ast::AssignOp::Shr => BinaryOp::Shr,
+                ast::AssignOp::Assign => unreachable!(),
+            };
+            self.arithmetic(g, binary, &ty, &current, &operand, span)?
+        };
+        let store = self.store_place(g, &place, &code, span)?;
+        Ok(format!("{pad}{store}\n"))
+    }
+
+    fn gen_for(&mut self, g: &mut Gen, f: &ast::For, depth: usize) -> R<String> {
+        let pad = "    ".repeat(depth);
+        if f.comptime {
+            return unsupported(f.body.span, "comptime for");
+        }
+        let id = g.temp("loop");
+        self.ctx.scopes.push(HashMap::new());
+        let declared = self.resolve_type(&f.element.0);
+        let element = &f.element.1.name;
+        let mut head = String::new();
+        let mut first = String::new();
+        let index_name = match &f.index {
+            Some((ty, name)) => {
+                let t = self.resolve_type(ty);
+                self.bind_local(name, t, false, None, LocalKind::LoopVar);
+                format!("l_{}", name.name)
+            }
+            None => format!("{id}_i"),
+        };
+        if let Some(end) = &f.range_end {
+            let ct = self.ctype(g, &declared, f.element.0.span)?;
+            let low = self.gen_expr(g, &f.source, Some(&declared))?;
+            let high = self.gen_expr(g, end, Some(&declared))?;
+            let _ = writeln!(
+                head,
+                "{pad}for ({ct} l_{element} = {low}, {id}_end = {high}; l_{element} < {id}_end; l_{element}++) {{"
+            );
+            self.bind_local(&f.element.1, declared, false, None, LocalKind::LoopVar);
+        } else {
+            let source_ty = self.ty_of(&f.source, None);
+            let elem_ty = match &source_ty {
+                Ty::Array(of, _) => (**of).clone(),
+                Ty::Slice(p) => p.to.clone(),
+                Ty::Str => Ty::Char,
+                _ => return unsupported(f.source.span, "a loop over this source"),
+            };
+            let es = self.layout(&elem_ty).map_or(1, |l| l.size);
+            let (ptr, len) = match &source_ty {
+                Ty::Array(_, n) => {
+                    let place = self.gen_place(g, &f.source)?;
+                    let Base::Mem(ptr) = place.base else { return unsupported(f.source.span, "this array") };
+                    (ptr, n.to_string())
+                }
+                _ => {
+                    let s = self.gen_expr(g, &f.source, None)?;
+                    let _ = writeln!(head, "{pad}jack_slice {id}_s = {s};");
+                    (format!("{id}_s.ptr"), format!("{id}_s.len"))
+                }
+            };
+            let _ = write!(
+                head,
+                "{pad}uint8_t *{id}_p = {ptr};\n{pad}for (uintptr_t {index_name} = 0; {index_name} < {len}; {index_name}++) {{\n"
+            );
+            let at = format!("({id}_p + {index_name} * {es})");
+            let elem_place =
+                Place { base: Base::Mem(at.clone()), ty: elem_ty.clone(), sub: None, volatile: false, big: false };
+            if let Ty::Pointer(_) = declared {
+                let _ = writeln!(first, "{pad}    uint8_t *l_{element} = {at};");
+            } else {
+                let ct = self.ctype(g, &elem_ty, f.element.0.span)?;
+                let value = self.load_place(g, &elem_place, f.source.span)?;
+                let _ = writeln!(first, "{pad}    {ct} l_{element} = {value};");
+            }
+            self.bind_local(&f.element.1, declared, false, None, LocalKind::LoopVar);
+        }
+        g.loops.push((g.tmp, f.label.as_ref().map(|l| l.name.clone()), g.defers.len()));
+        let inner = self.gen_block(g, &f.body, depth + 1);
+        g.loops.pop();
+        self.ctx.scopes.pop();
+        let inner = inner?;
+        Ok(format!(
+            "{head}{first}{inner}{pad}{id}_continue: __attribute__((unused));\n{pad}}}\n{pad}{id}_break: __attribute__((unused));\n"
+        ))
+    }
+
+    // -------------------------------------------------------------- match
+
+    /// The condition that a pattern matches the scrutinee held in `s`, and
+    /// the binding it makes.
+    fn pattern_test(
+        &mut self,
+        g: &mut Gen,
+        pattern: &Pattern,
+        s: &str,
+        place: Option<&Place>,
+        ty: &Ty,
+    ) -> R<(String, Option<String>)> {
+        if let Ty::Named(id) = ty
+            && self.types[*id].kind == TypeKind::Union
+        {
+            let id = *id;
+            let (member, binding) = match pattern {
+                Pattern::Value(e) => (e, None),
+                Pattern::Binding { member, ty: bty, name } => (member, Some((bty, name))),
+                Pattern::Range { .. } => return unsupported(Span { start: 0, end: 0 }, "a range on a union"),
+            };
+            let Const::Member(_, index, None) = self.comptime_eval(member, Some(ty), "") else {
+                return unsupported(member.span, "this union pattern");
+            };
+            if self.optional_pointer(id) {
+                let name = self.members(id)[index].name.clone().unwrap_or_default();
+                let test = if name == "none" { format!("{s} == 0") } else { format!("{s} != 0") };
+                let bind = match binding {
+                    Some((bty, n)) => {
+                        let t = self.resolve_type(bty);
+                        self.bind_local(n, t, false, None, LocalKind::Binding);
+                        Some(format!("uint8_t *l_{} = {s};", n.name))
+                    }
+                    None => None,
+                };
+                return Ok((test, bind));
+            }
+            let Some(place) = place else { return unsupported(member.span, "a match on a union value") };
+            let tag = self.union_tag(g, place, id)?;
+            let value = self.tag_value(id, index);
+            let bind = match binding {
+                Some((bty, n)) => {
+                    let declared = self.resolve_type(bty);
+                    let payload = self.union_payload(place, id, index);
+                    let code = if let Ty::Pointer(_) = declared {
+                        let Base::Mem(ptr) = &payload.base else { return unsupported(n.span, "this binding") };
+                        format!("uint8_t *l_{} = {ptr};", n.name)
+                    } else {
+                        let ct = self.ctype(g, &declared, bty.span)?;
+                        let v = self.load_place(g, &payload, bty.span)?;
+                        format!("{ct} l_{} = {v};", n.name)
+                    };
+                    self.bind_local(n, declared, false, None, LocalKind::Binding);
+                    Some(code)
+                }
+                None => None,
+            };
+            return Ok((format!("{tag} == {value}"), bind));
+        }
+        match pattern {
+            Pattern::Value(e) => {
+                let v = self.gen_expr(g, e, Some(ty))?;
+                Ok((format!("{s} == {v}"), None))
+            }
+            Pattern::Range { low, high, inclusive } => {
+                let l = self.gen_expr(g, low, Some(ty))?;
+                let test = match high {
+                    Some(h) => {
+                        let h = self.gen_expr(g, h, Some(ty))?;
+                        let op = if *inclusive { "<=" } else { "<" };
+                        format!("{s} >= {l} && {s} {op} {h}")
+                    }
+                    None => format!("{s} >= {l}"),
+                };
+                Ok((test, None))
+            }
+            Pattern::Binding { member, .. } => unsupported(member.span, "a binding on this type"),
+        }
+    }
+
+    /// Evaluates a match's scrutinee once: its value in a variable, and its
+    /// place when it is a union.
+    fn scrutinee(&mut self, g: &mut Gen, m: &Match, pad: &str) -> R<(String, String, Ty, Option<Place>)> {
+        let ty = self.ty_of(&m.scrutinee, None);
+        let s = g.temp("s");
+        let mut setup = String::new();
+        let place = if self.is_blob(&ty) {
+            let place = match self.gen_place(g, &m.scrutinee) {
+                Ok(p) => p,
+                Err(_) => {
+                    let ct = self.ctype(g, &ty, m.scrutinee.span)?;
+                    let v = self.gen_expr(g, &m.scrutinee, None)?;
+                    let _ = writeln!(setup, "{pad}{ct} {s}_v = {v};");
+                    Place {
+                        base: Base::Mem(format!("{s}_v.b")),
+                        ty: ty.clone(),
+                        sub: None,
+                        volatile: false,
+                        big: false,
+                    }
+                }
+            };
+            let _ = writeln!(setup, "{pad}int {s} = 0; (void){s};");
+            Some(place)
+        } else {
+            let ct = self.ctype(g, &ty, m.scrutinee.span)?;
+            let v = self.gen_expr(g, &m.scrutinee, None)?;
+            let _ = writeln!(setup, "{pad}{ct} {s} = {v};");
+            None
+        };
+        Ok((setup, s, ty, place))
+    }
+
+    fn gen_match_stmt(&mut self, g: &mut Gen, m: &Match, depth: usize) -> R<String> {
+        let pad = "    ".repeat(depth);
+        if m.comptime {
+            let Some(arm) = self.comptime_arm(m) else { return unsupported(m.span, "a comptime match not known") };
+            return match &m.arms[arm].body {
+                ArmBody::Block(block) => Ok(format!("{pad}{{\n{}{pad}}}\n", self.gen_block(g, block, depth + 1)?)),
+                _ => unsupported(m.span, "this comptime match arm"),
+            };
+        }
+        let (setup, s, ty, place) = self.scrutinee(g, m, &format!("{pad}    "))?;
+        let mut out = format!("{pad}{{\n{setup}");
+        let mut first = true;
+        for arm in &m.arms {
+            self.ctx.scopes.push(HashMap::new());
+            let mut tests = Vec::new();
+            let mut binds = Vec::new();
+            for pattern in &arm.patterns {
+                let (test, bind) = self.pattern_test(g, pattern, &s, place.as_ref(), &ty)?;
+                tests.push(test);
+                binds.extend(bind);
+            }
+            let condition = join_tests(&tests);
+            let keyword = if first { "if" } else { "else if" };
+            first = false;
+            let body = self.gen_arm(g, &arm.body, depth + 2, None)?;
+            let binds: String = binds.iter().map(|b| format!("{pad}        {b}\n")).collect();
+            let _ = write!(out, "{pad}    {keyword} ({condition}) {{\n{binds}{body}{pad}    }}\n");
+            self.ctx.scopes.pop();
+        }
+        let _ = writeln!(out, "{pad}}}");
+        Ok(out)
+    }
+
+    /// An arm's body. With `result`, an expression arm assigns its value
+    /// to that variable.
+    fn gen_arm(&mut self, g: &mut Gen, body: &ArmBody, depth: usize, result: Option<(&str, &Ty)>) -> R<String> {
+        let pad = "    ".repeat(depth);
+        let stmt = |kind: StmtKind| Stmt { kind, span: Span { start: 0, end: 0 } };
+        match body {
+            ArmBody::Expr(e) => match result {
+                Some((var, ty)) => {
+                    let v = self.gen_expr(g, e, Some(ty))?;
+                    Ok(format!("{pad}{var} = {v};\n"))
+                }
+                None => {
+                    let v = self.gen_expr(g, e, None)?;
+                    Ok(format!("{pad}(void)({v});\n"))
+                }
+            },
+            ArmBody::Block(block) => Ok(format!("{pad}{{\n{}{pad}}}\n", self.gen_block(g, block, depth + 1)?)),
+            ArmBody::Fail(e) => self.gen_stmt(g, &Stmt { kind: StmtKind::Fail(e.clone()), span: e.span }, depth),
+            ArmBody::Return(v) => self.gen_stmt(g, &stmt(StmtKind::Return(v.clone())), depth),
+            ArmBody::Break(l) => self.gen_stmt(g, &stmt(StmtKind::Break(l.clone())), depth),
+            ArmBody::Continue(l) => self.gen_stmt(g, &stmt(StmtKind::Continue(l.clone())), depth),
+        }
+    }
+
+    fn gen_match_expr(&mut self, g: &mut Gen, m: &Match, expected: Option<&Ty>, span: Span) -> R<String> {
+        let ty = match expected {
+            Some(t) if !t.is_unknown() => t.clone(),
+            _ => self.ty_of(&Expr { kind: ExprKind::Match(Box::new(m.clone())), span }, None),
+        };
+        let ct = self.ctype(g, &ty, span)?;
+        let r = g.temp("r");
+        let (setup, s, sty, place) = self.scrutinee(g, m, "")?;
+        let mut out = format!("({{ {ct} {r}; memset(&{r}, 0, sizeof {r}); {setup}");
+        let mut first = true;
+        for arm in &m.arms {
+            self.ctx.scopes.push(HashMap::new());
+            let mut tests = Vec::new();
+            let mut binds = Vec::new();
+            for pattern in &arm.patterns {
+                let (test, bind) = self.pattern_test(g, pattern, &s, place.as_ref(), &sty)?;
+                tests.push(test);
+                binds.extend(bind);
+            }
+            let condition = join_tests(&tests);
+            let keyword = if first { "if" } else { "else if" };
+            first = false;
+            let body = self.gen_arm(g, &arm.body, 0, Some((&r, &ty)))?;
+            let _ = write!(out, "{keyword} ({condition}) {{ {} {body} }} ", binds.join(" "));
+            self.ctx.scopes.pop();
+        }
+        let _ = write!(out, "else {{ __builtin_unreachable(); }} {r}; }})");
+        Ok(out)
+    }
+
+    // ------------------------------------------------------------- places
+
+    /// Where an assignable expression lives.
+    fn gen_place(&mut self, g: &mut Gen, e: &Expr) -> R<Place> {
+        let ty = self.ty_of(e, None);
+        match &e.kind {
+            ExprKind::Paren(inner) => self.gen_place(g, inner),
+            ExprKind::Name(name) => {
+                match self.lookup_binding(name).cloned() {
+                    Some(Binding::Local { ty, .. }) => {
+                        if self.is_blob(&ty) {
+                            return Ok(Place {
+                                base: Base::Mem(format!("l_{name}.b")),
+                                ty,
+                                sub: None,
+                                volatile: false,
+                                big: false,
+                            });
+                        }
+                        return Ok(Place {
+                            base: Base::Scalar(format!("l_{name}")),
+                            ty,
+                            sub: None,
+                            volatile: false,
+                            big: false,
+                        });
+                    }
+                    Some(_) => return unsupported(e.span, "a comptime parameter as a place"),
+                    None => {}
+                }
+                match self.lookup_item(self.ctx.module, name) {
+                    Some(Item::Decl(id)) if matches!(self.decls[id].decl.kind, DeclKind::Var { .. }) => {
+                        let global = self.global(g, id, e.span)?;
+                        Ok(Place { base: Base::Mem(global), ty, sub: None, volatile: false, big: false })
+                    }
+                    _ => unsupported(e.span, format!("{name} as a place")),
+                }
+            }
+            ExprKind::Unary(UnaryOp::Deref, pointer) => {
+                let pty = self.ty_of(pointer, None);
+                let p = self.gen_expr(g, pointer, None)?;
+                let volatile = matches!(&pty, Ty::Pointer(q) if q.volatile);
+                Ok(Place { base: Base::Mem(p), ty, sub: None, volatile, big: false })
+            }
+            ExprKind::Member(base, member) => {
+                let bty = self.ty_of(base, None);
+                let (container, struct_ty, volatile) = match &bty {
+                    Ty::Pointer(p) => {
+                        let ptr = self.gen_expr(g, base, None)?;
+                        let place = Place {
+                            base: Base::Mem(ptr),
+                            ty: p.to.clone(),
+                            sub: None,
+                            volatile: p.volatile,
+                            big: false,
+                        };
+                        (place, p.to.clone(), p.volatile)
+                    }
+                    _ => {
+                        let place = self.gen_place(g, base)?;
+                        let v = place.volatile;
+                        (place, bty.clone(), v)
+                    }
+                };
+                let Ty::Named(id) = struct_ty else { return unsupported(e.span, "a member of this type") };
+                self.field_place(g, &container, id, &member.name, volatile, e.span)
+            }
+            ExprKind::Index(base, index) => {
+                let bty = self.ty_of(base, None);
+                let i = self.gen_expr(g, index, Some(&Ty::usize()))?;
+                match &bty {
+                    Ty::Array(of, n) => {
+                        let place = self.gen_place(g, base)?;
+                        self.element_place(g, &place, of, *n, &i, e.span)
+                    }
+                    Ty::Slice(p) => {
+                        let s = self.gen_expr(g, base, None)?;
+                        let es = self.layout(&p.to).map_or(1, |l| l.size);
+                        Ok(Place {
+                            base: Base::Mem(format!("(({s}).ptr + (uintptr_t)({i}) * {es})")),
+                            ty: p.to.clone(),
+                            sub: None,
+                            volatile: p.volatile,
+                            big: false,
+                        })
+                    }
+                    Ty::Str => {
+                        let s = self.gen_expr(g, base, None)?;
+                        Ok(Place {
+                            base: Base::Mem(format!("(({s}).ptr + (uintptr_t)({i}))")),
+                            ty: Ty::Char,
+                            sub: None,
+                            volatile: false,
+                            big: false,
+                        })
+                    }
+                    Ty::Pointer(p) => {
+                        let Ty::Array(of, n) = &p.to else { return unsupported(e.span, "indexing this pointer") };
+                        let ptr = self.gen_expr(g, base, None)?;
+                        let place = Place {
+                            base: Base::Mem(ptr),
+                            ty: p.to.clone(),
+                            sub: None,
+                            volatile: p.volatile,
+                            big: false,
+                        };
+                        self.element_place(g, &place, of, *n, &i, e.span)
+                    }
+                    _ => unsupported(e.span, "indexing this type"),
+                }
+            }
+            _ => unsupported(e.span, "this expression as a place"),
+        }
+    }
+
+    fn field_place(
+        &mut self,
+        _g: &mut Gen,
+        container: &Place,
+        id: TypeId,
+        name: &str,
+        volatile: bool,
+        span: Span,
+    ) -> R<Place> {
+        let members = self.members(id);
+        let Some(index) = members.iter().position(|m| m.name.as_deref() == Some(name)) else {
+            return unsupported(span, format!("the member {name}"));
+        };
+        let layout = self.type_layout(id);
+        let Some(&(offset, width)) = layout.fields.get(index) else { return unsupported(span, "this field's layout") };
+        let ty = members[index].ty.clone();
+        let Base::Mem(ptr) = &container.base else { return unsupported(span, "a field of a scalar") };
+        let big = self.struct_big(id) || container.big;
+        if let Some(word) = self.types[id].backing.clone() {
+            let bytes = self.layout(&word).map_or(1, |l| l.size);
+            let start = match &container.sub {
+                Some(sub) => format!("({} + {offset})", sub.start),
+                None => offset.to_string(),
+            };
+            let container_bytes = container.sub.as_ref().map_or(bytes, |s| s.container);
+            return Ok(Place {
+                base: Base::Mem(ptr.clone()),
+                ty,
+                sub: Some(Sub { container: container_bytes, start, width }),
+                volatile,
+                big,
+            });
+        }
+        if container.sub.is_some() {
+            return unsupported(span, "a plain structure inside a backed one");
+        }
+        if offset % 8 == 0 && width % 8 == 0 {
+            return Ok(Place { base: Base::Mem(format!("({ptr} + {})", offset / 8)), ty, sub: None, volatile, big });
+        }
+        Ok(Place {
+            base: Base::Mem(format!("({ptr} + {})", offset / 8)),
+            ty,
+            sub: Some(Sub { container: 1, start: (offset % 8).to_string(), width }),
+            volatile,
+            big,
+        })
+    }
+
+    fn element_place(&mut self, _g: &mut Gen, array: &Place, of: &Ty, n: u64, i: &str, span: Span) -> R<Place> {
+        let Base::Mem(ptr) = &array.base else { return unsupported(span, "an element of a scalar") };
+        let Some(l) = self.layout(of) else { return unsupported(span, "an element without a layout") };
+        if let Some(sub) = &array.sub {
+            // Inside a byte or a word, an array counts up from the least
+            // significant bits.
+            let ew = sub.width / n.max(1);
+            let start = format!("({} + {} - ((uintptr_t)({i}) + 1) * {ew})", sub.start, sub.width);
+            return Ok(Place {
+                base: Base::Mem(ptr.clone()),
+                ty: of.clone(),
+                sub: Some(Sub { container: sub.container, start, width: ew }),
+                volatile: array.volatile,
+                big: array.big,
+            });
+        }
+        Ok(Place {
+            base: Base::Mem(format!("({ptr} + (uintptr_t)({i}) * {})", l.size)),
+            ty: of.clone(),
+            sub: None,
+            volatile: array.volatile,
+            big: array.big,
+        })
+    }
+
+    /// A union's tag, as stored: a member's index, or a backed tag's value.
+    fn union_tag(&mut self, g: &mut Gen, place: &Place, id: TypeId) -> R<String> {
+        let layout = self.type_layout(id);
+        let tag_width = layout.fields.first().map_or(8, |f| f.0);
+        let Base::Mem(ptr) = &place.base else { return unsupported(Span { start: 0, end: 0 }, "a union in a scalar") };
+        let tag = if tag_width.is_multiple_of(8) {
+            Place {
+                base: Base::Mem(ptr.clone()),
+                ty: Ty::Int { signed: false, bits: 64 },
+                sub: None,
+                volatile: false,
+                big: false,
+            }
+        } else {
+            Place {
+                base: Base::Mem(ptr.clone()),
+                ty: Ty::Int { signed: false, bits: 64 },
+                sub: Some(Sub { container: 1, start: "0".into(), width: tag_width }),
+                volatile: false,
+                big: false,
+            }
+        };
+        if tag.sub.is_none() {
+            return Ok(format!("jack_ld({ptr}, {}, 0)", tag_width / 8));
+        }
+        self.load_place(g, &tag, Span { start: 0, end: 0 })
+    }
+
+    fn tag_value(&mut self, id: TypeId, index: usize) -> i128 {
+        let Some(Ty::Named(tag)) = self.types[id].backing.clone() else { return index as i128 };
+        let name = self.members(id)[index].name.clone();
+        let position = self.members(tag).iter().position(|m| m.name == name).unwrap_or(index);
+        self.enum_values(tag).get(position).copied().flatten().unwrap_or(position as i128)
+    }
+
+    fn union_payload(&mut self, place: &Place, id: TypeId, index: usize) -> Place {
+        let layout = self.type_layout(id);
+        let (tag_width, width) = layout.fields.get(index).copied().unwrap_or((8, 0));
+        let ty = self.members(id)[index].ty.clone();
+        let Base::Mem(ptr) = &place.base else { unreachable!() };
+        if tag_width % 8 == 0 {
+            Place {
+                base: Base::Mem(format!("({ptr} + {})", tag_width / 8)),
+                ty,
+                sub: None,
+                volatile: false,
+                big: false,
+            }
+        } else {
+            Place {
+                base: Base::Mem(ptr.clone()),
+                ty,
+                sub: Some(Sub { container: 1, start: tag_width.to_string(), width }),
+                volatile: false,
+                big: false,
+            }
+        }
+    }
+
+    /// Reads a place: a load of exactly its width and byte order.
+    fn load_place(&mut self, g: &mut Gen, place: &Place, span: Span) -> R<String> {
+        let ptr = match &place.base {
+            Base::Scalar(name) => return Ok(name.clone()),
+            Base::Mem(ptr) => ptr.clone(),
+        };
+        let ct = self.ctype(g, &place.ty, span)?;
+        let big = place.big as u8;
+        if let Some(sub) = &place.sub {
+            let c = sub.container;
+            let container =
+                if place.volatile { format!("jack_vld({ptr}, {c})") } else { format!("jack_ld({ptr}, {c}, {big})") };
+            return Ok(format!("(({ct})jack_bits({container}, {c}, {}, {}))", sub.start, sub.width));
+        }
+        if self.is_blob(&place.ty) {
+            let size = self.layout(&place.ty).map_or(1, |l| l.size);
+            if place.volatile {
+                return Ok(format!(
+                    "({{ {ct} jack_t; jack_st(jack_t.b, {size}, 0, jack_vld({ptr}, {size})); jack_t; }})"
+                ));
+            }
+            return Ok(format!("({{ {ct} jack_t; memcpy(&jack_t, {ptr}, {size}); jack_t; }})"));
+        }
+        let size = self.layout(&place.ty).map_or(8, |l| l.size);
+        let raw =
+            if place.volatile { format!("jack_vld({ptr}, {size})") } else { format!("jack_ld({ptr}, {size}, {big})") };
+        Ok(match &place.ty {
+            Ty::Bool => format!("((uint8_t)({raw} != 0))"),
+            Ty::Int { signed: true, bits } => format!("(({ct})(uint{bits}_t){raw})"),
+            Ty::Float { exponent: 8, .. } => format!("jack_f32((uint32_t){raw})"),
+            Ty::Float { .. } => format!("jack_f64({raw})"),
+            Ty::Pointer(_) => format!("jack_ld_ptr({ptr})"),
+            Ty::Named(id) if self.optional_pointer(*id) => format!("jack_ld_ptr({ptr})"),
+            Ty::Slice(_) | Ty::Str => {
+                format!("({{ jack_slice jack_t; memcpy(&jack_t, {ptr}, sizeof jack_t); jack_t; }})")
+            }
+            _ => format!("(({ct}){raw})"),
+        })
+    }
+
+    /// Writes a place: a store of exactly its width and byte order; bits
+    /// inside a byte or a word are a read-modify-write of their container.
+    fn store_place(&mut self, g: &mut Gen, place: &Place, value: &str, span: Span) -> R<String> {
+        let ptr = match &place.base {
+            Base::Scalar(name) => return Ok(format!("{name} = {value};")),
+            Base::Mem(ptr) => ptr.clone(),
+        };
+        let big = place.big as u8;
+        if let Some(sub) = &place.sub {
+            let c = sub.container;
+            let (ld, st) = if place.volatile {
+                (format!("jack_vld({ptr}, {c})"), format!("jack_vst({ptr}, {c}, jack_c)"))
+            } else {
+                (format!("jack_ld({ptr}, {c}, {big})"), format!("jack_st({ptr}, {c}, {big}, jack_c)"))
+            };
+            return Ok(format!(
+                "{{ uint64_t jack_c = {ld}; jack_c = jack_set_bits(jack_c, {c}, {}, {}, (uint64_t)({value})); {st}; }}",
+                sub.start, sub.width
+            ));
+        }
+        if self.is_blob(&place.ty) {
+            let ct = self.ctype(g, &place.ty, span)?;
+            let size = self.layout(&place.ty).map_or(1, |l| l.size);
+            if place.volatile {
+                return Ok(format!(
+                    "{{ {ct} jack_t = {value}; jack_vst({ptr}, {size}, jack_ld(jack_t.b, {size}, 0)); }}"
+                ));
+            }
+            return Ok(format!("{{ {ct} jack_t = {value}; memcpy({ptr}, &jack_t, {size}); }}"));
+        }
+        let size = self.layout(&place.ty).map_or(8, |l| l.size);
+        Ok(match &place.ty {
+            Ty::Pointer(_) => format!("jack_st_ptr({ptr}, {value});"),
+            Ty::Named(id) if self.optional_pointer(*id) => format!("jack_st_ptr({ptr}, {value});"),
+            Ty::Slice(_) | Ty::Str => {
+                format!("{{ jack_slice jack_t = {value}; memcpy({ptr}, &jack_t, sizeof jack_t); }}")
+            }
+            Ty::Float { exponent: 8, .. } => format!("jack_st({ptr}, 4, {big}, jack_f32_bits({value}));"),
+            Ty::Float { .. } => format!("jack_st({ptr}, 8, {big}, jack_f64_bits({value}));"),
+            _ if place.volatile => format!("jack_vst({ptr}, {size}, (uint64_t)({value}));"),
+            _ => format!("jack_st({ptr}, {size}, {big}, (uint64_t)({value}));"),
+        })
+    }
+
+    /// The address of a place, as a `uint8_t*`.
+    fn address(&mut self, place: &Place, span: Span) -> R<String> {
+        if place.sub.is_some() {
+            return unsupported(span, "the address of bits inside a byte");
+        }
+        Ok(match &place.base {
+            Base::Scalar(name) => format!("((uint8_t *)&{name})"),
+            Base::Mem(ptr) => ptr.clone(),
+        })
+    }
+
+    // ------------------------------------------------------------ globals
+
+    /// A global's storage, emitted on first use with its value computed at
+    /// compile time.
+    fn global(&mut self, g: &mut Gen, id: DeclId, span: Span) -> R<String> {
+        if let Some(name) = g.globals.get(&id) {
+            return Ok(name.clone());
+        }
+        let decl = self.decls[id].decl.clone();
+        let DeclKind::Var { name, .. } = &decl.kind else { return unsupported(span, "this global") };
+        let ty = self.global_type(id);
+        let Some(layout) = self.layout(&ty) else { return unsupported(span, "a global without a layout") };
+        let module = mangle(&self.modules[self.decls[id].module].name);
+        let cname = format!("g_{module}_{}", name.name);
+        if decl.qualifiers.external.is_some() {
+            return unsupported(span, "an external global");
+        }
+        g.globals.insert(id, cname.clone());
+        let q = &decl.qualifiers;
+        let constant = !(q.mutable || q.shared);
+        let undefined = matches!(&decl.kind, DeclKind::Var { init: Some(Expr { kind: ExprKind::Undefined, .. }), .. });
+        let value = self.global_value(id);
+        if value.is_none() && !undefined {
+            return unsupported(span, format!("{}, whose value the compiler cannot compute", name.name));
+        }
+        let init = match value {
+            Some(value) => {
+                let mut bytes = vec![0u8; layout.size as usize];
+                self.encode(&mut bytes, 0, None, &ty, &value, false, span)?;
+                Some(bytes)
+            }
+            None => None,
+        };
+        let storage = if constant { "static const" } else { "static" };
+        let size = layout.size.max(1);
+        let _ = match init {
+            Some(bytes) => {
+                let list: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
+                writeln!(
+                    g.data,
+                    "{storage} _Alignas({}) uint8_t {cname}[{size}] = {{{}}};",
+                    layout.align,
+                    list.join(", ")
+                )
+            }
+            // Startup does not zero it (see "Initialization").
+            None if g.platform == Platform::BareMetal => writeln!(
+                g.data,
+                "static _Alignas({}) uint8_t {cname}[{size}] __attribute__((section(\".noinit\")));",
+                layout.align
+            ),
+            None => writeln!(g.data, "static _Alignas({}) uint8_t {cname}[{size}];", layout.align),
+        };
+        Ok(format!("((uint8_t *){cname})"))
+    }
+
+    /// Writes a comptime value into bytes, as the layout places it.
+    #[allow(clippy::too_many_arguments)]
+    fn encode(
+        &mut self,
+        buf: &mut [u8],
+        byte: usize,
+        sub: Option<(u64, u64, u64)>,
+        ty: &Ty,
+        value: &Const,
+        big: bool,
+        span: Span,
+    ) -> R<()> {
+        let scalar = |c: &mut Self, raw: u64, buf: &mut [u8]| -> R<()> {
+            match sub {
+                Some((container, start, width)) => {
+                    let n = container as usize;
+                    let mut word = 0u64;
+                    for i in 0..n {
+                        let shift = if big { 8 * (n - 1 - i) } else { 8 * i };
+                        word |= (buf[byte + i] as u64) << shift;
+                    }
+                    let shift = 8 * container - start - width;
+                    let mask = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
+                    word = (word & !(mask << shift)) | ((raw & mask) << shift);
+                    for i in 0..n {
+                        let shift = if big { 8 * (n - 1 - i) } else { 8 * i };
+                        buf[byte + i] = (word >> shift) as u8;
+                    }
+                }
+                None => {
+                    let n = c.layout(ty).map_or(0, |l| l.size) as usize;
+                    for i in 0..n.min(8) {
+                        let shift = if big { 8 * (n - 1 - i) } else { 8 * i };
+                        buf[byte + i] = (raw >> shift) as u8;
+                    }
+                }
+            }
+            Ok(())
+        };
+        match value {
+            Const::Undefined | Const::Unknown => Ok(()),
+            Const::Int(v) => scalar(self, *v as u64, buf),
+            Const::Bool(b) => scalar(self, *b as u64, buf),
+            Const::Float(bits) => {
+                let raw = match ty {
+                    Ty::Float { exponent: 8, .. } => (f64::from_bits(*bits) as f32).to_bits() as u64,
+                    _ => *bits,
+                };
+                scalar(self, raw, buf)
+            }
+            Const::Pointer(address) => scalar(self, *address, buf),
+            Const::Member(id, index, payload) => {
+                let id = *id;
+                match self.types[id].kind {
+                    TypeKind::Enum => {
+                        let raw = if self.types[id].backing.is_some() {
+                            self.enum_values(id).get(*index).copied().flatten().unwrap_or(0)
+                        } else {
+                            *index as i128
+                        };
+                        scalar(self, raw as u64, buf)
+                    }
+                    TypeKind::Union if self.optional_pointer(id) => match payload.as_deref() {
+                        Some(Const::Pointer(address)) => scalar(self, *address, buf),
+                        _ => scalar(self, 0, buf),
+                    },
+                    TypeKind::Union => {
+                        let layout = self.type_layout(id);
+                        let (tag_width, width) = layout.fields.get(*index).copied().unwrap_or((8, 0));
+                        let tag = self.tag_value(id, *index) as u64;
+                        let tag_ty = Ty::Int { signed: false, bits: 64 };
+                        if tag_width % 8 == 0 {
+                            let n = (tag_width / 8) as usize;
+                            for i in 0..n {
+                                buf[byte + i] = (tag >> (8 * i)) as u8;
+                            }
+                        } else {
+                            self.encode(
+                                buf,
+                                byte,
+                                Some((1, 0, tag_width)),
+                                &tag_ty,
+                                &Const::Int(tag as i128),
+                                big,
+                                span,
+                            )?;
+                        }
+                        if let Some(payload) = payload {
+                            let member_ty = self.members(id)[*index].ty.clone();
+                            if tag_width % 8 == 0 {
+                                self.encode(
+                                    buf,
+                                    byte + (tag_width / 8) as usize,
+                                    None,
+                                    &member_ty,
+                                    payload,
+                                    big,
+                                    span,
+                                )?;
+                            } else {
+                                self.encode(buf, byte, Some((1, tag_width, width)), &member_ty, payload, big, span)?;
+                            }
+                        }
+                        Ok(())
+                    }
+                    _ => unsupported(span, "this value in memory"),
+                }
+            }
+            Const::Struct(id, fields) => {
+                let id = *id;
+                let layout = self.type_layout(id);
+                let members = self.members(id);
+                let big = self.struct_big(id) || big;
+                let word = self.types[id].backing.clone().and_then(|b| self.layout(&b)).map(|l| l.size);
+                for (i, field) in fields.iter().enumerate() {
+                    let Some(&(offset, width)) = layout.fields.get(i) else { continue };
+                    let fty = members[i].ty.clone();
+                    match (word, sub) {
+                        (Some(bytes), None) => {
+                            self.encode(buf, byte, Some((bytes, offset, width)), &fty, field, big, span)?
+                        }
+                        (Some(_), Some((c, s, _))) => {
+                            self.encode(buf, byte, Some((c, s + offset, width)), &fty, field, big, span)?
+                        }
+                        (None, _) if offset % 8 == 0 && width % 8 == 0 => {
+                            self.encode(buf, byte + (offset / 8) as usize, None, &fty, field, big, span)?
+                        }
+                        (None, _) => self.encode(
+                            buf,
+                            byte + (offset / 8) as usize,
+                            Some((1, offset % 8, width)),
+                            &fty,
+                            field,
+                            big,
+                            span,
+                        )?,
+                    }
+                }
+                Ok(())
+            }
+            Const::List(items) => {
+                let Ty::Array(of, n) = ty else { return unsupported(span, "this list in memory") };
+                let es = self.layout(of).map_or(1, |l| l.size) as usize;
+                for (i, item) in items.iter().enumerate() {
+                    match sub {
+                        Some((c, s, w)) => {
+                            let ew = w / (*n).max(1);
+                            let start = s + w - (i as u64 + 1) * ew;
+                            self.encode(buf, byte, Some((c, start, ew)), of, item, big, span)?;
+                        }
+                        None => self.encode(buf, byte + i * es, None, of, item, big, span)?,
+                    }
+                }
+                Ok(())
+            }
+            _ => unsupported(span, "this comptime value in memory"),
+        }
+    }
+
+    /// A comptime value as C: a literal, or a constant blob.
+    fn const_value(&mut self, g: &mut Gen, value: &Const, ty: &Ty, span: Span) -> R<String> {
+        let ct = self.ctype(g, ty, span)?;
+        Ok(match value {
+            Const::Int(v) => match ty {
+                Ty::Int { signed: true, bits: 64 } | Ty::IntLiteral => format!("(({ct}){v}LL)"),
+                _ if *v < 0 => format!("(({ct}){v}LL)"),
+                _ => format!("(({ct}){v}ULL)"),
+            },
+            Const::Bool(b) => format!("((uint8_t){})", *b as u8),
+            Const::Float(bits) => format!("(({ct}){:?})", f64::from_bits(*bits)),
+            Const::Str(s) => slice_literal(s),
+            Const::Pointer(address) => format!("((uint8_t *)(uintptr_t){address}ULL)"),
+            Const::Member(id, index, None) if self.types[*id].kind == TypeKind::Errors => {
+                self.error_code(g, (*id, *index)).to_string()
+            }
+            Const::Member(id, index, payload) if self.types[*id].kind == TypeKind::Enum && payload.is_none() => {
+                let raw = if self.types[*id].backing.is_some() {
+                    self.enum_values(*id).get(*index).copied().flatten().unwrap_or(0)
+                } else {
+                    *index as i128
+                };
+                format!("(({ct}){raw})")
+            }
+            Const::Member(id, _, payload) if self.optional_pointer(*id) => match payload.as_deref() {
+                Some(Const::Pointer(a)) => format!("((uint8_t *)(uintptr_t){a}ULL)"),
+                _ => "((uint8_t *)0)".into(),
+            },
+            Const::Struct(..) | Const::List(..) | Const::Member(..) => {
+                let Some(layout) = self.layout(ty) else { return unsupported(span, "this constant") };
+                let mut bytes = vec![0u8; layout.size as usize];
+                self.encode(&mut bytes, 0, None, ty, value, false, span)?;
+                g.statics += 1;
+                let name = format!("jack_const{}", g.statics);
+                let list: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
+                let _ = writeln!(
+                    g.data,
+                    "static const _Alignas({}) uint8_t {name}[{}] = {{{}}};",
+                    layout.align,
+                    layout.size.max(1),
+                    list.join(", ")
+                );
+                format!("({{ {ct} jack_t; memcpy(&jack_t, {name}, {}); jack_t; }})", layout.size)
+            }
+            _ => return unsupported(span, "this comptime value"),
+        })
+    }
+
+    // -------------------------------------------------------- expressions
+
+    /// An expression's value: comptime values become literals.
+    fn gen_expr(&mut self, g: &mut Gen, e: &Expr, expected: Option<&Ty>) -> R<String> {
+        if !matches!(e.kind, ExprKind::Call(..) | ExprKind::Catch { .. } | ExprKind::Try(_) | ExprKind::Undefined) {
+            let saved = self.diags.len();
+            let folded = self.eval(e, expected, Mode::Fold);
+            self.diags.truncate(saved);
+            if let Ok(tv) = folded
+                && !matches!(
+                    tv.value,
+                    Const::Unknown
+                        | Const::Undefined
+                        | Const::Desc(_)
+                        | Const::Type(_)
+                        | Const::Function(..)
+                        | Const::Module(_)
+                        | Const::Symbol(_)
+                        | Const::Address(_)
+                        | Const::Ref(..)
+                )
+            {
+                let ty = match (&tv.ty, expected) {
+                    (Ty::IntLiteral | Ty::FloatLiteral | Ty::Unknown, Some(t)) if !t.is_unknown() => t.clone(),
+                    (t, _) if !t.is_unknown() => t.clone(),
+                    _ => self.ty_of(e, expected),
+                };
+                if !ty.is_unknown() {
+                    return self.const_value(g, &tv.value, &ty, e.span);
+                }
+            }
+        }
+        match &e.kind {
+            ExprKind::Paren(inner) => Ok(format!("({})", self.gen_expr(g, inner, expected)?)),
+            ExprKind::Str(s) => Ok(slice_literal(s)),
+            ExprKind::CStr(s) => {
+                let mut bytes = s.clone();
+                bytes.push(0);
+                Ok(format!("((uint8_t *){})", c_string(&bytes)))
+            }
+            ExprKind::Name(_) | ExprKind::Member(..) | ExprKind::Index(..) => self.gen_read(g, e),
+            ExprKind::Call(callee, args) => self.gen_call(g, e, callee, args, expected),
+            ExprKind::Try(inner) => {
+                let f = self.gen_fallible(g, inner, expected)?;
+                let defers = self.gen_defers(g, 0, true, 0)?;
+                let value = f.value.map(|v| format!("{v};")).unwrap_or_default();
+                Ok(format!(
+                    "({{ {} if ({}) {{ uint16_t jack_error = {}; {defers} return jack_error; }} {value} }})",
+                    f.setup, f.error, f.error
+                ))
+            }
+            ExprKind::Catch { expr, binding, handler } => {
+                self.gen_catch(g, e, expr, binding.as_ref(), handler, expected)
+            }
+            ExprKind::Unary(op, inner) => self.gen_unary(g, e, *op, inner, expected),
+            ExprKind::Binary(op, l, r) => self.gen_binary(g, e, *op, l, r, expected),
+            ExprKind::If { condition, then, otherwise } => {
+                let ty = match expected {
+                    Some(t) if !t.is_unknown() => t.clone(),
+                    _ => self.ty_of(e, expected),
+                };
+                let c = self.gen_expr(g, condition, Some(&Ty::Bool))?;
+                let a = self.gen_expr(g, then, Some(&ty))?;
+                let b = self.gen_expr(g, otherwise, Some(&ty))?;
+                Ok(format!("(({c}) ? ({a}) : ({b}))"))
+            }
+            ExprKind::Match(m) => self.gen_match_expr(g, m, expected, e.span),
+            ExprKind::StructLiteral { ty, base, entries, elided } => {
+                if *elided {
+                    return unsupported(e.span, "a structure literal with fields left out");
+                }
+                let t = self.ty_of(ty, None);
+                let t = match self.val_of(ty) {
+                    Val::Type(t) => t,
+                    _ => t,
+                };
+                let ct = self.ctype(g, &t, e.span)?;
+                let Ty::Named(id) = t else { return unsupported(e.span, "this literal") };
+                let size = self.layout(&t).map_or(1, |l| l.size);
+                let mut out = format!("({{ {ct} jack_l; ");
+                match base {
+                    Some(base) => {
+                        let b = self.gen_expr(g, base, Some(&t))?;
+                        let _ = write!(out, "jack_l = {b}; ");
+                    }
+                    None => {
+                        let _ = write!(out, "memset(&jack_l, 0, {size}); ");
+                    }
+                }
+                let whole =
+                    Place { base: Base::Mem("jack_l.b".into()), ty: t.clone(), sub: None, volatile: false, big: false };
+                for entry in entries {
+                    let mut place = self.field_place(g, &whole, id, &entry.field.name, false, entry.field.span)?;
+                    for index in &entry.indices {
+                        let Ty::Array(of, n) = place.ty.clone() else { return unsupported(index.span, "this index") };
+                        let i = self.gen_expr(g, index, Some(&Ty::usize()))?;
+                        place = self.element_place(g, &place, &of, n, &i, index.span)?;
+                    }
+                    let fty = place.ty.clone();
+                    let v = self.gen_expr(g, &entry.value, Some(&fty))?;
+                    let store = self.store_place(g, &place, &v, entry.value.span)?;
+                    let _ = write!(out, "{store} ");
+                }
+                out.push_str("jack_l; })");
+                Ok(out)
+            }
+            ExprKind::ArrayLiteral(elements) => {
+                let t = match expected {
+                    Some(t @ Ty::Array(..)) => t.clone(),
+                    _ => self.ty_of(e, expected),
+                };
+                let Ty::Array(of, n) = &t else { return unsupported(e.span, "this array literal") };
+                let ct = self.ctype(g, &t, e.span)?;
+                let mut out = format!("({{ {ct} jack_a; ");
+                let whole =
+                    Place { base: Base::Mem("jack_a.b".into()), ty: t.clone(), sub: None, volatile: false, big: false };
+                for (i, element) in elements.iter().enumerate() {
+                    let place = self.element_place(g, &whole, of, *n, &i.to_string(), element.span)?;
+                    let v = self.gen_expr(g, element, Some(of))?;
+                    let store = self.store_place(g, &place, &v, element.span)?;
+                    let _ = write!(out, "{store} ");
+                }
+                out.push_str("jack_a; })");
+                Ok(out)
+            }
+            ExprKind::Repeat(element, _) => {
+                let t = match expected {
+                    Some(t @ Ty::Array(..)) => t.clone(),
+                    _ => self.ty_of(e, expected),
+                };
+                let Ty::Array(of, n) = &t else { return unsupported(e.span, "this repeat literal") };
+                let ct = self.ctype(g, &t, e.span)?;
+                let v = self.gen_expr(g, element, Some(of))?;
+                let whole =
+                    Place { base: Base::Mem("jack_a.b".into()), ty: t.clone(), sub: None, volatile: false, big: false };
+                let place = self.element_place(g, &whole, of, *n, "jack_i", element.span)?;
+                let store = self.store_place(g, &place, "jack_v", element.span)?;
+                let ect = self.ctype(g, of, element.span)?;
+                Ok(format!(
+                    "({{ {ct} jack_a; {ect} jack_v = {v}; for (uintptr_t jack_i = 0; jack_i < {n}; jack_i++) {store} jack_a; }})"
+                ))
+            }
+            ExprKind::Slice(base, low, high) => {
+                let bty = self.ty_of(base, None);
+                let (ptr, len, es) = match &bty {
+                    Ty::Array(of, n) => {
+                        let place = self.gen_place(g, base)?;
+                        let ptr = self.address(&place, base.span)?;
+                        (ptr, n.to_string(), self.layout(of).map_or(1, |l| l.size))
+                    }
+                    Ty::Slice(p) => {
+                        let s = self.gen_expr(g, base, None)?;
+                        (format!("({s}).ptr"), format!("({s}).len"), self.layout(&p.to).map_or(1, |l| l.size))
+                    }
+                    Ty::Str => {
+                        let s = self.gen_expr(g, base, None)?;
+                        (format!("({s}).ptr"), format!("({s}).len"), 1)
+                    }
+                    _ => return unsupported(e.span, "slicing this type"),
+                };
+                let lo = match low {
+                    Some(l) => self.gen_expr(g, l, Some(&Ty::usize()))?,
+                    None => "0".into(),
+                };
+                let hi = match high {
+                    Some(h) => self.gen_expr(g, h, Some(&Ty::usize()))?,
+                    None => len,
+                };
+                Ok(format!(
+                    "({{ uintptr_t jack_lo = {lo}; (jack_slice){{{ptr} + jack_lo * {es}, (uintptr_t)({hi}) - jack_lo}}; }})"
+                ))
+            }
+            ExprKind::Comptime(inner) => {
+                let ty = self.ty_of(inner, expected);
+                let value = self.comptime_eval(inner, expected, "");
+                self.const_value(g, &value, &ty, e.span)
+            }
+            ExprKind::Undefined => {
+                let ty = expected.cloned().unwrap_or(Ty::Unknown);
+                let ct = self.ctype(g, &ty, e.span)?;
+                Ok(format!("({{ {ct} jack_u; jack_u; }})"))
+            }
+            _ => unsupported(e.span, "this expression"),
+        }
+    }
+
+    /// Reads a name, a member or an element.
+    fn gen_read(&mut self, g: &mut Gen, e: &Expr) -> R<String> {
+        // Members that are not fields: lengths and slices' parts.
+        if let ExprKind::Member(base, member) = &e.kind {
+            let bty = self.ty_of(base, None);
+            match (&bty, member.name.as_str()) {
+                (Ty::Slice(_) | Ty::Str, "length") => return Ok(format!("(({}).len)", self.gen_expr(g, base, None)?)),
+                (Ty::Slice(_), "pointer") => return Ok(format!("(({}).ptr)", self.gen_expr(g, base, None)?)),
+                _ => {}
+            }
+            // A field of a value that is not stored: hold it in a temporary.
+            if !matches!(bty, Ty::Pointer(_)) && self.gen_place(g, base).is_err() && self.is_blob(&bty) {
+                let ct = self.ctype(g, &bty, base.span)?;
+                let v = self.gen_expr(g, base, None)?;
+                let Ty::Named(id) = bty else { return unsupported(e.span, "this member") };
+                let whole = Place {
+                    base: Base::Mem("jack_m.b".into()),
+                    ty: bty.clone(),
+                    sub: None,
+                    volatile: false,
+                    big: false,
+                };
+                let place = self.field_place(g, &whole, id, &member.name, false, e.span)?;
+                let load = self.load_place(g, &place, e.span)?;
+                return Ok(format!("({{ {ct} jack_m = {v}; {load}; }})"));
+            }
+        }
+        if let ExprKind::Name(name) = &e.kind
+            && self.lookup_binding(name).is_none()
+            && let Some(Item::Decl(id)) = self.lookup_item(self.ctx.module, name)
+            && matches!(self.decls[id].decl.kind, DeclKind::Function { .. })
+        {
+            return unsupported(e.span, "a function as a runtime value");
+        }
+        let place = self.gen_place(g, e)?;
+        self.load_place(g, &place, e.span)
+    }
+
+    fn gen_unary(&mut self, g: &mut Gen, e: &Expr, op: UnaryOp, inner: &Expr, expected: Option<&Ty>) -> R<String> {
+        match op {
+            UnaryOp::AddressOf => {
+                let place = self.gen_place(g, inner)?;
+                self.address(&place, e.span)
+            }
+            UnaryOp::Deref => self.gen_read(g, e).or_else(|_| {
+                let place = self.gen_place(g, e)?;
+                self.load_place(g, &place, e.span)
+            }),
+            UnaryOp::Not => Ok(format!("((uint8_t)!({}))", self.gen_expr(g, inner, Some(&Ty::Bool))?)),
+            UnaryOp::Negate => {
+                let ty = self.ty_of(e, expected);
+                let v = self.gen_expr(g, inner, Some(&ty))?;
+                let ct = self.ctype(g, &ty, e.span)?;
+                match &ty {
+                    Ty::Int { bits, .. } if g.checked => {
+                        let w = self.whereabouts(g, e.span);
+                        Ok(format!("JACK_CHECKED(sub, {ct}, 0, {v}, {w})"))
+                    }
+                    Ty::Int { bits, .. } => Ok(format!("(({ct})(uint{bits}_t)(0 - (uint{bits}_t)({v})))")),
+                    _ => Ok(format!("(-({v}))")),
+                }
+            }
+            UnaryOp::BitNot => {
+                let ty = self.ty_of(e, expected);
+                let v = self.gen_expr(g, inner, Some(&ty))?;
+                let ct = self.ctype(g, &ty, e.span)?;
+                let Ty::Bits(n) = ty else { return unsupported(e.span, "~ on this type") };
+                Ok(format!("(({ct})(~({v}) & {}ULL))", mask(n)))
+            }
+        }
+    }
+
+    fn gen_binary(
+        &mut self,
+        g: &mut Gen,
+        e: &Expr,
+        op: BinaryOp,
+        l: &Expr,
+        r: &Expr,
+        expected: Option<&Ty>,
+    ) -> R<String> {
+        use BinaryOp::*;
+        if matches!(op, And | Or) {
+            // Both operands are always evaluated.
+            let a = self.gen_expr(g, l, Some(&Ty::Bool))?;
+            let b = self.gen_expr(g, r, Some(&Ty::Bool))?;
+            let c = if op == And { "&&" } else { "||" };
+            return Ok(format!("({{ uint8_t jack_x = {a}; uint8_t jack_y = {b}; (uint8_t)(jack_x {c} jack_y); }})"));
+        }
+        let comparison = matches!(op, Eq | Ne | Lt | Le | Gt | Ge);
+        // The operands' type: a literal takes the other operand's.
+        let lt = self.ty_of(l, None);
+        let rt = self.ty_of(r, None);
+        let operand = match (&lt, &rt) {
+            (Ty::IntLiteral | Ty::FloatLiteral, t) if !matches!(t, Ty::IntLiteral | Ty::FloatLiteral) => rt.clone(),
+            _ if matches!(lt, Ty::IntLiteral | Ty::FloatLiteral) => {
+                if comparison {
+                    lt.clone()
+                } else {
+                    expected.cloned().unwrap_or(lt.clone())
+                }
+            }
+            _ => lt.clone(),
+        };
+        let shift = matches!(op, Shl | Shr);
+        let a = self.gen_expr(g, l, Some(&operand))?;
+        let b = if shift { self.gen_expr(g, r, None)? } else { self.gen_expr(g, r, Some(&operand))? };
+        if comparison {
+            let c = match op {
+                Eq => "==",
+                Ne => "!=",
+                Lt => "<",
+                Le => "<=",
+                Gt => ">",
+                _ => ">=",
+            };
+            if self.is_blob(&operand) || matches!(operand, Ty::Slice(_) | Ty::Str) {
+                return unsupported(e.span, "== on structures, unions and arrays");
+            }
+            return Ok(format!("((uint8_t)(({a}) {c} ({b})))"));
+        }
+        self.arithmetic(g, op, &operand, &a, &b, e.span)
+    }
+
+    /// An arithmetic or bitwise operation on values of one type: wrapping
+    /// through unsigned operations, checked in a checked build.
+    fn arithmetic(&mut self, g: &mut Gen, op: BinaryOp, ty: &Ty, a: &str, b: &str, span: Span) -> R<String> {
+        use BinaryOp::*;
+        let ct = self.ctype(g, ty, span)?;
+        let w = self.whereabouts(g, span);
+        let checked = g.checked as u8;
+        Ok(match ty {
+            Ty::Int { bits, .. } | Ty::Bits(bits) if matches!(ty, Ty::Bits(_)) => {
+                let m = mask(*bits);
+                let bits = *bits;
+                match op {
+                    BitAnd => format!("(({ct})(({a}) & ({b})))"),
+                    BitOr => format!("(({ct})(({a}) | ({b})))"),
+                    BitXor => format!("(({ct})(({a}) ^ ({b})))"),
+                    Shl => format!("(({ct})(JACK_SHL({ct}, {ct}, {a}, {b}, {bits}) & {m}ULL))"),
+                    Shr => format!("JACK_SHR({ct}, {a}, {b}, {bits})"),
+                    _ => return unsupported(span, "this operator on bits"),
+                }
+            }
+            Ty::Int { bits, signed } => {
+                let u = format!("uint{bits}_t");
+                let _ = signed;
+                match op {
+                    Add | Sub | Mul if g.checked => {
+                        let name = match op {
+                            Add => "add",
+                            Sub => "sub",
+                            _ => "mul",
+                        };
+                        format!("JACK_CHECKED({name}, {ct}, {a}, {b}, {w})")
+                    }
+                    Add | AddWrap => format!("JACK_WRAP(+, {ct}, {u}, {a}, {b})"),
+                    Sub | SubWrap => format!("JACK_WRAP(-, {ct}, {u}, {a}, {b})"),
+                    Mul | MulWrap => format!("JACK_WRAP(*, {ct}, {u}, {a}, {b})"),
+                    Div => format!("JACK_DIV({ct}, {u}, {a}, {b}, {checked}, 0, {w})"),
+                    Rem => format!("JACK_DIV({ct}, {u}, {a}, {b}, {checked}, 1, {w})"),
+                    Shl => format!("JACK_SHL({ct}, {u}, {a}, {b}, {bits})"),
+                    Shr => format!("JACK_SHR({ct}, {a}, {b}, {bits})"),
+                    _ => return unsupported(span, "this operator on integers"),
+                }
+            }
+            Ty::IntLiteral => {
+                let c = match op {
+                    Add | AddWrap => "+",
+                    Sub | SubWrap => "-",
+                    Mul | MulWrap => "*",
+                    Div => "/",
+                    Rem => "%",
+                    _ => return unsupported(span, "this operator on literals"),
+                };
+                format!("(({a}) {c} ({b}))")
+            }
+            Ty::Float { .. } | Ty::FloatLiteral => {
+                let c = match op {
+                    Add => "+",
+                    Sub => "-",
+                    Mul => "*",
+                    Div => "/",
+                    _ => return unsupported(span, "this operator on floats"),
+                };
+                format!("(({ct})(({a}) {c} ({b})))")
+            }
+            _ => return unsupported(span, format!("arithmetic on {}", self.show(ty))),
+        })
+    }
+
+    // -------------------------------------------------------------- calls
+
+    fn gen_call(&mut self, g: &mut Gen, e: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Ty>) -> R<String> {
+        if path_of(callee).is_some_and(|p| p == ["std", "io", "stdout", "print"]) {
+            return self.gen_print(g, e, args);
+        }
+        let (code, fails) = self.call_code(g, e, callee, args, expected)?;
+        if fails {
+            return unsupported(e.span, "a call that can fail outside try or catch");
+        }
+        Ok(code)
+    }
+
+    /// The C call, and whether it returns an error code: then its result
+    /// goes through a pointer, which `gen_fallible` provides.
+    fn call_code(
+        &mut self,
+        g: &mut Gen,
+        e: &Expr,
+        callee: &Expr,
+        args: &[Expr],
+        expected: Option<&Ty>,
+    ) -> R<(String, bool)> {
+        let val = self.val_of(callee);
+        let (decl, instance, receiver) = match val {
+            Val::Func { decl, instance, receiver } => (decl, instance, receiver),
+            Val::Builtin(b) => return self.gen_builtin(g, e, b, args, expected).map(|c| (c, false)),
+            Val::Value(_) | Val::Const(..) => {
+                let saved = self.diags.len();
+                let folded = self.eval(callee, None, Mode::Fold);
+                self.diags.truncate(saved);
+                match folded {
+                    Ok(tv) => match tv.value {
+                        Const::Function(decl, instance) => (decl, instance, false),
+                        _ => return unsupported(callee.span, "a call through a runtime function value"),
+                    },
+                    Err(_) => return unsupported(callee.span, "a call through a runtime function value"),
+                }
+            }
+            _ => return unsupported(callee.span, "a call to a function the compiler does not know"),
+        };
+        let info = self.signature(decl, instance);
+        let mut bound: HashMap<String, Ty> = HashMap::new();
+        let mut values = Vec::new();
+        let mut cargs = Vec::new();
+        let params: Vec<_> = if receiver { info.params.iter().skip(1).cloned().collect() } else { info.params.clone() };
+        if receiver {
+            let ExprKind::Member(base, _) = &callee.kind else { return unsupported(callee.span, "this receiver") };
+            let first = info.params.first().map(|p| p.ty.clone()).unwrap_or(Ty::Unknown);
+            let bty = self.ty_of(base, None);
+            let code = match (&first, &bty) {
+                (Ty::Pointer(_), Ty::Pointer(_)) => self.gen_expr(g, base, None)?,
+                (Ty::Pointer(_), _) => {
+                    let place = match self.gen_place(g, base) {
+                        Ok(place) => place,
+                        Err(_) => {
+                            // A comptime value in read-only memory, or a
+                            // temporary: an in receiver reads it there.
+                            let ct = self.ctype(g, &bty, base.span)?;
+                            let v = self.gen_expr(g, base, None)?;
+                            g.statics += 1;
+                            let name = format!("jack_recv{}", g.statics);
+                            cargs.push(format!("({{ static {ct} {name}; {name} = {v}; {name}.b; }})"));
+                            return self
+                                .finish_call(g, e, decl, instance, &params, args, bound, values, cargs, expected);
+                        }
+                    };
+                    self.address(&place, base.span)?
+                }
+                _ => self.gen_expr(g, base, Some(&first))?,
+            };
+            cargs.push(code);
+        }
+        let _ = &mut bound;
+        let _ = &mut values;
+        self.finish_call(g, e, decl, instance, &params, args, bound, values, cargs, expected)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_call(
+        &mut self,
+        g: &mut Gen,
+        e: &Expr,
+        decl: DeclId,
+        instance: Option<TypeId>,
+        params: &[super::resolve::ParamInfo],
+        args: &[Expr],
+        mut bound: HashMap<String, Ty>,
+        mut values: Vec<(String, Const)>,
+        mut cargs: Vec<String>,
+        _expected: Option<&Ty>,
+    ) -> R<(String, bool)> {
+        for (arg, param) in args.iter().zip(params) {
+            if param.type_param {
+                match self.val_of(arg) {
+                    Val::Type(t) => {
+                        bound.insert(param.name.clone(), t);
+                    }
+                    _ => return unsupported(arg.span, "this type argument"),
+                }
+                continue;
+            }
+            let ty = super::resolve::substitute(&param.ty, &bound);
+            if param.comptime {
+                let value = self.comptime_eval(arg, Some(&ty), "");
+                values.push((param.name.clone(), value));
+                continue;
+            }
+            cargs.push(self.gen_expr(g, arg, Some(&ty))?);
+        }
+        let mut key_bound: Vec<(String, Ty)> = bound.into_iter().collect();
+        key_bound.sort_by(|a, b| a.0.cmp(&b.0));
+        let name = self.fn_name(g, FnKey { decl, instance, bound: key_bound, values });
+        let fails = !matches!(self.fn_fails(decl), Fails::Cannot);
+        let _ = e;
+        Ok((format!("{name}({})", cargs.join(", ")), fails))
+    }
+
+    /// Runs an expression that can fail, keeping its error code and value.
+    fn gen_fallible(&mut self, g: &mut Gen, e: &Expr, expected: Option<&Ty>) -> R<Fallible> {
+        let ty = self.ty_of(e, expected);
+        let error = g.temp("e");
+        let value = g.temp("v");
+        match &e.kind {
+            ExprKind::Paren(inner) => self.gen_fallible(g, inner, expected),
+            ExprKind::Call(callee, args) => {
+                if let Val::Builtin(Builtin::From(target)) = self.val_of(callee) {
+                    return self.gen_failing_conversion(g, &target, args, e.span);
+                }
+                let (call, fails) = self.call_code(g, e, callee, args, expected)?;
+                if !fails {
+                    return unsupported(e.span, "try or catch on a call that cannot fail");
+                }
+                if ty == Ty::Void {
+                    return Ok(Fallible { setup: format!("uint16_t {error} = {call};"), error, value: None });
+                }
+                let ct = self.ctype(g, &ty, e.span)?;
+                let call = if call.ends_with("()") {
+                    format!("{}&{value})", &call[..call.len() - 1])
+                } else {
+                    format!("{}, &{value})", &call[..call.len() - 1])
+                };
+                Ok(Fallible { setup: format!("{ct} {value}; uint16_t {error} = {call};"), error, value: Some(value) })
+            }
+            _ => unsupported(e.span, "this expression that can fail"),
+        }
+    }
+
+    /// `T.from(x)` when the value may not fit: the error is a code.
+    fn gen_failing_conversion(&mut self, g: &mut Gen, to: &Ty, args: &[Expr], span: Span) -> R<Fallible> {
+        let [arg] = args else { return unsupported(span, "this conversion") };
+        let from = self.ty_of(arg, None);
+        let Some(errs) = self.conversion_errors(to, &from) else {
+            return unsupported(span, "catch on a conversion that cannot fail");
+        };
+        let code = self.error_code(g, errs.items[0]);
+        let error = g.temp("e");
+        let value = g.temp("v");
+        let ct = self.ctype(g, to, span)?;
+        let sct = self.ctype(g, &from, span)?;
+        let x = self.gen_expr(g, arg, None)?;
+        let setup = match (to, &from) {
+            (Ty::Int { .. }, Ty::Int { .. }) => {
+                let range = |t: &Ty| match t {
+                    Ty::Int { signed: true, bits } => (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1),
+                    Ty::Int { signed: false, bits } => (0, (1i128 << bits) - 1),
+                    _ => (0, 0),
+                };
+                let (low, high) = range(to);
+                format!(
+                    "{ct} {value} = 0; uint16_t {error} = 0; {{ {sct} jack_x = {x}; if ((__int128)jack_x < (__int128){low}LL || (__int128)jack_x > (__int128){high}ULL) {error} = {code}; else {value} = ({ct})jack_x; }}"
+                )
+            }
+            (Ty::Named(id), _) if self.types[*id].kind == TypeKind::Enum => {
+                let values = self.enum_values(*id);
+                let tests: Vec<String> = values.iter().flatten().map(|v| format!("jack_x == {v}")).collect();
+                format!(
+                    "{ct} {value} = 0; uint16_t {error} = 0; {{ {sct} jack_x = {x}; if ({}) {value} = ({ct})jack_x; else {error} = {code}; }}",
+                    if tests.is_empty() { "0".to_string() } else { tests.join(" || ") }
+                )
+            }
+            _ => return unsupported(span, "this conversion that can fail"),
+        };
+        Ok(Fallible { setup, error, value: Some(value) })
+    }
+
+    fn gen_catch(
+        &mut self,
+        g: &mut Gen,
+        e: &Expr,
+        expr: &Expr,
+        binding: Option<&ast::Ident>,
+        handler: &CatchHandler,
+        expected: Option<&Ty>,
+    ) -> R<String> {
+        let ty = match expected {
+            Some(t) if !t.is_unknown() => t.clone(),
+            _ => self.ty_of(e, expected),
+        };
+        let f = self.gen_fallible(g, expr, Some(&ty))?;
+        let ct = self.ctype(g, &ty, e.span)?;
+        let r = g.temp("r");
+        self.ctx.scopes.push(HashMap::new());
+        let bind = match binding {
+            Some(b) => {
+                self.bind_local(b, Ty::Unknown, false, None, LocalKind::Binding);
+                format!("uint16_t l_{} = {}; (void)l_{};", b.name, f.error, b.name)
+            }
+            None => String::new(),
+        };
+        let void = ty == Ty::Void;
+        let handled = match handler {
+            CatchHandler::Value(fallback) => {
+                let v = self.gen_expr(g, fallback, Some(&ty))?;
+                if void { format!("(void)({v});") } else { format!("{r} = {v};") }
+            }
+            CatchHandler::Block(block) => self.gen_block(g, block, 0)?,
+            CatchHandler::Match(m) => {
+                let mut out = String::new();
+                let mut first = true;
+                for arm in &m.arms {
+                    let mut tests = Vec::new();
+                    for pattern in &arm.patterns {
+                        let Pattern::Value(p) = pattern else { return unsupported(m.span, "this error pattern") };
+                        let Const::Member(set, i, None) = self.comptime_eval(p, None, "") else {
+                            return unsupported(p.span, "this error pattern");
+                        };
+                        let code = self.error_code(g, (set, i));
+                        tests.push(format!("{} == {code}", f.error));
+                    }
+                    let condition = join_tests(&tests);
+                    let keyword = if first { "if" } else { "else if" };
+                    first = false;
+                    let body = self.gen_arm(g, &arm.body, 0, if void { None } else { Some((&r, &ty)) })?;
+                    let _ = write!(out, "{keyword} ({condition}) {{ {body} }} ");
+                }
+                out
+            }
+        };
+        self.ctx.scopes.pop();
+        let success = match &f.value {
+            Some(v) if !void => format!("{r} = {v};"),
+            _ => String::new(),
+        };
+        let decl = if void { String::new() } else { format!("{ct} {r}; memset(&{r}, 0, sizeof {r});") };
+        let result = if void { "(void)0;".to_string() } else { format!("{r};") };
+        Ok(format!("({{ {decl} {} if ({}) {{ {bind} {handled} }} else {{ {success} }} {result} }})", f.setup, f.error))
+    }
+
+    fn gen_builtin(
+        &mut self,
+        g: &mut Gen,
+        e: &Expr,
+        builtin: Builtin,
+        args: &[Expr],
+        expected: Option<&Ty>,
+    ) -> R<String> {
+        let w = self.whereabouts(g, e.span);
+        match builtin {
+            Builtin::Assert => {
+                let [arg] = args else { return unsupported(e.span, "this assert") };
+                if !g.assertions {
+                    return Ok("((void)0)".into());
+                }
+                let c = self.gen_expr(g, arg, Some(&Ty::Bool))?;
+                Ok(format!("((void)(({c}) || (jack_panic(\"the assertion is false\", 22, {w}), 0)))"))
+            }
+            Builtin::Panic => {
+                let [arg] = args else { return unsupported(e.span, "this panic") };
+                let m = self.gen_expr(g, arg, Some(&Ty::Str))?;
+                let file = c_string(g.file.as_bytes());
+                let line = self.line(e.span);
+                Ok(format!(
+                    "({{ jack_slice jack_m = {m}; jack_panic_at((const char *)jack_m.ptr, jack_m.len, {file}, sizeof({file}) - 1, {line}); }})"
+                ))
+            }
+            Builtin::UnionMember { union, payload } => {
+                let [arg] = args else { return unsupported(e.span, "this union member") };
+                let t = Ty::Named(union);
+                if self.optional_pointer(union) {
+                    return self.gen_expr(g, arg, Some(&payload));
+                }
+                let ExprKind::Call(callee, _) = &e.kind else { return unsupported(e.span, "this union member") };
+                let ExprKind::Member(_, member) = &callee.kind else { return unsupported(e.span, "this union member") };
+                let index = self
+                    .members(union)
+                    .iter()
+                    .position(|m| m.name.as_deref() == Some(member.name.as_str()))
+                    .unwrap_or(0);
+                let ct = self.ctype(g, &t, e.span)?;
+                let size = self.layout(&t).map_or(1, |l| l.size);
+                let whole =
+                    Place { base: Base::Mem("jack_u.b".into()), ty: t.clone(), sub: None, volatile: false, big: false };
+                let tag_width = self.type_layout(union).fields.first().map_or(8, |f| f.0);
+                let tag = self.tag_value(union, index);
+                let tag_store = if tag_width.is_multiple_of(8) {
+                    format!("jack_st(jack_u.b, {}, 0, {tag});", tag_width / 8)
+                } else {
+                    format!("jack_u.b[0] = (uint8_t)jack_set_bits(jack_u.b[0], 1, 0, {tag_width}, {tag});")
+                };
+                let payload_place = self.union_payload(&whole, union, index);
+                let v = self.gen_expr(g, arg, Some(&payload))?;
+                let store = self.store_place(g, &payload_place, &v, arg.span)?;
+                Ok(format!("({{ {ct} jack_u; memset(&jack_u, 0, {size}); {tag_store} {store} jack_u; }})"))
+            }
+            Builtin::Truncate(to) => {
+                let [arg] = args else { return unsupported(e.span, "this truncate") };
+                let ct = self.ctype(g, &to, e.span)?;
+                let Ty::Int { bits, .. } = to else { return unsupported(e.span, "this truncate") };
+                let v = self.gen_expr(g, arg, None)?;
+                Ok(format!("(({ct})(uint{bits}_t)({v}))"))
+            }
+            Builtin::From(to) => {
+                let [arg] = args else { return unsupported(e.span, "this conversion") };
+                let from = self.ty_of(arg, None);
+                if self.conversion_errors(&to, &from).is_some() {
+                    return unsupported(e.span, "a conversion that can fail outside catch");
+                }
+                let ct = self.ctype(g, &to, e.span)?;
+                let x = self.gen_expr(g, arg, None)?;
+                let _ = expected;
+                Ok(match (&to, &from) {
+                    (Ty::Pointer(_), _) => format!("((uint8_t *)(uintptr_t)({x}))"),
+                    (Ty::Named(id), _) if self.optional_pointer(*id) => format!("((uint8_t *)(uintptr_t)({x}))"),
+                    (_, Ty::Pointer(_)) => format!("(({ct})(uintptr_t)({x}))"),
+                    (
+                        Ty::Int { .. } | Ty::Bits(_) | Ty::Char | Ty::Float { .. },
+                        Ty::Int { .. } | Ty::Bits(_) | Ty::Char | Ty::IntLiteral | Ty::Float { .. },
+                    ) => {
+                        format!("(({ct})({x}))")
+                    }
+                    (Ty::Int { .. } | Ty::Bits(_), Ty::Named(_)) | (Ty::Named(_), Ty::Int { .. } | Ty::Bits(_))
+                        if !self.is_blob(&to) && !self.is_blob(&from) =>
+                    {
+                        format!("(({ct})({x}))")
+                    }
+                    (Ty::Slice(p), Ty::Slice(_) | Ty::Str | Ty::Array(..)) => {
+                        let from_es = match &from {
+                            Ty::Slice(q) => self.layout(&q.to).map_or(1, |l| l.size),
+                            Ty::Array(of, _) => self.layout(of).map_or(1, |l| l.size),
+                            _ => 1,
+                        };
+                        let to_es = self.layout(&p.to).map_or(1, |l| l.size);
+                        let s = match &from {
+                            Ty::Array(_, n) => {
+                                let place = self.gen_place(g, arg)?;
+                                format!("((jack_slice){{{}, {n}}})", self.address(&place, arg.span)?)
+                            }
+                            _ => x,
+                        };
+                        format!(
+                            "({{ jack_slice jack_s = {s}; jack_s.len = jack_s.len * {from_es} / {to_es}; jack_s; }})"
+                        )
+                    }
+                    _ if self.is_blob(&to) || self.is_blob(&from) => {
+                        let size = self.layout(&to).map_or(1, |l| l.size);
+                        if self.is_blob(&to) && self.is_blob(&from) {
+                            format!(
+                                "({{ {} jack_x = {x}; {ct} jack_r; memcpy(&jack_r, &jack_x, {size}); jack_r; }})",
+                                self.ctype(g, &from, e.span)?
+                            )
+                        } else if self.is_blob(&to) {
+                            format!("({{ {ct} jack_r; jack_st(jack_r.b, {size}, 0, (uint64_t)({x})); jack_r; }})")
+                        } else {
+                            let fsize = self.layout(&from).map_or(1, |l| l.size);
+                            format!(
+                                "({{ {} jack_x = {x}; ({ct})jack_ld(jack_x.b, {fsize}, 0); }})",
+                                self.ctype(g, &from, e.span)?
+                            )
+                        }
+                    }
+                    _ => return unsupported(e.span, format!("{}.from({})", self.show(&to), self.show(&from))),
+                })
+            }
+            Builtin::Format(_) => unsupported(e.span, "string(N).format"),
+        }
+    }
+
+    /// `std.io.stdout.print`: one call to `stdout_write` per piece.
+    fn gen_print(&mut self, g: &mut Gen, e: &Expr, args: &[Expr]) -> R<String> {
+        let root = self.root;
+        let Some(Item::Decl(hook)) = self.items[root].get("stdout_write").copied() else {
+            return unsupported(e.span, "printing without stdout_write");
+        };
+        let write = self.fn_name(g, FnKey { decl: hook, instance: None, bound: Vec::new(), values: Vec::new() });
+        let [arg] = args else { return unsupported(e.span, "print with several arguments") };
+        let pieces = match &arg.kind {
+            ExprKind::Format(pieces) => pieces.clone(),
+            _ => {
+                let s = self.gen_expr(g, arg, Some(&Ty::Str))?;
+                return Ok(format!("{write}({s})"));
+            }
+        };
+        let mut out = String::from("({ ");
+        for piece in &pieces {
+            match piece {
+                FormatPiece::Text(text) => {
+                    let _ = write!(out, "{write}({}); ", slice_literal(text.as_bytes()));
+                }
+                FormatPiece::Placeholder { expr, options } => {
+                    let code = self.format_piece(g, expr, options.as_deref(), &write)?;
+                    out.push_str(&code);
+                }
+            }
+        }
+        out.push_str("(void)0; })");
+        Ok(out)
+    }
+
+    /// Writes one placeholder: integers in decimal or as the options say,
+    /// bits in hexadecimal, bool and enums by name.
+    fn format_piece(&mut self, g: &mut Gen, expr: &Expr, options: Option<&str>, write: &str) -> R<String> {
+        let ty = self.ty_of(expr, None);
+        let ty = if ty == Ty::IntLiteral { Ty::Int { signed: true, bits: 64 } } else { ty };
+        let v = self.gen_expr(g, expr, Some(&ty))?;
+        let options = options.unwrap_or("");
+        let digits: String = options.chars().take_while(|c| c.is_ascii_digit()).collect();
+        let width: u32 = digits.parse().unwrap_or(0);
+        let base = match &options[digits.len()..] {
+            "" => None,
+            "x" => Some(16),
+            "b" => Some(2),
+            other => return unsupported(expr.span, format!("the format option {other}")),
+        };
+        let buffer = "uint8_t jack_d[72];";
+        Ok(match &ty {
+            Ty::Int { signed, .. } => {
+                let f = if *signed { "jack_fmt_i(jack_d, (int64_t)" } else { "jack_fmt_u(jack_d, (uint64_t)" };
+                format!("{{ {buffer} {write}((jack_slice){{jack_d, {f}({v}), {}, {width})}}); }} ", base.unwrap_or(10))
+            }
+            Ty::Bits(_) => {
+                let prefix =
+                    if base.is_none() { format!("{write}({}); ", slice_literal(b"0x")) } else { String::new() };
+                format!(
+                    "{{ {prefix}{buffer} {write}((jack_slice){{jack_d, jack_fmt_u(jack_d, (uint64_t)({v}), {}, {width})}}); }} ",
+                    base.unwrap_or(16)
+                )
+            }
+            Ty::Bool => format!("{{ {write}(({v}) ? {} : {}); }} ", slice_literal(b"true"), slice_literal(b"false")),
+            Ty::Char => format!("{{ uint8_t jack_c = {v}; {write}((jack_slice){{&jack_c, 1}}); }} "),
+            Ty::Str => format!("{write}({v}); "),
+            Ty::Named(id) if self.types[*id].kind == TypeKind::Enum => {
+                let id = *id;
+                let names: Vec<String> = self.members(id).iter().map(|m| m.name.clone().unwrap_or_default()).collect();
+                let values = self.enum_values(id);
+                let backed = self.types[id].backing.is_some();
+                let mut cases = String::new();
+                for (i, name) in names.iter().enumerate() {
+                    let raw = if backed { values.get(i).copied().flatten().unwrap_or(0) } else { i as i128 };
+                    let _ = write!(cases, "if (jack_x == {raw}) {write}({}); ", slice_literal(name.as_bytes()));
+                }
+                format!("{{ uint64_t jack_x = (uint64_t)({v}); {cases}}} ")
+            }
+            _ => return unsupported(expr.span, format!("formatting {}", self.show(&ty))),
+        })
+    }
+}
+
+/// Patterns' tests, any of which matches.
+fn join_tests(tests: &[String]) -> String {
+    match tests {
+        [] => "1".into(),
+        [one] => one.clone(),
+        _ => tests.iter().map(|t| format!("({t})")).collect::<Vec<_>>().join(" || "),
+    }
+}
+
+fn mask(bits: u32) -> u64 {
+    if bits >= 64 { u64::MAX } else { (1u64 << bits) - 1 }
+}

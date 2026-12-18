@@ -1,0 +1,10 @@
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+never main() {
+    std.io.stdout.print("hello from Jack\n");
+    host.exit(0);
+}

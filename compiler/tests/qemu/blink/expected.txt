@@ -1,0 +1,4 @@
+Jack on a Cortex-A72
+blink 0: led 0x1, then 0x0
+blink 1: led 0x1, then 0x0
+blink 2: led 0x1, then 0x0

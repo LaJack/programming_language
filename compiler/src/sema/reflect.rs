@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use super::expr::{Val, path_of};
 use super::ty::{
-    Access, COMPTIME_LIMIT, Const, Desc, REFERENCE_ASSERTIONS, REFERENCE_CHECKED, REFERENCE_CPU, REFERENCE_SOFT_FLOAT,
-    Ty, TypeId, reference_option,
+    Access, COMPTIME_LIMIT, Const, Desc, REFERENCE_ASSERTIONS, REFERENCE_CHECKED, REFERENCE_SOFT_FLOAT, Ty, TypeId,
+    reference_option,
 };
 use super::{Checker, DeclId, TypeKind, decl_name, decl_params};
 use crate::ast::{self, Annotation, DeclKind, Expr, ExprKind};
@@ -70,8 +70,8 @@ impl Checker<'_> {
             },
             Desc::Arguments(t) => self.argument(t, member),
             Desc::Target => match name {
-                "cpu" => text(REFERENCE_CPU),
-                "arch" => symbol("std.target.Arch.arm"),
+                "cpu" => text(super::ty::target().cpu),
+                "arch" => symbol(super::ty::target().arch),
                 "byte_order" => symbol("std.target.ByteOrder.little"),
                 "features" => desc(Desc::Features),
                 _ => self.no_description_member("the target", member),

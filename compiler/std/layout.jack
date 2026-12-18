@@ -1,0 +1,27 @@
+// std.layout: the memory map a program declares as its `memory` hook (see
+// "Memory map" in the reference).
+
+public enum RegionKind { read_only, read_write }
+
+public padded struct Region {
+    str name;
+    usize origin;
+    usize size;
+    RegionKind kind;
+}
+
+// A section of C objects, and the region that holds it.
+public padded struct Section {
+    str name;
+    str region;
+}
+
+public padded struct Memory {
+    in Region[] regions;
+    // The regions for code, immutable globals and initial values; for mut
+    // globals; for the stack, at its end.
+    str code;
+    str data;
+    str stack;
+    in Section[] sections;
+}

@@ -105,7 +105,8 @@ with the stack region (decided 2026-12-18; see "Stack" in the spec).
 ## Toolchain
 
 - Rust through `rustup` (stable).
-- clang, and `ld.lld` for linking bare-metal AArch64 images.
+- clang, and `ld.lld` (Ubuntu package `lld`) for linking bare-metal AArch64
+  images. Without `ld.lld`, `tests/qemu` only compiles the generated C.
 - `qemu-system-aarch64`.
 
 ## Running
@@ -120,6 +121,14 @@ From `compiler/`:
   lines reported, `JACKC_PENDING=1` the pending error lines and the values
   not computed yet, and `JACKC_LIST_COMPLETE=1` the complete examples.
 - `cargo run -- check FILE...`: parses Jack modules and reports errors.
+- `cargo run -- build DIR [--target host|qemu-a72] [-o out.c]`: compiles
+  the program in DIR (every `.jack` file, `main.jack` being the root) to C,
+  and for `qemu-a72` writes the linker script next to it (`out.ld`).
+- `cargo run -- run DIR`: builds for this computer with clang and runs.
+- `tests/programs/*`: programs run on this computer, each with the output
+  it prints (`expected.txt`) and its exit status when not 0 (`status.txt`);
+  `tests/programs/host.jack` gives them C's `write` and `exit`.
+  `tests/qemu/*`: programs run on QEMU's virt machine with a Cortex-A72.
 
 ## Status
 
@@ -227,7 +236,41 @@ From `compiler/`:
   - Pending here because the examples leave names out: equality.jack,
     struct_literals.jack, value_calls.jack:13, mutability.jack:17,
     error_sets.jack:21, match.jack:20, assert.jack:26 and 29, results.jack.
-- Next: milestone 6, C generation.
+- **Milestone 6 in progress** (2026-12-18): C generation, in
+  `sema/cgen.rs`, with the runtime in `runtime/jack.h` and the build steps
+  in `src/build.rs`. Done: the host program (7 programs in tests/programs),
+  and `never main()` blinking an LED on QEMU's Cortex-A72
+  (tests/qemu/blink): PL011 output, PL061 GPIO written and read back
+  through volatile registers, power-off through PSCI.
+  - Scalars are C scalars; structures, unions, arrays and `string(N)` are
+    byte blobs of their exact size and alignment, and every field access
+    is a load or a store that names its offset, width and byte order, with
+    shifts and masks for sub-byte fields and backed structures: Jack's
+    layout, never C's. A volatile access is one load or store of the
+    register's width (checked in the A72 disassembly).
+  - Arithmetic wraps through unsigned operations; the build is checked
+    (`@build.checked`), so overflow and division by zero panic. Failing
+    functions return a 16-bit error code, every error of the program
+    numbered once, and their result goes through a pointer. Comptime values
+    become literals or constant blobs, encoded from the layout; each
+    specialization of generic code is emitted once.
+  - The C is compiled with `-Wall -Wextra -Werror`.
+  - Targets: the checker's target is now a setting (`ty::Target`): the
+    reference target for the examples, the host (64-bit) and the A72.
+    `std.c`'s `long` and pointer-sized types follow it.
+  - `std.layout` is a standard library module written in Jack
+    (`std/layout.jack`); the linker script is generated from the root's
+    `memory` hook. `undefined` globals go to `.noinit`.
+  - Not yet: the vector table and interrupt handlers on the A72 (the GIC
+    dispatch behind the `vectors` hook, see "Target notes"), and with them
+    `critical`, which is a plain block while no interrupt is enabled.
+    Startup is assembly that the compiler emits, until the standard library
+    writes it in Jack with intrinsics. The generator reports, as a compile
+    error, what it does not support yet: `comptime for`, function values at
+    runtime, `==` on aggregates, float formatting, `string(N).format`,
+    external globals, and code left out with `...`.
+  - A parser defect seen on the way: `void out() {}` (`out` is a keyword)
+    reports its error on the next declaration's `public`.
 
 `JACKC_PENDING=1 cargo run -- examples` lists the pending error lines, and
 `JACKC_VERBOSE=1` the message reported on each marked line, to compare with

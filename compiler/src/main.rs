@@ -11,13 +11,19 @@ const USAGE: &str = "\
 usage:
   jackc check FILE...      parse Jack modules and report errors
   jackc examples [DIR]     check the reference's examples (default:
-                           documentation/language_references)";
+                           documentation/language_references)
+  jackc build DIR [-o FILE] [--target host|qemu-a72]
+                           compile the program in DIR (main.jack is the
+                           root) to C
+  jackc run DIR            build for this computer with clang, and run";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("check") if args.len() > 1 => check(&args[1..]),
         Some("examples") => run_examples(args.get(1).map(PathBuf::from)),
+        Some("build") if args.len() > 1 => build(&args[1..]),
+        Some("run") if args.len() == 2 => run(Path::new(&args[1])),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -45,6 +51,66 @@ fn check(files: &[String]) -> ExitCode {
         failed |= !diags.is_empty();
     }
     if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+fn build(args: &[String]) -> ExitCode {
+    let dir = Path::new(&args[0]);
+    let mut output = None;
+    let mut target = "host".to_string();
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-o" => output = rest.next().cloned(),
+            "--target" => target = rest.next().cloned().unwrap_or_default(),
+            other => {
+                eprintln!("unknown option {other}\n{USAGE}");
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(target) = jackc::build::target(&target) else {
+        eprintln!("unknown target {target}: host or qemu-a72");
+        return ExitCode::from(2);
+    };
+    match jackc::build::to_c(dir, target) {
+        Ok(generated) => {
+            let output = output.unwrap_or_else(|| "out.c".into());
+            if let Err(error) = std::fs::write(&output, generated.c) {
+                eprintln!("{output}: {error}");
+                return ExitCode::FAILURE;
+            }
+            if let Some(script) = generated.linker_script {
+                let path = Path::new(&output).with_extension("ld");
+                if let Err(error) = std::fs::write(&path, script) {
+                    eprintln!("{}: {error}", path.display());
+                    return ExitCode::FAILURE;
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        Err(errors) => {
+            for error in errors {
+                eprintln!("{error}");
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(dir: &Path) -> ExitCode {
+    match jackc::build::run_host(dir) {
+        Ok(run) => {
+            use std::io::Write;
+            let _ = std::io::stdout().write_all(&run.stdout);
+            ExitCode::from(run.status as u8)
+        }
+        Err(errors) => {
+            for error in errors {
+                eprintln!("{error}");
+            }
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn default_examples_dir() -> PathBuf {

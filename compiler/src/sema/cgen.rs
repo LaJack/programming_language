@@ -2333,15 +2333,18 @@ impl Checker<'_> {
         };
         match value {
             Const::Undefined | Const::Unknown => Ok(()),
+            Const::Int(_) | Const::Float(_) if matches!(ty, Ty::Float { .. }) => {
+                let Ty::Float { exponent, mantissa } = *ty else { unreachable!() };
+                let x = match value {
+                    Const::Int(v) => *v as f64,
+                    Const::Float(bits) => f64::from_bits(*bits),
+                    _ => unreachable!(),
+                };
+                scalar(self, super::ty::format_bits(x, exponent, mantissa), data)
+            }
             Const::Int(v) => scalar(self, *v as u64, data),
             Const::Bool(b) => scalar(self, *b as u64, data),
-            Const::Float(bits) => {
-                let raw = match ty {
-                    Ty::Float { exponent: 8, .. } => (f64::from_bits(*bits) as f32).to_bits() as u64,
-                    _ => *bits,
-                };
-                scalar(self, raw, data)
-            }
+            Const::Float(bits) => scalar(self, *bits, data),
             Const::Pointer(address) => scalar(self, *address, data),
             Const::Member(id, index, payload) => {
                 let id = *id;

@@ -136,6 +136,20 @@ fn float(value: &Const) -> Option<f64> {
     }
 }
 
+/// A value of a floating-point type as the type holds it: rounded, as the
+/// target would. A literal without a type stays as written.
+fn in_format(tv: Tv) -> Tv {
+    let Ty::Float { exponent, mantissa } = tv.ty else { return tv };
+    let x = match tv.value {
+        // In one step: through f64, it would round twice.
+        Const::Int(n) if mantissa == 23 => Some(n as f32 as f64),
+        _ => float(&tv.value),
+    };
+    let Some(x) = x else { return tv };
+    let x = super::ty::round_to_format(x, exponent, mantissa);
+    Tv::new(Const::Float(x.to_bits()), tv.ty)
+}
+
 /// Reads the value at a path of field and element indices.
 fn read_path(value: &Const, path: &[usize]) -> R<Const> {
     let mut current = value;
@@ -382,6 +396,10 @@ impl Checker<'_> {
     // -------------------------------------------------------- expressions
 
     pub fn eval(&mut self, e: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        Ok(in_format(self.eval_exact(e, expected, mode)?))
+    }
+
+    fn eval_exact(&mut self, e: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
         match &e.kind {
             ExprKind::Int(text) => {
                 let value = int_value(text).ok_or(Stop::Unknown)?;
@@ -759,7 +777,7 @@ impl Checker<'_> {
         if declared.is_unknown() || matches!(declared, Ty::Type) {
             return Ok(tv);
         }
-        Ok(Tv::new(tv.value, declared.clone()))
+        Ok(in_format(Tv::new(tv.value, declared.clone())))
     }
 
     fn eval_unary(&mut self, e: &Expr, op: UnaryOp, inner: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
@@ -1048,8 +1066,10 @@ impl Checker<'_> {
 
     fn float_binary(&mut self, op: BinaryOp, a: &Tv, b: &Tv) -> R<Tv> {
         use BinaryOp::*;
-        let (Some(x), Some(y)) = (float(&a.value), float(&b.value)) else { return Err(Stop::Unknown) };
         let ty = if matches!(a.ty, Ty::Float { .. }) { a.ty.clone() } else { b.ty.clone() };
+        // A literal takes the other operand's type.
+        let operand = |tv: &Tv| float(&in_format(Tv::new(tv.value.clone(), ty.clone())).value);
+        let (Some(x), Some(y)) = (operand(a), operand(b)) else { return Err(Stop::Unknown) };
         let value = match op {
             Add => x + y,
             Sub => x - y,
@@ -1356,7 +1376,7 @@ impl Checker<'_> {
                     Err(self.prelude_error("ConversionError", "out_of_range"))
                 }
             }
-            (Ty::Float { .. }, _, Const::Int(v)) => result(Const::Float((*v as f64).to_bits())),
+            (Ty::Float { .. }, _, Const::Int(v)) => Ok(in_format(Tv::new(Const::Int(*v), to.clone()))),
             (Ty::Float { .. }, _, Const::Float(bits)) => result(Const::Float(*bits)),
             (Ty::Int { .. }, _, Const::Float(bits)) => {
                 let x = f64::from_bits(*bits).trunc();

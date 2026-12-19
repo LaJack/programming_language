@@ -341,6 +341,49 @@ pub fn builtin_type(name: &str) -> Option<Ty> {
     Some(ty)
 }
 
+/// A value rounded to the nearest one a floating-point format holds, halfway
+/// cases to the even one, as the target's operations do.
+pub fn round_to_format(x: f64, exponent: u32, mantissa: u32) -> f64 {
+    if mantissa >= 52 || x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    let bias = (1i32 << (exponent - 1)) - 1;
+    // A multiple of the last place; below the smallest normal number, the
+    // last place stays the same.
+    let place = (float_exponent(x).max(1 - bias) - mantissa as i32) as f64;
+    let rounded = (x / place.exp2()).round_ties_even() * place.exp2();
+    if rounded != 0.0 && float_exponent(rounded) > bias { f64::INFINITY.copysign(x) } else { rounded }
+}
+
+/// The bits of a value in a floating-point format that holds it.
+pub fn format_bits(x: f64, exponent: u32, mantissa: u32) -> u64 {
+    if (exponent, mantissa) == (11, 52) {
+        return x.to_bits();
+    }
+    let x = round_to_format(x, exponent, mantissa);
+    let bias = (1i32 << (exponent - 1)) - 1;
+    let infinity = ((1u64 << exponent) - 1) << mantissa;
+    let magnitude = if x.is_nan() {
+        infinity | 1 << (mantissa - 1)
+    } else if x.is_infinite() {
+        infinity
+    } else if x == 0.0 {
+        0
+    } else {
+        // Counted in last places, the leading 1 of a normal number adds
+        // one to the exponent field.
+        let power = float_exponent(x).max(1 - bias);
+        let places = (x.abs() / ((power - mantissa as i32) as f64).exp2()) as u64;
+        (((power + bias - 1) as u64) << mantissa) + places
+    };
+    (x.is_sign_negative() as u64) << (exponent + mantissa) | magnitude
+}
+
+/// The power of two just below a finite value, as `f64` stores it.
+fn float_exponent(x: f64) -> i32 {
+    ((x.to_bits() >> 52) & 0x7ff) as i32 - 1023
+}
+
 /// The C types `std.c` gives on the reference target, as aliases.
 pub fn c_type(name: &str) -> Option<Ty> {
     let (signed, bits) = match name {
@@ -368,4 +411,49 @@ pub fn is_language_name(name: &str) -> bool {
     builtin_type(name).is_some()
         || BUILTIN_GENERICS.contains(&name)
         || matches!(name, "Optional" | "PanicInfo" | "EnumError" | "ConversionError" | "assert" | "panic")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_bits, round_to_format};
+
+    /// `f32` has the conversions of the host to compare with.
+    #[test]
+    fn rounding_to_f32_matches_the_host() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut values = vec![0.0, -0.0, 0.1, 16_777_217.0, 16_777_219.0, 1e300, -1e300, 3.402_823_5e38, 1e-45, 7e-46];
+        values.extend([f64::INFINITY, f64::NEG_INFINITY, f32::MIN_POSITIVE as f64, 1.175_494_3e-38, 1e-310]);
+        for _ in 0..200_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            values.push(f64::from_bits(state));
+            // Exponents near those of f32, subnormal numbers included.
+            values.push(f64::from_bits((state & !(0x7ff << 52)) | ((860 + (state >> 52) % 300) << 52)));
+        }
+        for x in values.into_iter().filter(|x| !x.is_nan()) {
+            assert_eq!(round_to_format(x, 8, 23).to_bits(), (x as f32 as f64).to_bits(), "{x:e}");
+            assert_eq!(format_bits(x, 8, 23), (x as f32).to_bits() as u64, "{x:e}");
+        }
+    }
+
+    #[test]
+    fn f16_bits() {
+        let cases = [
+            (1.0, 0x3c00),
+            (-2.5, 0xc100),
+            (0.1, 0x2e66),
+            (65504.0, 0x7bff),
+            (65519.0, 0x7bff),
+            (65520.0, 0x7c00),
+            (6.103_515_625e-5, 0x0400),
+            (5.960_464_477_539_063e-8, 0x0001),
+            (2.980_232_238_769_531_3e-8, 0x0000),
+            (6.1e-5, 0x03ff),
+            (-0.0, 0x8000),
+        ];
+        for (x, bits) in cases {
+            assert_eq!(format_bits(x, 5, 10), bits, "{x:e}");
+        }
+    }
 }

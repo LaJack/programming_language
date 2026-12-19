@@ -1,0 +1,35 @@
+// Floats at compile time hold what the target's hold: each result is
+// rounded to its type, and tables have the right bytes
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+comptime f32 tenth = 0.1;
+comptime f32 large = 16_777_217;
+comptime f32 sum = tenth + 0.2;
+comptime f64 sum_seen = f64.from(sum);
+comptime f32 infinite = f32.from(1.0e300);
+comptime i64 between = 9_007_199_791_611_905;
+comptime f32 once = f32.from(between);
+
+f16[4] halves = [1.0, 2.5, -0.1, 7];
+f32[2] singles = [3, 0.1];
+
+f32 add(f32 a, f32 b) {
+    return a + b;
+}
+
+never main() {
+    std.io.stdout.print(f"{f64.from(tenth)} {f64.from(large)} {sum_seen} {infinite}\n");
+    std.io.stdout.print(f"{f64.from(add(0.1, 0.2)) == sum_seen} {f64.from(tenth) == 0.1}\n");
+    mut i64 n = between;
+    n +%= 0;
+    std.io.stdout.print(f"{f32.from(n) == once} {f64.from(once):.0}\n");
+    for (f16 half : halves) {
+        std.io.stdout.print(f"{half} ");
+    }
+    std.io.stdout.print(f"{singles[0]} {singles[1]}\n");
+    host.exit(0);
+}

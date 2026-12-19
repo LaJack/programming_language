@@ -1,0 +1,68 @@
+// Memory: a function and data in a region of their own, copied there at
+// startup; alignment; early_init, before any of it; and stack sizes read in
+// assertions.
+import qemu_virt;
+
+comptime std.layout.Memory memory = std.layout.Memory {
+    regions = [
+        std.layout.Region { name = "ram", origin = 0x4010_0000, size = 1024 * 1024, kind = std.layout.RegionKind.read_write },
+        std.layout.Region { name = "fast", origin = 0x4030_0000, size = 64 * 1024, kind = std.layout.RegionKind.read_write },
+    ],
+    code = "ram",
+    data = "ram",
+    stack = "ram",
+    sections = [],
+};
+
+mut u32 counter = 41;
+region("fast") mut u32 tuned = 7;
+region("fast") mut b8[16] scratch = undefined;
+align(64) mut b8[3] buffer = undefined;
+
+// Its address is in the fast region, where startup copied it
+region("fast") u32 scale(u32 x) {
+    return x * tuned;
+}
+
+// Runs before counter has its value: it uses registers only
+void early_init() {
+    qemu_virt.gpio.direction = 0x0000_0002;
+    qemu_virt.gpio.data = 0x0000_0002;
+}
+
+byte_order(big) struct Wire {
+    u16 length;
+    b8[2];
+}
+
+shared Wire wire = Wire { length = 0x1234 };
+
+void stdout_write(in b8[] bytes) {
+    for (b8 byte : bytes) {
+        qemu_virt.put(byte);
+    }
+}
+
+void deep() {
+    mut b8[512] local = undefined;
+    qemu_virt.fill(&local[0], 512);
+}
+
+assert(@deep.stack_size >= 512);
+assert(@deep.stack_size < 1024);
+
+never main() {
+    counter += 1;
+    scratch[0] = 0x2A;
+    usize in_fast = usize.from(&scratch[0]);
+    bool placed = in_fast >= 0x4030_0000;
+    std.io.stdout.print(f"counter {counter}, scale {scale(6)}, placed {placed}, scratch {scratch[0]}\n");
+    usize aligned = usize.from(&buffer[0]) % 64;
+    align(128) b8[3] near = [0x01, 0x02, 0x03];
+    usize local = usize.from(&near[0]) % 128;
+    std.io.stdout.print(f"alignment {aligned} {local}, early_init led {qemu_virt.gpio.data}\n");
+    wire.length = 0x5678;
+    std.io.stdout.print(f"wire {wire.length:x}\n");
+    deep();
+    qemu_virt.qemu_power_off();
+}

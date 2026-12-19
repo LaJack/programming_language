@@ -127,7 +127,8 @@ From `compiler/`:
 - `cargo run -- check FILE...`: parses Jack modules and reports errors.
 - `cargo run -- build DIR [--target host|qemu-a72] [-o out.c]`: compiles
   the program in DIR (every `.jack` file, `main.jack` being the root) to C,
-  and for `qemu-a72` writes the linker script next to it (`out.ld`).
+  and for `qemu-a72` writes the linker script next to it (`out.ld`). With
+  `-o program.elf`, it links the image and checks the stack.
 - `cargo run -- run DIR`: builds for this computer with clang and runs.
 - `tests/programs/*`: programs run on this computer, each with the output
   it prints (`expected.txt`) and its exit status when not 0 (`status.txt`);
@@ -291,7 +292,41 @@ From `compiler/`:
     external globals, and code left out with `...`.
   - A parser defect seen on the way: `void out() {}` (`out` is a keyword)
     reports its error on the next declaration's `public`.
-- Next: milestone 7, whole-program analyses.
+- **Milestone 7 done** (2026-12-19): whole-program analyses, in
+  `sema/program.rs`, and stack bounds in `src/stack.rs`. 110 examples
+  complete, no unexpected error, 17 error lines pending, all of them
+  depending on names the examples leave out.
+  - Each function, or specialization, is walked once and summarized: its
+    calls, its uses of globals (inside `critical` or not), the parameters
+    its result points into and those it stores. The other analyses follow
+    the calls from the contexts, through C by `calls`.
+  - Recursion is an error when runtime code reaches it, reported in the
+    function entered first. Shared data follows the priorities; accesses
+    through a `shared` pointer are checked where they are.
+  - Lifetimes: every pointer value carries the locals, parameters and
+    globals it may point into; what a local holds does not depend on the
+    order of the code, so a loop cannot hide an assignment. A body left
+    out with `...` may return any of its pointers.
+  - The stack is measured on the code clang gives: frames from
+    `-fstack-usage`, calls from the assembly that becomes the object.
+    Worst case: startup or main, the largest handler of each level, every
+    unmaskable one, and an unexpected exception. It must fit in the stack's
+    region above what the region holds; `stack(N)` is checked when the C
+    file is compiled with the program; assertions on `@f.stack_size` are
+    checked by a second pass. tests/qemu measures a real run against it.
+  - Choices the spec leaves open: unmaskable handlers can interrupt each
+    other; an `extern shared` global can be written by a C interrupt at any
+    maskable level; a `mut` global in a read-only region is an error;
+    implicit panics (overflow in a checked build) count for the stack but
+    not for the shared data rules.
+  - An example without `main` leaves it out: main may call any function.
+  - Fixed in the generator on the way, each of which gave wrong programs
+    silently: `region` and `align` were ignored, `early_init` was never
+    called, fields of `shared` structures could be cached, and volatile
+    accesses ignored `byte_order(big)`. A panic inside a panic now stops.
+- Next: the plan's milestones are done. Open: what the generator does not
+  support yet (listed under milestone 6, and `std.atomic`), startup in
+  Jack, and the LX2160A board.
 
 `JACKC_PENDING=1 cargo run -- examples` lists the pending error lines, and
 `JACKC_VERBOSE=1` the message reported on each marked line, to compare with

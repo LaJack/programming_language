@@ -1,0 +1,3 @@
+counter 42, scale 42, placed true, scratch 0x2a
+alignment 0 0, early_init led 0x2
+wire 5678

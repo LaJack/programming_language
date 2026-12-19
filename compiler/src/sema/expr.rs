@@ -90,6 +90,17 @@ pub fn path_of(e: &Expr) -> Option<Vec<&str>> {
     }
 }
 
+/// Whether an expression reads some `@f.stack_size`.
+pub fn reads_stack_size(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Member(_, member) if member.name == "stack_size" => true,
+        ExprKind::Member(inner, _) | ExprKind::Paren(inner) | ExprKind::Unary(_, inner) => reads_stack_size(inner),
+        ExprKind::Binary(_, l, r) => reads_stack_size(l) || reads_stack_size(r),
+        ExprKind::Call(f, args) => reads_stack_size(f) || args.iter().any(reads_stack_size),
+        _ => false,
+    }
+}
+
 /// Whether `@` can apply: a name, a path, or a type.
 fn describable(e: &Expr) -> bool {
     match &e.kind {
@@ -912,7 +923,7 @@ impl Checker<'_> {
                     self.check_assertion_effects(&arg);
                     // A condition known at compile time is checked now; at
                     // module level, it must be known.
-                    let value = if self.module_level {
+                    let value = if self.module_level || reads_stack_size(&arg) {
                         self.comptime_eval(&arg, Some(&Ty::Bool), "")
                     } else {
                         self.fold(&arg, Some(&Ty::Bool))

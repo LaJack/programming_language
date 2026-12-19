@@ -1,12 +1,14 @@
 //! Building programs (milestone 6): from a directory of Jack modules to C,
 //! and for the host, to a program that runs.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::sema::cgen::Platform;
+use crate::sema::cgen::{Platform, StackFacts};
 use crate::sema::ty::{self, Target};
 use crate::sema::{SourceFile, build_program};
+use crate::stack::{Bounds, Code, elf_symbol};
 
 pub fn target(name: &str) -> Option<Target> {
     match name {
@@ -50,19 +52,35 @@ pub fn sources(dir: &Path) -> Result<Vec<SourceFile>, Vec<String>> {
 pub struct Generated {
     pub c: String,
     pub linker_script: Option<String>,
+    pub stack_facts: StackFacts,
+    /// The functions whose stack size assertions read, by C name.
+    pub measured: Vec<String>,
 }
 
 /// Compiles the program in `dir` to C.
 pub fn to_c(dir: &Path, target: Target) -> Result<Generated, Vec<String>> {
-    files_to_c(sources(dir)?, target)
+    files_to_c(&sources(dir)?, target)
 }
 
 /// Compiles a program's files to C.
-pub fn files_to_c(files: Vec<SourceFile>, target: Target) -> Result<Generated, Vec<String>> {
+pub fn files_to_c(files: &[SourceFile], target: Target) -> Result<Generated, Vec<String>> {
+    generate(files, target, &HashMap::new())
+}
+
+fn generate(
+    files: &[SourceFile],
+    target: Target,
+    stack_sizes: &HashMap<String, u64>,
+) -> Result<Generated, Vec<String>> {
     let platform = if target == ty::HOST { Platform::Host } else { Platform::BareMetal };
-    let output = build_program(&files, target, platform);
+    let output = build_program(files, target, platform, stack_sizes);
     match output.c {
-        Some(c) if output.errors.is_empty() => Ok(Generated { c, linker_script: output.linker_script }),
+        Some(c) if output.errors.is_empty() => Ok(Generated {
+            c,
+            linker_script: output.linker_script,
+            stack_facts: output.stack_facts,
+            measured: output.measured,
+        }),
         _ => Err(output.errors),
     }
 }
@@ -83,21 +101,30 @@ fn tool(command: &mut Command, what: &str) -> Result<(), Vec<String>> {
     Ok(())
 }
 
+/// A program built for the A72.
+pub struct Image {
+    pub elf: PathBuf,
+    /// The worst case of its stack, in bytes.
+    pub stack: u64,
+}
+
 /// Builds the program in `dir` for QEMU's Cortex-A72: clang compiles the
 /// generated C, the program's own C files and `extra_c`, and ld.lld links
-/// them with the generated linker script. Returns the ELF image.
-pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Result<PathBuf, Vec<String>> {
+/// them with the generated linker script. The stack's worst case is computed
+/// on the code clang gives, and must fit in its region.
+pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Result<Image, Vec<String>> {
     let mut files = sources(dir)?;
     files.extend(extra);
-    let generated = files_to_c(files, ty::A72)?;
+    let generated = files_to_c(&files, ty::A72)?;
     let work = work_dir()?;
+    let write = |path: &Path, text: &str| std::fs::write(path, text).map_err(|e| vec![e.to_string()]);
+    let read = |path: &Path| std::fs::read_to_string(path).map_err(|e| vec![format!("{}: {e}", path.display())]);
     let c = work.join("program.c");
     let script = work.join("program.ld");
-    std::fs::write(&c, &generated.c).map_err(|e| vec![e.to_string()])?;
-    std::fs::write(&script, generated.linker_script.unwrap_or_default()).map_err(|e| vec![e.to_string()])?;
+    write(&c, &generated.c)?;
+    write(&script, generated.linker_script.as_deref().unwrap_or_default())?;
+    let target = ["--target=aarch64-none-elf", "-mcpu=cortex-a72"];
     let flags = [
-        "--target=aarch64-none-elf",
-        "-mcpu=cortex-a72",
         "-std=gnu11",
         "-O2",
         "-ffreestanding",
@@ -106,9 +133,9 @@ pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Res
         "-Wall",
         "-Wextra",
         "-Werror",
-        "-c",
+        "-fstack-usage",
+        "-S",
     ];
-    let mut objects = Vec::new();
     let mut c_files = vec![c];
     c_files.extend(extra_c.iter().cloned());
     for entry in std::fs::read_dir(dir).map_err(|e| vec![e.to_string()])?.flatten() {
@@ -116,14 +143,46 @@ pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Res
             c_files.push(entry.path());
         }
     }
+    let mut objects = Vec::new();
+    let mut code = Code::default();
     for (i, file) in c_files.iter().enumerate() {
+        // The object is assembled from the code that is measured.
+        let assembly = work.join(format!("object{i}.s"));
         let object = work.join(format!("object{i}.o"));
-        tool(Command::new("clang").args(flags).arg("-o").arg(&object).arg(file), "clang")?;
+        tool(Command::new("clang").args(target).args(flags).arg("-o").arg(&assembly).arg(file), "clang")?;
+        // A file without functions has no stack usage.
+        let usage = assembly.with_extension("su");
+        code.add(&read(&assembly)?, &if usage.exists() { read(&usage)? } else { String::new() });
+        tool(Command::new("clang").args(target).arg("-c").arg("-o").arg(&object).arg(&assembly), "clang")?;
         objects.push(object);
+    }
+    let facts = &generated.stack_facts;
+    let mut bounds = Bounds::new(&code, facts);
+    let stack = bounds.program().map_err(|e| vec![e])?;
+    // The assertions on stack sizes can be checked now.
+    if !generated.measured.is_empty() {
+        let mut sizes = HashMap::new();
+        for name in &generated.measured {
+            sizes.insert(name.clone(), bounds.of(name).map_err(|e| vec![e])?);
+        }
+        generate(&files, ty::A72, &sizes)?;
     }
     let elf = work.join("program.elf");
     tool(Command::new("ld.lld").arg("-T").arg(&script).arg("-o").arg(&elf).args(&objects), "ld.lld")?;
-    Ok(elf)
+    let image = std::fs::read(&elf).map_err(|e| vec![e.to_string()])?;
+    let (region, origin, available) = &facts.region;
+    let Some(floor) = elf_symbol(&image, "__stack_floor") else {
+        return Err(vec!["the image has no __stack_floor".into()]);
+    };
+    // What the region holds below the stack; nothing when it holds only it.
+    let used = floor.saturating_sub(*origin);
+    if used + stack > *available {
+        let needed = used + stack;
+        return Err(vec![format!(
+            "{region}: {needed} bytes needed, {available} available (code and globals {used}, stack {stack})"
+        )]);
+    }
+    Ok(Image { elf, stack })
 }
 
 /// Runs an image on QEMU's virt machine with a Cortex-A72, its UART on
@@ -152,7 +211,7 @@ pub fn run_host(dir: &Path) -> Result<Run, Vec<String>> {
 
 /// Builds a program's files for this computer, and runs it.
 pub fn run_host_files(files: Vec<SourceFile>) -> Result<Run, Vec<String>> {
-    let c = files_to_c(files, ty::HOST)?.c;
+    let c = files_to_c(&files, ty::HOST)?.c;
     let work = work_dir()?;
     let source = work.join("program.c");
     let binary = work.join("program");

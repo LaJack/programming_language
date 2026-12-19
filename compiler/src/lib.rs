@@ -11,7 +11,8 @@ pub mod lexer;
 pub mod parser;
 pub mod sema;
 pub mod source;
+pub mod stack;
 pub mod token;
 
 /// The last milestone of `documentation/compiler_plan.md` that is complete.
-pub const MILESTONE: u32 = 6;
+pub const MILESTONE: u32 = 7;

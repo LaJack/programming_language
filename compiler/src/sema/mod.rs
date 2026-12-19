@@ -15,6 +15,7 @@ pub mod failures;
 pub mod flow;
 mod layout;
 mod mutability;
+mod program;
 mod reflect;
 mod resolve;
 mod stmt;
@@ -84,11 +85,22 @@ pub struct BuildOutput {
     pub c: Option<String>,
     pub linker_script: Option<String>,
     pub errors: Vec<String>,
+    /// For the stack analysis: what the program declares, and the functions
+    /// whose stack size its assertions read, by C name.
+    pub stack_facts: cgen::StackFacts,
+    pub measured: Vec<String>,
 }
 
 /// Builds a program for a target: checks it, then generates C. The files
 /// are concatenated, so that spans are unique; each error names its file.
-pub fn build_program(files: &[SourceFile], target: ty::Target, platform: cgen::Platform) -> BuildOutput {
+/// `stack_sizes` is empty until the code exists; a second build with them
+/// checks the assertions on `@f.stack_size`.
+pub fn build_program(
+    files: &[SourceFile],
+    target: ty::Target,
+    platform: cgen::Platform,
+    stack_sizes: &HashMap<String, u64>,
+) -> BuildOutput {
     ty::set_target(target);
     let mut text = String::new();
     let mut ranges = Vec::new();
@@ -106,6 +118,8 @@ pub fn build_program(files: &[SourceFile], target: ty::Target, platform: cgen::P
     }
     let mut c = None;
     let mut linker_script = None;
+    let mut stack_facts = cgen::StackFacts::default();
+    let mut measured = Vec::new();
     if diags.is_empty() {
         let mut all = standard_modules();
         let standard = all.len();
@@ -114,13 +128,16 @@ pub fn build_program(files: &[SourceFile], target: ty::Target, platform: cgen::P
         let mut checker = Checker::new(all, root, &mut diags);
         checker.source_text = text.clone().into();
         checker.module_starts = std::iter::repeat_n(usize::MAX, standard).chain(ranges.iter().map(|r| r.0)).collect();
+        checker.stack_sizes = stack_sizes.clone();
         checker.collect();
         checker.check_all();
+        measured = checker.measured.iter().map(|(id, _)| checker.plain_c_name(*id)).collect();
         if checker.diags.is_empty()
             && let Some((code, script)) = checker.generate(platform)
         {
             c = Some(code);
             linker_script = script;
+            stack_facts = std::mem::take(&mut checker.stack_facts);
         }
     }
     ty::set_target(ty::REFERENCE);
@@ -134,7 +151,7 @@ pub fn build_program(files: &[SourceFile], target: ty::Target, platform: cgen::P
             format!("{path}:{line}: error: {}", d.message)
         })
         .collect();
-    BuildOutput { c, linker_script, errors }
+    BuildOutput { c, linker_script, errors, stack_facts, measured }
 }
 
 /// Checks a program. The root module is `main` when there is one, the first
@@ -339,6 +356,16 @@ pub struct Checker<'d> {
     /// where each starts (the prelude is module 0, at 0).
     pub source_text: Rc<str>,
     pub module_starts: Vec<usize>,
+    /// What each function does, for the whole-program analyses; None while
+    /// it is computed.
+    summaries: HashMap<cgen::FnKey, Option<Rc<program::Summary>>>,
+    /// Functions whose address is passed to C.
+    held_by_c: Vec<DeclId>,
+    /// Functions whose stack size an assertion reads, and where.
+    pub measured: Vec<(DeclId, Span)>,
+    /// Their sizes, by C name, once the code is generated.
+    pub stack_sizes: HashMap<String, u64>,
+    pub stack_facts: cgen::StackFacts,
 }
 
 impl<'d> Checker<'d> {
@@ -380,6 +407,11 @@ impl<'d> Checker<'d> {
             path: Vec::new(),
             source_text: "".into(),
             module_starts: Vec::new(),
+            summaries: HashMap::new(),
+            held_by_c: Vec::new(),
+            measured: Vec::new(),
+            stack_sizes: HashMap::new(),
+            stack_facts: cgen::StackFacts::default(),
         }
     }
 
@@ -653,6 +685,7 @@ impl<'d> Checker<'d> {
         }
         self.check_stdout_hook();
         self.check_vectors();
+        self.check_whole_program();
     }
 }
 

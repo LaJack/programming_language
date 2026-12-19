@@ -29,7 +29,7 @@ fn qemu_dir() -> std::path::PathBuf {
 fn compile_only(dir: &Path) -> Result<(), String> {
     let mut files = sources(dir).map_err(|e| e.join("\n"))?;
     files.extend(library());
-    let generated = jackc::build::files_to_c(files, jackc::sema::ty::A72).map_err(|e| e.join("\n"))?;
+    let generated = jackc::build::files_to_c(&files, jackc::sema::ty::A72).map_err(|e| e.join("\n"))?;
     let c = std::env::temp_dir().join(format!("jackc-qemu-{}.c", std::process::id()));
     std::fs::write(&c, generated.c).map_err(|e| e.to_string())?;
     let output = Command::new("clang")
@@ -45,8 +45,8 @@ fn compile_only(dir: &Path) -> Result<(), String> {
 }
 
 fn run(dir: &Path) -> Result<(), String> {
-    let elf = build_a72(dir, library(), &[qemu_dir().join("qemu_virt.c")]).map_err(|e| e.join("\n"))?;
-    let run = run_qemu(&elf, 10).map_err(|e| e.join("\n"))?;
+    let image = build_a72(dir, library(), &[qemu_dir().join("qemu_virt.c")]).map_err(|e| e.join("\n"))?;
+    let run = run_qemu(&image.elf, 10).map_err(|e| e.join("\n"))?;
     let expected = std::fs::read_to_string(dir.join("expected.txt")).unwrap_or_default();
     let output = String::from_utf8_lossy(&run.stdout);
     if output != expected || run.status != 0 {
@@ -76,4 +76,102 @@ fn qemu_programs() {
         })
         .collect();
     assert!(failures.is_empty(), "\n{}\n", failures.join("\n\n"));
+}
+
+/// The error of building a program made of one main.jack and a C file;
+/// empty when it builds.
+fn build_error(main: &str, c: &str) -> String {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("jackc-error-{}-{id}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main.jack"), main).unwrap();
+    std::fs::write(dir.join("extra.c"), c).unwrap();
+    let result = build_a72(&dir, library(), &[qemu_dir().join("qemu_virt.c")]);
+    std::fs::remove_dir_all(&dir).unwrap();
+    result.err().map(|e| e.join("\n")).unwrap_or_default()
+}
+
+#[test]
+fn stack_bounds() {
+    if !(available("clang") && available("ld.lld")) {
+        eprintln!("clang or ld.lld is missing: stack bounds are not checked");
+        return;
+    }
+    let map = "import qemu_virt; comptime std.layout.Memory memory = qemu_virt.memory_map;";
+    let work = "void work() { mut b8[4096] buffer = undefined; qemu_virt.fill(&buffer[0], 4096); }";
+    let main = "never main() { work(); loop { } }";
+    assert_eq!(build_error(&format!("{map} {work} assert(@work.stack_size >= 4096); {main}"), ""), "");
+    let error = build_error(&format!("{map} {work} assert(@work.stack_size < 4096); {main}"), "");
+    assert!(error.contains("main.jack:1: error: the assertion is false"), "{error}");
+    // The program's whole stack fits in its region.
+    let small = "import qemu_virt; comptime std.layout.Memory memory = std.layout.Memory { regions = [ \
+        std.layout.Region { name = \"ram\", origin = 0x4010_0000, size = 1024 * 1024, kind = std.layout.RegionKind.read_write }, \
+        std.layout.Region { name = \"small\", origin = 0x4030_0000, size = 4096, kind = std.layout.RegionKind.read_write } ], \
+        code = \"ram\", data = \"ram\", stack = \"small\", sections = [] };";
+    let error = build_error(&format!("{small} {work} {main}"), "");
+    assert!(error.starts_with("small: ") && error.contains("4096 available (code and globals 0, stack "), "{error}");
+    // stack(N) is checked when the C file is compiled with the program.
+    let deep = "void deep(void) { volatile char a[512]; for (int i = 0; i < 512; i++) a[i] = (char)i; }";
+    let call = "never main() { deep(); loop { } }";
+    assert_eq!(build_error(&format!("{map} extern stack(1024) void deep(); {call}"), deep), "");
+    let error = build_error(&format!("{map} extern stack(64) void deep(); {call}"), deep);
+    assert!(error.contains("deep declares stack(64), and takes "), "{error}");
+}
+
+/// The computed worst case covers what a run really uses: nested handlers,
+/// each printing, over a main that has its own buffer.
+#[test]
+fn stack_bound_covers_a_run() {
+    if !(available("clang") && available("ld.lld") && available("qemu-system-aarch64")) {
+        eprintln!("clang, ld.lld or QEMU is missing: the stack is not measured");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("jackc-stack-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let main = r#"
+import qemu_virt;
+comptime std.layout.Memory memory = qemu_virt.memory_map;
+comptime qemu_virt.Vectors vectors = qemu_virt.Vectors {
+    ..qemu_virt.Vectors.default, virtual_timer = low, physical_timer = high,
+};
+shared bool low_done = false;
+shared bool high_done = false;
+void stdout_write(in b8[] bytes) { for (b8 byte : bytes) { qemu_virt.put(byte); } }
+void work(u32 x) {
+    mut b8[256] buffer = undefined;
+    qemu_virt.fill(&buffer[0], 256);
+    std.io.stdout.print(f"{x} {buffer[3]}\n");
+}
+interrupt(1) void low() {
+    qemu_virt.virtual_timer_stop();
+    qemu_virt.physical_timer_start(10);
+    while (!high_done) { }
+    work(1);
+    low_done = true;
+}
+interrupt(2) void high() {
+    qemu_virt.physical_timer_stop();
+    work(2);
+    high_done = true;
+}
+never main() {
+    qemu_virt.stack_paint();
+    qemu_virt.virtual_timer_start(10);
+    while (!low_done) { }
+    work(0);
+    std.io.stdout.print(f"used {qemu_virt.stack_used()}\n");
+    qemu_virt.qemu_power_off();
+}
+"#;
+    std::fs::write(dir.join("main.jack"), main).unwrap();
+    let image = build_a72(&dir, library(), &[qemu_dir().join("qemu_virt.c")]).map_err(|e| e.join("\n")).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let run = run_qemu(&image.elf, 10).map_err(|e| e.join("\n")).unwrap();
+    let output = String::from_utf8_lossy(&run.stdout).into_owned();
+    let used: u64 = output.lines().find_map(|l| l.strip_prefix("used ")).expect(&output).parse().unwrap();
+    println!("used {used} of a bound of {}", image.stack);
+    // Two entries of 768 bytes and two buffers were live at once.
+    assert!(used > 2 * 768 + 2 * 256, "{output}");
+    assert!(used <= image.stack, "used {used}, more than the bound {}", image.stack);
 }

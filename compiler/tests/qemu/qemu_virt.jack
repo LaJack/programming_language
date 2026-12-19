@@ -52,6 +52,14 @@ public comptime volatile Pl061* gpio = volatile Pl061*.from(0x0903_0000);
 // PSCI SYSTEM_OFF, through the hypervisor call QEMU answers (qemu_virt.c)
 public extern stack(16) never qemu_power_off();
 
+// Writes every byte of a buffer (qemu_virt.c)
+public extern stack(16) void fill(out b8* buffer, usize length);
+
+// Fills the free stack with a pattern, then tells how many bytes of the
+// stack were used since (qemu_virt.c)
+public extern stack(64) void stack_paint();
+public extern stack(64) u32 stack_used();
+
 // The generic timers, counting at 62.5 MHz (qemu_virt.c)
 public extern stack(16) void virtual_timer_start(u32 ticks);
 public extern stack(16) void virtual_timer_stop();

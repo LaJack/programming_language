@@ -251,7 +251,17 @@ impl Checker<'_> {
                 if !self.in_assertion {
                     self.error(member.span, "stack_size is read in assertions only");
                 }
-                Val::Const(Ty::usize(), Const::Unknown)
+                // A generic function has one per specialization.
+                let generic = self.decls[id].owner.is_some_and(|o| decl_params(&self.decls[o].decl).is_some())
+                    || matches!(&decl.kind, DeclKind::Function { params, .. } if params.iter().any(|p| p.comptime));
+                if generic {
+                    let message = format!("{} is generic: each specialization has its own stack size", fn_name.name);
+                    self.error(member.span, message);
+                } else if !self.measured.iter().any(|(m, _)| *m == id) {
+                    self.measured.push((id, member.span));
+                }
+                let size = self.stack_sizes.get(&self.plain_c_name(id)).copied();
+                Val::Const(Ty::usize(), size.map_or(Const::Unknown, |n| Const::Int(n as i128)))
             }
             "returns" => {
                 let info = self.signature(id, None);

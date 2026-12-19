@@ -67,6 +67,11 @@ static inline JACK_UNUSED void jack_vst(uint8_t *p, unsigned n, uint64_t v) {
     }
 }
 
+/* The low n bytes of a value, in the other byte order. */
+static inline JACK_UNUSED uint64_t jack_swap(uint64_t v, unsigned n) {
+    return __builtin_bswap64(v) >> (64 - 8 * n);
+}
+
 /* Bits `start` to `start + width` of a container of `n` bytes, counted
  * from its most significant bit. */
 static inline JACK_UNUSED uint64_t jack_bits(uint64_t container, unsigned n, unsigned start, unsigned width) {

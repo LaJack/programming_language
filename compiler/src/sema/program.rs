@@ -1,0 +1,1535 @@
+//! Whole-program analyses (milestone 7): the call graph and recursion, data
+//! shared between contexts, what runs before `main`, and pointer lifetimes
+//! (see "Stack", "Concurrency", "Startup", "Pointer lifetimes" and "The call
+//! graph through C").
+//!
+//! Each function, or each specialization of a generic one, is walked once
+//! and summarized: its calls, its uses of globals, which parameters its
+//! result can point into, and which it stores elsewhere. Lifetimes are
+//! checked during the walk, with the summaries of the functions called; the
+//! other analyses follow the calls from the program's contexts.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use super::cgen::FnKey;
+use super::expr::{Builtin, Val, path_of};
+use super::ty::{Const, Ty};
+use super::{Binding, Checker, Ctx, DeclId, Item, LocalKind, ModRef, TypeKind, decl_name, decl_params, is_type_param};
+use crate::ast::{
+    self, Annotation, ArmBody, AssignOp, Block, CatchHandler, DeclKind, Expr, ExprKind, FormatPiece, Match, Pattern,
+    Stmt, StmtKind, UnaryOp,
+};
+use crate::source::Span;
+
+/// How code uses a global.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Use {
+    Read,
+    Write,
+    /// `x += 1`, or a write of bits inside a byte.
+    ReadWrite,
+    /// Its address is taken: whoever holds it may read and write.
+    Address,
+}
+
+impl Use {
+    fn writes(self) -> bool {
+        self != Use::Read
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GlobalUse {
+    global: DeclId,
+    span: Span,
+    what: Use,
+    /// One instruction performs it: a scalar or a register-like structure,
+    /// at most a word. Types the example leaves out count as such.
+    single: bool,
+    critical: bool,
+}
+
+#[derive(Clone, Debug)]
+struct Call {
+    to: FnKey,
+    span: Span,
+    critical: bool,
+}
+
+/// What memory a pointer may point into. Static memory without a name, such
+/// as a fixed address, is the absence of any root.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Root {
+    /// A local, by its declaration.
+    Local(Span),
+    /// What a parameter points to.
+    Param(usize),
+    Global(DeclId),
+}
+
+/// One place a pointer may come from, through these calls.
+#[derive(Clone, Debug)]
+struct Origin {
+    root: Root,
+    through: Vec<String>,
+}
+
+type Origins = Vec<Origin>;
+
+/// Where a function stores a parameter's pointer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Dest {
+    Global(DeclId),
+    /// Into what another parameter points to.
+    Param(usize),
+    /// C keeps it after the call: the function and its parameter.
+    Kept(String, String),
+}
+
+/// What a function does, as its callers need it.
+#[derive(Clone, Debug, Default)]
+pub struct Summary {
+    calls: Vec<Call>,
+    uses: Vec<GlobalUse>,
+    /// The parameters the result can point into, and through which calls.
+    returns: Vec<(usize, Vec<String>)>,
+    stores: Vec<(usize, Dest, Vec<String>)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    Block,
+    /// The body of a loop: its locals end with each iteration.
+    Iteration,
+}
+
+struct LocalInfo {
+    name: String,
+    depth: usize,
+    scope: Scope,
+}
+
+/// The walk of one body.
+struct Walk {
+    name: String,
+    params: Vec<String>,
+    returns: Ty,
+    scopes: Vec<Scope>,
+    locals: HashMap<Span, LocalInfo>,
+    /// What each local may point into, wherever the walk is: a loop can
+    /// bring a later assignment back.
+    points: HashMap<Span, Origins>,
+    critical: u32,
+    /// The last pass, which reports and records.
+    last: bool,
+    changed: bool,
+    summary: Summary,
+}
+
+/// Where a place is.
+enum Base {
+    Local(Span),
+    Global(DeclId),
+    Through {
+        origins: Origins,
+        shared: bool,
+    },
+    /// A comptime value, in read-only memory.
+    Static,
+}
+
+/// A context: code that others can interrupt, or that interrupts.
+struct Context {
+    name: String,
+    level: Level,
+    roots: Vec<FnKey>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    /// `main` is 0.
+    Priority(i128),
+    Unmaskable,
+}
+
+fn add(into: &mut Origins, from: Origins) -> bool {
+    let mut changed = false;
+    for origin in from {
+        if !into.iter().any(|o| o.root == origin.root) {
+            into.push(origin);
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn chain(through: &[String]) -> String {
+    if through.is_empty() { String::new() } else { format!(", through {}", through.join(", ")) }
+}
+
+impl Checker<'_> {
+    /// Runs `f` without reporting what it finds: the checker has already.
+    fn quietly<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = self.diags.len();
+        let result = f(self);
+        self.diags.truncate(saved);
+        result
+    }
+
+    pub fn check_whole_program(&mut self) {
+        let functions = self.all_functions();
+        for key in &functions {
+            self.summarize(key);
+        }
+        // External functions too, called or not: their annotations name
+        // parameters and functions.
+        for id in 0..self.decls.len() {
+            let entry = &self.decls[id].decl;
+            if matches!(entry.kind, DeclKind::Function { .. }) && entry.qualifiers.external.is_some() {
+                self.summarize(&Self::plain(id));
+            }
+        }
+        let contexts = self.contexts(&functions);
+        self.check_recursion(&contexts, &functions);
+        self.check_shared_data(&contexts);
+        self.check_before_main();
+        self.check_held_by_c();
+        self.check_regions();
+    }
+
+    fn name_of(&self, id: DeclId) -> String {
+        decl_name(&self.decls[id].decl).map(|n| n.name.clone()).unwrap_or_default()
+    }
+
+    /// A function as messages name it: `Samples.init`.
+    fn shown(&self, key: &FnKey) -> String {
+        match key.instance {
+            Some(i) => format!("{}.{}", self.types[i].name, self.name_of(key.decl)),
+            None => self.name_of(key.decl),
+        }
+    }
+
+    fn is_handler(&self, id: DeclId) -> bool {
+        self.decls[id].decl.qualifiers.annotations.iter().any(|(a, _)| matches!(a, Annotation::Interrupt(_)))
+    }
+
+    /// Every function of the program with a body, generic ones with their
+    /// parameters left open.
+    fn all_functions(&mut self) -> Vec<FnKey> {
+        let mut out = Vec::new();
+        for id in 0..self.decls.len() {
+            let entry = &self.decls[id];
+            if self.modules[entry.module].name.starts_with("std.")
+                || !matches!(entry.decl.kind, DeclKind::Function { body: Some(_), .. })
+            {
+                continue;
+            }
+            let instance = entry.owner.map(|owner| self.current_specialization(owner));
+            out.push(FnKey { decl: id, instance, bound: Vec::new(), values: Vec::new() });
+        }
+        out
+    }
+
+    fn is_open(&self, key: &FnKey) -> bool {
+        let DeclKind::Function { params, .. } = &self.decls[key.decl].decl.kind else { return true };
+        let owner_open = self.decls[key.decl].owner.is_some_and(|o| decl_params(&self.decls[o].decl).is_some());
+        owner_open || params.iter().any(|p| p.comptime || is_type_param(p))
+    }
+
+    // ---------------------------------------------------------- summaries
+
+    /// What a function does. A function being summarized, which calls
+    /// itself, gives nothing: the recursion is reported on its own.
+    fn summarize(&mut self, key: &FnKey) -> Rc<Summary> {
+        match self.summaries.get(key) {
+            Some(Some(s)) => return s.clone(),
+            Some(None) => return Rc::default(),
+            None => {}
+        }
+        // Specializations that never end: each call makes another one.
+        if self.summaries.values().filter(|s| s.is_none()).count() > 200 {
+            return Rc::default();
+        }
+        self.summaries.insert(key.clone(), None);
+        let entry = self.decls[key.decl].decl.clone();
+        let summary = match &entry.kind {
+            DeclKind::Function { params, body, .. } => {
+                let summary = match body {
+                    Some(body) => self.walk_function(key, params, body),
+                    None => self.external_summary(key, params, &entry),
+                };
+                Rc::new(summary)
+            }
+            _ => Rc::default(),
+        };
+        self.summaries.insert(key.clone(), Some(summary.clone()));
+        summary
+    }
+
+    /// An external function: what it keeps, and what it calls back.
+    fn external_summary(&mut self, key: &FnKey, params: &[ast::Param], entry: &ast::Decl) -> Summary {
+        let mut summary = Summary::default();
+        let module = self.decls[key.decl].module;
+        for (annotation, span) in &entry.qualifiers.annotations {
+            match annotation {
+                Annotation::Keeps(names) => {
+                    for name in names {
+                        match params.iter().position(|p| p.name.name == name.name) {
+                            Some(i) => summary.stores.push((
+                                i,
+                                Dest::Kept(self.name_of(key.decl), name.name.clone()),
+                                Vec::new(),
+                            )),
+                            None => {
+                                let message = format!("{} has no parameter {}", self.name_of(key.decl), name.name);
+                                self.error(name.span, message);
+                            }
+                        }
+                    }
+                }
+                Annotation::Calls(names) => {
+                    for name in names {
+                        match self.lookup_item(module, &name.name) {
+                            Some(Item::Decl(id)) if matches!(self.decls[id].decl.kind, DeclKind::Function { .. }) => {
+                                let to = FnKey { decl: id, instance: None, bound: Vec::new(), values: Vec::new() };
+                                summary.calls.push(Call { to, span: *span, critical: false });
+                            }
+                            Some(_) => self.error(name.span, format!("{} is not a function", name.name)),
+                            None => self.undeclared(name.span, &name.name),
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        summary
+    }
+
+    fn walk_function(&mut self, key: &FnKey, params: &[ast::Param], body: &Block) -> Summary {
+        let info = self.signature(key.decl, key.instance);
+        let bound: HashMap<String, Ty> = key.bound.iter().cloned().collect();
+        let mut ctx = match key.instance {
+            Some(instance) => self.instance_ctx(instance),
+            None => self.decl_ctx(key.decl),
+        };
+        let returns = super::resolve::substitute(&info.returns, &bound);
+        let mut walk = Walk {
+            name: self.name_of(key.decl),
+            params: params.iter().map(|p| p.name.name.clone()).collect(),
+            returns: returns.clone(),
+            scopes: vec![Scope::Block],
+            locals: HashMap::new(),
+            points: HashMap::new(),
+            critical: 0,
+            last: false,
+            changed: false,
+            summary: Summary::default(),
+        };
+        let mut scope = HashMap::new();
+        for (i, (param, pinfo)) in params.iter().zip(&info.params).enumerate() {
+            let name = param.name.name.clone();
+            if pinfo.type_param {
+                let t = bound.get(&name).cloned().unwrap_or(Ty::Param(name.clone().into()));
+                scope.insert(name, Binding::TypeParam(t));
+                continue;
+            }
+            let ty = super::resolve::substitute(&pinfo.ty, &bound);
+            if pinfo.comptime {
+                let value = key.values.iter().find(|(n, _)| *n == name).map_or(Const::Unknown, |(_, v)| v.clone());
+                scope.insert(name, Binding::ConstParam(ty, value));
+                continue;
+            }
+            let span = param.name.span;
+            walk.locals.insert(span, LocalInfo { name: name.clone(), depth: 0, scope: Scope::Block });
+            if self.holds_pointer(&ty) {
+                walk.points.insert(span, vec![Origin { root: Root::Param(i), through: Vec::new() }]);
+            }
+            let kind = LocalKind::Param;
+            scope.insert(name, Binding::Local { ty, mutable: false, value: None, span, align: None, kind });
+        }
+        ctx.scopes.push(scope);
+        ctx.returns = Some(returns.clone());
+        // Code left out of an example may return any of its pointers.
+        let elided = matches!(&body.items[..], [Stmt { kind: StmtKind::Elided, .. }]);
+        if elided && !returns.is_unknown() && self.holds_pointer(&returns) {
+            for (i, p) in info.params.iter().enumerate() {
+                if !p.type_param && !p.comptime && self.holds_pointer(&p.ty) {
+                    walk.summary.returns.push((i, Vec::new()));
+                }
+            }
+        }
+        self.in_ctx(ctx, |c| c.walk_to_the_end(&mut walk, |c, w| c.walk_block(w, body, Scope::Block)));
+        walk.summary
+    }
+
+    /// Walks a body until what its locals point to settles, then once more
+    /// to report.
+    fn walk_to_the_end(&mut self, w: &mut Walk, body: impl Fn(&mut Self, &mut Walk)) {
+        let flow = std::mem::take(&mut self.flow);
+        loop {
+            w.changed = false;
+            body(self, w);
+            if !w.changed {
+                break;
+            }
+        }
+        w.last = true;
+        body(self, w);
+        self.flow = flow;
+    }
+
+    /// Whether values of a type can hold a pointer or a slice.
+    fn holds_pointer(&mut self, ty: &Ty) -> bool {
+        fn search(c: &mut Checker, ty: &Ty, seen: &mut HashSet<usize>) -> bool {
+            match ty {
+                Ty::Pointer(_) | Ty::Slice(_) | Ty::Str | Ty::Unknown | Ty::Param(_) => true,
+                Ty::Array(of, _) => search(c, of, seen),
+                Ty::Named(id) => {
+                    matches!(c.types[*id].kind, TypeKind::Struct | TypeKind::Union)
+                        && seen.insert(*id)
+                        && c.members(*id).iter().any(|m| search(c, &m.ty, seen))
+                }
+                _ => false,
+            }
+        }
+        search(self, ty, &mut HashSet::new())
+    }
+
+    // --------------------------------------------------------- statements
+
+    fn walk_block(&mut self, w: &mut Walk, block: &Block, scope: Scope) {
+        self.ctx.scopes.push(HashMap::new());
+        w.scopes.push(scope);
+        for stmt in &block.items {
+            self.walk_stmt(w, stmt);
+        }
+        w.scopes.pop();
+        self.ctx.scopes.pop();
+    }
+
+    /// Declares a local in the innermost scope, with what it points to.
+    fn walk_local(&mut self, w: &mut Walk, name: &ast::Ident, ty: Ty, origins: Origins) {
+        let depth = w.scopes.len();
+        let scope = *w.scopes.last().unwrap_or(&Scope::Block);
+        w.locals.insert(name.span, LocalInfo { name: name.name.clone(), depth, scope });
+        if self.holds_pointer(&ty) {
+            w.changed |= add(w.points.entry(name.span).or_default(), origins);
+        }
+        self.bind_local(name, ty, true, None, LocalKind::Local);
+    }
+
+    fn walk_stmt(&mut self, w: &mut Walk, stmt: &Stmt) {
+        match &stmt.kind {
+            StmtKind::Decl(decl) => {
+                let DeclKind::Var { ty, name, init } = &decl.kind else { return };
+                let t = self.quietly(|c| c.resolve_type(ty));
+                if decl.qualifiers.comptime {
+                    let value = match init {
+                        Some(init) => self.quietly(|c| c.comptime_eval(init, Some(&t), "")),
+                        None => Const::Unknown,
+                    };
+                    self.bind_local(name, t, false, Some(value), LocalKind::Local);
+                    return;
+                }
+                let origins = init.as_ref().map(|i| self.walk_expr(w, i, Some(&t))).unwrap_or_default();
+                self.walk_local(w, name, t, origins);
+            }
+            StmtKind::Expr(e) | StmtKind::Discard(e) | StmtKind::Fail(e) => {
+                self.walk_expr(w, e, None);
+            }
+            StmtKind::Assign { target, op, value } => {
+                let ty = self.ty_of(target, None);
+                let origins = self.walk_expr(w, value, Some(&ty));
+                let Some(base) = self.walk_place(w, target) else { return };
+                let bits = self.is_part_of_a_byte(target);
+                let what = if *op != AssignOp::Assign || bits { Use::ReadWrite } else { Use::Write };
+                self.record(w, &base, what, &ty, target.span, stmt.span);
+                if self.holds_pointer(&ty) {
+                    self.walk_store(w, base, origins, value.span);
+                }
+            }
+            StmtKind::If { condition, then, otherwise } => {
+                self.walk_expr(w, condition, Some(&Ty::Bool));
+                self.walk_block(w, then, Scope::Block);
+                if let Some(otherwise) = otherwise {
+                    self.walk_stmt(w, otherwise);
+                }
+            }
+            StmtKind::ComptimeIf { condition, then, otherwise } => {
+                let taken = self.quietly(|c| c.comptime_eval(condition, Some(&Ty::Bool), ""));
+                if taken != Const::Bool(false) {
+                    self.walk_block(w, then, Scope::Block);
+                }
+                if taken != Const::Bool(true)
+                    && let Some(otherwise) = otherwise
+                {
+                    self.walk_stmt(w, otherwise);
+                }
+            }
+            StmtKind::While { condition, body, .. } => {
+                self.walk_expr(w, condition, Some(&Ty::Bool));
+                self.walk_block(w, body, Scope::Iteration);
+            }
+            StmtKind::Loop { body, .. } => self.walk_block(w, body, Scope::Iteration),
+            StmtKind::Block(block) => self.walk_block(w, block, Scope::Block),
+            StmtKind::Critical(block) => {
+                w.critical += 1;
+                self.walk_block(w, block, Scope::Block);
+                w.critical -= 1;
+            }
+            StmtKind::For(f) => self.walk_for(w, f),
+            StmtKind::Match(m) => {
+                self.walk_match(w, m, None);
+            }
+            StmtKind::Return(value) => {
+                if let Some(value) = value {
+                    self.walk_return(w, value);
+                }
+            }
+            StmtKind::Defer { body, .. } => self.walk_stmt(w, body),
+            StmtKind::Break(_) | StmtKind::Continue(_) | StmtKind::Elided => {}
+        }
+    }
+
+    fn walk_for(&mut self, w: &mut Walk, f: &ast::For) {
+        let declared = self.quietly(|c| c.resolve_type(&f.element.0));
+        if f.comptime {
+            let elements = match self.quietly(|c| c.comptime_eval(&f.source, None, "")) {
+                Const::List(items) => (*items).clone(),
+                _ => vec![Const::Unknown],
+            };
+            for element in elements {
+                self.ctx.scopes.push(HashMap::new());
+                match element {
+                    Const::Type(t) => {
+                        let scope = self.ctx.scopes.last_mut().unwrap();
+                        scope.insert(f.element.1.name.clone(), Binding::TypeParam(t));
+                    }
+                    value => self.bind_local(&f.element.1, declared.clone(), false, Some(value), LocalKind::LoopVar),
+                }
+                self.walk_block(w, &f.body, Scope::Iteration);
+                self.ctx.scopes.pop();
+            }
+            return;
+        }
+        let origins = match &f.range_end {
+            Some(end) => {
+                self.walk_expr(w, &f.source, Some(&declared));
+                self.walk_expr(w, end, Some(&declared));
+                Vec::new()
+            }
+            None => {
+                let array = matches!(self.ty_of(&f.source, None), Ty::Array(..));
+                match (array, &declared) {
+                    (true, Ty::Pointer(_)) => self.walk_address(w, &f.source),
+                    _ => self.walk_expr(w, &f.source, None),
+                }
+            }
+        };
+        self.ctx.scopes.push(HashMap::new());
+        w.scopes.push(Scope::Iteration);
+        if let Some((ty, name)) = &f.index {
+            let t = self.quietly(|c| c.resolve_type(ty));
+            self.walk_local(w, name, t, Vec::new());
+        }
+        self.walk_local(w, &f.element.1, declared, origins);
+        self.walk_block(w, &f.body, Scope::Iteration);
+        w.scopes.pop();
+        self.ctx.scopes.pop();
+    }
+
+    fn walk_match(&mut self, w: &mut Walk, m: &Match, expected: Option<&Ty>) -> Origins {
+        let mut result = Vec::new();
+        let taken = if m.comptime { self.quietly(|c| c.comptime_arm(m)) } else { None };
+        let scrutinee = self.walk_expr(w, &m.scrutinee, None);
+        for (index, arm) in m.arms.iter().enumerate() {
+            if taken.is_some_and(|t| t != index) {
+                continue;
+            }
+            self.ctx.scopes.push(HashMap::new());
+            w.scopes.push(Scope::Block);
+            for pattern in &arm.patterns {
+                if let Pattern::Binding { ty, name, .. } = pattern {
+                    let t = self.quietly(|c| c.resolve_type(ty));
+                    // A pointer binding points into the value matched; a
+                    // payload that is a pointer is copied.
+                    let mut origins = scrutinee.clone();
+                    if matches!(t, Ty::Pointer(_)) && !self.payload_is_pointer(pattern) {
+                        origins = self.walk_address(w, &m.scrutinee);
+                    }
+                    self.walk_local(w, name, t, origins);
+                }
+            }
+            match &arm.body {
+                ArmBody::Expr(e) => {
+                    let origins = self.walk_expr(w, e, expected);
+                    add(&mut result, origins);
+                }
+                ArmBody::Block(block) => self.walk_block(w, block, Scope::Block),
+                ArmBody::Fail(e) => {
+                    self.walk_expr(w, e, None);
+                }
+                ArmBody::Return(Some(value)) => self.walk_return(w, value),
+                ArmBody::Return(None) | ArmBody::Break(_) | ArmBody::Continue(_) => {}
+            }
+            w.scopes.pop();
+            self.ctx.scopes.pop();
+        }
+        result
+    }
+
+    fn payload_is_pointer(&mut self, pattern: &Pattern) -> bool {
+        let Pattern::Binding { member, .. } = pattern else { return false };
+        matches!(self.val_of(member), Val::Builtin(Builtin::UnionMember { payload: Ty::Pointer(_), .. }))
+    }
+
+    /// A returned pointer outlives every local.
+    fn walk_return(&mut self, w: &mut Walk, value: &Expr) {
+        let returns = w.returns.clone();
+        let origins = self.walk_expr(w, value, Some(&returns));
+        if !w.last || !self.holds_pointer(&returns) {
+            return;
+        }
+        for origin in origins {
+            match origin.root {
+                Root::Local(span) => {
+                    let Some(local) = w.locals.get(&span) else { continue };
+                    let message = if origin.through.is_empty() {
+                        format!("{} ends with {}", local.name, w.name)
+                    } else {
+                        let through = chain(&origin.through);
+                        format!("the result points into {}, a local of {}{through}", local.name, w.name)
+                    };
+                    self.error(value.span, message);
+                }
+                Root::Param(i) => {
+                    if !w.summary.returns.iter().any(|(p, _)| *p == i) {
+                        w.summary.returns.push((i, origin.through));
+                    }
+                }
+                Root::Global(_) => {}
+            }
+        }
+    }
+
+    // ----------------------------------------------------- places and uses
+
+    /// The global a name or a module path names.
+    fn global_named(&mut self, e: &Expr) -> Option<DeclId> {
+        let item = match &e.kind {
+            ExprKind::Name(name) if self.lookup_binding(name).is_none() => self.lookup_item(self.ctx.module, name),
+            ExprKind::Member(base, member) if path_of(base).is_some() => match self.val_of(base) {
+                Val::Module(ModRef::Known(m)) => self.items[m].get(&member.name).copied(),
+                _ => None,
+            },
+            _ => None,
+        };
+        match item {
+            Some(Item::Decl(id)) if matches!(self.decls[id].decl.kind, DeclKind::Var { .. }) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Where an expression lives, when it is a place. Walks what it takes to
+    /// reach it: indices and pointers.
+    fn walk_place(&mut self, w: &mut Walk, e: &Expr) -> Option<Base> {
+        if let Some(id) = self.global_named(e) {
+            let comptime = self.decls[id].decl.qualifiers.comptime;
+            return Some(if comptime { Base::Static } else { Base::Global(id) });
+        }
+        let through = |c: &mut Self, w: &mut Walk, pointer: &Expr| {
+            let shared = matches!(c.ty_of(pointer, None), Ty::Pointer(p) | Ty::Slice(p) if p.shared);
+            Some(Base::Through { origins: c.walk_expr(w, pointer, None), shared })
+        };
+        match &e.kind {
+            ExprKind::Paren(inner) => self.walk_place(w, inner),
+            ExprKind::Name(name) => match self.lookup_binding(name)? {
+                Binding::Local { value: None, span, .. } => Some(Base::Local(*span)),
+                Binding::Local { .. } | Binding::ConstParam(..) => Some(Base::Static),
+                Binding::TypeParam(_) => None,
+            },
+            ExprKind::Unary(UnaryOp::Deref, pointer) => through(self, w, pointer),
+            ExprKind::Member(base, _) | ExprKind::NamedMember(base, _) => {
+                if matches!(self.val_of(base), Val::Type(_) | Val::Module(_) | Val::Generic(_)) {
+                    return None;
+                }
+                match self.ty_of(base, None) {
+                    Ty::Pointer(_) | Ty::Slice(_) | Ty::Str => through(self, w, base),
+                    _ => self.walk_place(w, base),
+                }
+            }
+            ExprKind::Index(base, index) => {
+                self.walk_expr(w, index, Some(&Ty::usize()));
+                match self.ty_of(base, None) {
+                    Ty::Pointer(_) | Ty::Slice(_) | Ty::Str => through(self, w, base),
+                    _ => self.walk_place(w, base),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a place is bits inside a byte or a word, which a write reads
+    /// first.
+    fn is_part_of_a_byte(&mut self, e: &Expr) -> bool {
+        let mut e = e;
+        loop {
+            match &e.kind {
+                ExprKind::Paren(inner) | ExprKind::Index(inner, _) => e = inner,
+                ExprKind::Member(base, member) => {
+                    let ty = match self.ty_of(base, None) {
+                        Ty::Pointer(p) => p.to.clone(),
+                        t => t,
+                    };
+                    let Ty::Named(id) = ty else { return false };
+                    if self.types[id].kind == TypeKind::Struct {
+                        if self.types[id].backing.is_some() {
+                            return true;
+                        }
+                        let i = self.members(id).iter().position(|m| m.name.as_deref() == Some(&member.name));
+                        let layout = self.type_layout(id);
+                        if let Some((offset, width)) = i.and_then(|i| layout.fields.get(i))
+                            && (offset % 8 != 0 || width % 8 != 0)
+                        {
+                            return true;
+                        }
+                    }
+                    e = base;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Whether the target reads or writes a value in one instruction.
+    pub fn is_single(&mut self, ty: &Ty) -> bool {
+        if ty.is_unknown() {
+            return true;
+        }
+        let register = matches!(ty, Ty::Named(id) if self.types[*id].backing.is_some()
+            && self.types[*id].kind == TypeKind::Struct);
+        if self.is_blob(ty) && !register {
+            return false;
+        }
+        self.layout(ty).is_none_or(|l| l.size <= super::ty::pointer_bytes() && l.size.is_power_of_two())
+    }
+
+    /// Records the use of a place, and checks one through a shared pointer,
+    /// whose variable is not known.
+    fn record(&mut self, w: &mut Walk, base: &Base, what: Use, ty: &Ty, span: Span, whole: Span) {
+        if !w.last {
+            return;
+        }
+        let single = self.is_single(ty) && what != Use::ReadWrite;
+        let span = if what == Use::ReadWrite { whole } else { span };
+        match base {
+            Base::Global(id) => {
+                let critical = w.critical > 0;
+                w.summary.uses.push(GlobalUse { global: *id, span, what, single, critical });
+            }
+            Base::Through { shared: true, .. } if !single && w.critical == 0 => {
+                let what = match what {
+                    Use::ReadWrite => "a read-modify-write",
+                    Use::Write => "a write of several accesses",
+                    _ => "a read of several accesses",
+                };
+                self.error(span, format!("{what} through a shared pointer needs critical"));
+            }
+            _ => {}
+        }
+    }
+
+    /// What `&e`, or the slice of an array, points into.
+    fn walk_address(&mut self, w: &mut Walk, e: &Expr) -> Origins {
+        let one = |root| vec![Origin { root, through: Vec::new() }];
+        match self.walk_place(w, e) {
+            Some(Base::Local(span)) => one(Root::Local(span)),
+            Some(Base::Global(id)) => {
+                if w.last {
+                    let critical = w.critical > 0;
+                    let use_ = GlobalUse { global: id, span: e.span, what: Use::Address, single: true, critical };
+                    w.summary.uses.push(use_);
+                }
+                one(Root::Global(id))
+            }
+            Some(Base::Through { origins, .. }) => origins,
+            Some(Base::Static) => Vec::new(),
+            None => self.walk_expr(w, e, None),
+        }
+    }
+
+    /// Checks that pointers stored in a place do not outlive what they point
+    /// to, and remembers them.
+    fn walk_store(&mut self, w: &mut Walk, base: Base, origins: Origins, span: Span) {
+        match base {
+            Base::Local(variable) => self.store_in_local(w, variable, origins, span),
+            Base::Global(id) => self.store_in(w, Some(Dest::Global(id)), origins, span),
+            Base::Static => {}
+            Base::Through { origins: into, .. } => {
+                if into.is_empty() {
+                    self.store_in(w, None, origins.clone(), span);
+                }
+                for dest in into {
+                    match dest.root {
+                        Root::Local(variable) => self.store_in_local(w, variable, origins.clone(), span),
+                        Root::Global(id) => self.store_in(w, Some(Dest::Global(id)), origins.clone(), span),
+                        Root::Param(j) => self.store_in(w, Some(Dest::Param(j)), origins.clone(), span),
+                    }
+                }
+            }
+        }
+    }
+
+    /// The lexical rule: a variable points to locals of its own scope or of
+    /// an enclosing one.
+    fn store_in_local(&mut self, w: &mut Walk, variable: Span, origins: Origins, span: Span) {
+        let Some(LocalInfo { name, depth, .. }) = w.locals.get(&variable) else { return };
+        let (name, depth) = (name.clone(), *depth);
+        if w.last {
+            for origin in &origins {
+                if let Root::Local(x) = &origin.root
+                    && let Some(local) = w.locals.get(x)
+                    && local.depth > depth
+                {
+                    let through = chain(&origin.through);
+                    let message = match local.scope {
+                        Scope::Iteration => {
+                            format!("{} ends with each iteration, and {name} lives longer{through}", local.name)
+                        }
+                        Scope::Block => {
+                            format!("{} ends with this block, and {name} lives longer{through}", local.name)
+                        }
+                    };
+                    self.error(span, message);
+                }
+            }
+        }
+        w.changed |= add(w.points.entry(variable).or_default(), origins);
+    }
+
+    /// Stores into memory that outlives the function: no local may be
+    /// reached from it. None is static memory without a name.
+    fn store_in(&mut self, w: &mut Walk, dest: Option<Dest>, origins: Origins, span: Span) {
+        if !w.last {
+            return;
+        }
+        for origin in origins {
+            match origin.root {
+                Root::Local(x) => {
+                    let Some(local) = w.locals.get(&x) else { continue };
+                    let through = chain(&origin.through);
+                    let local = local.name.clone();
+                    let message = match &dest {
+                        None => format!("{local} would be stored in static memory{through}"),
+                        Some(Dest::Global(id)) => {
+                            format!("{local} would be stored in {}, a global{through}", self.name_of(*id))
+                        }
+                        Some(Dest::Param(j)) => format!(
+                            "{local} would be stored through {}, which outlives {}{through}",
+                            w.params.get(*j).cloned().unwrap_or_default(),
+                            w.name
+                        ),
+                        Some(Dest::Kept(f, param)) => {
+                            format!("{f} keeps {param}, and {local} ends with {}{through}", w.name)
+                        }
+                    };
+                    self.error(span, message);
+                }
+                Root::Param(i) => {
+                    let Some(dest) = &dest else { continue };
+                    if *dest != Dest::Param(i) && !w.summary.stores.iter().any(|(p, d, _)| *p == i && d == dest) {
+                        w.summary.stores.push((i, dest.clone(), origin.through));
+                    }
+                }
+                Root::Global(_) => {}
+            }
+        }
+    }
+
+    // -------------------------------------------------------- expressions
+
+    /// Walks an expression; returns what its value points into, when it
+    /// holds a pointer.
+    fn walk_expr(&mut self, w: &mut Walk, e: &Expr, expected: Option<&Ty>) -> Origins {
+        // An array converts to a slice of its elements.
+        if matches!(expected, Some(Ty::Slice(_)))
+            && !matches!(e.kind, ExprKind::ArrayLiteral(_) | ExprKind::Repeat(..))
+            && matches!(self.ty_of(e, expected), Ty::Array(..))
+        {
+            return self.walk_address(w, e);
+        }
+        match &e.kind {
+            ExprKind::Paren(inner) | ExprKind::Try(inner) => self.walk_expr(w, inner, expected),
+            ExprKind::Unary(UnaryOp::AddressOf, inner) => self.walk_address(w, inner),
+            ExprKind::Name(_)
+            | ExprKind::Member(..)
+            | ExprKind::NamedMember(..)
+            | ExprKind::Index(..)
+            | ExprKind::Unary(UnaryOp::Deref, _) => self.walk_read(w, e),
+            ExprKind::Unary(_, inner) => {
+                self.walk_expr(w, inner, expected);
+                Vec::new()
+            }
+            ExprKind::Binary(_, l, r) => {
+                self.walk_expr(w, l, None);
+                self.walk_expr(w, r, None);
+                Vec::new()
+            }
+            ExprKind::Call(callee, args) => self.walk_call(w, e, callee, args),
+            ExprKind::Slice(base, low, high) => {
+                for bound in [low, high].into_iter().flatten() {
+                    self.walk_expr(w, bound, Some(&Ty::usize()));
+                }
+                match self.ty_of(base, None) {
+                    Ty::Array(..) => self.walk_address(w, base),
+                    _ => self.walk_expr(w, base, None),
+                }
+            }
+            ExprKind::StructLiteral { ty, base, entries, .. } => {
+                let mut origins = Vec::new();
+                let id = match self.val_of(ty) {
+                    Val::Type(Ty::Named(id)) => Some(id),
+                    _ => None,
+                };
+                if let Some(base) = base {
+                    origins = self.walk_expr(w, base, None);
+                }
+                let members = id.map(|id| self.members(id)).unwrap_or_default();
+                for entry in entries {
+                    for index in &entry.indices {
+                        self.walk_expr(w, index, Some(&Ty::usize()));
+                    }
+                    let mut field =
+                        members.iter().find(|m| m.name.as_deref() == Some(&entry.field.name)).map(|m| m.ty.clone());
+                    for _ in &entry.indices {
+                        field = match field {
+                            Some(Ty::Array(of, _)) => Some((*of).clone()),
+                            _ => None,
+                        };
+                    }
+                    let value = self.walk_expr(w, &entry.value, field.as_ref());
+                    if field.is_none_or(|t| self.holds_pointer(&t)) {
+                        add(&mut origins, value);
+                    }
+                }
+                origins
+            }
+            ExprKind::ArrayLiteral(elements) => {
+                let of = match expected {
+                    Some(Ty::Array(of, _)) => Some((**of).clone()),
+                    Some(Ty::Slice(p)) => Some(p.to.clone()),
+                    _ => None,
+                };
+                let mut origins = Vec::new();
+                for element in elements {
+                    let value = self.walk_expr(w, element, of.as_ref());
+                    add(&mut origins, value);
+                }
+                origins
+            }
+            ExprKind::Repeat(element, _) => {
+                let of = match expected {
+                    Some(Ty::Array(of, _)) => Some((**of).clone()),
+                    _ => None,
+                };
+                self.walk_expr(w, element, of.as_ref())
+            }
+            ExprKind::Catch { expr, binding, handler } => {
+                let mut origins = self.walk_expr(w, expr, expected);
+                self.ctx.scopes.push(HashMap::new());
+                w.scopes.push(Scope::Block);
+                if let Some(binding) = binding {
+                    self.walk_local(w, binding, Ty::Unknown, Vec::new());
+                }
+                match &**handler {
+                    CatchHandler::Value(value) => {
+                        let value = self.walk_expr(w, value, expected);
+                        add(&mut origins, value);
+                    }
+                    CatchHandler::Block(block) => self.walk_block(w, block, Scope::Block),
+                    CatchHandler::Match(m) => {
+                        let value = self.walk_match(w, m, expected);
+                        add(&mut origins, value);
+                    }
+                }
+                w.scopes.pop();
+                self.ctx.scopes.pop();
+                origins
+            }
+            ExprKind::If { condition, then, otherwise } => {
+                self.walk_expr(w, condition, Some(&Ty::Bool));
+                let mut origins = self.walk_expr(w, then, expected);
+                let other = self.walk_expr(w, otherwise, expected);
+                add(&mut origins, other);
+                origins
+            }
+            ExprKind::Match(m) => self.walk_match(w, m, expected),
+            ExprKind::Format(pieces) => {
+                for piece in pieces {
+                    if let FormatPiece::Placeholder { expr, .. } = piece {
+                        self.walk_expr(w, expr, None);
+                    }
+                }
+                Vec::new()
+            }
+            // Evaluated at compile time, or literals: static memory.
+            _ => Vec::new(),
+        }
+    }
+
+    /// Reads a place, or names a type, a function or a constant.
+    fn walk_read(&mut self, w: &mut Walk, e: &Expr) -> Origins {
+        if let ExprKind::Member(base, member) = &e.kind {
+            let parts = matches!(member.name.as_str(), "length" | "pointer");
+            match self.ty_of(base, None) {
+                // An array's length is part of its type.
+                Ty::Array(..) if parts => return Vec::new(),
+                Ty::Slice(_) | Ty::Str if parts => {
+                    let origins = self.walk_expr(w, base, None);
+                    return if member.name == "pointer" { origins } else { Vec::new() };
+                }
+                _ => {}
+            }
+        }
+        let Some(base) = self.walk_place(w, e) else {
+            // A field of a value that is not stored.
+            if let ExprKind::Member(inner, _) | ExprKind::Index(inner, _) = &e.kind
+                && matches!(self.val_of(inner), Val::Value(_))
+            {
+                return self.walk_expr(w, inner, None);
+            }
+            return Vec::new();
+        };
+        let ty = self.ty_of(e, None);
+        self.record(w, &base, Use::Read, &ty, e.span, e.span);
+        if !self.holds_pointer(&ty) {
+            return Vec::new();
+        }
+        match base {
+            Base::Local(span) => w.points.get(&span).cloned().unwrap_or_default(),
+            Base::Through { origins, .. } => origins,
+            // A global holds pointers to static memory only.
+            Base::Global(_) | Base::Static => Vec::new(),
+        }
+    }
+
+    fn walk_call(&mut self, w: &mut Walk, e: &Expr, callee: &Expr, args: &[Expr]) -> Origins {
+        if path_of(callee).is_some_and(|p| p == ["std", "io", "stdout", "print"]) {
+            for arg in args {
+                self.walk_expr(w, arg, None);
+            }
+            if let Some(Item::Decl(hook)) = self.items[self.root].get("stdout_write").copied() {
+                let to = FnKey { decl: hook, instance: None, bound: Vec::new(), values: Vec::new() };
+                self.record_call(w, to, e.span);
+            }
+            return Vec::new();
+        }
+        match self.val_of(callee) {
+            Val::Func { decl, instance, receiver } => {
+                let base = match &callee.kind {
+                    ExprKind::Member(base, _) if receiver => Some(&**base),
+                    _ => None,
+                };
+                self.walk_function_call(w, e, decl, instance, base, args)
+            }
+            Val::Builtin(builtin) => {
+                let target = match &builtin {
+                    Builtin::From(t) => Some(t.clone()),
+                    Builtin::UnionMember { payload, .. } => Some(payload.clone()),
+                    _ => None,
+                };
+                let mut origins = Vec::new();
+                for arg in args {
+                    // `T[].from(array)` views the array.
+                    let of = match (&target, self.ty_of(arg, None)) {
+                        (Some(t @ Ty::Slice(_)), Ty::Array(..)) => Some(t.clone()),
+                        (Some(t), _) if matches!(builtin, Builtin::UnionMember { .. }) => Some(t.clone()),
+                        _ => None,
+                    };
+                    let value = self.walk_expr(w, arg, of.as_ref());
+                    add(&mut origins, value);
+                }
+                if target.is_some_and(|t| self.holds_pointer(&t)) { origins } else { Vec::new() }
+            }
+            Val::Value(_) | Val::Const(..) => {
+                // A function value: known, or one of a table's.
+                let value = self.quietly(|c| c.fold(callee, None));
+                let functions = match (value, &callee.kind) {
+                    (f @ Const::Function(..), _) => vec![f],
+                    (_, ExprKind::Index(table, index)) => {
+                        self.walk_expr(w, index, Some(&Ty::usize()));
+                        match self.quietly(|c| c.fold(table, None)) {
+                            Const::List(items) => (*items).clone(),
+                            _ => Vec::new(),
+                        }
+                    }
+                    _ => Vec::new(),
+                };
+                let mut origins = Vec::new();
+                for function in &functions {
+                    if let Const::Function(decl, instance) = function {
+                        let value = self.walk_function_call(w, e, *decl, *instance, None, args);
+                        add(&mut origins, value);
+                    }
+                }
+                if functions.is_empty() {
+                    for arg in args {
+                        self.walk_expr(w, arg, None);
+                    }
+                }
+                origins
+            }
+            _ => {
+                let mut origins = Vec::new();
+                for (i, arg) in args.iter().enumerate() {
+                    let value = self.walk_expr(w, arg, None);
+                    if i == 0 {
+                        origins = value;
+                    }
+                }
+                let ExprKind::Member(base, member) = &callee.kind else { return Vec::new() };
+                match (self.val_of(base), member.name.as_str()) {
+                    // T[].init(p, n) keeps the lifetime of p.
+                    (Val::Type(Ty::Slice(_)), "init") => origins,
+                    (Val::Value(v), "text") if matches!(v.ty, Ty::StringN(_)) => self.walk_address(w, base),
+                    (Val::Value(_), _) => {
+                        self.walk_address(w, base);
+                        Vec::new()
+                    }
+                    _ => Vec::new(),
+                }
+            }
+        }
+    }
+
+    fn record_call(&mut self, w: &mut Walk, to: FnKey, span: Span) {
+        if w.last {
+            w.summary.calls.push(Call { to, span, critical: w.critical > 0 });
+        }
+    }
+
+    fn walk_function_call(
+        &mut self,
+        w: &mut Walk,
+        e: &Expr,
+        decl: DeclId,
+        instance: Option<usize>,
+        receiver: Option<&Expr>,
+        args: &[Expr],
+    ) -> Origins {
+        let info = self.signature(decl, instance);
+        let external = self.decls[decl].decl.qualifiers.external.is_some();
+        let mut given: Vec<Origins> = Vec::new();
+        if let Some(base) = receiver {
+            let first = info.params.first().map(|p| p.ty.clone()).unwrap_or(Ty::Unknown);
+            let by_address = matches!(first, Ty::Pointer(_)) && !matches!(self.ty_of(base, None), Ty::Pointer(_));
+            given.push(if by_address { self.walk_address(w, base) } else { self.walk_expr(w, base, Some(&first)) });
+        }
+        let mut bound: HashMap<String, Ty> = HashMap::new();
+        let mut values = Vec::new();
+        for (arg, param) in args.iter().zip(info.params.iter().skip(given.len())) {
+            if param.type_param {
+                if let Val::Type(t) = self.val_of(arg) {
+                    bound.insert(param.name.clone(), t);
+                }
+                given.push(Vec::new());
+                continue;
+            }
+            let ty = super::resolve::substitute(&param.ty, &bound);
+            if param.comptime {
+                let value = self.quietly(|c| c.comptime_eval(arg, Some(&ty), ""));
+                values.push((param.name.clone(), value));
+                given.push(Vec::new());
+                continue;
+            }
+            if external
+                && matches!(ty, Ty::Function(_))
+                && let Const::Function(id, _) = self.quietly(|c| c.fold(arg, Some(&ty)))
+                && !self.held_by_c.contains(&id)
+            {
+                self.held_by_c.push(id);
+            }
+            let origins = self.walk_expr(w, arg, Some(&ty));
+            given.push(if self.holds_pointer(&ty) { origins } else { Vec::new() });
+        }
+        let mut bound: Vec<(String, Ty)> = bound.into_iter().collect();
+        bound.sort_by(|a, b| a.0.cmp(&b.0));
+        let key = FnKey { decl, instance, bound, values };
+        let name = self.shown(&key);
+        self.record_call(w, key.clone(), e.span);
+        let summary = self.summarize(&key);
+        let via = |origins: &Origins, rest: &[String]| -> Origins {
+            origins
+                .iter()
+                .map(|o| {
+                    let mut through = o.through.clone();
+                    through.push(name.clone());
+                    through.extend(rest.iter().cloned());
+                    Origin { root: o.root.clone(), through }
+                })
+                .collect()
+        };
+        for (i, dest, through) in &summary.stores {
+            let Some(origins) = given.get(*i) else { continue };
+            let origins = if external { origins.clone() } else { via(origins, through) };
+            match dest {
+                Dest::Param(j) => {
+                    if let Some(into) = given.get(*j).cloned() {
+                        self.walk_store(w, Base::Through { origins: into, shared: false }, origins, e.span);
+                    }
+                }
+                other => self.store_in(w, Some(other.clone()), origins, e.span),
+            }
+        }
+        // A pointer received from C is trusted as static memory.
+        let mut result = Vec::new();
+        for (i, through) in &summary.returns {
+            if let Some(origins) = given.get(*i) {
+                add(&mut result, via(origins, through));
+            }
+        }
+        result
+    }
+
+    // ----------------------------------------------------------- contexts
+
+    fn plain(decl: DeclId) -> FnKey {
+        FnKey { decl, instance: None, bound: Vec::new(), values: Vec::new() }
+    }
+
+    fn hook(&self, name: &str) -> Option<DeclId> {
+        match self.items[self.root].get(name).copied() {
+            Some(Item::Decl(id)) if matches!(self.decls[id].decl.kind, DeclKind::Function { .. }) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// The program's contexts: `main`, lowest, then each handler. An
+    /// example without a `main` leaves it out: it may call anything that is
+    /// not a handler.
+    fn contexts(&mut self, functions: &[FnKey]) -> Vec<Context> {
+        let mut main = Context { name: "main".into(), level: Level::Priority(0), roots: Vec::new() };
+        let snippet = (1..self.modules.len()).find(|&m| self.modules[m].snippet);
+        if let Some(module) = snippet {
+            let key = FnKey { decl: usize::MAX, instance: None, bound: Vec::new(), values: Vec::new() };
+            let summary = self.walk_snippet(module);
+            self.summaries.insert(key.clone(), Some(Rc::new(summary)));
+            main.roots.push(key);
+        } else if let Some(id) = self.hook("main") {
+            main.roots.push(Self::plain(id));
+            main.roots.extend(self.hook("early_init").map(Self::plain));
+        } else {
+            for key in functions {
+                if !self.is_handler(key.decl) && !self.is_open(key) {
+                    main.roots.push(key.clone());
+                }
+            }
+        }
+        let mut contexts = vec![main];
+        for key in functions {
+            let priority = self.decls[key.decl].decl.qualifiers.annotations.iter().find_map(|(a, _)| match a {
+                Annotation::Interrupt(p) => Some(p.clone()),
+                _ => None,
+            });
+            let level = match priority {
+                None => continue,
+                Some(None) => Level::Unmaskable,
+                Some(Some(e)) => {
+                    let ctx = self.decl_ctx(key.decl);
+                    match self.quietly(|c| c.in_ctx(ctx, |c| c.comptime_eval(&e, Some(&Ty::usize()), ""))) {
+                        Const::Int(n) => Level::Priority(n),
+                        _ => continue,
+                    }
+                }
+            };
+            contexts.push(Context { name: self.name_of(key.decl), level, roots: vec![key.clone()] });
+        }
+        contexts
+    }
+
+    /// A snippet's statements, as the body of `main`.
+    fn walk_snippet(&mut self, module: usize) -> Summary {
+        let items = std::mem::take(&mut self.modules[module].ast.items);
+        let mut walk = Walk {
+            name: "the example".into(),
+            params: Vec::new(),
+            returns: Ty::Unknown,
+            scopes: vec![Scope::Block],
+            locals: HashMap::new(),
+            points: HashMap::new(),
+            critical: 0,
+            last: false,
+            changed: false,
+            summary: Summary::default(),
+        };
+        let ctx = Ctx { module, scopes: vec![HashMap::new()], ..Ctx::default() };
+        self.in_ctx(ctx, |c| {
+            c.walk_to_the_end(&mut walk, |c, w| {
+                c.ctx.scopes.push(HashMap::new());
+                for item in &items {
+                    let hoisted = matches!(&item.kind, StmtKind::Decl(d)
+                        if !matches!(d.kind, DeclKind::Var { .. }) || d.qualifiers.external.is_some());
+                    if !hoisted {
+                        c.walk_stmt(w, item);
+                    }
+                }
+                c.ctx.scopes.pop();
+            })
+        });
+        self.modules[module].ast.items = items;
+        walk.summary
+    }
+
+    // ---------------------------------------------------------- recursion
+
+    /// Runtime code has no cycle of calls: its stack would have no bound.
+    fn check_recursion(&mut self, contexts: &[Context], functions: &[FnKey]) {
+        let mut roots: Vec<FnKey> = contexts.iter().flat_map(|c| c.roots.clone()).collect();
+        for key in functions {
+            let hook = ["panic_handler", "stdout_write"].iter().any(|h| self.hook(h) == Some(key.decl));
+            if hook || self.decls[key.decl].decl.qualifiers.export.is_some() {
+                roots.push(key.clone());
+            }
+        }
+        let mut done = HashSet::new();
+        let mut reported = HashSet::new();
+        for root in roots {
+            self.find_cycles(&root, &mut Vec::new(), &mut done, &mut reported);
+        }
+    }
+
+    fn find_cycles(
+        &mut self,
+        key: &FnKey,
+        path: &mut Vec<(FnKey, Span)>,
+        done: &mut HashSet<FnKey>,
+        reported: &mut HashSet<DeclId>,
+    ) {
+        if done.contains(key) {
+            return;
+        }
+        let summary = self.summarize(key);
+        for call in &summary.calls {
+            path.push((key.clone(), call.span));
+            if let Some(start) = path.iter().position(|(k, _)| *k == call.to) {
+                let cycle = &path[start..];
+                if cycle.iter().all(|(k, _)| !reported.contains(&k.decl)) {
+                    reported.extend(cycle.iter().map(|(k, _)| k.decl));
+                    let names: Vec<String> = cycle[1..].iter().map(|(k, _)| self.shown(k)).collect();
+                    let itself = self.shown(&cycle[0].0);
+                    let span = cycle[0].1;
+                    let through = chain(&names).trim_start_matches(',').to_string();
+                    self.error(span, format!("{itself} calls itself{through}, and runtime code calls it"));
+                }
+            } else if path.len() > 200 {
+                let name = self.shown(key);
+                self.error(call.span, format!("the specializations of {name} never end"));
+                path.pop();
+                return;
+            } else {
+                self.find_cycles(&call.to, path, done, reported);
+            }
+            path.pop();
+        }
+        done.insert(key.clone());
+    }
+
+    // -------------------------------------------------------- shared data
+
+    /// Every use of a global a context can reach; one reached only inside
+    /// critical sections is masked.
+    fn uses_of(&mut self, context: &Context) -> Vec<GlobalUse> {
+        let mut seen: HashSet<(FnKey, bool)> = HashSet::new();
+        let mut todo: Vec<(FnKey, bool)> = context.roots.iter().map(|k| (k.clone(), false)).collect();
+        let mut uses = Vec::new();
+        while let Some((key, critical)) = todo.pop() {
+            if !seen.insert((key.clone(), critical)) || seen.len() > 100_000 {
+                continue;
+            }
+            let summary = self.summarize(&key);
+            for u in &summary.uses {
+                uses.push(GlobalUse { critical: critical || u.critical, ..u.clone() });
+            }
+            for call in &summary.calls {
+                todo.push((call.to.clone(), critical || call.critical));
+            }
+        }
+        uses.sort_by_key(|u| (u.span.start, u.span.end));
+        uses
+    }
+
+    fn check_shared_data(&mut self, contexts: &[Context]) {
+        let uses: Vec<Vec<GlobalUse>> = contexts.iter().map(|c| self.uses_of(c)).collect();
+        let mut globals: Vec<DeclId> = uses.iter().flatten().map(|u| u.global).collect();
+        globals.sort_unstable();
+        globals.dedup();
+        for global in globals {
+            let q = &self.decls[global].decl.qualifiers;
+            let (shared, mutable, external) = (q.shared, q.mutable, q.external.is_some());
+            let name = self.name_of(global);
+            let users: Vec<usize> =
+                (0..contexts.len()).filter(|&c| uses[c].iter().any(|u| u.global == global)).collect();
+            if !shared {
+                // An external global is trusted as declared.
+                if mutable && !external && users.len() > 1 {
+                    let first = uses[users[0]].iter().find(|u| u.global == global).unwrap();
+                    let names: Vec<&str> = users.iter().map(|&c| contexts[c].name.as_str()).collect();
+                    let names = format!("{} and {}", names[..names.len() - 1].join(", "), names.last().unwrap());
+                    self.error(first.span, format!("{name} is used by {names}: declare it shared"));
+                }
+                continue;
+            }
+            for &c in &users {
+                for u in uses[c].iter().filter(|u| u.global == global && !u.single) {
+                    let other = users.iter().find(|&&d| {
+                        let preempts = match (contexts[c].level, contexts[d].level) {
+                            (_, Level::Unmaskable) => d != c,
+                            (a, b) => b > a && !u.critical,
+                        };
+                        preempts && uses[d].iter().any(|v| v.global == global && (u.what.writes() || v.what.writes()))
+                    });
+                    let Some(&d) = other else {
+                        // A C interrupt writes an external shared global.
+                        if external && !u.critical && contexts[c].level != Level::Unmaskable {
+                            self.error(u.span, format!("a C interrupt can write {name} during this access"));
+                        }
+                        continue;
+                    };
+                    let who = contexts[d].name.clone();
+                    let writes = uses[d].iter().any(|v| v.global == global && v.what.writes());
+                    let message = if u.critical {
+                        format!("{who} is unmaskable and {} {name}", if writes { "writes" } else { "reads" })
+                    } else {
+                        match u.what {
+                            Use::ReadWrite => format!("{who} can preempt this read-modify-write of {name}"),
+                            Use::Write => format!("{who} can use {name} during this write"),
+                            _ => format!("{who} can write {name} during this read"),
+                        }
+                    };
+                    self.error(u.span, message);
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------- before main
+
+    /// `early_init` runs before memory is initialized: no `mut` global has
+    /// its value, and no function placed in RAM is there yet.
+    fn check_before_main(&mut self) {
+        let Some(hook) = self.hook("early_init") else { return };
+        let summary = self.summarize(&Self::plain(hook));
+        for u in &summary.uses {
+            self.check_early_use(u.global, u.span, &[]);
+        }
+        for call in &summary.calls {
+            let mut seen = HashSet::new();
+            self.check_early_call(&call.to, call.span, &mut Vec::new(), &mut seen);
+        }
+    }
+
+    fn check_early_use(&mut self, global: DeclId, span: Span, through: &[String]) {
+        let q = &self.decls[global].decl.qualifiers;
+        if (q.mutable || q.shared) && q.external.is_none() {
+            let message = format!("{} is not initialized before main{}", self.name_of(global), chain(through));
+            self.error(span, message);
+        }
+    }
+
+    fn check_early_call(&mut self, key: &FnKey, span: Span, through: &mut Vec<String>, seen: &mut HashSet<FnKey>) {
+        if !seen.insert(key.clone()) {
+            return;
+        }
+        let name = self.shown(key);
+        if self.in_writable_region(key.decl) {
+            let message = format!("{name} is placed in RAM, and not copied there yet{}", chain(through));
+            self.error(span, message);
+        }
+        through.push(name);
+        let summary = self.summarize(key);
+        for u in &summary.uses {
+            self.check_early_use(u.global, span, through);
+        }
+        for call in &summary.calls {
+            self.check_early_call(&call.to, span, through, seen);
+        }
+        through.pop();
+    }
+
+    // ------------------------------------------------------------ regions
+
+    /// The memory map's regions, when the program declares one the compiler
+    /// can read: each name, and whether it is writable.
+    pub fn regions(&mut self) -> Option<Vec<(String, bool)>> {
+        let Some(Item::Decl(hook)) = self.items[self.root].get("memory").copied() else { return None };
+        let Some(Const::Struct(_, fields)) = self.global_value(hook) else { return None };
+        let Some(Const::List(regions)) = fields.first() else { return None };
+        let mut out = Vec::new();
+        for region in regions.iter() {
+            let Const::Struct(_, r) = region else { return None };
+            let (Const::Str(name), Const::Member(_, kind, _)) = (r.first()?, r.get(3)?) else { return None };
+            out.push((String::from_utf8_lossy(name).into_owned(), *kind != 0));
+        }
+        Some(out)
+    }
+
+    pub fn region_of(&self, id: DeclId) -> Option<(String, Span)> {
+        self.decls[id].decl.qualifiers.annotations.iter().find_map(|(a, span)| match a {
+            Annotation::Region(name) => Some((String::from_utf8_lossy(name).into_owned(), *span)),
+            _ => None,
+        })
+    }
+
+    fn in_writable_region(&mut self, id: DeclId) -> bool {
+        let Some((name, _)) = self.region_of(id) else { return false };
+        self.regions().is_none_or(|regions| regions.iter().any(|(n, writable)| *n == name && *writable))
+    }
+
+    /// `region("name")` names a region of the memory map.
+    fn check_regions(&mut self) {
+        let Some(regions) = self.regions() else { return };
+        for id in 0..self.decls.len() {
+            let Some((region, span)) = self.region_of(id) else { continue };
+            let q = &self.decls[id].decl.qualifiers;
+            match regions.iter().find(|(n, _)| *n == region) {
+                None => self.error(span, format!("the memory map has no region {region}")),
+                Some((_, false)) if q.mutable || q.shared => {
+                    let name = self.name_of(id);
+                    self.error(span, format!("{name} is mut, and {region} is read-only"));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ C
+
+    /// A Jack function whose address C holds is in some `calls`: otherwise
+    /// C could call it from a context the compiler does not know.
+    fn check_held_by_c(&mut self) {
+        let mut called = Vec::new();
+        for entry in &self.decls {
+            for (annotation, _) in &entry.decl.qualifiers.annotations {
+                if let Annotation::Calls(names) = annotation {
+                    for name in names {
+                        if let Some(Item::Decl(id)) = self.lookup_item(entry.module, &name.name) {
+                            called.push(id);
+                        }
+                    }
+                }
+            }
+        }
+        for id in 0..self.decls.len() {
+            let entry = &self.decls[id].decl;
+            let held = entry.qualifiers.export.is_some() || self.held_by_c.contains(&id);
+            if held
+                && !called.contains(&id)
+                && matches!(entry.kind, DeclKind::Function { .. })
+                && let Some(name) = decl_name(entry).cloned()
+            {
+                self.error(name.span, format!("no external function calls {}", name.name));
+            }
+        }
+    }
+}

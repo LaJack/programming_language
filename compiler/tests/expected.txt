@@ -102,3 +102,12 @@
 5 memory/initialization.jack
 5 memory/read_only_pointers.jack
 5 modules/imports.jack
+7 c_interop/call_graph.jack
+7 c_interop/keeps.jack
+7 concurrency/atomics.jack
+7 concurrency/shared.jack
+7 layout/startup.jack
+7 layout/stdout.jack
+7 memory/escape.jack
+7 memory/escape_calls.jack
+7 memory/no_recursion.jack

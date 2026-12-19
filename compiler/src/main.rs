@@ -14,7 +14,8 @@ usage:
                            documentation/language_references)
   jackc build DIR [-o FILE] [--target host|qemu-a72]
                            compile the program in DIR (main.jack is the
-                           root) to C
+                           root) to C; for qemu-a72, a FILE ending in .elf
+                           is the linked image, with its stack checked
   jackc run DIR            build for this computer with clang, and run";
 
 fn main() -> ExitCode {
@@ -72,8 +73,29 @@ fn build(args: &[String]) -> ExitCode {
         eprintln!("unknown target {target}: host or qemu-a72");
         return ExitCode::from(2);
     };
+    if let Some(file) = output.as_ref().filter(|o| o.ends_with(".elf")) {
+        if target != jackc::sema::ty::A72 {
+            eprintln!("{file}: an image needs --target qemu-a72");
+            return ExitCode::from(2);
+        }
+        let built = jackc::build::build_a72(dir, Vec::new(), &[])
+            .and_then(|image| std::fs::copy(&image.elf, file).map(|_| image.stack).map_err(|e| vec![e.to_string()]));
+        return match built {
+            Ok(stack) => {
+                println!("{file}: the stack takes at most {stack} bytes");
+                ExitCode::SUCCESS
+            }
+            Err(errors) => {
+                errors.iter().for_each(|e| eprintln!("{e}"));
+                ExitCode::FAILURE
+            }
+        };
+    }
     match jackc::build::to_c(dir, target) {
         Ok(generated) => {
+            if generated.linker_script.is_some() {
+                eprintln!("note: the stack, and assertions on @f.stack_size, are checked with -o FILE.elf only");
+            }
             let output = output.unwrap_or_else(|| "out.c".into());
             if let Err(error) = std::fs::write(&output, generated.c) {
                 eprintln!("{output}: {error}");

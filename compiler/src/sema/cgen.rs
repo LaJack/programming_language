@@ -34,7 +34,8 @@ const RUNTIME: &str = include_str!("../../runtime/jack.h");
 /// "Startup"), and the memory functions C code calls.
 const BARE_METAL: &str = r#"
 /* Startup: core 0 runs, the others wait; the stack is set, the FP/SIMD
- * unit enabled, initial values copied and the rest zeroed, then main runs. */
+ * unit enabled, early_init runs if the program declares it, initial values
+ * are copied and the rest zeroed, then main runs. */
 __asm__(
     ".section .text.start, \"ax\"\n"
     ".global _start\n"
@@ -49,23 +50,11 @@ __asm__(
     "    mov x0, #(3 << 20)\n"
     "    msr cpacr_el1, x0\n"
     "    isb\n"
-    "    ldr x0, =__data_load\n"
-    "    ldr x1, =__data_start\n"
-    "    ldr x2, =__data_end\n"
-    "3:  cmp x1, x2\n"
-    "    b.hs 4f\n"
-    "    ldr x3, [x0], #8\n"
-    "    str x3, [x1], #8\n"
-    "    b 3b\n"
-    "4:  ldr x0, =__bss_start\n"
-    "    ldr x1, =__bss_end\n"
-    "5:  cmp x0, x1\n"
-    "    b.hs 6f\n"
-    "    str xzr, [x0], #8\n"
-    "    b 5b\n"
-    "6:  ldr x0, =jack_exception_vectors\n"
+    "    ldr x0, =jack_exception_vectors\n"
     "    msr vbar_el1, x0\n"
     "    isb\n"
+    "    bl jack_before_memory\n"
+    "    bl jack_memory_init\n"
     "    bl jack_interrupts_init\n"
     "    msr daifclr, #3\n"
     "    bl jack_start\n"
@@ -206,6 +195,20 @@ void jack_unexpected(void) {
     jack_panic("unexpected exception", 20, "startup", 0);
 }
 
+/* Copies the initial values of mut globals and the functions placed in RAM,
+ * from the table the linker script builds, and zeroes the rest. */
+void jack_memory_init(void) {
+    extern uint64_t __copy_start[], __copy_end[], __bss_start[], __bss_end[];
+    for (uint64_t *entry = __copy_start; entry < __copy_end; entry += 3) {
+        const volatile uint64_t *from = (const volatile uint64_t *)entry[0];
+        volatile uint64_t *to = (volatile uint64_t *)entry[1];
+        volatile uint64_t *end = (volatile uint64_t *)entry[2];
+        while (to < end) *to++ = *from++;
+    }
+    for (volatile uint64_t *p = __bss_start; p < __bss_end; p++) *p = 0;
+    __asm__ volatile("dsb sy\n\tic iallu\n\tdsb sy\n\tisb");
+}
+
 void *memcpy(void *destination, const void *source, size_t n) {
     uint8_t *d = destination;
     const uint8_t *s = source;
@@ -242,14 +245,34 @@ pub enum Platform {
     BareMetal,
 }
 
+/// A C function the program declares, for the stack analysis.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct External {
+    pub name: String,
+    /// `stack(N)`
+    pub declared: u64,
+    /// `calls(...)`, by C name.
+    pub calls: Vec<String>,
+}
+
+/// What the stack analysis needs beyond the code clang generates.
+#[derive(Clone, Debug, Default)]
+pub struct StackFacts {
+    pub externals: Vec<External>,
+    /// Each interrupt handler's C name and level; None when unmaskable.
+    pub handlers: Vec<(String, Option<i128>)>,
+    /// The region that holds the stack, its origin and its size.
+    pub region: (String, u64, u64),
+}
+
 /// One function to emit: a declaration, the specialization of the type
 /// that names it, and the values of its comptime parameters.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct FnKey {
-    decl: DeclId,
-    instance: Option<TypeId>,
-    bound: Vec<(String, Ty)>,
-    values: Vec<(String, Const)>,
+pub struct FnKey {
+    pub decl: DeclId,
+    pub instance: Option<TypeId>,
+    pub bound: Vec<(String, Ty)>,
+    pub values: Vec<(String, Const)>,
 }
 
 /// Where a value lives.
@@ -318,6 +341,7 @@ pub struct Gen {
     result: bool,
     file: String,
     unsupported: Vec<Unsupported>,
+    stack: StackFacts,
 }
 
 impl Gen {
@@ -383,6 +407,7 @@ impl Checker<'_> {
             result: false,
             file: String::new(),
             unsupported: Vec::new(),
+            stack: StackFacts::default(),
         };
         let root = self.root;
         let Some(Item::Decl(main)) = self.items[root].get("main").copied() else {
@@ -396,9 +421,23 @@ impl Checker<'_> {
         {
             g.unsupported.push(u);
         }
+        let mut before_memory = String::new();
+        if let Some(Item::Decl(hook)) = self.items[root].get("early_init").copied() {
+            let name =
+                self.fn_name(&mut g, FnKey { decl: hook, instance: None, bound: Vec::new(), values: Vec::new() });
+            before_memory = format!("    {name}();\n");
+        }
+        // Functions whose stack size an assertion reads exist on their own.
+        for (id, span) in self.measured.clone() {
+            if platform == Platform::Host {
+                g.unsupported.push(Unsupported { span, what: "@f.stack_size on the host".into() });
+            }
+            let instance = self.decls[id].owner.map(|owner| self.instantiate(owner, Vec::new()));
+            self.fn_name(&mut g, FnKey { decl: id, instance, bound: Vec::new(), values: Vec::new() });
+        }
         let linker_script = match platform {
             Platform::Host => None,
-            Platform::BareMetal => match self.linker_script() {
+            Platform::BareMetal => match self.linker_script(&mut g) {
                 Ok(script) => Some(script),
                 Err(u) => {
                     g.unsupported.push(u);
@@ -435,12 +474,49 @@ impl Checker<'_> {
         out.push_str(&g.functions);
         out.push_str(&panic);
         if platform == Platform::Host {
-            let _ = writeln!(out, "\nint main(void) {{\n    {entry}();\n}}");
+            let _ = writeln!(out, "\nint main(void) {{\n{before_memory}    {entry}();\n}}");
         } else {
             out.push_str(BARE_METAL);
+            let _ = writeln!(out, "\nvoid jack_before_memory(void) {{\n{before_memory}}}");
             let _ = writeln!(out, "\nJACK_NORETURN void jack_start(void) {{\n    {entry}();\n}}");
         }
+        self.collect_stack_facts(&mut g);
+        self.stack_facts = std::mem::take(&mut g.stack);
         Some((out, linker_script))
+    }
+
+    /// What the stack analysis needs beyond the C: the external functions
+    /// with their declared stack and callbacks.
+    fn collect_stack_facts(&mut self, g: &mut Gen) {
+        for (key, name) in g.names.clone() {
+            let entry = &self.decls[key.decl];
+            let module = entry.module;
+            let decl = entry.decl.clone();
+            if decl.qualifiers.external.is_none() {
+                continue;
+            }
+            let mut declared = 0;
+            let mut calls = Vec::new();
+            for (annotation, _) in &decl.qualifiers.annotations {
+                match annotation {
+                    ast::Annotation::Stack(e) => {
+                        let ctx = self.decl_ctx(key.decl);
+                        if let Const::Int(n) = self.in_ctx(ctx, |c| c.comptime_eval(e, Some(&Ty::usize()), "")) {
+                            declared = n as u64;
+                        }
+                    }
+                    ast::Annotation::Calls(names) => {
+                        for name in names {
+                            if let Some(Item::Decl(id)) = self.lookup_item(module, &name.name) {
+                                calls.push(self.plain_c_name(id));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            g.stack.externals.push(External { name, declared, calls });
+        }
     }
 
     /// The interrupt controller's table, from the root's `vectors` hook:
@@ -504,6 +580,10 @@ impl Checker<'_> {
                 Some(None) => (0, 1),
                 None => return unsupported(span, "a vector that is not an interrupt handler"),
             };
+            let level = (group0 == 0).then(|| (0xF0 - byte) / 16);
+            if !g.stack.handlers.iter().any(|(n, _)| *n == name) {
+                g.stack.handlers.push((name.clone(), level));
+            }
             handlers.push(name);
             priorities.push(byte.to_string());
             groups.push(group0.to_string());
@@ -523,7 +603,7 @@ impl Checker<'_> {
     }
 
     /// The linker script, from the root's `memory` hook (see "Memory map").
-    fn linker_script(&mut self) -> R<String> {
+    fn linker_script(&mut self, g: &mut Gen) -> R<String> {
         let nowhere = Span { start: 0, end: 0 };
         let root = self.root;
         let Some(Item::Decl(hook)) = self.items[root].get("memory").copied() else {
@@ -550,11 +630,38 @@ impl Checker<'_> {
             else {
                 return unsupported(span, "a region not known at compile time");
             };
+            if name == stack {
+                g.stack.region = (name.clone(), *origin as u64, *size as u64);
+            }
             let access = if *kind == 0 { "rx" } else { "rwx" };
             let _ = writeln!(memory, "    {name} ({access}) : ORIGIN = {origin:#x}, LENGTH = {size:#x}");
         }
         memory.push_str("}\n");
+        // What region("name") places: in a writable region, functions and
+        // initial values are copied there at startup.
         let mut extra = String::new();
+        let mut copies = String::from("QUAD(LOADADDR(.data)) QUAD(__data_start) QUAD(__data_end)");
+        let mut used: Vec<String> = (0..self.decls.len()).filter_map(|id| self.region_of(id)).map(|r| r.0).collect();
+        used.sort();
+        used.dedup();
+        for (region, writable) in self.regions().unwrap_or_default() {
+            if !used.contains(&region) {
+                continue;
+            }
+            let load = if writable { format!(" AT > {code}") } else { String::new() };
+            let _ = writeln!(
+                extra,
+                "    .region.{region} : ALIGN(16) {{ __region_{region}_start = .; *(.region.{region}.text) \
+                 *(.region.{region}.rodata) *(.region.{region}.data) . = ALIGN(16); __region_{region}_end = .; }} > {region}{load}\n    \
+                 .region.{region}.noinit (NOLOAD) : ALIGN(16) {{ *(.region.{region}.noinit) }} > {region}"
+            );
+            if writable {
+                let _ = write!(
+                    copies,
+                    " QUAD(LOADADDR(.region.{region})) QUAD(__region_{region}_start) QUAD(__region_{region}_end)"
+                );
+            }
+        }
         if let Some(Const::List(sections)) = fields.get(4) {
             for section in sections.iter() {
                 let Const::Struct(_, s) = section else { continue };
@@ -567,10 +674,11 @@ impl Checker<'_> {
             "/* Generated by jackc from the memory hook: do not edit. */\nENTRY(_start)\n{memory}\nSECTIONS\n{{\n    \
              .text : {{ KEEP(*(.text.start)) *(.text .text.*) }} > {code}\n    \
              .rodata : ALIGN(16) {{ *(.rodata .rodata.*) }} > {code}\n    \
+             .jack_copy : ALIGN(16) {{ __copy_start = .; {copies} __copy_end = .; }} > {code}\n    \
              .data : ALIGN(16) {{ __data_start = .; *(.data .data.*) . = ALIGN(16); __data_end = .; }} > {data} AT > {code}\n    \
-             __data_load = LOADADDR(.data);\n    \
              .bss (NOLOAD) : ALIGN(16) {{ __bss_start = .; *(.bss .bss.* COMMON) . = ALIGN(16); __bss_end = .; }} > {data}\n    \
              .noinit (NOLOAD) : ALIGN(16) {{ *(.noinit .noinit.*) }} > {data}\n{extra}    \
+             .jack_floor (NOLOAD) : {{ __stack_floor = .; }} > {stack}\n    \
              __stack_top = ORIGIN({stack}) + LENGTH({stack});\n    \
              /DISCARD/ : {{ *(.comment) *(.note .note.*) }}\n}}\n"
         ))
@@ -623,7 +731,7 @@ impl Checker<'_> {
         format!(
             "\nJACK_NORETURN void jack_panic_at(const char *message, uintptr_t length, const char *file, \
              uintptr_t file_length, uint32_t line) {{\n    (void)message; (void)length; (void)file; (void)file_length; \
-             (void)line;\n{body}{halt}}}\n"
+             (void)line;\n    static volatile uint8_t panicking;\n    if (!panicking) {{\n    panicking = 1;\n{body}    }}\n{halt}}}\n"
         )
     }
 
@@ -634,25 +742,38 @@ impl Checker<'_> {
         if let Some(name) = g.names.get(&key) {
             return name.clone();
         }
-        let decl = &self.decls[key.decl];
-        let q = &decl.decl.qualifiers;
-        let base = decl_name(&decl.decl).map(|n| n.name.clone()).unwrap_or_default();
-        let name = if let Some(symbol) = &q.external {
-            symbol.as_ref().map_or(base.clone(), |s| String::from_utf8_lossy(s).into_owned())
-        } else if let Some(symbol) = &q.export {
-            symbol.as_ref().map_or(base.clone(), |s| String::from_utf8_lossy(s).into_owned())
-        } else {
-            let module = mangle(&self.modules[decl.module].name);
-            let owner = decl.owner.and_then(|o| decl_name(&self.decls[o].decl)).map(|n| format!("{}_", n.name));
-            let special = key.instance.is_some_and(|i| !self.types[i].args.is_empty())
-                || !key.bound.is_empty()
-                || !key.values.is_empty();
-            let suffix = if special { format!("_s{}", g.names.len()) } else { String::new() };
-            format!("j_{module}_{}{base}{suffix}", owner.unwrap_or_default())
-        };
+        let special = key.instance.is_some_and(|i| !self.types[i].args.is_empty())
+            || !key.bound.is_empty()
+            || !key.values.is_empty();
+        let suffix = if special { format!("_s{}", g.names.len()) } else { String::new() };
+        let name = format!("{}{suffix}", self.plain_c_name(key.decl));
         g.names.insert(key.clone(), name.clone());
         g.queue.push(key);
         name
+    }
+
+    /// A function's C name, apart from its specialization: its symbol for
+    /// C, or a name made of its module, its type and its own.
+    pub fn plain_c_name(&self, id: DeclId) -> String {
+        let decl = &self.decls[id];
+        let q = &decl.decl.qualifiers;
+        let base = decl_name(&decl.decl).map(|n| n.name.clone()).unwrap_or_default();
+        if let Some(symbol) = q.external.as_ref().or(q.export.as_ref()) {
+            return symbol.as_ref().map_or(base, |s| String::from_utf8_lossy(s).into_owned());
+        }
+        let module = mangle(&self.modules[decl.module].name);
+        let owner = decl.owner.and_then(|o| decl_name(&self.decls[o].decl)).map(|n| format!("{}_", n.name));
+        format!("j_{module}_{}{base}", owner.unwrap_or_default())
+    }
+
+    /// The C attribute that places a function or a global in its region.
+    fn section_of(&mut self, g: &Gen, id: DeclId, kind: &str) -> String {
+        match self.region_of(id) {
+            Some((region, _)) if g.platform == Platform::BareMetal => {
+                format!(" __attribute__((section(\".region.{region}.{kind}\")))")
+            }
+            _ => String::new(),
+        }
     }
 
     /// An error's code: every error of the program is numbered once.
@@ -709,7 +830,7 @@ impl Checker<'_> {
         })
     }
 
-    fn is_blob(&self, ty: &Ty) -> bool {
+    pub fn is_blob(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Array(..) | Ty::StringN(_) => true,
             Ty::Named(id) => {
@@ -720,7 +841,7 @@ impl Checker<'_> {
     }
 
     /// The type of an expression, as the checker sees it here.
-    fn ty_of(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
+    pub fn ty_of(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
         let saved = self.diags.len();
         let flow = std::mem::take(&mut self.flow);
         let failures = self.failures.len();
@@ -733,7 +854,7 @@ impl Checker<'_> {
     }
 
     /// What a callee or a name denotes, without reporting.
-    fn val_of(&mut self, e: &Expr) -> Val {
+    pub fn val_of(&mut self, e: &Expr) -> Val {
         let saved = self.diags.len();
         let flow = std::mem::take(&mut self.flow);
         let failures = self.failures.len();
@@ -812,7 +933,14 @@ impl Checker<'_> {
             "{noreturn}{linkage}{cret} {name}({})",
             if cparams.is_empty() { "void".to_string() } else { cparams.join(", ") }
         );
-        let _ = writeln!(g.protos, "{signature};");
+        let mut attributes = self.section_of(g, key.decl, "text");
+        if !attributes.is_empty() {
+            attributes.push_str(" __attribute__((noinline))");
+        }
+        if self.measured.iter().any(|(id, _)| *id == key.decl) {
+            attributes.push_str(" __attribute__((used))");
+        }
+        let _ = writeln!(g.protos, "{signature}{attributes};");
         if external {
             return Ok(());
         }
@@ -890,7 +1018,7 @@ impl Checker<'_> {
         Ok(out)
     }
 
-    fn bind_local(&mut self, name: &ast::Ident, ty: Ty, mutable: bool, value: Option<Const>, kind: LocalKind) {
+    pub fn bind_local(&mut self, name: &ast::Ident, ty: Ty, mutable: bool, value: Option<Const>, kind: LocalKind) {
         if let Some(scope) = self.ctx.scopes.last_mut() {
             scope.insert(name.name.clone(), Binding::Local { ty, mutable, value, span: name.span, align: None, kind });
         }
@@ -922,11 +1050,17 @@ impl Checker<'_> {
                     return Ok(format!("{pad}const {ct} l_{} = {literal};\n", name.name));
                 }
                 let ct = self.ctype(g, &t, ty.span)?;
+                let align = match self.align_annotation(&decl.qualifiers.annotations) {
+                    Some(n) if self.layout(&t).is_some_and(|l| n > l.align) => format!("_Alignas({n}) "),
+                    _ => String::new(),
+                };
                 let code = match init {
-                    Some(Expr { kind: ExprKind::Undefined, .. }) | None => format!("{pad}{ct} l_{};\n", name.name),
+                    Some(Expr { kind: ExprKind::Undefined, .. }) | None => {
+                        format!("{pad}{align}{ct} l_{};\n", name.name)
+                    }
                     Some(init) => {
                         let value = self.gen_expr(g, init, Some(&t))?;
-                        format!("{pad}{ct} l_{} = {value};\n", name.name)
+                        format!("{pad}{align}{ct} l_{} = {value};\n", name.name)
                     }
                 };
                 self.bind_local(name, t, mutable, None, LocalKind::Local);
@@ -1390,10 +1524,10 @@ impl Checker<'_> {
                     Some(Item::Decl(id)) if matches!(self.decls[id].decl.kind, DeclKind::Var { .. }) => {
                         let global = self.global(g, id, e.span)?;
                         // Shared data is accessed as written, never cached:
-                        // one access when it fits in one.
-                        let scalar =
-                            !self.is_blob(&ty) && self.layout(&ty).is_some_and(|l| matches!(l.size, 1 | 2 | 4 | 8));
-                        let volatile = self.decls[id].decl.qualifiers.shared && scalar;
+                        // one access for each part that fits in one.
+                        let packed = matches!(&ty, Ty::Named(t) if self.types[*t].kind == TypeKind::Struct
+                            && self.struct_notes(*t).align == Some(1));
+                        let volatile = self.decls[id].decl.qualifiers.shared && !packed;
                         Ok(Place { base: Base::Mem(global), ty, sub: None, volatile, big: false })
                     }
                     _ => unsupported(e.span, format!("{name} as a place")),
@@ -1402,7 +1536,7 @@ impl Checker<'_> {
             ExprKind::Unary(UnaryOp::Deref, pointer) => {
                 let pty = self.ty_of(pointer, None);
                 let p = self.gen_expr(g, pointer, None)?;
-                let volatile = matches!(&pty, Ty::Pointer(q) if q.volatile);
+                let volatile = matches!(&pty, Ty::Pointer(q) if q.volatile || q.shared);
                 Ok(Place { base: Base::Mem(p), ty, sub: None, volatile, big: false })
             }
             ExprKind::Member(base, member) => {
@@ -1414,10 +1548,10 @@ impl Checker<'_> {
                             base: Base::Mem(ptr),
                             ty: p.to.clone(),
                             sub: None,
-                            volatile: p.volatile,
+                            volatile: p.volatile || p.shared,
                             big: false,
                         };
-                        (place, p.to.clone(), p.volatile)
+                        (place, p.to.clone(), p.volatile || p.shared)
                     }
                     _ => {
                         let place = self.gen_place(g, base)?;
@@ -1443,7 +1577,7 @@ impl Checker<'_> {
                             base: Base::Mem(format!("(({s}).ptr + (uintptr_t)({i}) * {es})")),
                             ty: p.to.clone(),
                             sub: None,
-                            volatile: p.volatile,
+                            volatile: p.volatile || p.shared,
                             big: false,
                         })
                     }
@@ -1464,7 +1598,7 @@ impl Checker<'_> {
                             base: Base::Mem(ptr),
                             ty: p.to.clone(),
                             sub: None,
-                            volatile: p.volatile,
+                            volatile: p.volatile || p.shared,
                             big: false,
                         };
                         self.element_place(g, &place, of, *n, &i, e.span)
@@ -1615,16 +1749,14 @@ impl Checker<'_> {
             Base::Mem(ptr) => ptr.clone(),
         };
         let ct = self.ctype(g, &place.ty, span)?;
-        let big = place.big as u8;
         if let Some(sub) = &place.sub {
             let c = sub.container;
-            let container =
-                if place.volatile { format!("jack_vld({ptr}, {c})") } else { format!("jack_ld({ptr}, {c}, {big})") };
+            let container = raw_load(place, &ptr, c);
             return Ok(format!("(({ct})jack_bits({container}, {c}, {}, {}))", sub.start, sub.width));
         }
         if self.is_blob(&place.ty) {
             let size = self.layout(&place.ty).map_or(1, |l| l.size);
-            if place.volatile {
+            if place.volatile && one_access(size) {
                 return Ok(format!(
                     "({{ {ct} jack_t; jack_st(jack_t.b, {size}, 0, jack_vld({ptr}, {size})); jack_t; }})"
                 ));
@@ -1632,15 +1764,14 @@ impl Checker<'_> {
             return Ok(format!("({{ {ct} jack_t; memcpy(&jack_t, {ptr}, {size}); jack_t; }})"));
         }
         let size = self.layout(&place.ty).map_or(8, |l| l.size);
-        let raw =
-            if place.volatile { format!("jack_vld({ptr}, {size})") } else { format!("jack_ld({ptr}, {size}, {big})") };
+        let raw = raw_load(place, &ptr, size);
         Ok(match &place.ty {
             Ty::Bool => format!("((uint8_t)({raw} != 0))"),
             Ty::Int { signed: true, bits } => format!("(({ct})(uint{bits}_t){raw})"),
             Ty::Float { exponent: 8, .. } => format!("jack_f32((uint32_t){raw})"),
             Ty::Float { .. } => format!("jack_f64({raw})"),
-            Ty::Pointer(_) => format!("jack_ld_ptr({ptr})"),
-            Ty::Named(id) if self.optional_pointer(*id) => format!("jack_ld_ptr({ptr})"),
+            Ty::Pointer(_) => format!("((uint8_t *)(uintptr_t){raw})"),
+            Ty::Named(id) if self.optional_pointer(*id) => format!("((uint8_t *)(uintptr_t){raw})"),
             Ty::Slice(_) | Ty::Str => {
                 format!("({{ jack_slice jack_t; memcpy(&jack_t, {ptr}, sizeof jack_t); jack_t; }})")
             }
@@ -1655,23 +1786,18 @@ impl Checker<'_> {
             Base::Scalar(name) => return Ok(format!("{name} = {value};")),
             Base::Mem(ptr) => ptr.clone(),
         };
-        let big = place.big as u8;
         if let Some(sub) = &place.sub {
             let c = sub.container;
-            let (ld, st) = if place.volatile {
-                (format!("jack_vld({ptr}, {c})"), format!("jack_vst({ptr}, {c}, jack_c)"))
-            } else {
-                (format!("jack_ld({ptr}, {c}, {big})"), format!("jack_st({ptr}, {c}, {big}, jack_c)"))
-            };
+            let (ld, st) = (raw_load(place, &ptr, c), raw_store(place, &ptr, c, "jack_c"));
             return Ok(format!(
-                "{{ uint64_t jack_c = {ld}; jack_c = jack_set_bits(jack_c, {c}, {}, {}, (uint64_t)({value})); {st}; }}",
+                "{{ uint64_t jack_c = {ld}; jack_c = jack_set_bits(jack_c, {c}, {}, {}, (uint64_t)({value})); {st} }}",
                 sub.start, sub.width
             ));
         }
         if self.is_blob(&place.ty) {
             let ct = self.ctype(g, &place.ty, span)?;
             let size = self.layout(&place.ty).map_or(1, |l| l.size);
-            if place.volatile {
+            if place.volatile && one_access(size) {
                 return Ok(format!(
                     "{{ {ct} jack_t = {value}; jack_vst({ptr}, {size}, jack_ld(jack_t.b, {size}, 0)); }}"
                 ));
@@ -1679,17 +1805,17 @@ impl Checker<'_> {
             return Ok(format!("{{ {ct} jack_t = {value}; memcpy({ptr}, &jack_t, {size}); }}"));
         }
         let size = self.layout(&place.ty).map_or(8, |l| l.size);
-        Ok(match &place.ty {
-            Ty::Pointer(_) => format!("jack_st_ptr({ptr}, {value});"),
-            Ty::Named(id) if self.optional_pointer(*id) => format!("jack_st_ptr({ptr}, {value});"),
+        let bits = match &place.ty {
             Ty::Slice(_) | Ty::Str => {
-                format!("{{ jack_slice jack_t = {value}; memcpy({ptr}, &jack_t, sizeof jack_t); }}")
+                return Ok(format!("{{ jack_slice jack_t = {value}; memcpy({ptr}, &jack_t, sizeof jack_t); }}"));
             }
-            Ty::Float { exponent: 8, .. } => format!("jack_st({ptr}, 4, {big}, jack_f32_bits({value}));"),
-            Ty::Float { .. } => format!("jack_st({ptr}, 8, {big}, jack_f64_bits({value}));"),
-            _ if place.volatile => format!("jack_vst({ptr}, {size}, (uint64_t)({value}));"),
-            _ => format!("jack_st({ptr}, {size}, {big}, (uint64_t)({value}));"),
-        })
+            Ty::Pointer(_) => format!("(uint64_t)(uintptr_t)({value})"),
+            Ty::Named(id) if self.optional_pointer(*id) => format!("(uint64_t)(uintptr_t)({value})"),
+            Ty::Float { exponent: 8, .. } => format!("jack_f32_bits({value})"),
+            Ty::Float { .. } => format!("jack_f64_bits({value})"),
+            _ => format!("(uint64_t)({value})"),
+        };
+        Ok(raw_store(place, &ptr, size, &bits))
     }
 
     /// The address of a place, as a `uint8_t*`.
@@ -1709,7 +1835,7 @@ impl Checker<'_> {
     /// compile time.
     fn global(&mut self, g: &mut Gen, id: DeclId, span: Span) -> R<String> {
         if let Some(name) = g.globals.get(&id) {
-            return Ok(name.clone());
+            return Ok(format!("((uint8_t *){name})"));
         }
         let decl = self.decls[id].decl.clone();
         let DeclKind::Var { name, .. } = &decl.kind else { return unsupported(span, "this global") };
@@ -1738,23 +1864,31 @@ impl Checker<'_> {
         };
         let storage = if constant { "static const" } else { "static" };
         let size = layout.size.max(1);
+        let ctx = self.decl_ctx(id);
+        let declared = self.in_ctx(ctx, |c| c.align_annotation(&decl.qualifiers.annotations));
+        let align = layout.align.max(declared.unwrap_or(1));
+        let kind = match (&init, constant) {
+            (None, _) => "noinit",
+            (_, true) => "rodata",
+            _ => "data",
+        };
+        let mut section = self.section_of(g, id, kind);
         let _ = match init {
             Some(bytes) => {
                 let list: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
                 writeln!(
                     g.data,
-                    "{storage} _Alignas({}) uint8_t {cname}[{size}] = {{{}}};",
-                    layout.align,
+                    "{storage} _Alignas({align}) uint8_t {cname}[{size}]{section} = {{{}}};",
                     list.join(", ")
                 )
             }
-            // Startup does not zero it (see "Initialization").
-            None if g.platform == Platform::BareMetal => writeln!(
-                g.data,
-                "static _Alignas({}) uint8_t {cname}[{size}] __attribute__((section(\".noinit\")));",
-                layout.align
-            ),
-            None => writeln!(g.data, "static _Alignas({}) uint8_t {cname}[{size}];", layout.align),
+            None => {
+                // Startup does not zero it (see "Initialization").
+                if g.platform == Platform::BareMetal && section.is_empty() {
+                    section = " __attribute__((section(\".noinit\")))".into();
+                }
+                writeln!(g.data, "static _Alignas({align}) uint8_t {cname}[{size}]{section};")
+            }
         };
         Ok(format!("((uint8_t *){cname})"))
     }
@@ -2604,7 +2738,8 @@ impl Checker<'_> {
         match builtin {
             Builtin::Assert => {
                 let [arg] = args else { return unsupported(e.span, "this assert") };
-                if !g.assertions {
+                // The build checks it once the code exists.
+                if !g.assertions || super::expr::reads_stack_size(arg) {
                     return Ok("((void)0)".into());
                 }
                 let c = self.gen_expr(g, arg, Some(&Ty::Bool))?;
@@ -2807,6 +2942,29 @@ fn join_tests(tests: &[String]) -> String {
         [] => "1".into(),
         [one] => one.clone(),
         _ => tests.iter().map(|t| format!("({t})")).collect::<Vec<_>>().join(" || "),
+    }
+}
+
+/// Whether one load or store reads or writes this many bytes.
+fn one_access(size: u64) -> bool {
+    matches!(size, 1 | 2 | 4 | 8)
+}
+
+/// The bytes of a place as an integer, in the place's byte order; through a
+/// volatile or shared place, in one access.
+fn raw_load(place: &Place, ptr: &str, size: u64) -> String {
+    match (place.volatile && one_access(size), place.big) {
+        (true, false) => format!("jack_vld({ptr}, {size})"),
+        (true, true) => format!("jack_swap(jack_vld({ptr}, {size}), {size})"),
+        (false, big) => format!("jack_ld({ptr}, {size}, {})", big as u8),
+    }
+}
+
+fn raw_store(place: &Place, ptr: &str, size: u64, value: &str) -> String {
+    match (place.volatile && one_access(size), place.big) {
+        (true, false) => format!("jack_vst({ptr}, {size}, {value});"),
+        (true, true) => format!("jack_vst({ptr}, {size}, jack_swap({value}, {size}));"),
+        (false, big) => format!("jack_st({ptr}, {size}, {}, {value});", big as u8),
     }
 }
 

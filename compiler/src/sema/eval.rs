@@ -1290,6 +1290,8 @@ impl Checker<'_> {
             (Ty::Int { .. } | Ty::Bits(_) | Ty::Char, Ty::Pointer(_), Const::Pointer(address)) => {
                 result(Const::Int(*address as i128))
             }
+            // Runtime code converts it like any pointer.
+            (Ty::Int { .. }, _, Const::Address(_)) if mode == Mode::Fold => Err(Stop::Unknown),
             (Ty::Int { .. }, _, Const::Address(_)) => {
                 Err(self.fail_error("an address is not known at compile time: the linker fixes it".into(), span))
             }

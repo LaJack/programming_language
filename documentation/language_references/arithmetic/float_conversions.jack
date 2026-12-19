@@ -18,3 +18,5 @@ u8 f = u8.from(large) catch 255;   // fails with ConversionError.out_of_range
 // Other rounding goes through the standard library first
 f32 middle = 2.5;
 i32 g = i32.from(std.math.round(middle)) catch 0;  // 3: halfway rounds away from zero
+f32 floor = std.math.floor(down);  // -3.0
+f32 ceil = std.math.ceil(down);    // -2.0

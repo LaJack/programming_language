@@ -873,9 +873,14 @@ division by zero, indices and shift amounts.
 differences. They are never checked, so that a checked build does not panic on
 correct code.
 
-Saturating and checked arithmetic are in the standard library, not operators:
-`std.math.add_saturate(a, b)`, and `std.math.add_checked(a, b)`, which fails
-with `std.math.ArithmeticError.overflow`.
+Saturating and checked arithmetic are in the standard library, not operators.
+`std.math.add_saturate(a, b)`, `sub_saturate` and `mul_saturate` give the
+nearest value that the type holds. `std.math.add_checked(a, b)`, `sub_checked`
+and `mul_checked` fail with `std.math.ArithmeticError.overflow`. Both operands
+are integers of the same type, which is also the type of the result; as with
+operators, a literal takes the type of the other operand. They behave the same
+in every build. They are calls, so they are evaluated at compile time only in a
+compile-time context.
 
 [source]
 ----
@@ -989,8 +994,14 @@ include::{ex}/arithmetic/conversions.jack[]
 Toward a floating-point type, `from` rounds to nearest, as IEEE 754 specifies,
 and never fails: a value too large becomes an infinity. Toward an integer, it
 rounds toward zero and fails on NaN or a value out of range. Other rounding
-goes through the standard library first, such as `std.math.round`, which
-rounds halfway cases away from zero.
+goes through the standard library first: `std.math.round` rounds to the nearest
+whole number, halfway cases away from zero, `floor` rounds down, `ceil` up and
+`trunc` toward zero. They take a value of any floating-point type and give a
+value of the same type. They never fail: infinities and NaN stay as they are,
+and a result of zero keeps the sign of the operand.
+
+Floating-point operations at compile time round to the type of their result, as
+they do on the target.
 
 [source]
 ----

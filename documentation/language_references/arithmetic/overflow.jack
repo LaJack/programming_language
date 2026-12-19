@@ -16,4 +16,5 @@ comptime u8 e = 200 +% 100;  // 44: wrapping is not an error at compile time
 
 // Saturating and checked arithmetic are in the standard library
 u8 level = std.math.add_saturate(a, 100);  // 255
+i8 low = std.math.mul_saturate(-100, 2);   // -128
 u8 total = std.math.add_checked(a, 100) catch 255;  // fails with std.math.ArithmeticError.overflow

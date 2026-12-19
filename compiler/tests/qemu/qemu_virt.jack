@@ -2,6 +2,8 @@
 // Cortex-A72 and a GICv3: its memory map, its interrupts, its UART (a PL011),
 // its GPIO (a PL061) and its timers. Added to every program of tests/qemu.
 
+import std.arch.aarch64;
+
 // QEMU loads the image in RAM, which starts at 0x4000_0000; the first MiB
 // is left to the device tree.
 public comptime std.layout.Memory memory_map = std.layout.Memory {
@@ -67,11 +69,28 @@ public extern stack(16) usize code_address();
 public extern stack(64) void execute(usize address);
 public extern stack(16) void poke(usize address);
 
-// The generic timers, counting at 62.5 MHz (qemu_virt.c)
-public extern stack(16) void virtual_timer_start(u32 ticks);
-public extern stack(16) void virtual_timer_stop();
-public extern stack(16) void physical_timer_start(u32 ticks);
-public extern stack(16) void physical_timer_stop();
+// The generic timers, counting at 62.5 MHz: an interrupt after `ticks`
+public void virtual_timer_start(u32 ticks) {
+    aarch64.write_register("cntv_tval_el0", b64.from(u64.from(ticks)));
+    aarch64.write_register("cntv_ctl_el0", 0x1);
+    std.arch.instruction_synchronization_barrier();
+}
+
+public void virtual_timer_stop() {
+    aarch64.write_register("cntv_ctl_el0", 0x0);
+    std.arch.instruction_synchronization_barrier();
+}
+
+public void physical_timer_start(u32 ticks) {
+    aarch64.write_register("cntp_tval_el0", b64.from(u64.from(ticks)));
+    aarch64.write_register("cntp_ctl_el0", 0x1);
+    std.arch.instruction_synchronization_barrier();
+}
+
+public void physical_timer_stop() {
+    aarch64.write_register("cntp_ctl_el0", 0x0);
+    std.arch.instruction_synchronization_barrier();
+}
 
 // The GICv3 the standard library's startup configures from the vectors hook
 public comptime usize gic_distributor = 0x0800_0000;

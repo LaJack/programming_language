@@ -40,17 +40,20 @@ milestone 6 settled:
 - priorities map to GIC priority registers, level n being 0xF0 - 16n, and
   unmaskable handlers are the GIC's group 0, the fast interrupts;
 - startup sets the stack pointer itself and parks the secondary cores until
-  multi-core is specified; it runs at EL1 under QEMU.
+  multi-core is specified. It runs at EL1, entered at EL1 (QEMU) or at EL2
+  (U-Boot), whose MMU and caches it turns off first. It does not run as the
+  firmware, at EL3.
 
 Still open, for the board and for later milestones:
 
-- the exception level: EL3 or EL2 on the board, depending on its firmware;
+- unmaskable handlers on the board: TF-A keeps the GIC's group 0, so there
+  are no fast interrupts. `critical` could raise the GIC's priority mask
+  instead of masking interrupts in the processor, as Linux does for its
+  pseudo-NMI. Until then, startup panics on such a program;
 - there is no flash: code and immutable globals live in DRAM, read-only only
   once the MMU is on;
-- startup turns the MMU on, at EL1 only. On the board it must also deal with
-  an MMU and caches the firmware left on, and with `SMPEN` in
-  `CPUECTLR_EL1`, which the A72 needs set for its caches and which lower
-  levels may not be allowed to write;
+- `SMPEN` in `CPUECTLR_EL1`, which the A72 needs set for its caches: startup
+  trusts the firmware to have set it, as TF-A does;
 - memory shared with a DMA engine is cached: whether the LX2160A keeps it
   coherent, or the memory map needs an uncached kind of region, is to settle.
 
@@ -286,12 +289,8 @@ From `compiler/`:
     `critical` does not mask) and preemption (a level 2 handler preempts a
     level 1 one). The chip support library is tests/qemu/qemu_virt.jack,
     with C for the PSCI call and the timers' system registers.
-  - Still to do: startup is assembly and C that the compiler emits, until
-    the standard library writes it in Jack with intrinsics. On the
-    LX2160A, startup must also handle the exception level the board boots
-    in, and its GIC's addresses. The generator reports, as a compile
-    error, what it does not support yet (most of it done since, see
-    "Generator gaps").
+  - The generator reports, as a compile error, what it does not support yet
+    (most of it done since, see "Generator gaps").
   - A parser defect seen on the way: `void out() {}` (`out` is a keyword)
     reports its error on the next declaration's `public`.
 - **Milestone 7 done** (2026-12-19): whole-program analyses, in
@@ -369,4 +368,25 @@ From `compiler/`:
     integer literals, had wrong bytes; modules of `std` the compiler provides
     were not recognized through an import (`import std.atomic;`), and
     `std.atomic` accepted names it does not have.
-- Next: the LX2160A board, and startup in Jack.
+- **Startup in Jack** (2026-12-19): memory initialization, the MMU, the GIC,
+  the dispatch and the report of exceptions are std/startup_a72.jack, module
+  `std.startup`, compiled into programs for the A72. runtime/a72.h keeps what
+  cannot be Jack: the entry point, up to a stack at EL1, and saving the
+  registers at an exception. The linker script gives the addresses
+  (`__jack_image`), the generator the lines of the vectors hook
+  (`jack_interrupts`) and the only call of the handlers (`jack_run_handler`).
+  - `std.arch.aarch64`: system registers and cache maintenance. The timers of
+    tests/qemu/qemu_virt.jack use it instead of C.
+  - Each program of tests/qemu runs twice: started by QEMU at EL1, and by
+    tests/firmware, which does what TF-A and U-Boot do: EL3, then the program
+    at EL2 with the MMU and caches on, group 0 kept, a timer running, and
+    garbage in memory. QEMU does not model the caches themselves.
+  - boards/lx2160ardb: memory map, console and a first program for the
+    LX2160A-RDB (rev 2, U-Boot, console on UART1). Built by the tests, its
+    logic tried on QEMU, not on the board.
+- Known to be slow: the generator reads and writes integers in memory byte by
+  byte (`jack_ld`, `jack_st`), as it does not know that an address is aligned,
+  and the A72 is compiled with `-mstrict-align`. Places should carry their
+  alignment.
+- Next: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
+  that 0x9000_0000 to 0x9400_0000 is free.

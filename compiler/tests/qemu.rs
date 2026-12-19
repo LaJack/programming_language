@@ -4,11 +4,12 @@
 //! tests/qemu/qemu_virt.jack, and its C part, are added to each. Without
 //! ld.lld or QEMU, the generated C is only compiled.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use jackc::build::{build_a72, run_qemu, sources};
+use jackc::build::{Run, build_a72, run_qemu, sources};
 use jackc::sema::SourceFile;
+use jackc::stack::elf_symbol;
 
 /// The chip support library every program uses.
 fn library() -> Vec<SourceFile> {
@@ -44,15 +45,78 @@ fn compile_only(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn run(dir: &Path) -> Result<(), String> {
-    let image = build_a72(dir, library(), &[qemu_dir().join("qemu_virt.c")]).map_err(|e| e.join("\n"))?;
-    let run = run_qemu(&image.elf, 10).map_err(|e| e.join("\n"))?;
+/// Runs a program twice: started by QEMU at EL1, then by a firmware at EL2.
+fn run(dir: &Path, firmware: &Path) -> Result<(), String> {
+    let build = |extra| build_a72(dir, extra, &[qemu_dir().join("qemu_virt.c")]).map_err(|e| e.join("\n"));
     let expected = std::fs::read_to_string(dir.join("expected.txt")).unwrap_or_default();
-    let output = String::from_utf8_lossy(&run.stdout);
-    if output != expected || run.status != 0 {
-        return Err(format!("expected:\n{expected}\ngot (status {}):\n{output}", run.status));
+    let check = |how: &str, expected: &str, run: Run| {
+        let output = String::from_utf8_lossy(&run.stdout);
+        if output != expected || run.status != 0 {
+            return Err(format!("{how}: expected:\n{expected}\ngot (status {}):\n{output}", run.status));
+        }
+        Ok(())
+    };
+    let image = build(library())?;
+    check("at EL1", &expected, run_qemu(&image.elf, 10).map_err(|e| e.join("\n"))?)?;
+    // This one has an unmaskable handler, for a fast interrupt: a firmware
+    // keeps those, and startup says so.
+    if dir.ends_with("interrupts") {
+        return Ok(());
     }
-    Ok(())
+    check("after a firmware", &expected, run_after_firmware(&image.elf, firmware))
+}
+
+/// Builds tests/firmware, which does what a board's firmware does before it
+/// starts a program.
+fn firmware(dir: &Path) -> PathBuf {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/firmware/firmware.c");
+    let (object, elf) = (dir.join("firmware.o"), dir.join("firmware.elf"));
+    let compiled = Command::new("clang")
+        .args(["--target=aarch64-none-elf", "-mcpu=cortex-a72", "-O2", "-ffreestanding", "-fno-builtin"])
+        .args(["-mstrict-align", "-Wall", "-Wextra", "-Werror", "-c", "-o"])
+        .args([&object, &source])
+        .status();
+    assert!(compiled.unwrap().success());
+    let linked = Command::new("ld.lld").args(["-Ttext=0x46000000", "-o"]).args([&elf, &object]).status();
+    assert!(linked.unwrap().success());
+    elf
+}
+
+/// Runs an image after the firmware, on a machine with EL3 and EL2. What
+/// startup must zero or write, the firmware fills with garbage.
+fn run_after_firmware(elf: &Path, firmware: &Path) -> Run {
+    let image = std::fs::read(elf).unwrap();
+    let symbol = |name: &str| elf_symbol(&image, name).unwrap();
+    let (start, end) = (symbol("__bss_start"), symbol("__tables_end"));
+    let output = Command::new("timeout")
+        .args(["10", "qemu-system-aarch64", "-M", "virt,gic-version=3,secure=on,virtualization=on"])
+        .args(["-cpu", "cortex-a72", "-m", "128M", "-display", "none", "-monitor", "none", "-serial", "stdio"])
+        .args(["-semihosting", "-device", &format!("loader,file={}", elf.display())])
+        .args(["-device", &format!("loader,addr=0x45ff0000,data={start:#x},data-len=8")])
+        .args(["-device", &format!("loader,addr=0x45ff0008,data={end:#x},data-len=8")])
+        .args(["-device", &format!("loader,file={},cpu-num=0", firmware.display())])
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.is_empty(), "{errors}");
+    Run { stdout: output.stdout, status: output.status.code().unwrap_or(-1) }
+}
+
+/// A directory for a test's files, removed with it.
+struct Work(PathBuf);
+
+impl Work {
+    fn new(name: &str) -> Work {
+        let dir = std::env::temp_dir().join(format!("jackc-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Work(dir)
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 #[test]
@@ -68,14 +132,50 @@ fn qemu_programs() {
     let mut dirs: Vec<_> =
         std::fs::read_dir(qemu_dir()).unwrap().flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
     dirs.sort();
-    let failures: Vec<String> = dirs
-        .iter()
-        .filter_map(|dir| {
-            let result = if full { run(dir) } else { compile_only(dir) };
-            result.err().map(|e| format!("{}:\n{e}", dir.file_name().unwrap().to_string_lossy()))
-        })
-        .collect();
+    let work = Work::new("firmware");
+    let firmware = if full { firmware(&work.0) } else { PathBuf::new() };
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let runs: Vec<_> = dirs
+            .iter()
+            .map(|dir| {
+                let firmware = &firmware;
+                let name = dir.file_name().unwrap().to_string_lossy();
+                (name, scope.spawn(move || if full { run(dir, firmware) } else { compile_only(dir) }))
+            })
+            .collect();
+        runs.into_iter().filter_map(|(name, run)| run.join().unwrap().err().map(|e| format!("{name}:\n{e}"))).collect()
+    });
     assert!(failures.is_empty(), "\n{}\n", failures.join("\n\n"));
+}
+
+/// The LX2160A's programs are built here, and run on the board only.
+#[test]
+fn board_programs() {
+    if !(available("clang") && available("ld.lld")) {
+        eprintln!("clang or ld.lld is missing: the board's programs are not built");
+        return;
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("boards/lx2160ardb");
+    let image = build_a72(&dir, Vec::new(), &[]).map_err(|e| e.join("\n")).unwrap();
+    // U-Boot enters the image at its first byte.
+    assert_eq!(elf_symbol(&std::fs::read(image.elf).unwrap(), "_start"), Some(0x9000_0000));
+}
+
+/// The functions of `std.arch.aarch64`, as the checker sees them.
+#[test]
+fn system_registers() {
+    let map = "import qemu_virt; import std.arch.aarch64; comptime std.layout.Memory memory = qemu_virt.memory_map;";
+    let cases = [
+        ("_ = aarch64.read_register(\"Vbar\");", "a register's name is in lowercase"),
+        ("aarch64.read_register(\"vbar_el1\");", "the result is not used"),
+        ("aarch64.write_register(\"vbar_el1\");", "write_register takes 2 arguments, found 1"),
+        ("aarch64.write_register(\"vbar_el1\", true);", "expected b64, found bool"),
+        ("aarch64.flush();", "std.arch.aarch64 has no declaration flush"),
+    ];
+    for (code, message) in cases {
+        let error = build_error(&format!("{map} never main() {{ {code} loop {{ }} }}"), "");
+        assert!(error.contains(message), "{code}\nexpected {message:?}, got {error:?}");
+    }
 }
 
 /// The error of building a program made of one main.jack and a C file;
@@ -220,4 +320,24 @@ fn forbidden_accesses() {
             });
         }
     });
+}
+
+/// The fast interrupts belong to the firmware when there is one: a program
+/// with an unmaskable handler stops at startup, and says why.
+#[test]
+fn unmaskable_after_a_firmware() {
+    if !(available("clang") && available("ld.lld") && available("qemu-system-aarch64")) {
+        eprintln!("clang, ld.lld or QEMU is missing: the firmware is not tried");
+        return;
+    }
+    let work = Work::new("unmaskable");
+    let program = work.0.join("program");
+    std::fs::create_dir_all(&program).unwrap();
+    let main = std::fs::read_to_string(qemu_dir().join("interrupts/main.jack")).unwrap()
+        + "\nnever panic_handler(in PanicInfo* info) { std.io.stdout.print(info.message); qemu_virt.qemu_power_off(); }\n";
+    std::fs::write(program.join("main.jack"), main).unwrap();
+    let image = build_a72(&program, library(), &[qemu_dir().join("qemu_virt.c")]).map_err(|e| e.join("\n")).unwrap();
+    let run = run_after_firmware(&image.elf, &firmware(&work.0));
+    let output = String::from_utf8_lossy(&run.stdout).into_owned();
+    assert_eq!(output, "an unmaskable handler needs the fast interrupts, which the firmware keeps");
 }

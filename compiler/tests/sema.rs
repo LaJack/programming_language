@@ -284,5 +284,9 @@ fn imported_std_modules() {
     rejects("import std.atomic; shared u32 n = 0; void f() { _ = atomic.add(&n, true); }", "expected u32, found bool");
     rejects("import std.atomic as a; shared u32 n = 0; void f() { a.add(&n, 1); }", "the result is not used");
     rejects("import std.arch; void f() { arch.wait_for_interrupt(1); }", "takes no argument");
+    rejects(
+        "void f() { std.arch.aarch64.invalidate_instructions(); }",
+        "std.arch.aarch64 does not exist on this target",
+    );
     rejects("shared u32 n = 0; void f() { _ = std.atomic.ad(&n, 1); }", "std.atomic has no declaration ad");
 }

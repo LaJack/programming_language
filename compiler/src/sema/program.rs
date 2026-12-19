@@ -1559,7 +1559,8 @@ impl Checker<'_> {
         }
         for id in 0..self.decls.len() {
             let entry = &self.decls[id].decl;
-            let held = entry.qualifiers.export.is_some() || self.held_by_c.contains(&id);
+            let standard = self.modules[self.decls[id].module].name.starts_with("std.");
+            let held = entry.qualifiers.export.is_some() && !standard || self.held_by_c.contains(&id);
             if held
                 && !called.contains(&id)
                 && matches!(entry.kind, DeclKind::Function { .. })

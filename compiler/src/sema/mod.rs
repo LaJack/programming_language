@@ -41,26 +41,21 @@ pub struct ModuleInput {
 
 const PRELUDE: &str = include_str!("../../std/prelude.jack");
 
-/// The modules of the standard library written in Jack, after the prelude.
-const STD_MODULES: &[(&str, &str)] =
-    &[("std.layout", include_str!("../../std/layout.jack")), ("std.math", include_str!("../../std/math.jack"))];
+/// The standard library written in Jack: the prelude, module 0, then its
+/// modules.
+const STD_MODULES: &[(&str, &str)] = &[
+    ("std.prelude", PRELUDE),
+    ("std.layout", include_str!("../../std/layout.jack")),
+    ("std.math", include_str!("../../std/math.jack")),
+];
 
-/// The prelude, module 0, then the standard library's modules.
-fn standard_modules() -> Vec<ModuleInput> {
-    let mut modules = Vec::new();
-    for (name, text) in [("std.prelude", PRELUDE)].iter().chain(STD_MODULES) {
-        let mut diags = Vec::new();
-        let ast = parse(text, 0, text.len(), Mode::Module, &mut diags);
-        assert!(diags.is_empty(), "{name} does not parse: {diags:?}");
-        modules.push(ModuleInput { name: name.to_string(), ast, snippet: false });
-    }
-    modules
-}
+/// The startup of a Cortex-A72, only in programs built for it.
+const STARTUP_A72: (&str, &str) = ("std.startup", include_str!("../../std/startup_a72.jack"));
 
 /// The root: `main`, or the first module of the program.
 fn root_of(all: &[ModuleInput]) -> usize {
-    let first = 1 + STD_MODULES.len();
-    all.iter().position(|m| m.name == "main").unwrap_or(first.min(all.len() - 1))
+    let first = all.iter().position(|m| !m.name.starts_with("std.")).unwrap_or(all.len() - 1);
+    all.iter().position(|m| m.name == "main").unwrap_or(first)
 }
 
 /// Program hooks: declared by the root module only.
@@ -103,32 +98,38 @@ pub fn build_program(
     stack_sizes: &HashMap<String, u64>,
 ) -> BuildOutput {
     ty::set_target(target);
+    // The standard library comes first, and its files are read like the
+    // program's.
+    let startup = (platform == cgen::Platform::BareMetal).then_some(&STARTUP_A72);
+    let files: Vec<(&str, String, &str)> = STD_MODULES
+        .iter()
+        .chain(startup)
+        .map(|(name, text)| (*name, format!("{}.jack", name.replace('.', "/")), *text))
+        .chain(files.iter().map(|f| (f.name.as_str(), f.path.clone(), f.text.as_str())))
+        .collect();
     let mut text = String::new();
     let mut ranges = Vec::new();
-    for file in files {
+    for (_, _, file) in &files {
         let start = text.len();
-        text.push_str(&file.text);
+        text.push_str(file);
         text.push('\n');
         ranges.push((start, text.len()));
     }
     let mut diags = Vec::new();
     let mut modules = Vec::new();
-    for (file, (start, end)) in files.iter().zip(&ranges) {
+    for ((name, _, _), (start, end)) in files.iter().zip(&ranges) {
         let ast = parse(&text, *start, *end, Mode::Module, &mut diags);
-        modules.push(ModuleInput { name: file.name.clone(), ast, snippet: false });
+        modules.push(ModuleInput { name: name.to_string(), ast, snippet: false });
     }
     let mut c = None;
     let mut linker_script = None;
     let mut stack_facts = cgen::StackFacts::default();
     let mut measured = Vec::new();
     if diags.is_empty() {
-        let mut all = standard_modules();
-        let standard = all.len();
-        all.extend(modules);
-        let root = root_of(&all);
-        let mut checker = Checker::new(all, root, &mut diags);
+        let root = root_of(&modules);
+        let mut checker = Checker::new(modules, root, &mut diags);
         checker.source_text = text.clone().into();
-        checker.module_starts = std::iter::repeat_n(usize::MAX, standard).chain(ranges.iter().map(|r| r.0)).collect();
+        checker.module_starts = ranges.iter().map(|r| r.0).collect();
         checker.stack_sizes = stack_sizes.clone();
         checker.collect();
         checker.check_all();
@@ -148,7 +149,7 @@ pub fn build_program(
             let index = ranges.iter().position(|(s, e)| d.span.start >= *s && d.span.start < *e).unwrap_or(0);
             let (start, _) = ranges.get(index).copied().unwrap_or((0, 0));
             let line = text[start..d.span.start.min(text.len())].matches('\n').count() + 1;
-            let path = files.get(index).map_or("?", |f| f.path.as_str());
+            let path = files.get(index).map_or("?", |f| f.1.as_str());
             format!("{path}:{line}: error: {}", d.message)
         })
         .collect();
@@ -159,7 +160,11 @@ pub fn build_program(
 /// module otherwise.
 pub fn check_program(modules: Vec<ModuleInput>, diags: &mut Vec<Diagnostic>) -> Vec<Evaluated> {
     ty::set_target(ty::REFERENCE);
-    let mut all = standard_modules();
+    let mut all = Vec::new();
+    for (name, text) in STD_MODULES {
+        let ast = parse(text, 0, text.len(), Mode::Module, diags);
+        all.push(ModuleInput { name: name.to_string(), ast, snippet: false });
+    }
     all.extend(modules);
     let root = root_of(&all);
     let mut checker = Checker::new(all, root, diags);

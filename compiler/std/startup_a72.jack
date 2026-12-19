@@ -1,0 +1,479 @@
+// std.startup on a Cortex-A72: what runs between reset and main, and what
+// dispatches interrupts (see "Startup" and "Vector table" in the reference).
+//
+// The processor enters through a few instructions of assembly, which no
+// language can replace: they reach EL1 and set the stack pointer, and they
+// save the registers when an exception happens (runtime/a72.h). They call
+// the exported functions below, in this order:
+//
+//     early_init, if the program declares it
+//     initialize_memory
+//     turn_on_mmu
+//     start_interrupts
+//     main
+
+import std.arch.aarch64;
+
+// ------------------------------------------- what the linker script gives
+
+// Bytes to copy from where the image holds them to where they are used
+struct Copy {
+    usize from;
+    usize start;
+    usize end;
+}
+
+enum Content : b2 {
+    data = 0b00,
+    code = 0b01,
+    constants = 0b10,
+    foreign = 0b11,  // sections of C objects: code or data, not known
+}
+
+struct Range {
+    usize start;
+    usize end;
+    RangeKind kind;
+}
+
+struct RangeKind : b64 {
+    b62;
+    Content content;
+}
+
+// Where a table is, and how many elements it has
+struct Table {
+    usize address;
+    usize count;
+}
+
+struct Image {
+    Table copies;        // of Copy
+    Table ranges;        // of Range: the regions, then the parts that differ
+    usize zeroed_start;  // mut globals without an initial value
+    usize zeroed_end;
+    usize tables_start;  // room for the page tables
+    usize tables_end;
+    usize stack_top;
+}
+
+extern("__jack_image") Image image;
+
+// ------------------------------------------------------------------ memory
+
+// A slice of memory, from its address
+T[] slice_at(comptime type T, usize address, usize length) {
+    match (Optional(T*).from(address)) {
+        Optional(T*).some(T* first) => return T[].init(first, length),
+        Optional(T*).none => panic("nothing is at address 0"),
+    }
+}
+
+in Copy[] copies() {
+    return slice_at(Copy, image.copies.address, image.copies.count);
+}
+
+u64[] words(usize start, usize end) {
+    return slice_at(u64, start, (end - start) / 8);
+}
+
+export("jack_initialize_memory") void initialize_memory() {
+    for (Copy copy : copies()) {
+        u64[] to = words(copy.start, copy.end);
+        in u64[] from = words(copy.from, copy.from + (copy.end - copy.start));
+        for (usize i : 0..to.length) {
+            to[i] = from[i];
+        }
+    }
+    for (u64* word : words(image.zeroed_start, image.zeroed_end)) {
+        *word = 0;
+    }
+    // Some of what was copied may be code
+    std.arch.data_synchronization_barrier();
+    aarch64.invalidate_instructions();
+    std.arch.data_synchronization_barrier();
+    std.arch.instruction_synchronization_barrier();
+}
+
+// --------------------------------------------------------------------- MMU
+
+// The program's memory is mapped where it is. The ranges of the image are
+// normal, cached memory; what is in none is device memory, strictly ordered
+// and never executed. An entry of a first level table covers 1 GiB, of a
+// second level one 2 MiB, of a third level one a page of 4 KiB.
+
+enum Access : b2 { write = 0b00, write_unprivileged = 0b01, read = 0b10, read_unprivileged = 0b11 }
+enum Sharing : b2 { none = 0b00, reserved = 0b01, outer = 0b10, inner = 0b11 }
+
+// Indices in the MAIR register, which turn_on_mmu writes
+comptime b3 device_memory = 0b000;
+comptime b3 normal_memory = 0b001;
+
+// What an entry says of its memory. Its address and its kind are added to it
+struct Attributes : b64 {
+    b9;
+    b2 never_execute;  // by EL0, which is not used, and by EL1
+    b42;
+    bool accessed;     // false would be a fault at the first access
+    Sharing sharing;
+    Access access;
+    b1;
+    b3 memory;
+    b2;
+}
+
+comptime Attributes as_device = Attributes {
+    never_execute = 0b11,
+    accessed = true,
+    sharing = Sharing.none,
+    access = Access.write,
+    memory = device_memory,
+};
+comptime Attributes as_foreign = Attributes {
+    never_execute = 0b00,
+    accessed = true,
+    sharing = Sharing.inner,
+    access = Access.write,
+    memory = normal_memory,
+};
+comptime Attributes as_data = Attributes { ..as_foreign, never_execute = 0b11 };
+comptime Attributes as_code = Attributes { ..as_foreign, access = Access.read };
+comptime Attributes as_constants = Attributes { ..as_data, access = Access.read };
+
+// The kinds of entries: a block maps memory at the first two levels, a page
+// at the third; a table is the next level
+comptime b64 kind_mask = 0x3;
+comptime b64 is_block = 0x1;
+comptime b64 is_page = 0x3;
+comptime b64 is_table = 0x3;
+comptime b64 address_mask = 0x0000_FFFF_FFFF_F000;
+
+comptime usize entries = 512;
+comptime usize page = 4096;
+comptime usize table_size = entries * 8;
+comptime usize gibibyte = 1024 * 1024 * 1024;
+
+// The tables not used yet, from image.tables_start; the first one is the
+// first level
+mut usize next_table = 0;
+
+b64[] table_at(usize address) {
+    return slice_at(b64, address, entries);
+}
+
+usize new_table() {
+    usize table = next_table;
+    if (table == image.tables_end) {
+        panic("too many page tables");
+    }
+    next_table += table_size;
+    return table;
+}
+
+// Replaces a block with a table that maps the same memory, in entries of
+// `size` bytes; returns the table's entry
+b64 split(b64 block, usize size) {
+    usize table = new_table();
+    b64 kind = if (size == page) is_page else is_block;
+    for (usize i, b64* entry : table_at(table)) {
+        *entry = (block & ~kind_mask) | b64.from(i * size) | kind;
+    }
+    return b64.from(table) | is_table;
+}
+
+// Maps whole pages. The blocks already there are split where the range ends
+// inside them
+void map(usize from, usize end, Attributes attributes) {
+    mut usize start = from;
+    while (start < end) {
+        mut usize table = image.tables_start;
+        mut usize size = gibibyte;
+        loop {
+            b64* entry = &table_at(table)[start / size % entries];
+            if (start % size == 0 && end - start >= size) {
+                *entry = b64.from(attributes) | b64.from(start) | (if (size == page) is_page else is_block);
+                break;
+            }
+            size /= entries;
+            if (*entry & kind_mask == is_block) {
+                *entry = split(*entry, size);
+            }
+            table = usize.from(*entry & address_mask);
+        }
+        start += size;
+    }
+}
+
+// Drops what the data cache holds of memory written while it was off
+void forget(usize start, usize end) {
+    // Bits 19 to 16 of CTR_EL0: the words of 4 bytes in the smallest line,
+    // as a power of two
+    usize line = usize.from(4) << usize.from(aarch64.read_register("ctr_el0") >> 16 & 0xF);
+    mut usize address = start / line * line;
+    while (address < end) {
+        aarch64.invalidate_data(address);
+        address += line;
+    }
+}
+
+// Turns on the MMU and the caches. `stack` is the stack pointer: what is
+// above it was written while the caches were off
+export("jack_turn_on_mmu") void turn_on_mmu(usize stack) {
+    next_table = image.tables_start;
+    for (usize i, b64* entry : table_at(new_table())) {
+        *entry = b64.from(as_device) | b64.from(i * gibibyte) | is_block;
+    }
+    for (Range range : slice_at(Range, image.ranges.address, image.ranges.count)) {
+        map(range.start, range.end, match (range.kind.content) {
+            Content.data => as_data,
+            Content.code => as_code,
+            Content.constants => as_constants,
+            Content.foreign => as_foreign,
+        });
+    }
+    std.arch.data_synchronization_barrier();
+    for (Copy copy : copies()) {
+        forget(copy.start, copy.end);
+    }
+    forget(image.zeroed_start, image.zeroed_end);
+    forget(image.tables_start, image.tables_end);
+    forget(stack - 1024, image.stack_top);
+
+    // Device memory, neither gathered, reordered nor acknowledged early;
+    // and normal memory, write-back, allocated on reads and writes
+    aarch64.write_register("mair_el1", 0x0000_0000_0000_FF00);
+    Translation translation = Translation {
+        physical_size = PhysicalAddresses.from(aarch64.read_register("id_aa64mmfr0_el1")).size,
+        upper_disabled = true,
+        lower_sharing = Sharing.inner,
+        lower_outer = 0b01,
+        lower_inner = 0b01,
+        lower_unused_bits = 0b01_1001,
+    };
+    aarch64.write_register("tcr_el1", b64.from(translation));
+    aarch64.write_register("ttbr0_el1", b64.from(image.tables_start));
+    std.arch.data_synchronization_barrier();
+    std.arch.instruction_synchronization_barrier();
+    aarch64.invalidate_translations();
+    aarch64.invalidate_instructions();
+    std.arch.data_synchronization_barrier();
+    std.arch.instruction_synchronization_barrier();
+    // Bit 0 is the MMU, bit 2 the data cache, bit 12 the instruction cache
+    aarch64.write_register("sctlr_el1", aarch64.read_register("sctlr_el1") | 0x1005);
+    std.arch.instruction_synchronization_barrier();
+}
+
+struct PhysicalAddresses : b64 {
+    b61;
+    b3 size;
+}
+
+// TCR_EL1: 39-bit addresses in pages of 4 KiB, from the tables of the lower
+// half, which are in normal memory. The upper half is not used
+struct Translation : b64 {
+    b29;
+    b3 physical_size;
+    b8;
+    bool upper_disabled;
+    b9;
+    Sharing lower_sharing;
+    b2 lower_outer;        // 0b01 is write-back memory
+    b2 lower_inner;
+    b2;
+    b6 lower_unused_bits;  // 25: 64 - 39
+}
+
+// -------------------------------------------------------------- interrupts
+
+// The vectors hook, as the compiler gives it: how each line of the GIC is
+// configured. A line without a handler is unused
+enum Use : b8 { unused = 0x00, maskable = 0x01, unmaskable = 0x02 }
+
+struct Line {
+    Use use;
+    u8 priority;
+}
+
+struct Interrupts {
+    usize distributor;
+    usize redistributor;
+    Table lines;  // of Line
+}
+
+extern("jack_interrupts") Interrupts interrupts;
+
+// Calls the handler of a line, if it has one
+extern("jack_run_handler") stack(16) void run_handler(u32 line);
+
+// The GICv3's registers for its lines: lines 32 and above are in the
+// distributor, those below in the redistributor of each core
+struct Distributor {
+    GicControl control;      // 0x0000
+    b32 features;            // 0x0004
+    b32[30];
+    b32[32] group;           // 0x0080
+    b32[32] enable;          // 0x0100
+    b32[32] disable;         // 0x0180
+    b32[32];
+    b32[32] forget_pending;  // 0x0280
+    b32[64];
+    u8[1024] priority;       // 0x0400
+    b32[5632];
+    b64[1020] route;         // 0x6000
+}
+
+assert(@Distributor.size == 0x6000 + 1020 * 8);
+
+struct GicControl : b32 {
+    bool write_pending;
+    b24;
+    bool single_security;  // false when the firmware keeps group 0 to itself
+    b1;
+    bool affinity_routing;
+    b2;
+    bool enable_group1;
+    bool enable_group0;
+}
+
+struct Redistributor {
+    b32[5];
+    Waker waker;  // 0x0014
+}
+
+struct Waker : b32 {
+    b29;
+    bool asleep;
+    bool sleep;
+    b1;
+}
+
+volatile T* device_at(comptime type T, usize address) {
+    match (Optional(volatile T*).from(address)) {
+        Optional(volatile T*).some(volatile T* device) => return device,
+        Optional(volatile T*).none => panic("nothing is at address 0"),
+    }
+}
+
+// Configures each line that has a handler and turns the others off: the
+// firmware may have left some on
+export("jack_start_interrupts") void start_interrupts() {
+    in Line[] lines = slice_at(Line, interrupts.lines.address, interrupts.lines.count);
+    if (lines.length == 0) {
+        return;
+    }
+    volatile Distributor* distributor = device_at(Distributor, interrupts.distributor);
+    volatile Redistributor* redistributor = device_at(Redistributor, interrupts.redistributor);
+    volatile Distributor* private_lines = device_at(Distributor, interrupts.redistributor + 0x1_0000);
+
+    redistributor.waker = Waker { ..redistributor.waker, sleep = false };
+    while (redistributor.waker.asleep) {
+    }
+    aarch64.write_register("icc_sre_el1", aarch64.read_register("icc_sre_el1") | 0x1);
+    std.arch.instruction_synchronization_barrier();
+    aarch64.write_register("icc_pmr_el1", 0xFF);
+    aarch64.write_register("icc_bpr1_el1", 0x0);
+    distributor.control = GicControl { write_pending = false, single_security = false, affinity_routing = true, enable_group1 = true, enable_group0 = true };
+    wait_for(distributor);
+
+    bool fast = distributor.control.single_security;
+    usize groups = usize.from(u32.from(distributor.features) % 32) + 1;
+    for (usize i : 0..groups) {
+        volatile Distributor* owner = if (i == 0) private_lines else distributor;
+        owner.disable[i] = 0xFFFF_FFFF;
+        owner.forget_pending[i] = 0xFFFF_FFFF;
+    }
+    wait_for(distributor);
+    for (usize id, Line line : lines) {
+        if (line.use == Use.unused) {
+            continue;
+        }
+        if (line.use == Use.unmaskable && !fast) {
+            panic("an unmaskable handler needs the fast interrupts, which the firmware keeps");
+        }
+        volatile Distributor* owner = if (id < 32) private_lines else distributor;
+        b32 bit = b32.from(u32.from(1) << id % 32);
+        b32 others = owner.group[id / 32] & ~bit;
+        owner.group[id / 32] = if (line.use == Use.unmaskable) others else others | bit;
+        owner.priority[id] = line.priority;
+        if (id >= 32) {
+            distributor.route[id] = 0x0;  // core 0
+        }
+        owner.enable[id / 32] = bit;
+    }
+    if (fast) {
+        aarch64.write_register("icc_bpr0_el1", 0x0);
+        aarch64.write_register("icc_igrpen0_el1", 0x1);
+    }
+    aarch64.write_register("icc_igrpen1_el1", 0x1);
+    std.arch.instruction_synchronization_barrier();
+}
+
+void wait_for(in volatile Distributor* distributor) {
+    while (distributor.control.write_pending) {
+    }
+}
+
+// The lines of the GIC end at 1019: above, there is no interrupt to run
+u32 line_of(b64 acknowledged) {
+    return u32.truncate(u64.from(acknowledged & 0xFF_FFFF));
+}
+
+// The interrupts that critical masks, in the DAIF register
+comptime b64 maskable = 0x80;
+
+// An interrupt: its handler runs with higher priorities enabled; the GIC
+// signals only those while it runs
+export("jack_interrupt") void interrupt_happened() {
+    b64 acknowledged = aarch64.read_register("icc_iar1_el1");
+    u32 line = line_of(acknowledged);
+    if (line >= 1020) {
+        return;
+    }
+    b64 masked = aarch64.read_register("daif");
+    aarch64.write_register("daif", masked & ~maskable);
+    run_handler(line);
+    aarch64.write_register("daif", masked);
+    aarch64.write_register("icc_eoir1_el1", acknowledged);
+}
+
+// A fast interrupt: an unmaskable handler
+export("jack_fast_interrupt") void fast_interrupt_happened() {
+    b64 acknowledged = aarch64.read_register("icc_iar0_el1");
+    u32 line = line_of(acknowledged);
+    if (line >= 1020) {
+        return;
+    }
+    run_handler(line);
+    aarch64.write_register("icc_eoir0_el1", acknowledged);
+}
+
+// -------------------------------------------------------------- exceptions
+
+// ESR_EL1: why an exception happened
+struct Syndrome : b64 {
+    b32;
+    b6 class;
+    b19;
+    bool write;  // for data accesses, as what follows
+    b4 fault;
+    b2 level;
+}
+
+// An exception that is not an interrupt: says what happened, and where
+export("jack_unexpected") never unexpected_exception() {
+    Syndrome syndrome = Syndrome.from(aarch64.read_register("esr_el1"));
+    usize code = usize.from(aarch64.read_register("elr_el1"));
+    usize address = usize.from(aarch64.read_register("far_el1"));
+    if (syndrome.class == 0b10_0001) {
+        panic(string(80).format(f"cannot execute memory, by the code at 0x{code:x}").text());
+    }
+    if (syndrome.class == 0b10_0101) {
+        string(40) what = match (syndrome.fault) {
+            0b0011 => if (syndrome.write) string(40).format("write to read-only memory") else string(40).format("access denied"),
+            0b1000 => string(40).format("misaligned access"),
+            else => string(40).format("access to memory that does not answer"),
+        };
+        panic(string(128).format(f"{what} 0x{address:x}, by the code at 0x{code:x}").text());
+    }
+    panic(string(80).format(f"unexpected exception, by the code at 0x{code:x}").text());
+}

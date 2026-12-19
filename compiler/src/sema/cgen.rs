@@ -29,312 +29,9 @@ use crate::source::Span;
 
 const RUNTIME: &str = include_str!("../../runtime/jack.h");
 
-/// What a bare-metal AArch64 program needs before `main`: the standard
-/// library's startup, written in assembly until it is written in Jack (see
-/// "Startup"), and the memory functions C code calls.
-const BARE_METAL: &str = r#"
-/* What the linker script defines. */
-extern const uint64_t __maps_start[], __maps_end[], __copy_start[], __copy_end[];
-extern uint64_t __bss_start[], __bss_end[], __stack_top[];
-
-/* Startup: core 0 runs, the others wait; the stack is set, the FP/SIMD
- * unit enabled, early_init runs if the program declares it, initial values
- * are copied and the rest zeroed, the MMU and the caches are turned on, then
- * main runs. */
-__asm__(
-    ".section .text.start, \"ax\"\n"
-    ".global _start\n"
-    "_start:\n"
-    "    mrs x0, mpidr_el1\n"
-    "    and x0, x0, #0xff\n"
-    "    cbz x0, 2f\n"
-    "1:  wfe\n"
-    "    b 1b\n"
-    "2:  ldr x0, =__stack_top\n"
-    "    mov sp, x0\n"
-    "    mov x0, #(3 << 20)\n"
-    "    msr cpacr_el1, x0\n"
-    "    isb\n"
-    "    ldr x0, =jack_exception_vectors\n"
-    "    msr vbar_el1, x0\n"
-    "    isb\n"
-    "    bl jack_before_memory\n"
-    "    bl jack_memory_init\n"
-    "    mov x0, sp\n"
-    "    bl jack_mmu_init\n"
-    "    bl jack_interrupts_init\n"
-    "    msr daifclr, #3\n"
-    "    bl jack_start\n"
-    "7:  wfe\n"
-    "    b 7b\n"
-    ".text\n");
-
-/* The exception vector table: interrupts go to the GIC's dispatch, anything
- * else is unexpected. An entry saves the registers a C function may change,
- * and the return state, so that a higher priority can preempt it. */
-#define JACK_SAVE \
-    "    sub sp, sp, #768\n" \
-    "    stp x0, x1, [sp, #0]\n    stp x2, x3, [sp, #16]\n    stp x4, x5, [sp, #32]\n" \
-    "    stp x6, x7, [sp, #48]\n    stp x8, x9, [sp, #64]\n    stp x10, x11, [sp, #80]\n" \
-    "    stp x12, x13, [sp, #96]\n    stp x14, x15, [sp, #112]\n    stp x16, x17, [sp, #128]\n" \
-    "    stp x18, x29, [sp, #144]\n    str x30, [sp, #160]\n" \
-    "    mrs x0, elr_el1\n    mrs x1, spsr_el1\n    stp x0, x1, [sp, #176]\n" \
-    "    mrs x0, fpsr\n    mrs x1, fpcr\n    stp x0, x1, [sp, #192]\n" \
-    "    stp q0, q1, [sp, #256]\n    stp q2, q3, [sp, #288]\n    stp q4, q5, [sp, #320]\n" \
-    "    stp q6, q7, [sp, #352]\n    stp q8, q9, [sp, #384]\n    stp q10, q11, [sp, #416]\n" \
-    "    stp q12, q13, [sp, #448]\n    stp q14, q15, [sp, #480]\n    stp q16, q17, [sp, #512]\n" \
-    "    stp q18, q19, [sp, #544]\n    stp q20, q21, [sp, #576]\n    stp q22, q23, [sp, #608]\n" \
-    "    stp q24, q25, [sp, #640]\n    stp q26, q27, [sp, #672]\n    stp q28, q29, [sp, #704]\n" \
-    "    stp q30, q31, [sp, #736]\n"
-#define JACK_RESTORE \
-    "    ldp q0, q1, [sp, #256]\n    ldp q2, q3, [sp, #288]\n    ldp q4, q5, [sp, #320]\n" \
-    "    ldp q6, q7, [sp, #352]\n    ldp q8, q9, [sp, #384]\n    ldp q10, q11, [sp, #416]\n" \
-    "    ldp q12, q13, [sp, #448]\n    ldp q14, q15, [sp, #480]\n    ldp q16, q17, [sp, #512]\n" \
-    "    ldp q18, q19, [sp, #544]\n    ldp q20, q21, [sp, #576]\n    ldp q22, q23, [sp, #608]\n" \
-    "    ldp q24, q25, [sp, #640]\n    ldp q26, q27, [sp, #672]\n    ldp q28, q29, [sp, #704]\n" \
-    "    ldp q30, q31, [sp, #736]\n" \
-    "    ldp x0, x1, [sp, #192]\n    msr fpsr, x0\n    msr fpcr, x1\n" \
-    "    ldp x0, x1, [sp, #176]\n    msr elr_el1, x0\n    msr spsr_el1, x1\n" \
-    "    ldp x0, x1, [sp, #0]\n    ldp x2, x3, [sp, #16]\n    ldp x4, x5, [sp, #32]\n" \
-    "    ldp x6, x7, [sp, #48]\n    ldp x8, x9, [sp, #64]\n    ldp x10, x11, [sp, #80]\n" \
-    "    ldp x12, x13, [sp, #96]\n    ldp x14, x15, [sp, #112]\n    ldp x16, x17, [sp, #128]\n" \
-    "    ldp x18, x29, [sp, #144]\n    ldr x30, [sp, #160]\n" \
-    "    add sp, sp, #768\n    eret\n"
-#define JACK_UNEXPECTED "    .balign 128\n    b jack_unexpected\n"
-
-__asm__(
-    ".section .text.vectors, \"ax\"\n"
-    ".balign 2048\n"
-    "jack_exception_vectors:\n"
-    JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED
-    JACK_UNEXPECTED
-    "    .balign 128\n    b jack_irq_entry\n"
-    "    .balign 128\n    b jack_fiq_entry\n"
-    JACK_UNEXPECTED
-    JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED
-    JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED
-    "jack_irq_entry:\n" JACK_SAVE "    bl jack_irq\n" JACK_RESTORE
-    "jack_fiq_entry:\n" JACK_SAVE "    bl jack_fiq\n" JACK_RESTORE
-    ".text\n");
-
-#define JACK_SYSREG_READ(name) ({ uint64_t jack_v; __asm__ volatile("mrs %0, " name : "=r"(jack_v)); jack_v; })
-#define JACK_SYSREG_WRITE(name, v) __asm__ volatile("msr " name ", %0" : : "r"((uint64_t)(v)) : "memory")
-#define JACK_ICC_SRE_EL1 "S3_0_C12_C12_5"
-#define JACK_ICC_PMR_EL1 "S3_0_C4_C6_0"
-#define JACK_ICC_BPR1_EL1 "S3_0_C12_C12_3"
-#define JACK_ICC_BPR0_EL1 "S3_0_C12_C8_3"
-#define JACK_ICC_IGRPEN0_EL1 "S3_0_C12_C12_6"
-#define JACK_ICC_IGRPEN1_EL1 "S3_0_C12_C12_7"
-#define JACK_ICC_IAR0_EL1 "S3_0_C12_C8_0"
-#define JACK_ICC_EOIR0_EL1 "S3_0_C12_C8_1"
-#define JACK_ICC_IAR1_EL1 "S3_0_C12_C12_0"
-#define JACK_ICC_EOIR1_EL1 "S3_0_C12_C12_1"
-
-static inline JACK_UNUSED void jack_mmio32(uint64_t address, uint32_t value) {
-    *(volatile uint32_t *)(uintptr_t)address = value;
-}
-
-static inline JACK_UNUSED uint32_t jack_mmio32_read(uint64_t address) {
-    return *(volatile uint32_t *)(uintptr_t)address;
-}
-
-/* Configures the GICv3 from the table: each handler's group, priority and
- * routing to core 0, then enables its line. */
-void jack_interrupts_init(void) {
-    if (JACK_VECTORS == 0) return;
-    uint64_t sgi = JACK_GICR + 0x10000;
-    jack_mmio32(JACK_GICR + 0x14, jack_mmio32_read(JACK_GICR + 0x14) & ~2u);
-    while (jack_mmio32_read(JACK_GICR + 0x14) & 4u) {
-    }
-    JACK_SYSREG_WRITE(JACK_ICC_SRE_EL1, JACK_SYSREG_READ(JACK_ICC_SRE_EL1) | 1);
-    __asm__ volatile("isb");
-    JACK_SYSREG_WRITE(JACK_ICC_PMR_EL1, 0xff);
-    JACK_SYSREG_WRITE(JACK_ICC_BPR0_EL1, 0);
-    JACK_SYSREG_WRITE(JACK_ICC_BPR1_EL1, 0);
-    jack_mmio32(JACK_GICD, (1u << 4) | (1u << 1) | 1u);
-    while (jack_mmio32_read(JACK_GICD) & (1u << 31)) {
-    }
-    for (unsigned id = 0; id < JACK_VECTORS; id++) {
-        if (jack_vectors[id] == 0) continue;
-        uint32_t bit = 1u << (id % 32);
-        uint32_t group1 = jack_group0[id] ? 0 : bit;
-        if (id < 32) {
-            jack_mmio32(sgi + 0x80, (jack_mmio32_read(sgi + 0x80) & ~bit) | group1);
-            *(volatile uint8_t *)(uintptr_t)(sgi + 0x400 + id) = jack_priority[id];
-            jack_mmio32(sgi + 0x100, bit);
-        } else {
-            uint64_t group = JACK_GICD + 0x80 + 4 * (id / 32);
-            jack_mmio32(group, (jack_mmio32_read(group) & ~bit) | group1);
-            *(volatile uint8_t *)(uintptr_t)(JACK_GICD + 0x400 + id) = jack_priority[id];
-            *(volatile uint64_t *)(uintptr_t)(JACK_GICD + 0x6000 + 8 * id) = 0;
-            jack_mmio32(JACK_GICD + 0x100 + 4 * (id / 32), bit);
-        }
-    }
-    JACK_SYSREG_WRITE(JACK_ICC_IGRPEN0_EL1, 1);
-    JACK_SYSREG_WRITE(JACK_ICC_IGRPEN1_EL1, 1);
-    __asm__ volatile("isb");
-}
-
-/* An interrupt: its handler runs with higher priorities enabled; the GIC
- * signals only those while it runs. */
-void jack_irq(void) {
-    uint64_t iar = JACK_SYSREG_READ(JACK_ICC_IAR1_EL1);
-    uint32_t id = (uint32_t)(iar & 0xffffff);
-    if (id >= 1020) return;
-    if (id < JACK_VECTORS && jack_vectors[id]) {
-        __asm__ volatile("msr daifclr, #2" : : : "memory");
-        jack_vectors[id]();
-        __asm__ volatile("msr daifset, #2" : : : "memory");
-    }
-    JACK_SYSREG_WRITE(JACK_ICC_EOIR1_EL1, iar);
-}
-
-/* A fast interrupt: an unmaskable handler. */
-void jack_fiq(void) {
-    uint64_t iar = JACK_SYSREG_READ(JACK_ICC_IAR0_EL1);
-    uint32_t id = (uint32_t)(iar & 0xffffff);
-    if (id >= 1020) return;
-    if (id < JACK_VECTORS && jack_vectors[id]) jack_vectors[id]();
-    JACK_SYSREG_WRITE(JACK_ICC_EOIR0_EL1, iar);
-}
-
-/* An exception that is not an interrupt: says what happened, and where. */
-void jack_unexpected(void) {
-    uint64_t syndrome = JACK_SYSREG_READ("esr_el1");
-    unsigned class = (unsigned)(syndrome >> 26) & 63;
-    const char *what = "unexpected exception";
-    int address = 0;
-    if (class == 0x21) {
-        what = "cannot execute memory";
-    } else if (class == 0x25) {
-        address = 1;
-        unsigned fault = (unsigned)syndrome & 0x3c;
-        what = fault == 0x0c  ? (syndrome >> 6 & 1 ? "write to read-only memory" : "access denied")
-               : fault == 0x20 ? "misaligned access"
-                               : "access to memory that does not answer";
-    }
-    static uint8_t text[96];
-    jack_slice message = {text, 0};
-    const uint8_t *c = (const uint8_t *)what;
-    while (*c) text[message.len++] = *c++;
-    if (address) {
-        jack_append(&message, (jack_slice){(uint8_t *)" 0x", 3});
-        message.len += jack_fmt_u(text + message.len, JACK_SYSREG_READ("far_el1"), 16, 0);
-    }
-    jack_append(&message, (jack_slice){(uint8_t *)", by the code at 0x", 19});
-    message.len += jack_fmt_u(text + message.len, JACK_SYSREG_READ("elr_el1"), 16, 0);
-    jack_panic_at((const char *)text, message.len, "startup", 7, 0);
-}
-
-/* ---------------------------------------------------------------- MMU */
-
-/* The program's memory, mapped where it is. Each range of the memory map is
- * normal, cached memory; what is in none is device memory, strictly ordered
- * and never executed. Level 1 entries cover 1 GiB, level 2 entries 2 MiB,
- * level 3 entries a page of 4 KiB; a block is split where a range ends. */
-#define JACK_PAGE 4096ull
-#define JACK_NEVER_EXECUTE (3ull << 53)
-#define JACK_ACCESSED (1ull << 10)
-#define JACK_NORMAL (JACK_ACCESSED | 3ull << 8 | 1ull << 2) /* inner shareable, attribute 1 */
-#define JACK_READ_ONLY (2ull << 6)
-
-static uint64_t jack_tables[JACK_TABLES][512] __attribute__((aligned(4096), section(".jack_tables")));
-static unsigned jack_tables_used;
-
-/* A new table that maps what an entry of the level above did. */
-static uint64_t jack_split(uint64_t entry, uint64_t step, int pages) {
-    if (jack_tables_used == JACK_TABLES) jack_panic("too many page tables", 20, "startup", 0);
-    volatile uint64_t *table = jack_tables[jack_tables_used++];
-    for (unsigned i = 0; i < 512; i++) table[i] = ((entry & ~3ull) + i * step) | (pages ? 3 : 1);
-    return (uint64_t)(uintptr_t)table | 3;
-}
-
-static void jack_map(uint64_t start, uint64_t end, uint64_t attributes) {
-    while (start < end) {
-        volatile uint64_t *entry = &jack_tables[0][start >> 30 & 511];
-        uint64_t size = 1ull << 30;
-        if (start % size == 0 && end - start >= size) {
-            *entry = start | attributes | 1;
-            start += size;
-            continue;
-        }
-        if ((*entry & 3) == 1) *entry = jack_split(*entry, 1ull << 21, 0);
-        entry = (volatile uint64_t *)(uintptr_t)(*entry & 0xfffffffff000ull) + (start >> 21 & 511);
-        size = 1ull << 21;
-        if (start % size == 0 && end - start >= size) {
-            *entry = start | attributes | 1;
-            start += size;
-            continue;
-        }
-        if ((*entry & 3) == 1) *entry = jack_split(*entry, JACK_PAGE, 1);
-        entry = (volatile uint64_t *)(uintptr_t)(*entry & 0xfffffffff000ull) + (start >> 12 & 511);
-        *entry = start | attributes | 3;
-        start += JACK_PAGE;
-    }
-}
-
-/* Drops what the caches may hold of memory written while they were off. */
-static void jack_invalidate(uint64_t start, uint64_t end) {
-    uint64_t line = 4ull << (JACK_SYSREG_READ("ctr_el0") >> 16 & 15);
-    for (start &= ~(line - 1); start < end; start += line) __asm__ volatile("dc ivac, %0" : : "r"(start));
-}
-
-void jack_mmu_init(uint64_t stack) {
-    /* Start, end and kind of each range, in the order they are mapped. */
-    static const uint64_t kinds[] = {
-        JACK_NORMAL | JACK_NEVER_EXECUTE,                  /* data */
-        JACK_NORMAL | JACK_READ_ONLY,                      /* code */
-        JACK_NORMAL | JACK_READ_ONLY | JACK_NEVER_EXECUTE, /* constants */
-        JACK_NORMAL,                                       /* sections of C objects */
-    };
-    jack_tables_used = 1;
-    for (uint64_t i = 0; i < 512; i++) {
-        *(volatile uint64_t *)&jack_tables[0][i] = i << 30 | JACK_ACCESSED | JACK_NEVER_EXECUTE | 1;
-    }
-    for (const uint64_t *map = __maps_start; map < __maps_end; map += 3) jack_map(map[0], map[1], kinds[map[2]]);
-    __asm__ volatile("dsb sy");
-    for (const uint64_t *copy = __copy_start; copy < __copy_end; copy += 3) jack_invalidate(copy[1], copy[2]);
-    jack_invalidate((uintptr_t)__bss_start, (uintptr_t)__bss_end);
-    jack_invalidate((uintptr_t)jack_tables, (uintptr_t)jack_tables + sizeof jack_tables);
-    jack_invalidate(stack - 1024, (uintptr_t)__stack_top);
-    /* Attribute 0 is device memory, nGnRnE; attribute 1 write-back memory. */
-    JACK_SYSREG_WRITE("mair_el1", 0xff00);
-    /* 39-bit addresses, 4 KiB pages, cached inner shareable tables; the
-     * upper half is not used. */
-    uint64_t physical = JACK_SYSREG_READ("id_aa64mmfr0_el1") & 7;
-    JACK_SYSREG_WRITE("tcr_el1", 25ull | 1ull << 8 | 1ull << 10 | 3ull << 12 | 1ull << 23 | physical << 32);
-    JACK_SYSREG_WRITE("ttbr0_el1", (uintptr_t)jack_tables);
-    __asm__ volatile("dsb sy\n\tisb\n\ttlbi vmalle1\n\tic iallu\n\tdsb sy\n\tisb");
-    JACK_SYSREG_WRITE("sctlr_el1", JACK_SYSREG_READ("sctlr_el1") | 1ull << 0 | 1ull << 2 | 1ull << 12);
-    __asm__ volatile("isb");
-}
-
-/* Copies the initial values of mut globals and the functions placed in RAM,
- * from the table the linker script builds, and zeroes the rest. */
-void jack_memory_init(void) {
-    for (const uint64_t *entry = __copy_start; entry < __copy_end; entry += 3) {
-        const volatile uint64_t *from = (const volatile uint64_t *)entry[0];
-        volatile uint64_t *to = (volatile uint64_t *)entry[1];
-        volatile uint64_t *end = (volatile uint64_t *)entry[2];
-        while (to < end) *to++ = *from++;
-    }
-    for (volatile uint64_t *p = __bss_start; p < __bss_end; p++) *p = 0;
-    __asm__ volatile("dsb sy\n\tic iallu\n\tdsb sy\n\tisb");
-}
-
-void *memcpy(void *destination, const void *source, size_t n) {
-    uint8_t *d = destination;
-    const uint8_t *s = source;
-    while (n--) *d++ = *s++;
-    return destination;
-}
-
-void *memset(void *destination, int value, size_t n) {
-    uint8_t *d = destination;
-    while (n--) *d++ = (uint8_t)value;
-    return destination;
-}
-"#;
+/// The part of the A72's startup that is not Jack, and the memory functions
+/// C code calls. The rest is std/startup_a72.jack.
+const A72_RUNTIME: &str = include_str!("../../runtime/a72.h");
 
 /// A construct the generator does not handle yet.
 pub struct Unsupported {
@@ -486,8 +183,6 @@ pub struct Gen {
     file: String,
     unsupported: Vec<Unsupported>,
     stack: StackFacts,
-    /// How many page tables the memory map can take.
-    page_tables: usize,
 }
 
 impl Gen {
@@ -561,7 +256,6 @@ impl Checker<'_> {
             file: String::new(),
             unsupported: Vec::new(),
             stack: StackFacts::default(),
-            page_tables: 0,
         };
         let root = self.root;
         let Some(Item::Decl(main)) = self.items[root].get("main").copied() else {
@@ -642,8 +336,8 @@ impl Checker<'_> {
         if platform == Platform::Host {
             let _ = writeln!(out, "\nint main(void) {{\n{before_memory}    {entry}();\n}}");
         } else {
-            let _ = writeln!(out, "\n#define JACK_TABLES {}", g.page_tables);
-            out.push_str(BARE_METAL);
+            out.push('\n');
+            out.push_str(A72_RUNTIME);
             let _ = writeln!(out, "\nvoid jack_before_memory(void) {{\n{before_memory}}}");
             let _ = writeln!(out, "\nJACK_NORETURN void jack_start(void) {{\n    {entry}();\n}}");
         }
@@ -693,11 +387,7 @@ impl Checker<'_> {
     fn gen_interrupts(&mut self, g: &mut Gen) -> R<()> {
         let root = self.root;
         let Some(Item::Decl(hook)) = self.items[root].get("vectors").copied() else {
-            g.data.push_str(
-                "#define JACK_VECTORS 0\nstatic void (*const jack_vectors[1])(void) = {0};\n\
-                 static const uint8_t jack_priority[1] = {0};\nstatic const uint8_t jack_group0[1] = {0};\n\
-                 #define JACK_GICD 0\n#define JACK_GICR 0\n",
-            );
+            Self::interrupt_table(g, 0, 0, &[]);
             return Ok(());
         };
         let span = self.decls[hook].decl.span;
@@ -718,14 +408,10 @@ impl Checker<'_> {
         let distributor = address(self, "gic_distributor")?;
         let redistributor = address(self, "gic_redistributor")?;
         let entries = Self::table_entries(&value);
-        let mut handlers = Vec::new();
-        let mut priorities = Vec::new();
-        let mut groups = Vec::new();
+        let mut lines = Vec::new();
         for entry in &entries {
             let Some(decl) = *entry else {
-                handlers.push("0".to_string());
-                priorities.push("0".to_string());
-                groups.push("0".to_string());
+                lines.push(("0".to_string(), 0, 0));
                 continue;
             };
             let name = self.fn_name(g, FnKey { decl, instance: None, bound: Vec::new(), values: Vec::new() });
@@ -751,22 +437,30 @@ impl Checker<'_> {
             if !g.stack.handlers.iter().any(|(n, _)| *n == name) {
                 g.stack.handlers.push((name.clone(), level));
             }
-            handlers.push(name);
-            priorities.push(byte.to_string());
-            groups.push(group0.to_string());
+            lines.push((name, 1 + group0, byte));
         }
-        let n = entries.len().max(1);
+        Self::interrupt_table(g, distributor, redistributor, &lines);
+        Ok(())
+    }
+
+    /// What std/startup_a72.jack reads of the vectors hook: for each line of
+    /// the GIC its use and its priority; and the only call of the handlers.
+    fn interrupt_table(g: &mut Gen, distributor: i128, redistributor: i128, lines: &[(String, u8, i128)]) {
+        let n = lines.len();
+        let room = n.max(1);
+        let handlers: Vec<&str> = lines.iter().map(|l| l.0.as_str()).collect();
+        let uses: Vec<String> = lines.iter().map(|(_, what, priority)| format!("{{{what}, {priority}}}")).collect();
         let _ = write!(
             g.data,
-            "#define JACK_VECTORS {}\nstatic void (*const jack_vectors[{n}])(void) = {{{}}};\n\
-             static const uint8_t jack_priority[{n}] = {{{}}};\nstatic const uint8_t jack_group0[{n}] = {{{}}};\n\
-             #define JACK_GICD {distributor:#x}ULL\n#define JACK_GICR {redistributor:#x}ULL\n",
-            entries.len(),
-            handlers.join(", "),
-            priorities.join(", "),
-            groups.join(", ")
+            "static void (*const jack_vectors[{room}])(void) = {{{}}};\n\
+             static const uint8_t jack_lines[{room}][2] = {{{}}};\n\
+             const struct {{ uint64_t distributor, redistributor; const void *lines; uint64_t count; }}\n    \
+             jack_interrupt_lines __asm__(\"jack_interrupts\") = {{{distributor:#x}, {redistributor:#x}, jack_lines, {n}}};\n\
+             __attribute__((noinline)) void jack_run_handler(uint32_t line) {{\n    \
+             if (line < {n}u && jack_vectors[line]) jack_vectors[line]();\n}}\n",
+            if n == 0 { "0".to_string() } else { handlers.join(", ") },
+            if n == 0 { "{0, 0}".to_string() } else { uses.join(", ") },
         );
-        Ok(())
     }
 
     /// The linker script, from the root's `memory` hook (see "Memory map").
@@ -808,6 +502,12 @@ impl Checker<'_> {
         // initial values are copied there at startup.
         let mut extra = String::new();
         let mut copies = String::from("QUAD(LOADADDR(.data)) QUAD(__data_start) QUAD(__data_end)");
+        // What the program uses before the caches are on, whose old contents
+        // must leave them first: early_init's stack is far below 1 MiB.
+        let mut cleaned = String::from(
+            "QUAD(__text_start) QUAD(__rodata_end) QUAD(LOADADDR(.data)) QUAD(LOADADDR(.data) + SIZEOF(.data)) \
+             QUAD(__data_start) QUAD(__data_region_end) QUAD(MAX(__stack_floor, __stack_top - 0x100000)) QUAD(__stack_top)",
+        );
         // What the MMU maps: each region, then the parts that differ.
         let mut maps = String::new();
         let mut parts =
@@ -850,12 +550,18 @@ impl Checker<'_> {
                 if writable {
                     let _ =
                         write!(copies, " QUAD(LOADADDR(.region.{region}.{part})) QUAD({name}_start) QUAD({name}_end)");
+                    let _ = write!(
+                        cleaned,
+                        " QUAD(LOADADDR(.region.{region}.{part})) \
+                         QUAD(LOADADDR(.region.{region}.{part}) + SIZEOF(.region.{region}.{part}))"
+                    );
                 }
             }
             let _ = writeln!(
                 extra,
-                "    .region.{region}.noinit (NOLOAD) : ALIGN(16) {{ *(.region.{region}.noinit) }} > {region}"
+                "    .region.{region}.noinit (NOLOAD) : ALIGN(16) {{ *(.region.{region}.noinit) __region_{region}_end = .; }} > {region}"
             );
+            let _ = write!(cleaned, " QUAD(__region_{region}_code_start) QUAD(__region_{region}_end)");
             let _ = write!(parts, " QUAD(__region_{region}_code_start) QUAD(__region_{region}_code_end) QUAD(1)");
             ranges += 1;
         }
@@ -870,23 +576,29 @@ impl Checker<'_> {
                         "    {name} : ALIGN(4096) {{ {id}_start = .; KEEP(*({name} {name}.*)) . = ALIGN(4096); {id}_end = .; }} > {region}"
                     );
                     let _ = write!(parts, " QUAD({id}_start) QUAD({id}_end) QUAD(3)");
+                    let _ = write!(cleaned, " QUAD({id}_start) QUAD({id}_end)");
                     ranges += 1;
                 }
             }
         }
         // The first table, one for each GiB that holds a region, and one for
         // each end of a range, which can fall inside a 2 MiB block.
-        g.page_tables = 1 + gigabytes as usize + 2 * ranges;
+        let tables = (1 + gigabytes + 2 * ranges) * 4096;
         Ok(format!(
             "/* Generated by jackc from the memory hook: do not edit. */\nENTRY(_start)\n{memory}\nSECTIONS\n{{\n    \
              .text : ALIGN(4096) {{ __text_start = .; KEEP(*(.text.start)) *(.text .text.*) . = ALIGN(4096); __text_end = .; }} > {code}\n    \
              .rodata : ALIGN(4096) {{ __rodata_start = .; *(.rodata .rodata.*) . = ALIGN(16); \
              __copy_start = .; {copies} __copy_end = .; \
-             __maps_start = .; {maps}{parts} __maps_end = .; . = ALIGN(4096); __rodata_end = .; }} > {code}\n    \
+             __maps_start = .; {maps}{parts} __maps_end = .; \
+             __cleaned_start = .; {cleaned} __cleaned_end = .; \
+             __jack_image = .; QUAD(__copy_start) QUAD((__copy_end - __copy_start) / 24) \
+             QUAD(__maps_start) QUAD((__maps_end - __maps_start) / 24) QUAD(__bss_start) QUAD(__bss_end) \
+             QUAD(__tables_start) QUAD(__tables_end) QUAD(__stack_top) \
+             . = ALIGN(4096); __rodata_end = .; }} > {code}\n    \
              .data : ALIGN(4096) {{ __data_start = .; *(.data .data.*) . = ALIGN(16); __data_end = .; }} > {data} AT > {code}\n    \
              .bss (NOLOAD) : ALIGN(16) {{ __bss_start = .; *(.bss .bss.* COMMON) . = ALIGN(16); __bss_end = .; }} > {data}\n    \
-             .jack_tables (NOLOAD) : ALIGN(4096) {{ *(.jack_tables) }} > {data}\n    \
-             .noinit (NOLOAD) : ALIGN(16) {{ *(.noinit .noinit.*) }} > {data}\n{extra}    \
+             .jack_tables (NOLOAD) : ALIGN(4096) {{ __tables_start = .; . += {tables}; __tables_end = .; }} > {data}\n    \
+             .noinit (NOLOAD) : ALIGN(16) {{ *(.noinit .noinit.*) __data_region_end = .; }} > {data}\n{extra}    \
              .jack_floor (NOLOAD) : {{ __stack_floor = .; }} > {stack}\n    \
              __stack_top = ORIGIN({stack}) + LENGTH({stack});\n    \
              /DISCARD/ : {{ *(.comment) *(.note .note.*) }}\n}}\n"
@@ -3459,6 +3171,30 @@ impl Checker<'_> {
             Builtin::Arch(f) => Ok(format!("jack_arch_{f}()")),
             Builtin::Atomic(f) => self.gen_atomic(g, e, f, args),
             Builtin::Math(f) => self.gen_math(g, e, f, args, expected),
+            Builtin::Aarch64(f) => {
+                let barrier = |code: &str| format!("({{ __asm__ volatile(\"{code}\" : : : \"memory\"); }})");
+                let name = match (f, args.first()) {
+                    ("read_register" | "write_register", Some(name)) => self.register_name(name).unwrap_or_default(),
+                    _ => String::new(),
+                };
+                Ok(match (f, args) {
+                    ("read_register", [_]) => format!(
+                        "({{ uint64_t jack_v; __asm__ volatile(\"mrs %0, {name}\" : \"=r\"(jack_v) : : \"memory\"); jack_v; }})"
+                    ),
+                    ("write_register", [_, value]) => {
+                        let v = self.gen_expr(g, value, Some(&Ty::Bits(64)))?;
+                        format!("({{ __asm__ volatile(\"msr {name}, %0\" : : \"r\"((uint64_t)({v})) : \"memory\"); }})")
+                    }
+                    ("clean_data" | "invalidate_data", [address]) => {
+                        let a = self.gen_expr(g, address, Some(&Ty::usize()))?;
+                        let op = if f == "clean_data" { "cvac" } else { "ivac" };
+                        format!("({{ __asm__ volatile(\"dc {op}, %0\" : : \"r\"((uint64_t)({a})) : \"memory\"); }})")
+                    }
+                    ("invalidate_instructions", []) => barrier("ic iallu"),
+                    ("invalidate_translations", []) => barrier("tlbi vmalle1"),
+                    _ => return unsupported(e.span, "this call"),
+                })
+            }
         }
     }
 

@@ -11,6 +11,11 @@ use crate::sema::cgen::StackFacts;
 /// and the return state (JACK_SAVE in the startup).
 const ENTRY: u64 = 768;
 const PANIC: &str = "jack_panic_at";
+/// What the entry point calls, one after the other (runtime/a72.h).
+const STARTUP: [&str; 5] =
+    ["jack_start", "jack_before_memory", "jack_initialize_memory", "jack_turn_on_mmu", "jack_start_interrupts"];
+/// Calls the handlers through their table: they are counted by priority.
+const RUN_HANDLER: &str = "jack_run_handler";
 
 #[derive(Default, Debug)]
 pub struct Code {
@@ -99,11 +104,9 @@ impl<'a> Bounds<'a> {
         }
         let external = self.facts.externals.iter().find(|e| e.name == name).cloned();
         let frame = self.code.frames.get(name).copied();
-        // The dispatch calls handlers through the table: they are counted
-        // by priority.
         let table: Vec<String> =
             self.facts.tables.iter().filter(|(f, _)| f == name).flat_map(|(_, targets)| targets.clone()).collect();
-        if self.code.indirect.contains(name) && table.is_empty() && !matches!(name, "jack_irq" | "jack_fiq") {
+        if self.code.indirect.contains(name) && table.is_empty() && name != RUN_HANDLER {
             return Err(format!("{name} calls a function the compiler does not know: the stack has no bound"));
         }
         let panicking = panicking || name == PANIC;
@@ -139,7 +142,7 @@ impl<'a> Bounds<'a> {
         let size = self.cost(name, false, &mut Vec::new())?;
         match self.facts.handlers.iter().find(|(n, _)| n == name) {
             Some((_, level)) => {
-                let dispatch = if level.is_some() { "jack_irq" } else { "jack_fiq" };
+                let dispatch = if level.is_some() { "jack_interrupt" } else { "jack_fast_interrupt" };
                 Ok(size + ENTRY + self.cost(dispatch, false, &mut Vec::new())?)
             }
             None => Ok(size),
@@ -150,7 +153,7 @@ impl<'a> Bounds<'a> {
     /// each level, and every unmaskable one.
     pub fn program(&mut self) -> Result<u64, String> {
         let mut total = 0;
-        for start in ["jack_start", "jack_before_memory", "jack_memory_init", "jack_mmu_init", "jack_interrupts_init"] {
+        for start in STARTUP {
             total = total.max(self.of(start)?);
         }
         // An exception that is not an interrupt panics, wherever it happens.
@@ -251,16 +254,9 @@ jack_panic_at:
     #[test]
     fn handlers_add_up_by_level() {
         let mut code = Code::default();
-        let names = [
-            "jack_start",
-            "jack_before_memory",
-            "jack_memory_init",
-            "jack_mmu_init",
-            "jack_interrupts_init",
-            "jack_unexpected",
-        ];
-        let mut usage: String = names.iter().map(|n| format!("a.c:1:{n}\t0\tstatic\n")).collect();
-        usage.push_str("a.c:1:jack_irq\t32\tstatic\na.c:1:jack_fiq\t16\tstatic\n");
+        let mut usage: String =
+            STARTUP.iter().chain(&["jack_unexpected"]).map(|n| format!("a.c:1:{n}\t0\tstatic\n")).collect();
+        usage.push_str("a.c:1:jack_interrupt\t32\tstatic\na.c:1:jack_fast_interrupt\t16\tstatic\n");
         usage.push_str("a.c:1:a\t100\tstatic\na.c:1:b\t300\tstatic\na.c:1:c\t10\tstatic\na.c:1:nmi\t20\tstatic\n");
         code.add("", &usage);
         let handlers = vec![("a".into(), Some(1)), ("b".into(), Some(1)), ("c".into(), Some(2)), ("nmi".into(), None)];

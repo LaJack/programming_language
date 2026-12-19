@@ -67,6 +67,8 @@ pub enum Builtin {
     Atomic(&'static str),
     /// `std.arch.wait_for_interrupt` and the like, without arguments.
     Arch(&'static str),
+    /// `std.arch.aarch64.read_register` and the like.
+    Aarch64(&'static str),
     /// `std.math.add_saturate` and the like.
     Math(&'static str),
     /// A union member with a payload, which builds a value when called.
@@ -84,6 +86,16 @@ pub const ARCH: &[&str] = &[
     "instruction_synchronization_barrier",
     "wait_for_interrupt",
     "no_operation",
+];
+/// What a 64-bit ARM has of its own: system registers, caches and address
+/// translation.
+pub const AARCH64: &[&str] = &[
+    "read_register",
+    "write_register",
+    "clean_data",
+    "invalidate_data",
+    "invalidate_instructions",
+    "invalidate_translations",
 ];
 /// Two integers of one type, then one float.
 pub const MATH: &[&str] = &[
@@ -619,6 +631,22 @@ impl Checker<'_> {
             return Val::Const(Ty::Unknown, Const::Symbol(path.join(".").into()));
         }
         // Functions of std the compiler provides.
+        if let Some(path) = &std_path
+            && path.len() == 4
+            && path[1..3] == ["arch", "aarch64"]
+        {
+            if ty::target().arch != "std.target.Arch.aarch64" {
+                self.error(e.span, "std.arch.aarch64 does not exist on this target");
+                return Val::Unknown;
+            }
+            return match AARCH64.iter().find(|f| **f == path[3]) {
+                Some(f) => Val::Builtin(Builtin::Aarch64(f)),
+                None => {
+                    self.error(member.span, format!("std.arch.aarch64 has no declaration {name}"));
+                    Val::Unknown
+                }
+            };
+        }
         if let Some(path) = std_path
             && path.len() == 3
         {
@@ -1067,6 +1095,25 @@ impl Checker<'_> {
             Builtin::SliceInit(of) => self.check_slice_init(e, &of, args),
             Builtin::Atomic(f) => self.check_atomic(e, f, args),
             Builtin::Math(f) => self.check_math(e, f, args, expected),
+            Builtin::Aarch64(f) => {
+                let params: &[Ty] = match f {
+                    "read_register" => &[Ty::Str],
+                    "write_register" => &[Ty::Str, Ty::Bits(64)],
+                    "clean_data" | "invalidate_data" => &[Ty::usize()],
+                    _ => &[],
+                };
+                if args.len() != params.len() {
+                    let plural = if params.len() == 1 { "argument" } else { "arguments" };
+                    self.error(e.span, format!("{f} takes {} {plural}, found {}", params.len(), args.len()));
+                }
+                for (arg, param) in args.iter().zip(params) {
+                    self.expect(arg, param);
+                }
+                if let (Some(name), Some(Ty::Str)) = (args.first(), params.first()) {
+                    self.register_name(name);
+                }
+                Val::Value(Value::of(if f == "read_register" { Ty::Bits(64) } else { Ty::Void }))
+            }
             Builtin::Format(capacity) => {
                 if let Some(arg) = one(self, "format") {
                     self.check_format_bound(&arg, capacity, e.span);
@@ -1224,6 +1271,17 @@ impl Checker<'_> {
             "compare_exchange" => Ty::Bool,
             _ => of,
         }))
+    }
+
+    /// The name of a system register, which the instruction holds.
+    pub fn register_name(&mut self, e: &Expr) -> Option<String> {
+        let Const::Str(name) = self.comptime_eval(e, Some(&Ty::Str), "a register's name") else { return None };
+        let valid = |c: &u8| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'_';
+        if name.is_empty() || !name.iter().all(valid) {
+            self.error(e.span, "a register's name is in lowercase, such as \"vbar_el1\"");
+            return None;
+        }
+        Some(String::from_utf8_lossy(&name).into_owned())
     }
 
     /// `std.math`: integers of one type, a literal taking the type of the

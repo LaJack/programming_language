@@ -1,0 +1,43 @@
+// The first program for the LX2160A-RDB: it greets, then counts seconds with
+// the processor's timer, so that a program that stops is noticed.
+//
+//     jackc build boards/lx2160ardb --target qemu-a72 -o hello.elf
+//
+// Then, in U-Boot, from a TFTP server:
+//
+//     tftp 0xa0000000 hello.elf
+//     bootelf -p 0xa0000000
+//
+// -p places the image by its program headers, as it must be here.
+import lx2160a;
+import std.arch.aarch64;
+
+comptime std.layout.Memory memory = lx2160a.memory_map;
+
+void stdout_write(in b8[] bytes) {
+    for (b8 byte : bytes) {
+        if (byte == 0x0A) {
+            lx2160a.put(0x0D);
+        }
+        lx2160a.put(byte);
+    }
+}
+
+u64 ticks() {
+    std.arch.instruction_synchronization_barrier();
+    return u64.from(aarch64.read_register("cntpct_el0"));
+}
+
+never main() {
+    u64 frequency = u64.from(aarch64.read_register("cntfrq_el0"));
+    std.io.stdout.print(f"\nhello from Jack, with a timer at {frequency} Hz\n");
+    mut u64 seconds = 0;
+    mut u64 last = ticks();
+    loop {
+        while (ticks() -% last < frequency) {
+        }
+        last +%= frequency;
+        seconds += 1;
+        std.io.stdout.print(f"{seconds} s\n");
+    }
+}

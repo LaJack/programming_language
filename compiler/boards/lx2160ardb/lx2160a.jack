@@ -1,0 +1,48 @@
+// lx2160a.jack: a chip support library for the NXP LX2160A, as the LX2160A-RDB
+// uses it: where U-Boot loads a program, and the console.
+//
+// Not tried on a board yet. The addresses come from the device trees of Linux
+// and U-Boot (fsl-lx2160a.dtsi); the part of memory is to check with `bdinfo`
+// in U-Boot, which must not use it.
+
+// DDR starts at 0x8000_0000. U-Boot moves itself to the end of the first
+// 2 GiB, next to what the secure firmware keeps
+public comptime std.layout.Memory memory_map = std.layout.Memory {
+    regions = [
+        std.layout.Region { name = "ddr", origin = 0x9000_0000, size = 64 * 1024 * 1024, kind = std.layout.RegionKind.read_write },
+    ],
+    code = "ddr",
+    data = "ddr",
+    stack = "ddr",
+    sections = [],
+};
+
+// The GICv3, for the vectors hook
+public comptime usize gic_distributor = 0x0600_0000;
+public comptime usize gic_redistributor = 0x0620_0000;
+
+// PL011 flag register: the first field holds the most significant bits
+struct Flags : b32 {
+    b24;
+    bool tx_empty;
+    bool rx_full;
+    bool tx_full;
+    bool rx_empty;
+    bool busy;
+    b3;
+}
+
+struct Pl011 {
+    b32 data;     // 0x00
+    b32[5];       // reserved
+    Flags flags;  // 0x18
+}
+
+// UART1, the console, which U-Boot has configured
+comptime volatile Pl011* uart1 = volatile Pl011*.from(0x021C_0000);
+
+public void put(b8 byte) {
+    while (uart1.flags.tx_full) {
+    }
+    uart1.data = b32.from(u32.from(u8.from(byte)));
+}

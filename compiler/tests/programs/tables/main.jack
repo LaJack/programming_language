@@ -1,0 +1,48 @@
+// Comptime tables: functions, text and structures, indexed at runtime
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+u32 twice(u32 x) {
+    return 2 * x;
+}
+
+u32 square(u32 x) {
+    return x * x;
+}
+
+comptime fn u32(u32)[2] operations = [twice, square];
+
+struct Command {
+    str name;
+    fn u32(u32) run;
+    u8 key;
+    b8[7];
+}
+
+comptime Command[2] commands = [
+    Command { name = "twice", run = twice, key = 1 },
+    Command { name = "square", run = square, key = 2 },
+];
+
+str[3] names = ["zero", "one", "two"];
+mut u32 counter = 5;
+u16[4] primes = [2, 3, 5, 7];
+in u16* third = &primes[2];
+mut u32* to_counter = &counter;
+in u16[] all_primes = primes;
+
+u32 apply(usize which, u32 x) {
+    return operations[which](x);
+}
+
+never main() {
+    for (usize i : 0..2) {
+        std.io.stdout.print(f"{names[i]} {apply(i, 7)} {commands[i].name} {commands[i].run(9)} {commands[i].key}\n");
+    }
+    *to_counter += 1;
+    std.io.stdout.print(f"{counter} {*third} {all_primes.length} {all_primes[3]} {names[2].length}\n");
+    host.exit(0);
+}

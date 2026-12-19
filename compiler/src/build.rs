@@ -136,16 +136,12 @@ pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Res
         "-fstack-usage",
         "-S",
     ];
-    let mut c_files = vec![c];
-    c_files.extend(extra_c.iter().cloned());
-    for entry in std::fs::read_dir(dir).map_err(|e| vec![e.to_string()])?.flatten() {
-        if entry.path().extension().is_some_and(|e| e == "c") {
-            c_files.push(entry.path());
-        }
-    }
+    let mut all_c = vec![c];
+    all_c.extend(extra_c.iter().cloned());
+    all_c.extend(c_files(dir)?);
     let mut objects = Vec::new();
     let mut code = Code::default();
-    for (i, file) in c_files.iter().enumerate() {
+    for (i, file) in all_c.iter().enumerate() {
         // The object is assembled from the code that is measured.
         let assembly = work.join(format!("object{i}.s"));
         let object = work.join(format!("object{i}.o"));
@@ -206,12 +202,22 @@ pub struct Run {
 /// Builds the program in `dir` for this computer, compiles it with clang
 /// and runs it.
 pub fn run_host(dir: &Path) -> Result<Run, Vec<String>> {
-    run_host_files(sources(dir)?)
+    run_host_files(&sources(dir)?, &c_files(dir)?)
 }
 
-/// Builds a program's files for this computer, and runs it.
-pub fn run_host_files(files: Vec<SourceFile>) -> Result<Run, Vec<String>> {
-    let c = files_to_c(&files, ty::HOST)?.c;
+/// The C files of a program's directory.
+pub fn c_files(dir: &Path) -> Result<Vec<PathBuf>, Vec<String>> {
+    let entries = std::fs::read_dir(dir).map_err(|e| vec![format!("{}: {e}", dir.display())])?;
+    let mut files: Vec<PathBuf> =
+        entries.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "c")).collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Builds a program's files for this computer, with its C files, and runs
+/// it.
+pub fn run_host_files(files: &[SourceFile], c_files: &[PathBuf]) -> Result<Run, Vec<String>> {
+    let c = files_to_c(files, ty::HOST)?.c;
     let work = work_dir()?;
     let source = work.join("program.c");
     let binary = work.join("program");
@@ -220,6 +226,7 @@ pub fn run_host_files(files: Vec<SourceFile>) -> Result<Run, Vec<String>> {
         .args(["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-o"])
         .arg(&binary)
         .arg(&source)
+        .args(c_files)
         .output()
         .map_err(|e| vec![format!("clang: {e}")])?;
     if !compiled.status.success() {

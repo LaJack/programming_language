@@ -55,12 +55,35 @@ pub enum Builtin {
     Panic,
     /// `string(N).format`
     Format(u64),
+    /// `s.text()`, on a `string(N)`.
+    Text,
+    /// `a.equals(b)`, on a `str` or a slice.
+    Equals(Ty),
+    /// `c.is_digit()` and the like, on a `char`.
+    CharFn(&'static str),
+    /// `T[].init(pointer, length)`
+    SliceInit(Ty),
+    /// `std.atomic.add` and the like.
+    Atomic(&'static str),
+    /// `std.arch.wait_for_interrupt` and the like, without arguments.
+    Arch(&'static str),
     /// A union member with a payload, which builds a value when called.
     UnionMember {
         union: TypeId,
         payload: Ty,
     },
 }
+
+pub const ATOMICS: &[&str] = &["load", "store", "swap", "add", "sub", "and", "or", "compare_exchange"];
+/// Barriers and waiting, the same on every target.
+pub const ARCH: &[&str] = &[
+    "data_memory_barrier",
+    "data_synchronization_barrier",
+    "instruction_synchronization_barrier",
+    "wait_for_interrupt",
+    "no_operation",
+];
+pub const CHAR_FUNCTIONS: &[&str] = &["is_digit", "digit_value", "is_alpha", "to_upper", "to_lower"];
 
 /// A literal, or an expression made only of literals: it takes the type of
 /// its context.
@@ -132,6 +155,13 @@ impl Checker<'_> {
             }
             _ => Value::of(Ty::Unknown),
         }
+    }
+
+    /// What a loop expects of its source: a literal's elements take the
+    /// type the loop declares.
+    pub fn loop_source(&self, f: &ast::For, declared: &Ty) -> Option<Ty> {
+        let literal = matches!(f.source.kind, ExprKind::ArrayLiteral(_) | ExprKind::Repeat(..));
+        (literal && !matches!(declared, Ty::Pointer(_))).then(|| Ty::slice(declared.clone(), Access::In))
     }
 
     /// Checks an expression against the type its context expects.
@@ -258,6 +288,7 @@ impl Checker<'_> {
             ExprKind::Repeat(element, count) => {
                 let (of, n) = match expected {
                     Some(Ty::Array(of, n)) => (Some((**of).clone()), Some(*n)),
+                    Some(Ty::Slice(p)) => (Some(p.to.clone()), None),
                     _ => (None, None),
                 };
                 let element_ty = match &of {
@@ -490,7 +521,9 @@ impl Checker<'_> {
             let receiver = self.receiver_of(base, tracked);
             self.receiver = Some(receiver);
         } else if let Some(span) = tracked {
-            if self.no_read == 0 && matches!(val, Val::Value(_) | Val::Unknown) {
+            if self.no_read == 0 && matches!(val, Val::Builtin(_)) {
+                self.flow_read(span, None, e.span, |n, w| format!("{n} is not assigned{w}"));
+            } else if self.no_read == 0 && matches!(val, Val::Value(_) | Val::Unknown) {
                 self.flow_read(span, Some(&member.name), e.span, |n, w| format!("{n} is not assigned{w}"));
             }
         } else if self.no_read == 0 {
@@ -543,6 +576,23 @@ impl Checker<'_> {
         {
             return Val::Const(Ty::Unknown, Const::Symbol(path.join(".").into()));
         }
+        // Functions of std the compiler provides.
+        if let Some(path) = path_of(e)
+            && path.len() == 3
+            && path[0] == "std"
+            && self.lookup_binding("std").is_none()
+        {
+            if path[1] == "atomic"
+                && let Some(f) = ATOMICS.iter().find(|f| **f == path[2])
+            {
+                return Val::Builtin(Builtin::Atomic(f));
+            }
+            if path[1] == "arch"
+                && let Some(f) = ARCH.iter().find(|f| **f == path[2])
+            {
+                return Val::Builtin(Builtin::Arch(f));
+            }
+        }
         match self.check_expr(base, None) {
             Val::Module(ModRef::Std) => match name {
                 "c" => Val::Module(ModRef::StdC),
@@ -594,6 +644,7 @@ impl Checker<'_> {
         match name {
             "from" => return Val::Builtin(Builtin::From(t.clone())),
             "truncate" => return Val::Builtin(Builtin::Truncate(t.clone())),
+            "init" if matches!(t, Ty::Slice(_)) => return Val::Builtin(Builtin::SliceInit(t.clone())),
             "format" if matches!(t, Ty::StringN(_)) => {
                 let Ty::StringN(n) = t else { unreachable!() };
                 return Val::Builtin(Builtin::Format(*n));
@@ -686,6 +737,12 @@ impl Checker<'_> {
             }
             Ty::Array(_, n) if name == "length" => Val::Const(Ty::usize(), Const::Int(*n as i128)),
             Ty::Slice(_) | Ty::Str if name == "length" => Val::Value(Value { ty: Ty::usize(), place: Some(false) }),
+            Ty::StringN(_) if name == "length" => Val::Value(Value { ty: Ty::usize(), place: Some(false) }),
+            Ty::StringN(_) if name == "text" => Val::Builtin(Builtin::Text),
+            Ty::Str | Ty::Slice(_) if name == "equals" => Val::Builtin(Builtin::Equals(ty.clone())),
+            Ty::Char if CHAR_FUNCTIONS.contains(&name) => {
+                Val::Builtin(Builtin::CharFn(CHAR_FUNCTIONS.iter().find(|f| **f == name).unwrap()))
+            }
             Ty::Slice(p) if name == "pointer" => Val::Value(Value { ty: Ty::Pointer(p.clone()), place: Some(false) }),
             _ => Val::Unknown,
         }
@@ -935,6 +992,35 @@ impl Checker<'_> {
                 }
                 Val::Value(Value::of(Ty::Void))
             }
+            Builtin::Text | Builtin::CharFn(_) | Builtin::Arch(_) => {
+                let (name, ty) = match builtin {
+                    Builtin::Text => ("text", Ty::Str),
+                    Builtin::CharFn(f) => match f {
+                        "is_digit" | "is_alpha" => (f, Ty::Bool),
+                        "digit_value" => (f, Ty::Int { signed: false, bits: 8 }),
+                        _ => (f, Ty::Char),
+                    },
+                    Builtin::Arch(f) => (f, Ty::Void),
+                    _ => unreachable!(),
+                };
+                if !args.is_empty() {
+                    self.error(e.span, format!("{name} takes no argument"));
+                }
+                Val::Value(Value::of(ty))
+            }
+            Builtin::Equals(of) => {
+                if let Some(arg) = one(self, "equals") {
+                    // Only read: `in` is enough.
+                    let of = match &of {
+                        Ty::Slice(p) => Ty::slice(p.to.clone(), Access::In),
+                        t => t.clone(),
+                    };
+                    self.expect(&arg, &of);
+                }
+                Val::Value(Value::of(Ty::Bool))
+            }
+            Builtin::SliceInit(of) => self.check_slice_init(e, &of, args),
+            Builtin::Atomic(f) => self.check_atomic(e, f, args),
             Builtin::Format(capacity) => {
                 if let Some(arg) = one(self, "format") {
                     self.check_format_bound(&arg, capacity, e.span);
@@ -1016,60 +1102,152 @@ impl Checker<'_> {
         }
     }
 
+    /// `T[].init(pointer, length)`: the slice reads and writes as the
+    /// pointer does.
+    fn check_slice_init(&mut self, e: &Expr, of: &Ty, args: &[Expr]) -> Val {
+        let Ty::Slice(slice) = of else { return Val::Unknown };
+        let [pointer, length] = args else {
+            self.error(e.span, "init takes a pointer and a length");
+            return Val::Value(Value::of(of.clone()));
+        };
+        let v = self.value_of(pointer, None);
+        self.expect(length, &Ty::usize());
+        let ty = match &v.ty {
+            Ty::Pointer(p) if same(&p.to, &slice.to) => {
+                Ty::slice(p.to.clone(), if p.access.writes() { slice.access } else { Access::In })
+            }
+            t if t.is_unknown() => of.clone(),
+            t => {
+                let (found, wanted) = (self.show(t), self.show(&slice.to));
+                self.error(pointer.span, format!("expected {wanted}*, found {found}"));
+                of.clone()
+            }
+        };
+        Val::Value(Value::of(ty))
+    }
+
+    /// `std.atomic`: single accesses of shared data the target guarantees
+    /// to be atomic. Each but `store` gives the previous value, and
+    /// `compare_exchange` whether it exchanged.
+    fn check_atomic(&mut self, e: &Expr, f: &'static str, args: &[Expr]) -> Val {
+        let count = match f {
+            "load" => 1,
+            "compare_exchange" => 3,
+            _ => 2,
+        };
+        if args.len() != count {
+            self.error(e.span, format!("{f} takes {count} arguments, found {}", args.len()));
+        }
+        let mut of = Ty::Unknown;
+        if let Some(pointer) = args.first() {
+            let v = self.value_of(pointer, None);
+            match &v.ty {
+                Ty::Pointer(p) => {
+                    of = p.to.clone();
+                    if !of.is_unknown() && !p.shared {
+                        self.error(pointer.span, "std.atomic takes a pointer to shared data");
+                    } else if !of.is_unknown() && f != "load" && !p.access.writes() {
+                        self.error(pointer.span, format!("{f} writes, and this pointer only reads"));
+                    }
+                }
+                t if t.is_unknown() => {}
+                t => {
+                    let shown = self.show(t);
+                    self.error(pointer.span, format!("std.atomic takes a pointer to shared data, not {shown}"));
+                }
+            }
+        }
+        if !of.is_unknown() {
+            let shown = self.show(&of);
+            let wrong = match f {
+                "add" | "sub" if !matches!(of, Ty::Int { .. }) => Some("integers"),
+                "and" | "or" if !matches!(of, Ty::Bits(_)) => Some("bits"),
+                _ => None,
+            };
+            if let Some(wanted) = wrong {
+                self.error(e.span, format!("{f} works on {wanted}, not {shown}"));
+            } else if !self.is_single(&of) || matches!(of, Ty::Bits(n) if !n.is_power_of_two() || n < 8) {
+                self.error(e.span, format!("the target has no atomic access to {shown}"));
+            }
+        }
+        for arg in args.iter().skip(1) {
+            self.expect(arg, &of);
+        }
+        Val::Value(Value::of(match f {
+            "store" => Ty::Void,
+            "compare_exchange" => Ty::Bool,
+            _ => of,
+        }))
+    }
+
     /// Formatting into a `string(N)`: N covers the longest text the
     /// placeholders can give (see "Formatted strings").
     fn check_format_bound(&mut self, arg: &Expr, capacity: u64, span: Span) {
-        let ExprKind::Format(pieces) = &arg.kind else {
-            self.expect(arg, &Ty::Str);
-            return;
+        let single;
+        let pieces = match &arg.kind {
+            ExprKind::Format(pieces) => pieces,
+            // A str formats as itself.
+            _ => {
+                self.expect(arg, &Ty::Str);
+                single = vec![FormatPiece::Placeholder { expr: arg.clone(), options: None }];
+                &single
+            }
         };
         self.value_of(arg, None);
         let mut longest: u64 = 0;
         for piece in pieces {
-            match piece {
-                FormatPiece::Text(text) => longest += text.len() as u64,
-                FormatPiece::Placeholder { expr, options } => {
-                    // Format options are not modeled yet.
-                    if options.is_some() {
-                        return;
-                    }
-                    let saved = self.diags.len();
-                    let value = self.fold(expr, None);
-                    self.diags.truncate(saved);
-                    let bound = match value {
-                        Const::Int(v) => Some(v.to_string().len() as u64),
-                        Const::Str(s) => Some(s.len() as u64),
-                        Const::Bool(b) => Some(b.to_string().len() as u64),
-                        _ => match self.quiet_value_type(expr) {
-                            Ty::Int { signed, bits } => {
-                                let (low, high) = if signed {
-                                    (-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)
-                                } else {
-                                    (0, (1i128 << bits) - 1)
-                                };
-                                Some(low.to_string().len().max(high.to_string().len()) as u64)
-                            }
-                            Ty::Bool => Some(5),
-                            Ty::Char => Some(1),
-                            Ty::StringN(n) => Some(n),
-                            Ty::Named(id) if self.types[id].kind == TypeKind::Enum => {
-                                let members = self.members(id);
-                                members.iter().filter_map(|m| m.name.as_ref()).map(|n| n.len() as u64).max()
-                            }
-                            Ty::Str | Ty::Slice(_) => {
-                                let name = super::flow::render(expr);
-                                self.error(expr.span, format!("the length of {name} has no bound"));
-                                return;
-                            }
-                            _ => None,
-                        },
+            let (expr, options) = match piece {
+                FormatPiece::Text(text) => {
+                    longest += text.len() as u64;
+                    continue;
+                }
+                FormatPiece::Placeholder { expr, options } => (expr, options.as_deref().unwrap_or("")),
+            };
+            let saved = self.diags.len();
+            let value = self.fold(expr, None);
+            self.diags.truncate(saved);
+            let digits: String = options.chars().take_while(char::is_ascii_digit).collect();
+            let width: u64 = digits.parse().unwrap_or(0);
+            let base = &options[digits.len()..];
+            let bound = match (self.quiet_value_type(expr), value) {
+                (Ty::Int { .. } | Ty::IntLiteral, Const::Int(v)) if options.is_empty() => v.to_string().len() as u64,
+                (Ty::Int { signed, bits }, _) => {
+                    let most = match base {
+                        "x" => bits as u64 / 4,
+                        "b" => bits as u64,
+                        _ => (if signed { 1u128 << (bits - 1) } else { (1u128 << bits) - 1 }).to_string().len() as u64,
                     };
-                    match bound {
-                        Some(b) => longest += b,
-                        None => return,
+                    (most + signed as u64).max(width)
+                }
+                (Ty::Bits(n), _) => match base {
+                    "x" => (n as u64).div_ceil(4).max(width),
+                    "b" => (n as u64).max(width),
+                    _ => 2 + (n as u64).div_ceil(4).max(width),
+                },
+                // The shortest form has at most 17 digits; with a number of
+                // decimals, every digit of the integer part.
+                (Ty::Float { exponent, .. }, _) => {
+                    match options.strip_prefix('.').and_then(|d| d.parse::<u64>().ok()) {
+                        Some(decimals) => 3 + (1u64 << (exponent - 1)) * 30103 / 100_000 + 1 + decimals,
+                        None => 24,
                     }
                 }
-            }
+                (Ty::Bool, _) => 5,
+                (Ty::Char, _) => 1,
+                (Ty::StringN(n), _) => n,
+                (Ty::Named(id), _) if self.types[id].kind == TypeKind::Enum => {
+                    let members = self.members(id);
+                    members.iter().filter_map(|m| m.name.as_ref()).map(|n| n.len() as u64).max().unwrap_or(0)
+                }
+                (Ty::Str, Const::Str(s)) => s.len() as u64,
+                (Ty::Str | Ty::Slice(_), _) => {
+                    let name = super::flow::render(expr);
+                    self.error(expr.span, format!("the length of {name} has no bound"));
+                    return;
+                }
+                _ => return,
+            };
+            longest += bound;
         }
         if longest > capacity {
             self.error(span, format!("needs up to {longest} bytes, and string({capacity}) holds {capacity}"));
@@ -1425,6 +1603,22 @@ impl Checker<'_> {
                     && self.is_comptime_name(name)
                 {
                     self.error(e.span, "a comptime variable has no runtime address");
+                    return Val::Unknown;
+                }
+                let mut target = inner;
+                while let ExprKind::Paren(e) = &target.kind {
+                    target = e;
+                }
+                if !matches!(
+                    target.kind,
+                    ExprKind::Name(_)
+                        | ExprKind::Member(..)
+                        | ExprKind::NamedMember(..)
+                        | ExprKind::Index(..)
+                        | ExprKind::Unary(UnaryOp::Deref, _)
+                ) {
+                    self.value_of(inner, None);
+                    self.error(e.span, "only a variable has an address: store the value in one first");
                     return Val::Unknown;
                 }
                 // Any other use of the address of a mut local counts as

@@ -1,0 +1,38 @@
+// Formatted strings: floats, options, and text built into a string(N)
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+string(16) build_label(u8 id) {
+    return string(16).format(f"sensor {id}");
+}
+
+enum State { idle, running }
+
+never main() {
+    f32 ratio = 0.25;
+    f64 tenth = 0.1;
+    f64 huge = 1.0e300;
+    f64 small = 1.5e-9;
+    f16 half = 1.5;
+    std.io.stdout.print(f"{ratio} {ratio:.3} {tenth} {huge} {small} {half}\n");
+    f64 third = 1.0 / 3.0;
+    f32 third_single = 1.0 / 3.0;
+    std.io.stdout.print(f"{third} {third_single} {-third:.0} {tenth + 0.2}\n");
+    string(16) label = build_label(3);
+    std.io.stdout.print(f"{label} {label.length} {label.text().equals("sensor 3")} {build_label(12)}\n");
+    b12 mask = 0xABC;
+    i8 low = -128;
+    string(64) all = string(64).format(f"{low}|{low:x}|{mask}|{mask:b}|{State.running}|{true}|{'c'}|{7:04}|{ratio:.2}");
+    std.io.stdout.print(f"{all}\n");
+    string(8) copy = string(8).format("exactly8");
+    std.io.stdout.print(copy.text());
+    std.io.stdout.print("\n");
+    i32 whole = i32.from(tenth * 25.0) catch -1;
+    u8 over = u8.from(tenth * 25_000.0) catch 99;
+    i32 negative = i32.from(-tenth * 25.0) catch -1;
+    std.io.stdout.print(f"{whole} {over} {negative}\n");
+    host.exit(0);
+}

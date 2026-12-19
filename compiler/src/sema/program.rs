@@ -616,7 +616,7 @@ impl Checker<'_> {
     // ----------------------------------------------------- places and uses
 
     /// The global a name or a module path names.
-    fn global_named(&mut self, e: &Expr) -> Option<DeclId> {
+    pub fn global_named(&mut self, e: &Expr) -> Option<DeclId> {
         let item = match &e.kind {
             ExprKind::Name(name) if self.lookup_binding(name).is_none() => self.lookup_item(self.ctx.module, name),
             ExprKind::Member(base, member) if path_of(base).is_some() => match self.val_of(base) {
@@ -1034,6 +1034,31 @@ impl Checker<'_> {
                 self.walk_function_call(w, e, decl, instance, base, args)
             }
             Val::Builtin(builtin) => {
+                if let ExprKind::Member(base, _) = &callee.kind {
+                    match builtin {
+                        // A view of the string itself.
+                        Builtin::Text => return self.walk_address(w, base),
+                        Builtin::Equals(_) | Builtin::CharFn(_) => {
+                            self.walk_expr(w, base, None);
+                            for arg in args {
+                                self.walk_expr(w, arg, Some(&Ty::slice(Ty::Unknown, super::ty::Access::In)));
+                            }
+                            return Vec::new();
+                        }
+                        // It keeps the lifetime of the pointer.
+                        Builtin::SliceInit(_) => {
+                            let mut origins = Vec::new();
+                            for (i, arg) in args.iter().enumerate() {
+                                let value = self.walk_expr(w, arg, None);
+                                if i == 0 {
+                                    origins = value;
+                                }
+                            }
+                            return origins;
+                        }
+                        _ => {}
+                    }
+                }
                 let target = match &builtin {
                     Builtin::From(t) => Some(t.clone()),
                     Builtin::UnionMember { payload, .. } => Some(payload.clone()),
@@ -1054,18 +1079,10 @@ impl Checker<'_> {
             }
             Val::Value(_) | Val::Const(..) => {
                 // A function value: known, or one of a table's.
-                let value = self.quietly(|c| c.fold(callee, None));
-                let functions = match (value, &callee.kind) {
-                    (f @ Const::Function(..), _) => vec![f],
-                    (_, ExprKind::Index(table, index)) => {
-                        self.walk_expr(w, index, Some(&Ty::usize()));
-                        match self.quietly(|c| c.fold(table, None)) {
-                            Const::List(items) => (*items).clone(),
-                            _ => Vec::new(),
-                        }
-                    }
-                    _ => Vec::new(),
-                };
+                let functions = self.candidates(callee);
+                if functions.len() != 1 {
+                    self.walk_expr(w, callee, None);
+                }
                 let mut origins = Vec::new();
                 for function in &functions {
                     if let Const::Function(decl, instance) = function {
@@ -1081,25 +1098,45 @@ impl Checker<'_> {
                 origins
             }
             _ => {
-                let mut origins = Vec::new();
-                for (i, arg) in args.iter().enumerate() {
-                    let value = self.walk_expr(w, arg, None);
-                    if i == 0 {
-                        origins = value;
-                    }
+                for arg in args {
+                    self.walk_expr(w, arg, None);
                 }
-                let ExprKind::Member(base, member) = &callee.kind else { return Vec::new() };
-                match (self.val_of(base), member.name.as_str()) {
-                    // T[].init(p, n) keeps the lifetime of p.
-                    (Val::Type(Ty::Slice(_)), "init") => origins,
-                    (Val::Value(v), "text") if matches!(v.ty, Ty::StringN(_)) => self.walk_address(w, base),
-                    (Val::Value(_), _) => {
-                        self.walk_address(w, base);
-                        Vec::new()
-                    }
-                    _ => Vec::new(),
+                if let ExprKind::Member(base, _) = &callee.kind
+                    && matches!(self.val_of(base), Val::Value(_))
+                {
+                    self.walk_address(w, base);
                 }
+                Vec::new()
             }
+        }
+    }
+
+    /// The values an expression can have, when it goes through a comptime
+    /// table with an index known only at runtime.
+    pub fn candidates(&mut self, e: &Expr) -> Vec<Const> {
+        let value = self.quietly(|c| c.fold(e, None));
+        if value != Const::Unknown {
+            return vec![value];
+        }
+        match &e.kind {
+            ExprKind::Paren(inner) => self.candidates(inner),
+            ExprKind::Index(table, _) => self
+                .candidates(table)
+                .iter()
+                .flat_map(|t| if let Const::List(items) = t { (**items).clone() } else { Vec::new() })
+                .collect(),
+            ExprKind::Member(base, member) => {
+                let mut out = Vec::new();
+                for value in self.candidates(base) {
+                    if let Const::Struct(id, fields) = value
+                        && let Some(i) = self.members(id).iter().position(|m| m.name.as_deref() == Some(&member.name))
+                    {
+                        out.push(fields[i].clone());
+                    }
+                }
+                out
+            }
+            _ => Vec::new(),
         }
     }
 

@@ -1,0 +1,58 @@
+// comptime for, x.@(name), and loops inside loops
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+struct Packet {
+    u8 kind;
+    u8 version;
+    u16 length;
+}
+
+void dump(in Packet* packet) {
+    comptime for (std.reflect.Field field : @Packet.fields) {
+        std.io.stdout.print(f"{field.name}={packet.@(field.name)} ");
+    }
+    std.io.stdout.print("\n");
+}
+
+never main() {
+    comptime for (type T : [u8, u16, u32]) {
+        T most = 0;
+        std.io.stdout.print(f"{@T.name}:{@T.size}{most} ");
+    }
+    std.io.stdout.print("\n");
+    Packet packet = Packet { kind = 1, version = 2, length = 300 };
+    dump(&packet);
+    comptime for (usize i, u32 factor : [3, 5, 7]) {
+        if (factor == 5) {
+            continue;
+        }
+        mut u32 total = 0;
+        for (u32 j : 0..10) {
+            if (j == factor) {
+                break;
+            }
+            total += j;
+        }
+        std.io.stdout.print(f"{i}:{total} ");
+    }
+    std.io.stdout.print("\n");
+    outer: for (u32 x : [1, 2, 3]) {
+        str kind = match (x) {
+            1 => "odd",
+            else => "other",
+        };
+        for (u32 y : 0..3) {
+            if (y == x) {
+                continue outer;
+            }
+            std.io.stdout.print(f"{kind}{y} ");
+        }
+        break;
+    }
+    std.io.stdout.print("\n");
+    host.exit(0);
+}

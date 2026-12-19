@@ -102,6 +102,18 @@ static inline JACK_UNUSED float jack_f32(uint32_t bits) {
     return f;
 }
 
+static inline JACK_UNUSED _Float16 jack_f16(uint16_t bits) {
+    _Float16 f;
+    memcpy(&f, &bits, 2);
+    return f;
+}
+
+static inline JACK_UNUSED uint16_t jack_f16_bits(_Float16 f) {
+    uint16_t bits;
+    memcpy(&bits, &f, 2);
+    return bits;
+}
+
 static inline JACK_UNUSED double jack_f64(uint64_t bits) {
     double f;
     memcpy(&f, &bits, 8);
@@ -206,5 +218,220 @@ static inline JACK_UNUSED uintptr_t jack_fmt_i(uint8_t *buf, int64_t v, unsigned
     }
     return jack_fmt_u(buf, (uint64_t)v, base, width);
 }
+
+/* Adds text at the end of a buffer that is large enough: the compiler
+ * checked it. */
+static inline JACK_UNUSED void jack_append(jack_slice *buffer, jack_slice text) {
+    memcpy(buffer->ptr + buffer->len, text.ptr, text.len);
+    buffer->len += text.len;
+}
+
+/* Integers of up to 1536 bits, least significant word first: what the exact
+ * digits of a double take. */
+#define JACK_WORDS 48
+typedef struct {
+    uint32_t w[JACK_WORDS];
+} jack_big;
+
+static JACK_UNUSED void jack_big_mul(jack_big *a, uint32_t k) {
+    uint64_t carry = 0;
+    for (unsigned i = 0; i < JACK_WORDS; i++) {
+        carry += (uint64_t)a->w[i] * k;
+        a->w[i] = (uint32_t)carry;
+        carry >>= 32;
+    }
+}
+
+static JACK_UNUSED uint32_t jack_big_div(jack_big *a, uint32_t k) {
+    uint64_t rest = 0;
+    for (unsigned i = JACK_WORDS; i-- > 0;) {
+        rest = rest << 32 | a->w[i];
+        a->w[i] = (uint32_t)(rest / k);
+        rest %= k;
+    }
+    return (uint32_t)rest;
+}
+
+static JACK_UNUSED void jack_big_set(jack_big *a, uint64_t v, unsigned shift) {
+    for (unsigned i = 0; i < JACK_WORDS; i++) a->w[i] = 0;
+    for (unsigned i = 0; i < 64; i++) {
+        if (v >> i & 1) a->w[(i + shift) / 32] |= (uint32_t)1 << (i + shift) % 32;
+    }
+}
+
+static JACK_UNUSED int jack_big_cmp(const jack_big *a, const jack_big *b) {
+    for (unsigned i = JACK_WORDS; i-- > 0;) {
+        if (a->w[i] != b->w[i]) return a->w[i] < b->w[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+/* a + b compared with c. */
+static JACK_UNUSED int jack_big_cmp_sum(const jack_big *a, const jack_big *b, const jack_big *c) {
+    jack_big sum;
+    uint64_t carry = 0;
+    for (unsigned i = 0; i < JACK_WORDS; i++) {
+        carry += (uint64_t)a->w[i] + b->w[i];
+        sum.w[i] = (uint32_t)carry;
+        carry >>= 32;
+    }
+    return jack_big_cmp(&sum, c);
+}
+
+static JACK_UNUSED void jack_big_sub(jack_big *a, const jack_big *b) {
+    uint64_t borrow = 0;
+    for (unsigned i = 0; i < JACK_WORDS; i++) {
+        uint64_t d = (uint64_t)a->w[i] - b->w[i] - borrow;
+        a->w[i] = (uint32_t)d;
+        borrow = d >> 63;
+    }
+}
+
+/* The shortest digits that read back as m * 2^e, with `precision` bits
+ * (Steele and White, Dragon4). Returns how many; the value is
+ * 0.d1d2d3... * 10^point. */
+static JACK_UNUSED unsigned jack_shortest(uint8_t *digits, int *point, uint64_t m, int e, int lower_closer) {
+    jack_big r, s, above, below;
+    int even = !(m & 1);
+    unsigned extra = lower_closer ? 2 : 1;
+    jack_big_set(&r, m, extra + (e > 0 ? (unsigned)e : 0));
+    jack_big_set(&s, 1, extra + (e < 0 ? (unsigned)-e : 0));
+    jack_big_set(&above, 1, extra - 1 + (e > 0 ? (unsigned)e : 0));
+    jack_big_set(&below, 1, e > 0 ? (unsigned)e : 0);
+    int k = 0;
+    while (jack_big_cmp_sum(&r, &above, &s) >= (even ? 0 : 1)) {
+        jack_big_mul(&s, 10);
+        k++;
+    }
+    for (;;) {
+        jack_big r10 = r, above10 = above;
+        jack_big_mul(&r10, 10);
+        jack_big_mul(&above10, 10);
+        if (jack_big_cmp_sum(&r10, &above10, &s) >= (even ? 0 : 1)) break;
+        r = r10;
+        above = above10;
+        jack_big_mul(&below, 10);
+        k--;
+    }
+    *point = k;
+    for (unsigned n = 0;;) {
+        jack_big_mul(&r, 10);
+        jack_big_mul(&above, 10);
+        jack_big_mul(&below, 10);
+        uint8_t d = 0;
+        while (jack_big_cmp(&r, &s) >= 0) {
+            jack_big_sub(&r, &s);
+            d++;
+        }
+        int low = jack_big_cmp(&r, &below) < (even ? 1 : 0);
+        int high = jack_big_cmp_sum(&r, &above, &s) >= (even ? 0 : 1);
+        if (low || high) {
+            /* Both ends are close enough: the nearer one. */
+            if (high && (!low || jack_big_cmp_sum(&r, &r, &s) >= 0)) d++;
+            digits[n++] = d;
+            return n;
+        }
+        digits[n++] = d;
+    }
+}
+
+/* Formats a float of `exponent` and `mantissa` bits: with a number of
+ * decimals, rounded to nearest, ties to even, or in the shortest form that
+ * reads back exactly when `decimals` is negative. */
+static JACK_UNUSED uintptr_t jack_fmt_float(uint8_t *buf, uint64_t bits, unsigned exponent, unsigned mantissa,
+                                            int decimals) {
+    uint8_t *p = buf;
+    uint64_t fraction = bits & (((uint64_t)1 << mantissa) - 1);
+    unsigned biased = (unsigned)(bits >> mantissa) & ((1u << exponent) - 1);
+    if (biased == (1u << exponent) - 1 && fraction != 0) {
+        memcpy(p, "nan", 3);
+        return 3;
+    }
+    if (bits >> (exponent + mantissa) & 1) *p++ = '-';
+    if (biased == (1u << exponent) - 1) {
+        memcpy(p, "inf", 3);
+        return (uintptr_t)(p + 3 - buf);
+    }
+    uint64_t m = biased ? fraction | (uint64_t)1 << mantissa : fraction;
+    int e = (int)(biased ? biased : 1) - (int)((1u << (exponent - 1)) - 1) - (int)mantissa;
+    if (decimals >= 0) {
+        /* m * 2^e * 10^decimals, as an integer. */
+        jack_big n;
+        jack_big_set(&n, m, e > 0 ? (unsigned)e : 0);
+        for (int i = 0; i < decimals; i++) jack_big_mul(&n, 10);
+        if (e < 0) {
+            unsigned shift = (unsigned)-e, half = 0, rest = 0;
+            for (unsigned i = 0; i < shift; i++) {
+                rest |= half;
+                half = n.w[0] & 1;
+                for (unsigned j = 0; j < JACK_WORDS; j++) {
+                    n.w[j] = n.w[j] >> 1 | (j + 1 < JACK_WORDS ? n.w[j + 1] << 31 : 0);
+                }
+            }
+            if (half && (rest || (n.w[0] & 1))) {
+                for (unsigned j = 0; j < JACK_WORDS && ++n.w[j] == 0; j++) {
+                }
+            }
+        }
+        uint8_t digits[420];
+        int count = 0;
+        for (int more = 1; more || count <= decimals;) {
+            digits[count++] = (uint8_t)jack_big_div(&n, 10);
+            more = 0;
+            for (unsigned j = 0; j < JACK_WORDS; j++) more |= n.w[j] != 0;
+        }
+        while (count-- > 0) {
+            *p++ = (uint8_t)('0' + digits[count]);
+            if (count == decimals && decimals > 0) *p++ = '.';
+        }
+        return (uintptr_t)(p - buf);
+    }
+    if (m == 0) {
+        *p++ = '0';
+        return (uintptr_t)(p - buf);
+    }
+    uint8_t digits[20];
+    int point;
+    int count = (int)jack_shortest(digits, &point, m, e, fraction == 0 && biased > 1);
+    if (point > 17 || point < -4) {
+        *p++ = (uint8_t)('0' + digits[0]);
+        if (count > 1) *p++ = '.';
+        for (int i = 1; i < count; i++) *p++ = (uint8_t)('0' + digits[i]);
+        *p++ = 'e';
+        return (uintptr_t)(p - buf) + jack_fmt_i(p, point - 1, 10, 0);
+    }
+    if (point <= 0) *p++ = '0';
+    for (int i = 0; i < point; i++) *p++ = (uint8_t)('0' + (i < count ? digits[i] : 0));
+    if (count > point) *p++ = '.';
+    for (int i = point; i < 0; i++) *p++ = '0';
+    for (int i = point > 0 ? point : 0; i < count; i++) *p++ = (uint8_t)('0' + digits[i]);
+    return (uintptr_t)(p - buf);
+}
+
+/* ------------------------------------------------------------- char */
+
+static inline JACK_UNUSED uint8_t jack_char_is_digit(uint8_t c) { return c >= '0' && c <= '9'; }
+static inline JACK_UNUSED uint8_t jack_char_digit_value(uint8_t c) { return (uint8_t)(c - '0'); }
+static inline JACK_UNUSED uint8_t jack_char_to_upper(uint8_t c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
+static inline JACK_UNUSED uint8_t jack_char_to_lower(uint8_t c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+static inline JACK_UNUSED uint8_t jack_char_is_alpha(uint8_t c) {
+    c = jack_char_to_lower(c);
+    return c >= 'a' && c <= 'z';
+}
+
+/* --------------------------------------------- barriers and waiting */
+
+#ifdef JACK_BARE_METAL
+#define JACK_ARCH(name, code) \
+    static inline JACK_UNUSED void jack_arch_##name(void) { __asm__ volatile(code : : : "memory"); }
+#else
+#define JACK_ARCH(name, code) \
+    static inline JACK_UNUSED void jack_arch_##name(void) { __asm__ volatile("" : : : "memory"); }
+#endif
+JACK_ARCH(data_memory_barrier, "dmb sy")
+JACK_ARCH(data_synchronization_barrier, "dsb sy")
+JACK_ARCH(instruction_synchronization_barrier, "isb")
+JACK_ARCH(wait_for_interrupt, "wfi")
+JACK_ARCH(no_operation, "nop")
 
 #endif

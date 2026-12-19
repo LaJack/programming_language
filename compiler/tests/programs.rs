@@ -5,7 +5,7 @@
 
 use std::path::Path;
 
-use jackc::build::{programs_dir, run_host_files, sources};
+use jackc::build::{c_files, programs_dir, run_host_files, sources};
 use jackc::sema::SourceFile;
 
 fn clang_available() -> bool {
@@ -20,7 +20,7 @@ fn run(dir: &Path) -> Result<(), String> {
         path: host.display().to_string(),
         text: std::fs::read_to_string(&host).map_err(|e| e.to_string())?,
     });
-    let run = run_host_files(files).map_err(|e| e.join("\n"))?;
+    let run = run_host_files(&files, &c_files(dir).map_err(|e| e.join("\n"))?).map_err(|e| e.join("\n"))?;
     let expected = std::fs::read_to_string(dir.join("expected.txt")).unwrap_or_default();
     let status: i32 = std::fs::read_to_string(dir.join("status.txt")).map_or(0, |s| s.trim().parse().unwrap_or(0));
     let output = String::from_utf8_lossy(&run.stdout);

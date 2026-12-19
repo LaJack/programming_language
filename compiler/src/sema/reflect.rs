@@ -135,7 +135,12 @@ impl Checker<'_> {
                 Some(name) => {
                     Val::Const(Ty::Unknown, Const::record(vec![("name", Ty::Str, Const::Str(name.into_bytes()))]))
                 }
-                None => Val::Unknown,
+                // Written with a suffix: the generic type has no name.
+                None => {
+                    let shown = self.show(t);
+                    self.error(member.span, format!("{shown} is written with a suffix: its generic type has no name"));
+                    Val::Unknown
+                }
             },
             _ => match t {
                 Ty::Named(id) => self.describe_named_member(*id, member),
@@ -361,6 +366,9 @@ impl Checker<'_> {
             t if t.is_unknown() => return Val::Unknown,
             Ty::Int { bits, .. } | Ty::Bits(bits) => vec![("N".into(), n(*bits as u64))],
             Ty::StringN(length) => vec![("N".into(), n(*length))],
+            Ty::Float { exponent, mantissa } => {
+                vec![("E".into(), n(*exponent as u64)), ("M".into(), n(*mantissa as u64))]
+            }
             Ty::Array(of, length) => vec![("T".into(), Const::Type((**of).clone())), ("N".into(), n(*length))],
             Ty::Slice(p) => vec![("T".into(), Const::Type(p.to.clone()))],
             Ty::Named(id) => self.types[*id].args.clone(),
@@ -435,8 +443,6 @@ impl Checker<'_> {
             Ty::Bits(_) => "bits".into(),
             Ty::Float { .. } => "float".into(),
             Ty::StringN(_) => "string".into(),
-            // The spec does not name the generics of pointers, arrays and
-            // slices yet.
             Ty::Pointer(_) | Ty::Slice(_) | Ty::Array(..) => return None,
             Ty::Named(id) => {
                 let decl = self.types[*id].decl?;

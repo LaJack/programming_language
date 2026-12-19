@@ -124,7 +124,18 @@ impl Checker<'_> {
     fn compute_layout(&mut self, id: TypeId, errors: &mut Vec<(Span, String)>) -> TypeLayout {
         match self.types[id].kind {
             TypeKind::Opaque => TypeLayout::unknown(),
-            TypeKind::Enum | TypeKind::Errors => {
+            // An error is a code: the smallest integer that numbers every
+            // error of the program, 0 being no error.
+            TypeKind::Errors => {
+                let count: usize = self
+                    .decls
+                    .iter()
+                    .map(|d| if let DeclKind::Errors { members, .. } = &d.decl.kind { members.len() } else { 0 })
+                    .sum();
+                let layout = Layout::bytes(if count < 256 { 1 } else { 2 });
+                TypeLayout { layout: Some(layout), fields: Vec::new() }
+            }
+            TypeKind::Enum => {
                 let layout = match self.types[id].backing.clone() {
                     Some(backing) => self.layout(&backing),
                     None => {

@@ -914,6 +914,7 @@ impl<'a> Parser<'a> {
             qualifiers.push(q);
             self.advance();
         }
+        let mut suffixes = Vec::new();
         let base = match self.tok().clone() {
             Tok::Kw("void") => {
                 self.advance();
@@ -942,8 +943,13 @@ impl<'a> Parser<'a> {
                     self.expect_p(")")?;
                     (returns, parameters)
                 } else {
-                    // In `fn R(P)`, the last parentheses hold the parameters.
-                    split_function_type(returns).ok_or_else(|| self.expected("the parameter types in parentheses"))?
+                    // In `fn R(P)`, the last parentheses hold the parameters;
+                    // what follows them, as in `fn R(P)[2]`, is the function
+                    // type's.
+                    let (returns, parameters, rest) = split_function_type(returns)
+                        .ok_or_else(|| self.expected("the parameter types in parentheses"))?;
+                    suffixes = rest;
+                    (returns, parameters)
                 };
                 TypeBase::Function { returns: Box::new(returns), parameters }
             }
@@ -964,7 +970,6 @@ impl<'a> Parser<'a> {
             }
             _ => return Err(self.expected("a type")),
         };
-        let mut suffixes = Vec::new();
         loop {
             if self.eat_p("*") {
                 suffixes.push(TypeSuffix::Pointer);
@@ -1500,10 +1505,7 @@ fn ends_in_pointer_or_slice(ty: &Type) -> bool {
 
 /// `fn R(P)` read as a named type with arguments: the arguments are the
 /// parameter types.
-fn split_function_type(ty: Type) -> Option<(Type, Vec<Type>)> {
-    if !ty.suffixes.is_empty() {
-        return None;
-    }
+fn split_function_type(ty: Type) -> Option<(Type, Vec<Type>, Vec<TypeSuffix>)> {
     match ty.base {
         TypeBase::Named { path, arguments: Some(arguments) } => {
             let parameters = arguments.into_iter().map(expr_to_type).collect::<Option<Vec<_>>>()?;
@@ -1514,7 +1516,7 @@ fn split_function_type(ty: Type) -> Option<(Type, Vec<Type>)> {
                 suffixes: Vec::new(),
                 span,
             };
-            Some((returns, parameters))
+            Some((returns, parameters, ty.suffixes))
         }
         _ => None,
     }

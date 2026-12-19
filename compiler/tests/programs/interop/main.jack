@@ -1,0 +1,30 @@
+// C: globals it defines, and functions it calls back
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+extern mut u32 c_counter;
+extern("c_limits") u16[3] limits;
+
+mut u32 calls = 0;
+
+void on_event(u32 value) {
+    calls += value;
+}
+
+extern stack(64) calls(on_event) void c_notify(fn void(u32) handler, u32 times);
+
+export("jack_double") u32 double_it(u32 x) {
+    return 2 * x;
+}
+
+extern stack(64) calls(double_it) u32 c_apply(u32 x);
+
+never main() {
+    c_counter += 2;
+    c_notify(on_event, 3);
+    std.io.stdout.print(f"{c_counter} {limits[1]} {calls} {c_apply(20)}\n");
+    host.exit(0);
+}

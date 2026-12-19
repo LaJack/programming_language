@@ -1,0 +1,3 @@
+zero 14 twice 18 1
+one 49 square 81 2
+6 5 4 7 3

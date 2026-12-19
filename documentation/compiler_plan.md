@@ -180,11 +180,11 @@ From `compiler/`:
   - Reflection gives descriptions as comptime values (`Const::Desc`);
     `stack_size` waits for code generation, `@build` and most of
     `@target` for milestone 4. A comptime `assert` is checked.
-  - The compiler chose what the spec leaves open; to settle in the spec:
-    `string(N)` is laid out as its N bytes, then a `usize` length, padded;
-    `char` accepts every bit pattern; an error set is laid out like a plain
-    enum; the generics of pointers, arrays and slices have no name, and
-    `float`'s arguments no parameter names.
+  - Settled in the spec since (2026-12-19): `string(N)`'s layout, `char`
+    accepting every bit pattern, and the generics of pointers, arrays and
+    slices having no name. The spec already said how errors are numbered
+    (one code for the whole program) and named `float(E, M)`'s parameters:
+    the compiler now follows it.
 - `@f.stack_size` settled (2026-12-18): read in assertions only.
 - **Milestone 4 done** (2026-12-18): the comptime interpreter, in
   `sema/eval.rs`. 88 examples complete, no unexpected error, 65 error lines
@@ -287,9 +287,8 @@ From `compiler/`:
     the standard library writes it in Jack with intrinsics. On the
     LX2160A, startup must also handle the exception level the board boots
     in, and its GIC's addresses. The generator reports, as a compile
-    error, what it does not support yet: `comptime for`, function values at
-    runtime, `==` on aggregates, float formatting, `string(N).format`,
-    external globals, and code left out with `...`.
+    error, what it does not support yet (most of it done since, see
+    "Generator gaps").
   - A parser defect seen on the way: `void out() {}` (`out` is a keyword)
     reports its error on the next declaration's `public`.
 - **Milestone 7 done** (2026-12-19): whole-program analyses, in
@@ -314,7 +313,7 @@ From `compiler/`:
     region above what the region holds; `stack(N)` is checked when the C
     file is compiled with the program; assertions on `@f.stack_size` are
     checked by a second pass. tests/qemu measures a real run against it.
-  - Choices the spec leaves open: unmaskable handlers can interrupt each
+  - Choices written into the spec since (2026-12-19): unmaskable handlers can interrupt each
     other; an `extern shared` global can be written by a C interrupt at any
     maskable level; a `mut` global in a read-only region is an error;
     implicit panics (overflow in a checked build) count for the stack but
@@ -324,10 +323,28 @@ From `compiler/`:
     silently: `region` and `align` were ignored, `early_init` was never
     called, fields of `shared` structures could be cached, and volatile
     accesses ignored `byte_order(big)`. A panic inside a panic now stops.
-- Next: the plan's milestones are done. Open: what the generator does not
-  support yet (listed under milestone 6, and `std.atomic`), startup in
-  Jack, and the LX2160A board.
-
-`JACKC_PENDING=1 cargo run -- examples` lists the pending error lines, and
-`JACKC_VERBOSE=1` the message reported on each marked line, to compare with
-its marker.
+- **Generator gaps** (2026-12-19). 111 examples complete, 16 error lines
+  pending. Now supported, each with a program in tests/programs or
+  tests/qemu:
+  - `std.atomic`, typed and checked, with the target's atomic instructions;
+    `std.arch`'s barriers and waiting. With the MMU off, as at startup, the
+    A72 does not guarantee exclusive accesses: the board needs the MMU on
+    for `std.atomic`.
+  - `comptime for` (unrolled, with `break` and `continue`) and `x.@(name)`;
+    comptime tables of functions and of structures holding functions,
+    indexed at runtime: the stack analysis knows what each can reach.
+  - `string(N).format`, `text()`, float formatting (shortest form, or a
+    number of decimals, exact; compared with Python's on 19,000 values),
+    and every format option in the bound check.
+  - `==` on structures, arrays and unions; `equals` on `str` and slices;
+    the functions of `char`; `T[].init`; arrays passed as slices; constants
+    and globals that hold addresses, text or functions; conversions from
+    floats and from bytes to structures with partial enums; `f16`.
+  - External globals, functions passed to C, and exported functions that
+    only C calls.
+  - Fixed: temporaries used as receivers were in static memory, which an
+    interrupt could overwrite; labels of `for` loops; `fn u32(u32)[2]` did
+    not parse; a loop over a literal rejected its elements.
+- Not supported yet: `std.math`, `std.io.semihosting`, software floating
+  point and other `float(E, M)`, atomic accesses of unusual types.
+- Next: startup in Jack, the MMU, and the LX2160A board.

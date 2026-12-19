@@ -210,8 +210,9 @@ pub enum Const {
     Function(usize, Option<TypeId>),
     /// A pointer made from an address known at compile time.
     Pointer(u64),
-    /// The address of a global: an opaque value the linker fills in.
-    Address(Rc<str>),
+    /// The address of a global, by its declaration, and an offset in bytes
+    /// inside it: an opaque value the linker fills in.
+    Address(usize, u64),
     /// A pointer to a local of a comptime evaluation: its frame, its name,
     /// and the path of field and element indices inside it.
     Ref(usize, Rc<str>, Rc<Vec<usize>>),

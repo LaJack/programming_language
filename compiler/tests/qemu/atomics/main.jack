@@ -1,0 +1,70 @@
+// Atomic operations race with an interrupt handler and lose nothing; the
+// barriers and the wait are the target's; calls go through a table.
+import qemu_virt;
+
+comptime std.layout.Memory memory = qemu_virt.memory_map;
+
+comptime qemu_virt.Vectors vectors = qemu_virt.Vectors {
+    ..qemu_virt.Vectors.default,
+    virtual_timer = tick,
+};
+
+enum State { idle, busy }
+
+shared u32 count = 0;
+shared u32 ticks = 0;
+shared State state = State.idle;
+shared b8 events = 0x00;
+
+interrupt(1) void tick() {
+    ticks += 1;
+    _ = std.atomic.add(&count, 1);
+    _ = std.atomic.or(&events, 0x01);
+    if (ticks < 20) {
+        qemu_virt.virtual_timer_start(2_000);
+    } else {
+        qemu_virt.virtual_timer_stop();
+    }
+}
+
+void stdout_write(in b8[] bytes) {
+    for (b8 byte : bytes) {
+        qemu_virt.put(byte);
+    }
+}
+
+void bump(inout shared u32* counter) {
+    _ = std.atomic.add(counter, 1);
+}
+
+u32 quarter(u32 x) { return x / 4; }
+u32 half(u32 x) { return x / 2; }
+
+comptime fn u32(u32)[2] scales = [quarter, half];
+
+u32 scale(usize which, u32 x) {
+    return scales[which](x);
+}
+
+assert(@scale.stack_size < 256);
+
+never main() {
+    qemu_virt.virtual_timer_start(2_000);
+    mut u32 own = 0;
+    while (std.atomic.load(&ticks) < 20) {
+        bump(&count);
+        own += 1;
+    }
+    std.arch.data_memory_barrier();
+    std.io.stdout.print(f"lost {own + 20 - std.atomic.swap(&count, 0)}, count {count}, events {std.atomic.and(&events, 0x00)} {events}\n");
+    bool claimed = std.atomic.compare_exchange(&state, State.idle, State.busy);
+    bool again = std.atomic.compare_exchange(&state, State.idle, State.busy);
+    std.io.stdout.print(f"{claimed} {again} {state}\n");
+    qemu_virt.virtual_timer_start(1_000_000);
+    u32 before = ticks;
+    while (ticks == before) {
+        std.arch.wait_for_interrupt();
+    }
+    std.io.stdout.print(f"woke, {scale(0, 12)}\n");
+    qemu_virt.qemu_power_off();
+}

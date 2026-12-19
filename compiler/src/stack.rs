@@ -101,13 +101,15 @@ impl<'a> Bounds<'a> {
         let frame = self.code.frames.get(name).copied();
         // The dispatch calls handlers through the table: they are counted
         // by priority.
-        if self.code.indirect.contains(name) && !matches!(name, "jack_irq" | "jack_fiq") {
+        let table: Vec<String> =
+            self.facts.tables.iter().filter(|(f, _)| f == name).flat_map(|(_, targets)| targets.clone()).collect();
+        if self.code.indirect.contains(name) && table.is_empty() && !matches!(name, "jack_irq" | "jack_fiq") {
             return Err(format!("{name} calls a function the compiler does not know: the stack has no bound"));
         }
         let panicking = panicking || name == PANIC;
         path.push(key.clone());
         let mut deepest = 0;
-        for callee in self.code.calls.get(name).cloned().unwrap_or_default() {
+        for callee in self.code.calls.get(name).cloned().unwrap_or_default().into_iter().chain(table) {
             deepest = deepest.max(self.cost(&callee, panicking, path)?);
         }
         let mut size = match (frame, &external) {

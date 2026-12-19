@@ -128,6 +128,31 @@ fn pointers() {
 }
 
 #[test]
+fn addresses_and_atomics() {
+    rejects("in u32* p = &(1 + 2);", "only a variable has an address");
+    rejects("mut u32 n = 0; _ = std.atomic.add(&n, 1);", "std.atomic takes a pointer to shared data");
+    rejects("extern shared u32 n; std.atomic.add(&n, 1);", "the result is not used");
+    rejects("extern shared bool n; _ = std.atomic.add(&n, true);", "add works on integers, not bool");
+    rejects("extern shared u64 n; _ = std.atomic.load(&n);", "the target has no atomic access to u64");
+    rejects("extern shared u32 n; u32 x = std.atomic.swap(&n);", "swap takes 2 arguments, found 1");
+    ok("extern shared u32 n; std.atomic.store(&n, 1); bool b = std.atomic.compare_exchange(&n, 1, 2);");
+    ok(
+        "u8[4] a = [1, 2, 3, 4]; in u8[] s = u8[].init(&a[0], 4); for (u32 x : [1, 2]) { } std.arch.wait_for_interrupt();",
+    );
+    rejects("u8[4] a = [1, 2, 3, 4]; u8[] s = u8[].init(&a[0], 4);", "it is read-only");
+    ok("comptime fn u32(u32)[1] table = [f]; u32 f(u32 x) { return x; } u32 y = table[0](3);");
+}
+
+#[test]
+fn formats_fit_their_string() {
+    rejects("u8 x = 1; string(8) s = string(8).format(f\"{x:b} \");", "needs up to 9 bytes");
+    rejects("f32 x = 1.0; string(20) s = string(20).format(f\"{x}\");", "needs up to 24 bytes");
+    rejects("b16 x = 0x1; string(5) s = string(5).format(f\"{x}\");", "needs up to 6 bytes");
+    ok("b16 x = 0x1; string(6) s = string(6).format(f\"{x}\"); str t = s.text(); usize n = s.length;");
+    rejects("string(2) s = string(2).format(\"abc\");", "needs up to 3 bytes");
+}
+
+#[test]
 fn shadowing() {
     rejects("u32 count = 1; void f() { for (u32 i : 0..4) { u32 i = 0; } }", "i is already declared");
     rejects("u8 bits = 0;", "bits is provided by the language");

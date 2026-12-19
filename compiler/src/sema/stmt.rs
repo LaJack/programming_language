@@ -103,6 +103,16 @@ impl Checker<'_> {
                 }
             }
             StmtKind::Expr(e) => {
+                // The previous value is easily dropped by accident, whatever
+                // its type is.
+                if let ast::ExprKind::Call(callee, _) = &e.kind
+                    && super::expr::path_of(callee)
+                        .is_some_and(|p| p.len() == 3 && p[..2] == ["std", "atomic"] && p[2] != "store")
+                {
+                    self.error(e.span, "the result is not used: use it, or discard it with `_ =`");
+                    self.value_of(e, None);
+                    return;
+                }
                 // A function the compiler does not know may never return.
                 if let ast::ExprKind::Call(callee, _) = &e.kind
                     && self.callee_unknown(callee)
@@ -267,7 +277,8 @@ impl Checker<'_> {
             self.expect(&f.source, &declared);
             self.expect(end, &declared);
         } else if !matches!(declared, Ty::Type) {
-            let source = self.value_of(&f.source, None);
+            let expected = self.loop_source(f, &declared);
+            let source = self.value_of(&f.source, expected.as_ref());
             let (element, writable) = match &source.ty {
                 Ty::Array(of, _) => (Some((**of).clone()), source.place != Some(false)),
                 Ty::Slice(p) => (Some(p.to.clone()), p.access.writes()),

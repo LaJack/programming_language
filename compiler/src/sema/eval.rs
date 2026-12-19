@@ -434,6 +434,7 @@ impl Checker<'_> {
             ExprKind::ArrayLiteral(elements) => {
                 let element = match expected {
                     Some(Ty::Array(of, _)) => Some((**of).clone()),
+                    Some(Ty::Slice(p)) => Some(p.to.clone()),
                     _ => None,
                 };
                 let mut values = Vec::new();
@@ -450,6 +451,7 @@ impl Checker<'_> {
             ExprKind::Repeat(element, count) => {
                 let of = match expected {
                     Some(Ty::Array(of, _)) => Some((**of).clone()),
+                    Some(Ty::Slice(p)) => Some(p.to.clone()),
                     _ => None,
                 };
                 let tv = self.eval(element, of.as_ref(), mode)?;
@@ -612,7 +614,7 @@ impl Checker<'_> {
                 }
                 Ok(Tv::new(value, members[i].ty.clone()))
             }
-            Const::Pointer(_) | Const::Address(_) => Err(self.memory_access(&base_tv.ty, mode)),
+            Const::Pointer(_) | Const::Address(..) => Err(self.memory_access(&base_tv.ty, mode)),
             Const::Module(m) => match self.items[m].get(name).copied() {
                 Some(Item::Decl(id)) => self.eval_decl(id, mode),
                 Some(Item::Module(ModRef::Known(m))) => Ok(Tv::new(Const::Module(m), Ty::Unknown)),
@@ -676,7 +678,7 @@ impl Checker<'_> {
             (Const::List(items), Ty::Array(of, _)) => (items.len(), (**of).clone()),
             (Const::List(items), _) => (items.len(), Ty::Unknown),
             (Const::Str(s), _) => (s.len(), Ty::Char),
-            (Const::Pointer(_) | Const::Address(_), _) => return Err(self.memory_access(&b.ty, mode)),
+            (Const::Pointer(_) | Const::Address(..), _) => return Err(self.memory_access(&b.ty, mode)),
             _ => return Err(Stop::Unknown),
         };
         if i < 0 || i as usize >= items_len {
@@ -788,7 +790,7 @@ impl Checker<'_> {
                 let pointer = self.eval(inner, None, mode)?;
                 match pointer.value {
                     Const::Ref(..) => self.deref(&pointer),
-                    Const::Pointer(_) | Const::Address(_) => Err(self.memory_access(&pointer.ty, mode)),
+                    Const::Pointer(_) | Const::Address(..) => Err(self.memory_access(&pointer.ty, mode)),
                     _ => Err(Stop::Unknown),
                 }
             }
@@ -806,22 +808,40 @@ impl Checker<'_> {
         while let ExprKind::Member(base, _) | ExprKind::Index(base, _) | ExprKind::Paren(base) = &root.kind {
             root = base;
         }
-        if let ExprKind::Name(name) = &root.kind
-            && self.lookup_binding(name).is_none()
-            && let Some(Item::Decl(id)) = self.lookup_item(self.ctx.module, name)
-            && matches!(self.decls[id].decl.kind, DeclKind::Var { .. })
-        {
-            let ty = match self.quiet_check(inner, None) {
-                Val::Value(v) => v.ty,
-                _ => Ty::Unknown,
-            };
-            return Ok(Tv::new(Const::Address(name.as_str().into()), Ty::pointer(ty, super::ty::Access::ReadWrite)));
+        if let Some((id, offset)) = self.global_offset(inner, mode) {
+            let ty = self.ty_of(inner, None);
+            return Ok(Tv::new(Const::Address(id, offset), Ty::pointer(ty, super::ty::Access::ReadWrite)));
         }
         match &root.kind {
             ExprKind::Name(name) if self.lookup_binding(name).is_some() => {
                 Err(self.runtime(mode, name.clone(), "not known at compile time", false))
             }
             _ => Err(Stop::Unknown),
+        }
+    }
+
+    /// A global and an offset in bytes inside it, when an expression names
+    /// one at a place known at compile time.
+    fn global_offset(&mut self, e: &Expr, mode: Mode) -> Option<(DeclId, u64)> {
+        if let Some(id) = self.global_named(e) {
+            return (!self.decls[id].decl.qualifiers.comptime).then_some((id, 0));
+        }
+        match &e.kind {
+            ExprKind::Paren(inner) => self.global_offset(inner, mode),
+            ExprKind::Member(base, member) => {
+                let (id, offset) = self.global_offset(base, mode)?;
+                let Ty::Named(t) = self.ty_of(base, None) else { return None };
+                let i = self.members(t).iter().position(|m| m.name.as_deref() == Some(&member.name))?;
+                let (bits, width) = *self.type_layout(t).fields.get(i)?;
+                (bits % 8 == 0 && width % 8 == 0 && self.types[t].backing.is_none()).then_some((id, offset + bits / 8))
+            }
+            ExprKind::Index(base, index) => {
+                let (id, offset) = self.global_offset(base, mode)?;
+                let Ty::Array(of, _) = self.ty_of(base, None) else { return None };
+                let Const::Int(i) = self.eval(index, Some(&Ty::usize()), mode).ok()?.value else { return None };
+                Some((id, offset + i as u64 * self.layout(&of)?.size))
+            }
+            _ => None,
         }
     }
 
@@ -888,7 +908,7 @@ impl Checker<'_> {
             (Const::Ref(frame, name, path), Ty::Pointer(to)) => {
                 Ok((*frame, name.to_string(), (**path).clone(), to.to.clone()))
             }
-            (Const::Pointer(_) | Const::Address(_), _) => Err(self.memory_access(&p.ty, mode)),
+            (Const::Pointer(_) | Const::Address(..), _) => Err(self.memory_access(&p.ty, mode)),
             _ => Err(Stop::Unknown),
         }
     }
@@ -1074,7 +1094,7 @@ impl Checker<'_> {
                     _ => Ok(true),
                 }
             }
-            (Const::Address(_), _) | (_, Const::Address(_)) => Err(Stop::Unknown),
+            (Const::Address(..), _) | (_, Const::Address(..)) => Err(Stop::Unknown),
             _ => Ok(a == b),
         }
     }
@@ -1291,8 +1311,8 @@ impl Checker<'_> {
                 result(Const::Int(*address as i128))
             }
             // Runtime code converts it like any pointer.
-            (Ty::Int { .. }, _, Const::Address(_)) if mode == Mode::Fold => Err(Stop::Unknown),
-            (Ty::Int { .. }, _, Const::Address(_)) => {
+            (Ty::Int { .. }, _, Const::Address(..)) if mode == Mode::Fold => Err(Stop::Unknown),
+            (Ty::Int { .. }, _, Const::Address(..)) => {
                 Err(self.fail_error("an address is not known at compile time: the linker fixes it".into(), span))
             }
             (Ty::Pointer(_), _, Const::Int(address)) => result(Const::Pointer(*address as u64)),

@@ -1411,7 +1411,12 @@ way. Two different unmaskable handlers can interrupt each other.
 
 Barriers and waiting, such as `DMB`, `DSB`, `ISB` and `WFI`, are library
 functions in `std.arch`, provided by the compiler, since there is no inline
-assembly.
+assembly. What one architecture has of its own is in a module of `std.arch`,
+which exists on that target only. `std.arch.aarch64` has
+`read_register("cntpct_el0")` and `write_register("vbar_el1", value)` for the
+system registers, as `b64`, with a name known at compile time; and
+`clean_data(address)`, `invalidate_data(address)`, `invalidate_instructions()`
+and `invalidate_translations()` for the caches.
 
 [source]
 ----
@@ -1944,7 +1949,11 @@ The standard library provides the startup code for each target, written in
 Jack; where a target needs a register set before any code runs, such as the
 stack pointer on RISC-V, it uses a compiler intrinsic. Startup runs:
 
-. Reset: the hardware loads the stack pointer and jumps to startup.
+. Reset: the hardware loads the stack pointer and jumps to startup. Where a
+  firmware starts the program, such as U-Boot on a Cortex-A, startup first
+  takes over from it: it turns off the caches and the memory management unit
+  the firmware left on, without losing what they hold, and enters the exception
+  level the program runs at, EL1.
 . `early_init()`, if the root module declares it: a program hook for what must
   happen before memory is initialized, such as stopping a watchdog or
   configuring clocks or external memory.
@@ -2030,7 +2039,8 @@ order, with an array field standing for a run of numbers. The library's entry
 code acknowledges an interrupt, runs its handler with higher priorities
 enabled, and ends it; unmaskable handlers are the controller's fast interrupts,
 which `critical` does not mask. The chip support library gives the
-controller's addresses.
+controller's addresses. A secure firmware may keep the fast interrupts to
+itself: a program with an unmaskable handler then panics at startup.
 
 === Standard output
 

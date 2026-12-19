@@ -1940,6 +1940,8 @@ stack pointer on RISC-V, it uses a compiler intrinsic. Startup runs:
 . Memory initialization: the initial values of `mut` globals and of functions
   placed in RAM are copied from read-only memory, and the rest is zeroed.
   Globals declared `undefined` are not touched.
+. On a target with a memory management unit, such as a Cortex-A: startup turns
+  it on with the caches, from the memory map (see <<Memory map>>).
 . `main()`.
 
 `early_init` runs before globals are initialized, so it may use only locals,
@@ -1971,6 +1973,13 @@ memory map; linking with C objects is specified with <<C interoperability>>.
 ----
 include::{ex}/layout/memory.jack[]
 ----
+
+On a target with a memory management unit, the map also says what each address
+is. A region is normal, cached memory: code and constants cannot be written,
+and data cannot be executed. Every other address is device memory, accessed
+exactly as `volatile` promises, and never executed. An access the map forbids
+stops the program with a panic. Regions are then made of whole pages, 4096
+bytes on a Cortex-A.
 
 `region("name")` in front of a function or a global places it in a region of
 the memory map; a name that is not in the map is a compile error. A function

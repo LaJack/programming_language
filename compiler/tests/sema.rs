@@ -243,3 +243,46 @@ fn the_vector_table() {
     );
     assert_eq!(program(&[("main", &missing)], false), ["adc is in no vector"]);
 }
+
+#[test]
+fn math() {
+    ok("u8 a = 200; u8 b = std.math.add_saturate(a, 100); u8 c = std.math.sub_saturate(5, a);");
+    ok("u8 a = 200; u8 b = std.math.add_checked(a, 100) catch 255;");
+    ok("u8 a = std.math.add_saturate(200, 100);");
+    ok(
+        "f32 a = 2.5; f32 b = std.math.round(a); f64 c = std.math.floor(2.5); i32 d = i32.from(std.math.ceil(a)) catch 0;",
+    );
+    ok("import std.math; import std.math as m; u8 a = 1; u8 b = math.add_saturate(a, 1); u8 c = m.sub_saturate(a, 1);");
+    ok(
+        "u32 area(u32 w, u32 h) fails std.math.ArithmeticError { return try std.math.mul_checked(w, h); } u32 a = area(1, 2) catch 0;",
+    );
+    rejects("u8 a = 1; u8 b = std.math.add_saturate(a, 300);", "300 does not fit in u8");
+    rejects("u8 a = 1; u16 b = 2; u16 c = std.math.add_saturate(a, b);", "u8 and u16 are different types");
+    rejects("u16 a = 1; u8 c = std.math.add_saturate(a, 1);", "expected u8, found u16");
+    rejects("b8 a = 0x01; b8 b = std.math.add_saturate(a, a);", "add_saturate works on integers, not b8");
+    rejects("f32 a = 1.0; f32 b = std.math.mul_saturate(a, a);", "mul_saturate works on integers, not f32");
+    rejects("u8 a = 1; u8 b = std.math.round(a);", "round works on floats, not u8");
+    rejects("u8 a = 1; u8 b = std.math.add_saturate(a);", "add_saturate takes 2 arguments, found 1");
+    rejects("f32 b = std.math.round(1.0, 2.0);", "round takes 1 argument, found 2");
+    rejects("_ = std.math.add_saturate(1, 2);", "both are literals");
+    rejects("u8 a = 1; u8 b = std.math.add_checked(a, 1);", "the error of add_checked is not handled");
+    rejects(
+        "errors E { x } u8 f(u8 a) fails E { return try std.math.add_checked(a, 1); }",
+        "ArithmeticError.overflow is not in the declared set",
+    );
+    rejects("void f(u8 a) { std.math.add_saturate(a, 1); }", "the result is not used");
+    rejects("f32 a = std.math.sqrt(2.0);", "std.math has no declaration sqrt");
+}
+
+/// An imported module of `std` is the one its full path names.
+#[test]
+fn imported_std_modules() {
+    let rejects = |text: &str, needle: &str| {
+        let errors = program(&[("main", text)], false);
+        assert!(errors.iter().any(|e| e.contains(needle)), "expected {needle:?} in {text:?}, got {errors:?}");
+    };
+    rejects("import std.atomic; shared u32 n = 0; void f() { _ = atomic.add(&n, true); }", "expected u32, found bool");
+    rejects("import std.atomic as a; shared u32 n = 0; void f() { a.add(&n, 1); }", "the result is not used");
+    rejects("import std.arch; void f() { arch.wait_for_interrupt(1); }", "takes no argument");
+    rejects("shared u32 n = 0; void f() { _ = std.atomic.ad(&n, 1); }", "std.atomic has no declaration ad");
+}

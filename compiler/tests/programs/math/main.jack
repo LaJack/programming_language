@@ -1,0 +1,121 @@
+// std.math at runtime, and the same calls at compile time
+import host;
+import std.atomic;
+import std.io;
+import std.math;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+shared u32 counter = 0;
+
+comptime u8 bright = std.math.add_saturate(200, 100);
+comptime i8 dark = math.mul_saturate(-100, 2);
+comptime u8 replaced = math.sub_checked(1, 2) catch 7;
+comptime u64 most = math.mul_saturate(u64.from(0xFFFF_FFFF_FFFF_FFFF), 0xFFFF_FFFF_FFFF_FFFF);
+comptime f32 near = math.round(0.499_999_99);
+comptime f64 whole = math.floor(-0.5);
+
+u32 area(u32 width, u32 height) fails math.ArithmeticError {
+    u32 product = try math.mul_checked(width, height);
+    return try math.add_checked(product, 1);
+}
+
+i8 fit(i16 exact) {
+    if (exact > 127) {
+        return 127;
+    }
+    if (exact < -128) {
+        return -128;
+    }
+    return i8.truncate(exact);
+}
+
+u8 fit_unsigned(i32 exact) {
+    if (exact > 255) {
+        return 255;
+    }
+    if (exact < 0) {
+        return 0;
+    }
+    return u8.truncate(exact);
+}
+
+// Every pair of 8-bit values against exact arithmetic on wider integers: a
+// checked function fails exactly where the result does not fit
+u32 count_wrong() {
+    mut u32 wrong = 0;
+    for (i32 x : -128..128) {
+        for (i32 y : -128..128) {
+            i8 a = i8.truncate(x);
+            i8 b = i8.truncate(y);
+            i16 p = i16.from(a);
+            i16 q = i16.from(b);
+            if (math.add_saturate(a, b) != fit(p + q)
+                || math.sub_saturate(a, b) != fit(p - q)
+                || math.mul_saturate(a, b) != fit(p * q)) {
+                wrong += 1;
+            }
+            i16 sum = i16.from(math.add_checked(a, b) catch 0);
+            i16 difference = i16.from(math.sub_checked(a, b) catch 0);
+            i16 product = i16.from(math.mul_checked(a, b) catch 0);
+            i16 exact_sum = if (i16.from(fit(p + q)) == p + q) p + q else 0;
+            i16 exact_difference = if (i16.from(fit(p - q)) == p - q) p - q else 0;
+            i16 exact_product = if (i16.from(fit(p * q)) == p * q) p * q else 0;
+            if (sum != exact_sum
+                || difference != exact_difference
+                || product != exact_product) {
+                wrong += 1;
+            }
+            u8 c = u8.truncate(x);
+            u8 d = u8.truncate(y);
+            i32 r = i32.from(c);
+            i32 s = i32.from(d);
+            if (math.add_saturate(c, d) != fit_unsigned(r + s)
+                || math.sub_saturate(c, d) != fit_unsigned(r - s)
+                || math.mul_saturate(c, d) != fit_unsigned(r * s)) {
+                wrong += 1;
+            }
+        }
+    }
+    return wrong;
+}
+
+void integers(u8 a, i8 b, u64 c, i64 d) {
+    io.stdout.print(f"{math.add_saturate(a, 100)} {math.add_saturate(a, 5)} {math.sub_saturate(5, a)} {math.mul_saturate(a, 2)}\n");
+    io.stdout.print(f"{math.add_saturate(b, -100)} {math.sub_saturate(100, b)} {math.add_saturate(b, 127)}\n");
+    io.stdout.print(f"{math.mul_saturate(b, b)} {math.mul_saturate(b, 3)} {math.mul_saturate(-3, b)} {math.mul_saturate(b, 0)}\n");
+    io.stdout.print(f"{math.add_saturate(c, c)} {math.mul_saturate(c, c)} {math.sub_saturate(c, c)}\n");
+    io.stdout.print(f"{math.sub_saturate(d, 2)} {math.mul_saturate(d, d)} {math.mul_saturate(d, 2)}\n");
+    io.stdout.print(f"{math.add_checked(a, 55) catch 0} {math.add_checked(a, 56) catch 0} {math.sub_checked(b, 29) catch 0}\n");
+}
+
+void roundings(f64 x, f32 y) {
+    io.stdout.print(f"{math.round(x)} {math.floor(x)} {math.ceil(x)} {math.trunc(x)}");
+    io.stdout.print(f" | {math.round(y)} {math.floor(y)} {math.ceil(y)} {math.trunc(y)}\n");
+}
+
+never main() {
+    io.stdout.print(f"{bright} {dark} {replaced} {most} {near} {whole}\n");
+    integers(200, -100, 0x9000_0000_0000_0000, -0x7FFF_FFFF_FFFF_FFFF);
+    io.stdout.print(f"{count_wrong()} wrong\n");
+    roundings(2.5, -2.5);
+    roundings(-0.4, 0.499_999_97);
+    roundings(0.499_999_999_999_999_94, -0.0);
+    roundings(4_503_599_627_370_495.5, 8_388_607.5);
+    roundings(-9_007_199_254_740_993.0, 3.0e30);
+    f64 zero = 0.0;
+    f32 none = 0.0;
+    roundings(1.0 / zero, none / none);
+    f16 half = -1.5;
+    io.stdout.print(f"{math.round(half)} {math.ceil(half)}\n");
+    u32 good = area(1000, 2000) catch 0;
+    u32 bad = area(100_000, 100_000) catch (e) match (e) {
+        math.ArithmeticError.overflow => 99,
+    };
+    io.stdout.print(f"{good} {bad}\n");
+    _ = atomic.add(&counter, 3);
+    io.stdout.print(f"{atomic.load(&counter)}\n");
+    host.exit(0);
+}

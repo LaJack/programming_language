@@ -16,7 +16,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::expr::{Val, path_of};
+use super::expr::{MATH, Val};
 use super::resolve::{int_value, substitute};
 use super::ty::{COMPTIME_LIMIT, Const, Ty, TypeId};
 use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
@@ -86,7 +86,7 @@ pub struct Frame {
 }
 
 #[derive(Clone, Debug)]
-struct Slot {
+pub struct Slot {
     ty: Ty,
     value: Const,
 }
@@ -550,7 +550,7 @@ impl Checker<'_> {
     }
 
     /// A local of the function being evaluated.
-    fn frame_slot(&self, name: &str) -> Option<Slot> {
+    pub fn frame_slot(&self, name: &str) -> Option<Slot> {
         let frame = self.frames.last()?;
         frame.scopes.iter().rev().find_map(|scope| scope.get(name)).cloned()
     }
@@ -577,10 +577,7 @@ impl Checker<'_> {
         // Values of the standard library the compiler knows by name; the
         // modules written in Jack are read like the program's.
         let mut std_base = None;
-        if let Some(path) = path_of(e)
-            && path[0] == "std"
-            && self.lookup_binding("std").is_none()
-        {
+        if let Some(path) = self.std_path(e) {
             if path.len() == 4 && path[1] == "target" {
                 return Ok(Tv::new(Const::Symbol(path.join(".").into()), Ty::Unknown));
             }
@@ -947,6 +944,22 @@ impl Checker<'_> {
         Ok(Tv::new(Const::Int(value), ty.clone()))
     }
 
+    /// Two operands of one type: a literal takes the type of the other.
+    fn eval_operands(&mut self, l: &Expr, r: &Expr, hint: Option<&Ty>, mode: Mode) -> (R<Tv>, R<Tv>) {
+        let typed = |tv: &R<Tv>| {
+            tv.as_ref().ok().map(|tv| tv.ty.clone()).filter(|t| !matches!(t, Ty::IntLiteral | Ty::FloatLiteral))
+        };
+        if matches!(l.kind, ExprKind::Int(_) | ExprKind::Float(_)) {
+            let b = self.eval(r, hint, mode);
+            let a = self.eval(l, typed(&b).as_ref().or(hint), mode);
+            (a, b)
+        } else {
+            let a = self.eval(l, hint, mode);
+            let b = self.eval(r, typed(&a).as_ref().or(hint), mode);
+            (a, b)
+        }
+    }
+
     fn eval_binary(&mut self, e: &Expr, op: BinaryOp, l: &Expr, r: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
         use BinaryOp::*;
         if matches!(op, And | Or) {
@@ -962,20 +975,10 @@ impl Checker<'_> {
         let comparison = is_comparison(op);
         let shift = matches!(op, Shl | Shr);
         let hint = if comparison { None } else { expected };
-        // A literal takes the type of the other operand.
-        let left_literal = matches!(l.kind, ExprKind::Int(_) | ExprKind::Float(_));
-        let (a, b) = if left_literal && !shift {
-            let b = self.eval(r, hint, mode);
-            let typed =
-                b.as_ref().ok().map(|b| b.ty.clone()).filter(|t| !matches!(t, Ty::IntLiteral | Ty::FloatLiteral));
-            let a = self.eval(l, typed.as_ref().or(hint), mode);
-            (a, b)
+        let (a, b) = if shift {
+            (self.eval(l, hint, mode), self.eval(r, None, mode))
         } else {
-            let a = self.eval(l, hint, mode);
-            let typed =
-                a.as_ref().ok().map(|a| a.ty.clone()).filter(|t| !matches!(t, Ty::IntLiteral | Ty::FloatLiteral));
-            let b = if shift { self.eval(r, None, mode) } else { self.eval(r, typed.as_ref().or(hint), mode) };
-            (a, b)
+            self.eval_operands(l, r, hint, mode)
         };
         // The divisor and the shift amount are checked when known, whatever
         // the other operand.
@@ -1122,6 +1125,10 @@ impl Checker<'_> {
     // --------------------------------------------------------------- calls
 
     fn eval_call(&mut self, e: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        // Like any call, evaluated only in a compile-time context.
+        if let Some(f) = self.math_function(callee) {
+            return if mode == Mode::Fold { Err(Stop::Unknown) } else { self.eval_math(f, args, expected, mode) };
+        }
         // Methods called on a value, and the conversions named on a type.
         if let ExprKind::Member(base, member) = &callee.kind {
             let name = member.name.as_str();
@@ -1402,11 +1409,58 @@ impl Checker<'_> {
 
     /// An error of the prelude, such as `EnumError.no_member`, as a failure.
     fn prelude_error(&mut self, set: &str, member: &str) -> Stop {
-        let Some(Item::Decl(decl)) = self.lookup_item(0, set) else { return Stop::Unknown };
-        let id = self.instantiate(decl, Vec::new());
-        let members = self.members(id);
-        let i = members.iter().position(|m| m.name.as_deref() == Some(member)).unwrap_or(0);
-        Stop::Fail(Tv::new(Const::Member(id, i, None), Ty::Named(id)))
+        self.std_failure("std.prelude", set, member)
+    }
+
+    fn std_failure(&mut self, module: &str, set: &str, member: &str) -> Stop {
+        match self.std_error(module, set, member) {
+            Some((id, i)) => Stop::Fail(Tv::new(Const::Member(id, i, None), Ty::Named(id))),
+            None => Stop::Unknown,
+        }
+    }
+
+    // ------------------------------------------------------------ std.math
+
+    /// The function of `std.math` a callee names.
+    fn math_function(&self, callee: &Expr) -> Option<&'static str> {
+        let path = self.std_path(callee)?;
+        if path.len() != 3 || path[1] != "math" {
+            return None;
+        }
+        MATH.iter().copied().find(|f| *f == path[2])
+    }
+
+    fn eval_math(&mut self, f: &str, args: &[Expr], expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        if let [arg] = args {
+            let x = self.eval(arg, expected.filter(|t| t.is_float()), mode)?;
+            let value = float(&x.value).ok_or(Stop::Unknown)?;
+            let value = match f {
+                "round" => value.round(),
+                "floor" => value.floor(),
+                "ceil" => value.ceil(),
+                "trunc" => value.trunc(),
+                _ => return Err(Stop::Unknown),
+            };
+            let ty = if matches!(x.ty, Ty::IntLiteral) { Ty::FloatLiteral } else { x.ty };
+            return Ok(Tv::new(Const::Float(value.to_bits()), ty));
+        }
+        let [l, r] = args else { return Err(Stop::Unknown) };
+        let (a, b) = self.eval_operands(l, r, expected.filter(|t| t.is_integer()), mode);
+        let (a, b) = (a?, b?);
+        let ty = if matches!(a.ty, Ty::IntLiteral) { b.ty.clone() } else { a.ty.clone() };
+        let Some((low, high)) = range(&ty) else { return Err(Stop::Unknown) };
+        let (a, b) = (self.convert_declared(a, &ty, l.span)?, self.convert_declared(b, &ty, r.span)?);
+        let (Const::Int(a), Const::Int(b)) = (a.value, b.value) else { return Err(Stop::Unknown) };
+        let exact = match &f[..3] {
+            "add" => a + b,
+            "sub" => a - b,
+            // Two 64-bit unsigned values can exceed an i128.
+            _ => a.saturating_mul(b),
+        };
+        if exact != exact.clamp(low, high) && f.ends_with("_checked") {
+            return Err(self.std_failure("std.math", "ArithmeticError", "overflow"));
+        }
+        Ok(Tv::new(Const::Int(exact.clamp(low, high)), ty))
     }
 
     // ----------------------------------------------------------- statements

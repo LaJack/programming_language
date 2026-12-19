@@ -1,0 +1,10 @@
+// std.math: arithmetic that does not wrap, and rounding (see "Overflow" and
+// "Conversions" in the reference). The compiler provides the functions,
+// which work on every number type:
+//
+//     T add_saturate(T a, T b)      and sub_saturate, mul_saturate
+//     T add_checked(T a, T b) fails ArithmeticError.overflow
+//                                   and sub_checked, mul_checked
+//     F round(F x)                  and floor, ceil, trunc
+
+public errors ArithmeticError { overflow }

@@ -17,7 +17,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
 use super::eval::Mode;
-use super::expr::{Builtin, Val, path_of};
+use super::expr::{Builtin, Val};
 use super::failures::Fails;
 use super::ty::{Const, Ty, TypeId};
 use super::{Binding, Checker, DeclId, Item, LocalKind, TypeKind, decl_name};
@@ -2952,7 +2952,7 @@ impl Checker<'_> {
     // -------------------------------------------------------------- calls
 
     fn gen_call(&mut self, g: &mut Gen, e: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Ty>) -> R<String> {
-        if path_of(callee).is_some_and(|p| p == ["std", "io", "stdout", "print"]) {
+        if self.std_path(callee).is_some_and(|p| p == ["std", "io", "stdout", "print"]) {
             return self.gen_print(g, e, args);
         }
         let (code, fails) = self.call_code(g, e, callee, args, expected)?;
@@ -3087,6 +3087,18 @@ impl Checker<'_> {
             ExprKind::Call(callee, args) => {
                 if let Val::Builtin(Builtin::From(target)) = self.val_of(callee) {
                     return self.gen_failing_conversion(g, &target, args, e.span);
+                }
+                if let Val::Builtin(Builtin::Math(f)) = self.val_of(callee) {
+                    let Some(errs) = self.math_errors(f) else {
+                        return unsupported(e.span, "try or catch on a call that cannot fail");
+                    };
+                    let code = self.error_code(g, errs.items[0]);
+                    let (ct, a, b) = self.math_operands(g, &ty, args, e.span)?;
+                    let op = &f[..3];
+                    let setup = format!(
+                        "{ct} {value}; uint16_t {error}; {{ {ct} jack_x = {a}; {ct} jack_y = {b}; {error} = __builtin_{op}_overflow(jack_x, jack_y, &{value}) ? {code} : 0; }}"
+                    );
+                    return Ok(Fallible { setup, error, value: Some(value) });
                 }
                 let (call, fails) = self.call_code(g, e, callee, args, expected)?;
                 if !fails {
@@ -3446,7 +3458,44 @@ impl Checker<'_> {
             }
             Builtin::Arch(f) => Ok(format!("jack_arch_{f}()")),
             Builtin::Atomic(f) => self.gen_atomic(g, e, f, args),
+            Builtin::Math(f) => self.gen_math(g, e, f, args, expected),
         }
+    }
+
+    /// The operands of a function of `std.math` on two integers, with their
+    /// C type.
+    fn math_operands(&mut self, g: &mut Gen, ty: &Ty, args: &[Expr], span: Span) -> R<(String, String, String)> {
+        let [a, b] = args else { return unsupported(span, "this call") };
+        Ok((self.ctype(g, ty, span)?, self.gen_expr(g, a, Some(ty))?, self.gen_expr(g, b, Some(ty))?))
+    }
+
+    fn gen_math(&mut self, g: &mut Gen, e: &Expr, f: &str, args: &[Expr], expected: Option<&Ty>) -> R<String> {
+        let ty = self.ty_of(e, expected);
+        if let [x] = args {
+            let ct = self.ctype(g, &ty, e.span)?;
+            let x = self.gen_expr(g, x, Some(&ty))?;
+            let width = if ct == "double" { 64 } else { 32 };
+            return Ok(format!("(({ct})jack_{f}_f{width}({x}))"));
+        }
+        if f.ends_with("_checked") {
+            return unsupported(e.span, "a call that can fail outside try or catch");
+        }
+        let (ct, a, b) = self.math_operands(g, &ty, args, e.span)?;
+        let Ty::Int { signed, bits } = ty else { return unsupported(e.span, "this call") };
+        let high = if signed { format!("INT{bits}_MAX") } else { format!("UINT{bits}_MAX") };
+        let low = if signed { format!("INT{bits}_MIN") } else { "0".to_string() };
+        // Which end an overflow is past: for + and -, the sign of the first
+        // operand decides.
+        let below = match (&f[..3], signed) {
+            ("sub", false) => "1",
+            (_, false) => "0",
+            ("mul", true) => "(jack_x < 0) != (jack_y < 0)",
+            (_, true) => "jack_x < 0",
+        };
+        Ok(format!(
+            "({{ {ct} jack_x = {a}; {ct} jack_y = {b}; {ct} jack_r; if (__builtin_{}_overflow(jack_x, jack_y, &jack_r)) jack_r = {below} ? {low} : {high}; jack_r; }})",
+            &f[..3]
+        ))
     }
 
     /// `std.atomic`: the target's atomic instructions, in program order for

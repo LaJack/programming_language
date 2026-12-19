@@ -42,7 +42,8 @@ pub struct ModuleInput {
 const PRELUDE: &str = include_str!("../../std/prelude.jack");
 
 /// The modules of the standard library written in Jack, after the prelude.
-const STD_MODULES: &[(&str, &str)] = &[("std.layout", include_str!("../../std/layout.jack"))];
+const STD_MODULES: &[(&str, &str)] =
+    &[("std.layout", include_str!("../../std/layout.jack")), ("std.math", include_str!("../../std/math.jack"))];
 
 /// The prelude, module 0, then the standard library's modules.
 fn standard_modules() -> Vec<ModuleInput> {

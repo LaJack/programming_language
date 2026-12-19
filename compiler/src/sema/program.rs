@@ -1015,7 +1015,7 @@ impl Checker<'_> {
     }
 
     fn walk_call(&mut self, w: &mut Walk, e: &Expr, callee: &Expr, args: &[Expr]) -> Origins {
-        if path_of(callee).is_some_and(|p| p == ["std", "io", "stdout", "print"]) {
+        if self.std_path(callee).is_some_and(|p| p == ["std", "io", "stdout", "print"]) {
             for arg in args {
                 self.walk_expr(w, arg, None);
             }

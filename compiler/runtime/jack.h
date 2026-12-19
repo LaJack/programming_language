@@ -169,6 +169,27 @@ static inline JACK_UNUSED uint64_t jack_f64_bits(double f) {
 #define JACK_SHL(T, U, a, n, width) ((uintmax_t)(n) >= (width) ? (T)0 : (T)(U)((U)(a) << (n)))
 #define JACK_SHR(T, a, n, width) ((uintmax_t)(n) >= (width) ? (T)((a) < 0 ? -1 : 0) : (T)((a) >> (n)))
 
+/* Rounding to a whole number, in the same type. A value too large to have a
+ * fraction, an infinity or a NaN stays as it is; a zero keeps the sign of
+ * the operand. `round` takes halfway cases away from zero. */
+#if defined(__aarch64__)
+#define JACK_ROUNDING(name, adjust)                                                                    \
+    static inline JACK_UNUSED double jack_##name##_f64(double x) { return __builtin_##name(x); }      \
+    static inline JACK_UNUSED float jack_##name##_f32(float x) { return __builtin_##name##f(x); }
+#else
+#define JACK_ROUNDING(name, adjust)                                                                    \
+    static inline JACK_UNUSED double jack_##name##_f64(double x) {                                    \
+        if (!(x > -0x1p52 && x < 0x1p52)) return x;                                                   \
+        double t = (double)(int64_t)x;                                                                \
+        return __builtin_copysign(t + (adjust), x);                                                   \
+    }                                                                                                 \
+    static inline JACK_UNUSED float jack_##name##_f32(float x) { return (float)jack_##name##_f64(x); }
+#endif
+JACK_ROUNDING(trunc, 0)
+JACK_ROUNDING(floor, t > x ? -1 : 0)
+JACK_ROUNDING(ceil, t < x ? 1 : 0)
+JACK_ROUNDING(round, x - t >= 0.5 ? 1 : x - t <= -0.5 ? -1 : 0)
+
 /* -------------------------------------------------- critical sections */
 
 /* Masks interrupts and returns the previous state; accesses to shared data

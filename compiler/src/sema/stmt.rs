@@ -106,7 +106,8 @@ impl Checker<'_> {
                 // The previous value is easily dropped by accident, whatever
                 // its type is.
                 if let ast::ExprKind::Call(callee, _) = &e.kind
-                    && super::expr::path_of(callee)
+                    && self
+                        .std_path(callee)
                         .is_some_and(|p| p.len() == 3 && p[..2] == ["std", "atomic"] && p[2] != "store")
                 {
                     self.error(e.span, "the result is not used: use it, or discard it with `_ =`");

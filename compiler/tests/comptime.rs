@@ -202,3 +202,24 @@ fn specializations_are_checked() {
                   mut Pool(Arena) pool = undefined; pool.release();";
     rejects(source, "Arena has no field free, needed by Pool(Arena).release");
 }
+
+#[test]
+fn math() {
+    assert_eq!(int("comptime u8 a = std.math.add_saturate(200, 100);"), 255);
+    assert_eq!(int("comptime i8 a = std.math.sub_saturate(-100, 100);"), -128);
+    assert_eq!(int("comptime i8 a = std.math.mul_saturate(-100, -2);"), 127);
+    let source = "comptime u64 m = 0xFFFF_FFFF_FFFF_FFFF; comptime u64 a = std.math.mul_saturate(m, m);";
+    assert_eq!(int(source), u64::MAX as i128);
+    assert_eq!(int("comptime u8 a = std.math.add_checked(200, 55) catch 1;"), 255);
+    assert_eq!(int("comptime u8 a = std.math.add_checked(200, 56) catch 1;"), 1);
+    assert_eq!(int("comptime i32 a = i32.from(std.math.round(-2.5)) catch 0;"), -3);
+    assert_eq!(int("comptime i32 a = i32.from(std.math.floor(-2.5)) catch 0;"), -3);
+    assert_eq!(int("comptime i32 a = i32.from(std.math.ceil(-2.5)) catch 0;"), -2);
+    // The operand has the precision of its type: here, exactly 0.5.
+    assert_eq!(int("comptime f32 x = 0.499_999_99; comptime i32 a = i32.from(std.math.round(x)) catch 9;"), 1);
+    assert_eq!(int("comptime f64 x = 0.499_999_99; comptime i32 a = i32.from(std.math.round(x)) catch 9;"), 0);
+    let source = "u8 f(u8 x) fails std.math.ArithmeticError { return try std.math.mul_checked(x, 2); }
+                  comptime u8 a = f(200) catch 3;";
+    assert_eq!(int(source), 3);
+    rejects("comptime u8 a = std.math.add_saturate(200, 300);", "300 does not fit in u8");
+}

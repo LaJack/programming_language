@@ -202,12 +202,32 @@ impl Checker<'_> {
         ty
     }
 
-    /// The error of a prelude set, such as `ConversionError.out_of_range`.
-    fn prelude_errs(&mut self, set: &str, member: &str) -> Errs {
-        let Some(Item::Decl(decl)) = self.lookup_item(0, set) else { return Errs::unknown() };
+    /// An error the standard library declares, such as
+    /// `ConversionError.out_of_range` in `std.prelude`.
+    pub fn std_error(&mut self, module: &str, set: &str, member: &str) -> Option<(TypeId, usize)> {
+        let module = self.modules.iter().position(|m| m.name == module)?;
+        let Some(Item::Decl(decl)) = self.lookup_item(module, set) else { return None };
         let id = self.instantiate(decl, Vec::new());
-        let i = self.members(id).iter().position(|m| m.name.as_deref() == Some(member)).unwrap_or(0);
-        Errs { items: vec![(id, i)], unknown: false }
+        let i = self.members(id).iter().position(|m| m.name.as_deref() == Some(member))?;
+        Some((id, i))
+    }
+
+    fn prelude_errs(&mut self, set: &str, member: &str) -> Errs {
+        match self.std_error("std.prelude", set, member) {
+            Some(item) => Errs { items: vec![item], unknown: false },
+            None => Errs::unknown(),
+        }
+    }
+
+    /// The error a function of `std.math` can fail with, if it can.
+    pub fn math_errors(&mut self, f: &str) -> Option<Errs> {
+        if !f.ends_with("_checked") {
+            return None;
+        }
+        Some(match self.std_error("std.math", "ArithmeticError", "overflow") {
+            Some(item) => Errs { items: vec![item], unknown: false },
+            None => Errs::unknown(),
+        })
     }
 
     /// The errors `to.from(x)` can fail with, if it can (see

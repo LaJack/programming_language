@@ -346,7 +346,7 @@ From `compiler/`:
   - Fixed: temporaries used as receivers were in static memory, which an
     interrupt could overwrite; labels of `for` loops; `fn u32(u32)[2]` did
     not parse; a loop over a literal rejected its elements.
-- Not supported yet: `std.math`, `std.io.semihosting`, software floating
+- Not supported yet: `std.io.semihosting`, software floating
   point and other `float(E, M)`, atomic accesses of unusual types.
 - **MMU** (2026-12-19): startup maps the memory map's regions as normal
   cached memory, with code and constants read-only and data never executed,
@@ -358,4 +358,15 @@ From `compiler/`:
   the code at ...". tests/qemu/mmu asks the MMU how each kind of address is
   mapped, and forbidden accesses are tried one by one. QEMU does not model
   caches: their maintenance is tested on the board only.
+- **`std.math`** (2026-12-19): `add`, `sub` and `mul` with `_saturate` and
+  `_checked`, and `round`, `floor`, `ceil`, `trunc`. The compiler provides the
+  functions (`Builtin::Math`), since they work on every number type;
+  std/math.jack declares `ArithmeticError`. Rounding is one instruction on
+  the A72 and portable code elsewhere, compared with the C library's on 900
+  million values; tests/programs/math tries every pair of 8-bit integers.
+  - Fixed on the way: comptime floats had the precision of `f64` whatever
+    their type; `f16` constants in memory, and float tables written with
+    integer literals, had wrong bytes; modules of `std` the compiler provides
+    were not recognized through an import (`import std.atomic;`), and
+    `std.atomic` accepted names it does not have.
 - Next: the LX2160A board, and startup in Jack.

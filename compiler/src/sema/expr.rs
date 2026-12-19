@@ -67,6 +67,8 @@ pub enum Builtin {
     Atomic(&'static str),
     /// `std.arch.wait_for_interrupt` and the like, without arguments.
     Arch(&'static str),
+    /// `std.math.add_saturate` and the like.
+    Math(&'static str),
     /// A union member with a payload, which builds a value when called.
     UnionMember {
         union: TypeId,
@@ -82,6 +84,19 @@ pub const ARCH: &[&str] = &[
     "instruction_synchronization_barrier",
     "wait_for_interrupt",
     "no_operation",
+];
+/// Two integers of one type, then one float.
+pub const MATH: &[&str] = &[
+    "add_saturate",
+    "sub_saturate",
+    "mul_saturate",
+    "add_checked",
+    "sub_checked",
+    "mul_checked",
+    "round",
+    "floor",
+    "ceil",
+    "trunc",
 ];
 pub const CHAR_FUNCTIONS: &[&str] = &["is_digit", "digit_value", "is_alpha", "to_upper", "to_lower"];
 
@@ -564,33 +579,63 @@ impl Checker<'_> {
         super::Receiver { name: super::flow::render(base), writable, comptime, pointer, tracked }
     }
 
+    /// A path in `std` as written in full: an import of one of its modules
+    /// gives it a short name.
+    pub fn std_path(&self, e: &Expr) -> Option<Vec<String>> {
+        let path = path_of(e)?;
+        if self.lookup_binding(path[0]).is_some() || self.frame_slot(path[0]).is_some() {
+            return None;
+        }
+        let full = |first: &[&str]| first.iter().chain(&path[1..]).map(|s| s.to_string()).collect();
+        if path[0] == "std" {
+            return Some(full(&["std"]));
+        }
+        match self.items[self.ctx.module].get(path[0])? {
+            Item::Decl(_) => return None,
+            Item::Module(ModRef::Known(m)) => {
+                let name = &self.modules[*m].name;
+                return name.starts_with("std.").then(|| full(&name.split('.').collect::<Vec<_>>()));
+            }
+            Item::Module(_) => {}
+        }
+        self.decls.iter().filter(|d| d.module == self.ctx.module).find_map(|d| {
+            let DeclKind::Import { path: module, alias } = &d.decl.kind else { return None };
+            let name = alias.as_ref().or(module.last())?;
+            let module: Vec<&str> = module.iter().map(|p| p.name.as_str()).collect();
+            (name.name == path[0] && module[0] == "std").then(|| full(&module))
+        })
+    }
+
     fn check_member_inner(&mut self, e: &Expr, base: &Expr, member: &ast::Ident) -> Val {
-        if path_of(e).is_some_and(|p| p == ["std", "io", "stdout"]) && self.stdout_use.is_none() {
+        let std_path = self.std_path(e);
+        if std_path.as_ref().is_some_and(|p| *p == ["std", "io", "stdout"]) && self.stdout_use.is_none() {
             self.stdout_use = Some((self.ctx.module, e.span));
         }
         let name = member.name.as_str();
-        if let Some(path) = path_of(e)
+        if let Some(path) = &std_path
             && path.len() == 4
-            && path[..2] == ["std", "target"]
-            && self.lookup_binding("std").is_none()
+            && path[1] == "target"
         {
             return Val::Const(Ty::Unknown, Const::Symbol(path.join(".").into()));
         }
         // Functions of std the compiler provides.
-        if let Some(path) = path_of(e)
+        if let Some(path) = std_path
             && path.len() == 3
-            && path[0] == "std"
-            && self.lookup_binding("std").is_none()
         {
-            if path[1] == "atomic"
-                && let Some(f) = ATOMICS.iter().find(|f| **f == path[2])
-            {
-                return Val::Builtin(Builtin::Atomic(f));
+            let find = |names: &[&'static str]| names.iter().copied().find(|f| *f == path[2]);
+            let function = match path[1].as_str() {
+                "atomic" => find(ATOMICS).map(Builtin::Atomic),
+                "arch" => find(ARCH).map(Builtin::Arch),
+                "math" => find(MATH).map(Builtin::Math),
+                _ => None,
+            };
+            if let Some(builtin) = function {
+                return Val::Builtin(builtin);
             }
-            if path[1] == "arch"
-                && let Some(f) = ARCH.iter().find(|f| **f == path[2])
-            {
-                return Val::Builtin(Builtin::Arch(f));
+            // The compiler provides all of it.
+            if path[1] == "atomic" {
+                self.error(member.span, format!("std.atomic has no declaration {name}"));
+                return Val::Unknown;
             }
         }
         match self.check_expr(base, None) {
@@ -1021,6 +1066,7 @@ impl Checker<'_> {
             }
             Builtin::SliceInit(of) => self.check_slice_init(e, &of, args),
             Builtin::Atomic(f) => self.check_atomic(e, f, args),
+            Builtin::Math(f) => self.check_math(e, f, args, expected),
             Builtin::Format(capacity) => {
                 if let Some(arg) = one(self, "format") {
                     self.check_format_bound(&arg, capacity, e.span);
@@ -1178,6 +1224,56 @@ impl Checker<'_> {
             "compare_exchange" => Ty::Bool,
             _ => of,
         }))
+    }
+
+    /// `std.math`: integers of one type, a literal taking the type of the
+    /// other, or a float. The result has the type of the operands.
+    fn check_math(&mut self, e: &Expr, f: &'static str, args: &[Expr], expected: Option<&Ty>) -> Val {
+        if let Some(errs) = self.math_errors(f) {
+            self.register_failure(e.span, errs, Some(f.to_string()));
+        }
+        let rounds = !f.contains('_');
+        let count = if rounds { 1 } else { 2 };
+        if args.len() != count {
+            let plural = if count == 1 { "argument" } else { "arguments" };
+            self.error(e.span, format!("{f} takes {count} {plural}, found {}", args.len()));
+            for arg in args {
+                self.value_of(arg, None);
+            }
+            return Val::Unknown;
+        }
+        let ty = if rounds {
+            match self.value_of(&args[0], expected.filter(|t| t.is_float())).ty {
+                Ty::IntLiteral => Ty::FloatLiteral,
+                ty => ty,
+            }
+        } else {
+            let (a, b) = self.operands(&args[0], &args[1], expected.filter(|t| t.is_integer()));
+            match (a.ty, b.ty) {
+                (Ty::IntLiteral, t) | (t, Ty::IntLiteral) => t,
+                (a, b) if a.is_unknown() || b.is_unknown() => Ty::Unknown,
+                (a, b) if same(&a, &b) => a,
+                (a, b) => {
+                    let (a, b) = (self.show(&a), self.show(&b));
+                    self.error(e.span, format!("{a} and {b} are different types"));
+                    return Val::Unknown;
+                }
+            }
+        };
+        if ty.is_unknown() {
+            return Val::Unknown;
+        }
+        if matches!(ty, Ty::IntLiteral) {
+            self.error(e.span, format!("{f} needs the type of an operand: both are literals"));
+            return Val::Unknown;
+        }
+        if !(if rounds { ty.is_float() } else { matches!(ty, Ty::Int { .. }) }) {
+            let shown = self.show(&ty);
+            let wanted = if rounds { "floats" } else { "integers" };
+            self.error(e.span, format!("{f} works on {wanted}, not {shown}"));
+            return Val::Unknown;
+        }
+        Val::Value(Value::of(ty))
     }
 
     /// Formatting into a `string(N)`: N covers the longest text the

@@ -58,5 +58,12 @@ never main() {
         product /= 2;
     }
     std.io.stdout.print(f"{tail.length} {tail[0]} {product}\n");
+    _ = ignores(1);
     host.exit(0);
+}
+
+// Unused names are fine
+u32 ignores(u32 unused) {
+    u32 also_unused = 1;
+    return 0;
 }

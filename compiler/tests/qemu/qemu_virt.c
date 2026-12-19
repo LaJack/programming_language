@@ -47,3 +47,32 @@ unsigned int stack_used(void) {
     while (*p == 0x5AA55AA55AA55AA5) p++;
     return (unsigned int)((unsigned long)__stack_top - (unsigned long)p);
 }
+
+/* How the MMU maps an address, for a read or a write: 0 when it refuses,
+ * otherwise 1 for device memory and 2 for normal, cached memory. */
+unsigned int mapping(unsigned long address, unsigned int write) {
+    unsigned long result;
+    if (write) {
+        __asm__ volatile("at s1e1w, %0" : : "r"(address));
+    } else {
+        __asm__ volatile("at s1e1r, %0" : : "r"(address));
+    }
+    __asm__ volatile("isb\n\tmrs %0, par_el1" : "=r"(result));
+    if (result & 1) return 0;
+    return result >> 56 == 0xff ? 2 : result >> 56 == 0 ? 1 : 3;
+}
+
+/* The address of some code. */
+unsigned long code_address(void) {
+    return (unsigned long)mapping;
+}
+
+/* Runs what is at an address. */
+void execute(unsigned long address) {
+    ((void (*)(void))address)();
+}
+
+/* Writes a byte at an address. */
+void poke(unsigned long address) {
+    *(volatile unsigned char *)address = 1;
+}

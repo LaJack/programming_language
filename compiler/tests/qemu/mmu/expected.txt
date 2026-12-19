@@ -1,0 +1,13 @@
+code 2 0
+constant 2 0
+global 2 2
+local 2 2
+last of ram 2 2
+after ram 1 1
+fast data 2 2
+last of fast 2 2
+after fast 1 1
+rom 2 0
+uart 1 1
+far 1 1
+42

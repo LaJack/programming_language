@@ -33,9 +33,14 @@ const RUNTIME: &str = include_str!("../../runtime/jack.h");
 /// library's startup, written in assembly until it is written in Jack (see
 /// "Startup"), and the memory functions C code calls.
 const BARE_METAL: &str = r#"
+/* What the linker script defines. */
+extern const uint64_t __maps_start[], __maps_end[], __copy_start[], __copy_end[];
+extern uint64_t __bss_start[], __bss_end[], __stack_top[];
+
 /* Startup: core 0 runs, the others wait; the stack is set, the FP/SIMD
  * unit enabled, early_init runs if the program declares it, initial values
- * are copied and the rest zeroed, then main runs. */
+ * are copied and the rest zeroed, the MMU and the caches are turned on, then
+ * main runs. */
 __asm__(
     ".section .text.start, \"ax\"\n"
     ".global _start\n"
@@ -55,6 +60,8 @@ __asm__(
     "    isb\n"
     "    bl jack_before_memory\n"
     "    bl jack_memory_init\n"
+    "    mov x0, sp\n"
+    "    bl jack_mmu_init\n"
     "    bl jack_interrupts_init\n"
     "    msr daifclr, #3\n"
     "    bl jack_start\n"
@@ -191,15 +198,121 @@ void jack_fiq(void) {
     JACK_SYSREG_WRITE(JACK_ICC_EOIR0_EL1, iar);
 }
 
+/* An exception that is not an interrupt: says what happened, and where. */
 void jack_unexpected(void) {
-    jack_panic("unexpected exception", 20, "startup", 0);
+    uint64_t syndrome = JACK_SYSREG_READ("esr_el1");
+    unsigned class = (unsigned)(syndrome >> 26) & 63;
+    const char *what = "unexpected exception";
+    int address = 0;
+    if (class == 0x21) {
+        what = "cannot execute memory";
+    } else if (class == 0x25) {
+        address = 1;
+        unsigned fault = (unsigned)syndrome & 0x3c;
+        what = fault == 0x0c  ? (syndrome >> 6 & 1 ? "write to read-only memory" : "access denied")
+               : fault == 0x20 ? "misaligned access"
+                               : "access to memory that does not answer";
+    }
+    static uint8_t text[96];
+    jack_slice message = {text, 0};
+    const uint8_t *c = (const uint8_t *)what;
+    while (*c) text[message.len++] = *c++;
+    if (address) {
+        jack_append(&message, (jack_slice){(uint8_t *)" 0x", 3});
+        message.len += jack_fmt_u(text + message.len, JACK_SYSREG_READ("far_el1"), 16, 0);
+    }
+    jack_append(&message, (jack_slice){(uint8_t *)", by the code at 0x", 19});
+    message.len += jack_fmt_u(text + message.len, JACK_SYSREG_READ("elr_el1"), 16, 0);
+    jack_panic_at((const char *)text, message.len, "startup", 7, 0);
+}
+
+/* ---------------------------------------------------------------- MMU */
+
+/* The program's memory, mapped where it is. Each range of the memory map is
+ * normal, cached memory; what is in none is device memory, strictly ordered
+ * and never executed. Level 1 entries cover 1 GiB, level 2 entries 2 MiB,
+ * level 3 entries a page of 4 KiB; a block is split where a range ends. */
+#define JACK_PAGE 4096ull
+#define JACK_NEVER_EXECUTE (3ull << 53)
+#define JACK_ACCESSED (1ull << 10)
+#define JACK_NORMAL (JACK_ACCESSED | 3ull << 8 | 1ull << 2) /* inner shareable, attribute 1 */
+#define JACK_READ_ONLY (2ull << 6)
+
+static uint64_t jack_tables[JACK_TABLES][512] __attribute__((aligned(4096), section(".jack_tables")));
+static unsigned jack_tables_used;
+
+/* A new table that maps what an entry of the level above did. */
+static uint64_t jack_split(uint64_t entry, uint64_t step, int pages) {
+    if (jack_tables_used == JACK_TABLES) jack_panic("too many page tables", 20, "startup", 0);
+    volatile uint64_t *table = jack_tables[jack_tables_used++];
+    for (unsigned i = 0; i < 512; i++) table[i] = ((entry & ~3ull) + i * step) | (pages ? 3 : 1);
+    return (uint64_t)(uintptr_t)table | 3;
+}
+
+static void jack_map(uint64_t start, uint64_t end, uint64_t attributes) {
+    while (start < end) {
+        volatile uint64_t *entry = &jack_tables[0][start >> 30 & 511];
+        uint64_t size = 1ull << 30;
+        if (start % size == 0 && end - start >= size) {
+            *entry = start | attributes | 1;
+            start += size;
+            continue;
+        }
+        if ((*entry & 3) == 1) *entry = jack_split(*entry, 1ull << 21, 0);
+        entry = (volatile uint64_t *)(uintptr_t)(*entry & 0xfffffffff000ull) + (start >> 21 & 511);
+        size = 1ull << 21;
+        if (start % size == 0 && end - start >= size) {
+            *entry = start | attributes | 1;
+            start += size;
+            continue;
+        }
+        if ((*entry & 3) == 1) *entry = jack_split(*entry, JACK_PAGE, 1);
+        entry = (volatile uint64_t *)(uintptr_t)(*entry & 0xfffffffff000ull) + (start >> 12 & 511);
+        *entry = start | attributes | 3;
+        start += JACK_PAGE;
+    }
+}
+
+/* Drops what the caches may hold of memory written while they were off. */
+static void jack_invalidate(uint64_t start, uint64_t end) {
+    uint64_t line = 4ull << (JACK_SYSREG_READ("ctr_el0") >> 16 & 15);
+    for (start &= ~(line - 1); start < end; start += line) __asm__ volatile("dc ivac, %0" : : "r"(start));
+}
+
+void jack_mmu_init(uint64_t stack) {
+    /* Start, end and kind of each range, in the order they are mapped. */
+    static const uint64_t kinds[] = {
+        JACK_NORMAL | JACK_NEVER_EXECUTE,                  /* data */
+        JACK_NORMAL | JACK_READ_ONLY,                      /* code */
+        JACK_NORMAL | JACK_READ_ONLY | JACK_NEVER_EXECUTE, /* constants */
+        JACK_NORMAL,                                       /* sections of C objects */
+    };
+    jack_tables_used = 1;
+    for (uint64_t i = 0; i < 512; i++) {
+        *(volatile uint64_t *)&jack_tables[0][i] = i << 30 | JACK_ACCESSED | JACK_NEVER_EXECUTE | 1;
+    }
+    for (const uint64_t *map = __maps_start; map < __maps_end; map += 3) jack_map(map[0], map[1], kinds[map[2]]);
+    __asm__ volatile("dsb sy");
+    for (const uint64_t *copy = __copy_start; copy < __copy_end; copy += 3) jack_invalidate(copy[1], copy[2]);
+    jack_invalidate((uintptr_t)__bss_start, (uintptr_t)__bss_end);
+    jack_invalidate((uintptr_t)jack_tables, (uintptr_t)jack_tables + sizeof jack_tables);
+    jack_invalidate(stack - 1024, (uintptr_t)__stack_top);
+    /* Attribute 0 is device memory, nGnRnE; attribute 1 write-back memory. */
+    JACK_SYSREG_WRITE("mair_el1", 0xff00);
+    /* 39-bit addresses, 4 KiB pages, cached inner shareable tables; the
+     * upper half is not used. */
+    uint64_t physical = JACK_SYSREG_READ("id_aa64mmfr0_el1") & 7;
+    JACK_SYSREG_WRITE("tcr_el1", 25ull | 1ull << 8 | 1ull << 10 | 3ull << 12 | 1ull << 23 | physical << 32);
+    JACK_SYSREG_WRITE("ttbr0_el1", (uintptr_t)jack_tables);
+    __asm__ volatile("dsb sy\n\tisb\n\ttlbi vmalle1\n\tic iallu\n\tdsb sy\n\tisb");
+    JACK_SYSREG_WRITE("sctlr_el1", JACK_SYSREG_READ("sctlr_el1") | 1ull << 0 | 1ull << 2 | 1ull << 12);
+    __asm__ volatile("isb");
 }
 
 /* Copies the initial values of mut globals and the functions placed in RAM,
  * from the table the linker script builds, and zeroes the rest. */
 void jack_memory_init(void) {
-    extern uint64_t __copy_start[], __copy_end[], __bss_start[], __bss_end[];
-    for (uint64_t *entry = __copy_start; entry < __copy_end; entry += 3) {
+    for (const uint64_t *entry = __copy_start; entry < __copy_end; entry += 3) {
         const volatile uint64_t *from = (const volatile uint64_t *)entry[0];
         volatile uint64_t *to = (volatile uint64_t *)entry[1];
         volatile uint64_t *end = (volatile uint64_t *)entry[2];
@@ -373,6 +486,8 @@ pub struct Gen {
     file: String,
     unsupported: Vec<Unsupported>,
     stack: StackFacts,
+    /// How many page tables the memory map can take.
+    page_tables: usize,
 }
 
 impl Gen {
@@ -446,6 +561,7 @@ impl Checker<'_> {
             file: String::new(),
             unsupported: Vec::new(),
             stack: StackFacts::default(),
+            page_tables: 0,
         };
         let root = self.root;
         let Some(Item::Decl(main)) = self.items[root].get("main").copied() else {
@@ -503,6 +619,10 @@ impl Checker<'_> {
         }
         let mut out = String::new();
         out.push_str("/* Generated by jackc from Jack sources: do not edit. */\n");
+        // A Jack program may leave a local or a parameter unused.
+        for warning in ["variable", "parameter", "but-set-variable", "but-set-parameter"] {
+            let _ = writeln!(out, "#pragma clang diagnostic ignored \"-Wunused-{warning}\"");
+        }
         if platform == Platform::BareMetal {
             out.push_str("#define JACK_BARE_METAL 1\n");
         }
@@ -522,6 +642,7 @@ impl Checker<'_> {
         if platform == Platform::Host {
             let _ = writeln!(out, "\nint main(void) {{\n{before_memory}    {entry}();\n}}");
         } else {
+            let _ = writeln!(out, "\n#define JACK_TABLES {}", g.page_tables);
             out.push_str(BARE_METAL);
             let _ = writeln!(out, "\nvoid jack_before_memory(void) {{\n{before_memory}}}");
             let _ = writeln!(out, "\nJACK_NORETURN void jack_start(void) {{\n    {entry}();\n}}");
@@ -687,6 +808,30 @@ impl Checker<'_> {
         // initial values are copied there at startup.
         let mut extra = String::new();
         let mut copies = String::from("QUAD(LOADADDR(.data)) QUAD(__data_start) QUAD(__data_end)");
+        // What the MMU maps: each region, then the parts that differ.
+        let mut maps = String::new();
+        let mut parts =
+            String::from("QUAD(__text_start) QUAD(__text_end) QUAD(1) QUAD(__rodata_start) QUAD(__rodata_end) QUAD(2)");
+        let mut ranges = 2;
+        let mut gigabytes = 0;
+        for region in regions.iter() {
+            let Const::Struct(_, r) = region else { continue };
+            let (Const::Int(origin), Const::Int(size), Const::Member(_, kind, _)) = (&r[1], &r[2], &r[3]) else {
+                continue;
+            };
+            if origin % 4096 != 0 || size % 4096 != 0 {
+                let name = text(&r[0]).unwrap_or_default();
+                return unsupported(span, format!("region {name}, which is not made of whole 4096-byte pages,"));
+            }
+            if *origin < 0 || origin + size > 1 << 39 {
+                let name = text(&r[0]).unwrap_or_default();
+                return unsupported(span, format!("region {name}, beyond 512 GiB,"));
+            }
+            let _ =
+                write!(maps, "QUAD({origin:#x}) QUAD({:#x}) QUAD({}) ", origin + size, if *kind == 0 { 2 } else { 0 });
+            ranges += 1;
+            gigabytes += ((origin + size - 1) >> 30) - (origin >> 30) + 1;
+        }
         let mut used: Vec<String> = (0..self.decls.len()).filter_map(|id| self.region_of(id)).map(|r| r.0).collect();
         used.sort();
         used.dedup();
@@ -695,34 +840,52 @@ impl Checker<'_> {
                 continue;
             }
             let load = if writable { format!(" AT > {code}") } else { String::new() };
+            for (part, inputs) in [("code", &["text", "rodata"][..]), ("data", &["data"])] {
+                let inputs: String = inputs.iter().map(|i| format!("*(.region.{region}.{i}) ")).collect();
+                let name = format!("__region_{region}_{part}");
+                let _ = writeln!(
+                    extra,
+                    "    .region.{region}.{part} : ALIGN(4096) {{ {name}_start = .; {inputs}. = ALIGN(4096); {name}_end = .; }} > {region}{load}"
+                );
+                if writable {
+                    let _ =
+                        write!(copies, " QUAD(LOADADDR(.region.{region}.{part})) QUAD({name}_start) QUAD({name}_end)");
+                }
+            }
             let _ = writeln!(
                 extra,
-                "    .region.{region} : ALIGN(16) {{ __region_{region}_start = .; *(.region.{region}.text) \
-                 *(.region.{region}.rodata) *(.region.{region}.data) . = ALIGN(16); __region_{region}_end = .; }} > {region}{load}\n    \
-                 .region.{region}.noinit (NOLOAD) : ALIGN(16) {{ *(.region.{region}.noinit) }} > {region}"
+                "    .region.{region}.noinit (NOLOAD) : ALIGN(16) {{ *(.region.{region}.noinit) }} > {region}"
             );
-            if writable {
-                let _ = write!(
-                    copies,
-                    " QUAD(LOADADDR(.region.{region})) QUAD(__region_{region}_start) QUAD(__region_{region}_end)"
-                );
-            }
+            let _ = write!(parts, " QUAD(__region_{region}_code_start) QUAD(__region_{region}_code_end) QUAD(1)");
+            ranges += 1;
         }
         if let Some(Const::List(sections)) = fields.get(4) {
             for section in sections.iter() {
                 let Const::Struct(_, s) = section else { continue };
                 if let (Some(name), Some(region)) = (text(&s[0]), text(&s[1])) {
-                    let _ = writeln!(extra, "    {name} : {{ KEEP(*({name} {name}.*)) }} > {region}");
+                    // Code or data: the compiler does not know which.
+                    let id = format!("__section_{}", mangle(&name));
+                    let _ = writeln!(
+                        extra,
+                        "    {name} : ALIGN(4096) {{ {id}_start = .; KEEP(*({name} {name}.*)) . = ALIGN(4096); {id}_end = .; }} > {region}"
+                    );
+                    let _ = write!(parts, " QUAD({id}_start) QUAD({id}_end) QUAD(3)");
+                    ranges += 1;
                 }
             }
         }
+        // The first table, one for each GiB that holds a region, and one for
+        // each end of a range, which can fall inside a 2 MiB block.
+        g.page_tables = 1 + gigabytes as usize + 2 * ranges;
         Ok(format!(
             "/* Generated by jackc from the memory hook: do not edit. */\nENTRY(_start)\n{memory}\nSECTIONS\n{{\n    \
-             .text : {{ KEEP(*(.text.start)) *(.text .text.*) }} > {code}\n    \
-             .rodata : ALIGN(16) {{ *(.rodata .rodata.*) }} > {code}\n    \
-             .jack_copy : ALIGN(16) {{ __copy_start = .; {copies} __copy_end = .; }} > {code}\n    \
-             .data : ALIGN(16) {{ __data_start = .; *(.data .data.*) . = ALIGN(16); __data_end = .; }} > {data} AT > {code}\n    \
+             .text : ALIGN(4096) {{ __text_start = .; KEEP(*(.text.start)) *(.text .text.*) . = ALIGN(4096); __text_end = .; }} > {code}\n    \
+             .rodata : ALIGN(4096) {{ __rodata_start = .; *(.rodata .rodata.*) . = ALIGN(16); \
+             __copy_start = .; {copies} __copy_end = .; \
+             __maps_start = .; {maps}{parts} __maps_end = .; . = ALIGN(4096); __rodata_end = .; }} > {code}\n    \
+             .data : ALIGN(4096) {{ __data_start = .; *(.data .data.*) . = ALIGN(16); __data_end = .; }} > {data} AT > {code}\n    \
              .bss (NOLOAD) : ALIGN(16) {{ __bss_start = .; *(.bss .bss.* COMMON) . = ALIGN(16); __bss_end = .; }} > {data}\n    \
+             .jack_tables (NOLOAD) : ALIGN(4096) {{ *(.jack_tables) }} > {data}\n    \
              .noinit (NOLOAD) : ALIGN(16) {{ *(.noinit .noinit.*) }} > {data}\n{extra}    \
              .jack_floor (NOLOAD) : {{ __stack_floor = .; }} > {stack}\n    \
              __stack_top = ORIGIN({stack}) + LENGTH({stack});\n    \

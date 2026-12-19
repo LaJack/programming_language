@@ -1,0 +1,52 @@
+// How startup maps memory: 0 is refused, 1 device memory, 2 normal memory.
+// Each line gives a read, then a write.
+import qemu_virt;
+
+comptime std.layout.Memory memory = std.layout.Memory {
+    regions = [
+        std.layout.Region { name = "ram", origin = 0x4010_0000, size = 3 * 1024 * 1024, kind = std.layout.RegionKind.read_write },
+        // Ends inside a 2 MiB block
+        std.layout.Region { name = "fast", origin = 0x4041_0000, size = 0x7_3000, kind = std.layout.RegionKind.read_write },
+        std.layout.Region { name = "rom", origin = 0x4060_0000, size = 4096, kind = std.layout.RegionKind.read_only },
+    ],
+    code = "ram",
+    data = "ram",
+    stack = "ram",
+    sections = [],
+};
+
+u8[4] table = [1, 2, 3, 4];
+mut u32 counter = 0;
+
+region("fast") mut u32 tuned = 7;
+region("fast") u32 in_fast(u32 x) {
+    return x + tuned;
+}
+
+void stdout_write(in b8[] bytes) {
+    for (b8 byte : bytes) {
+        qemu_virt.put(byte);
+    }
+}
+
+void show(str what, usize address) {
+    std.io.stdout.print(f"{what} {qemu_virt.mapping(address, 0)} {qemu_virt.mapping(address, 1)}\n");
+}
+
+never main() {
+    u32 local = 1;
+    show("code", qemu_virt.code_address());
+    show("constant", usize.from(&table[0]));
+    show("global", usize.from(&counter));
+    show("local", usize.from(&local));
+    show("last of ram", 0x403F_FFFF);
+    show("after ram", 0x4040_0000);
+    show("fast data", usize.from(&tuned));
+    show("last of fast", 0x4048_2FFF);
+    show("after fast", 0x4048_3000);
+    show("rom", 0x4060_0000);
+    show("uart", 0x0900_0000);
+    show("far", 0x40_0000_0000);
+    std.io.stdout.print(f"{in_fast(35)}\n");
+    qemu_virt.qemu_power_off();
+}

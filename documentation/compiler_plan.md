@@ -47,9 +47,12 @@ Still open, for the board and for later milestones:
 - the exception level: EL3 or EL2 on the board, depending on its firmware;
 - there is no flash: code and immutable globals live in DRAM, read-only only
   once the MMU is on;
-- with the MMU off, memory is Device memory: unaligned accesses fault (the C
-  is compiled with `-mstrict-align`), and exclusive accesses (`std.atomic`)
-  may not work, so a minimal MMU setup is likely part of startup.
+- startup turns the MMU on, at EL1 only. On the board it must also deal with
+  an MMU and caches the firmware left on, and with `SMPEN` in
+  `CPUECTLR_EL1`, which the A72 needs set for its caches and which lower
+  levels may not be allowed to write;
+- memory shared with a DMA engine is cached: whether the LX2160A keeps it
+  coherent, or the memory map needs an uncached kind of region, is to settle.
 
 ## The test suite
 
@@ -327,9 +330,7 @@ From `compiler/`:
   pending. Now supported, each with a program in tests/programs or
   tests/qemu:
   - `std.atomic`, typed and checked, with the target's atomic instructions;
-    `std.arch`'s barriers and waiting. With the MMU off, as at startup, the
-    A72 does not guarantee exclusive accesses: the board needs the MMU on
-    for `std.atomic`.
+    `std.arch`'s barriers and waiting.
   - `comptime for` (unrolled, with `break` and `continue`) and `x.@(name)`;
     comptime tables of functions and of structures holding functions,
     indexed at runtime: the stack analysis knows what each can reach.
@@ -347,4 +348,14 @@ From `compiler/`:
     not parse; a loop over a literal rejected its elements.
 - Not supported yet: `std.math`, `std.io.semihosting`, software floating
   point and other `float(E, M)`, atomic accesses of unusual types.
-- Next: startup in Jack, the MMU, and the LX2160A board.
+- **MMU** (2026-12-19): startup maps the memory map's regions as normal
+  cached memory, with code and constants read-only and data never executed,
+  and everything else as strictly ordered device memory; then it turns on
+  the MMU and the caches, after `early_init` and memory initialization. The
+  linker script gives the ranges, page by page; the compiler counts the page
+  tables they can take, in `.jack_tables`. An exception that is not an
+  interrupt now says what it was: "write to read-only memory 0x40100000, by
+  the code at ...". tests/qemu/mmu asks the MMU how each kind of address is
+  mapped, and forbidden accesses are tried one by one. QEMU does not model
+  caches: their maintenance is tested on the board only.
+- Next: the LX2160A board, and startup in Jack.

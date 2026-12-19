@@ -60,6 +60,13 @@ public extern stack(16) void fill(out b8* buffer, usize length);
 public extern stack(64) void stack_paint();
 public extern stack(64) u32 stack_used();
 
+// How the MMU maps an address, where code is, and running an address
+// (qemu_virt.c)
+public extern stack(16) u32 mapping(usize address, u32 write);
+public extern stack(16) usize code_address();
+public extern stack(64) void execute(usize address);
+public extern stack(16) void poke(usize address);
+
 // The generic timers, counting at 62.5 MHz (qemu_virt.c)
 public extern stack(16) void virtual_timer_start(u32 ticks);
 public extern stack(16) void virtual_timer_stop();

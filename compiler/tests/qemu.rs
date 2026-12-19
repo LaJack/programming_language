@@ -175,3 +175,49 @@ never main() {
     assert!(used > 2 * 768 + 2 * 256, "{output}");
     assert!(used <= image.stack, "used {used}, more than the bound {}", image.stack);
 }
+
+/// What the MMU refuses stops the program, with what happened.
+#[test]
+fn forbidden_accesses() {
+    if !(available("clang") && available("ld.lld") && available("qemu-system-aarch64")) {
+        eprintln!("clang, ld.lld or QEMU is missing: forbidden accesses are not tried");
+        return;
+    }
+    let cases = [
+        ("u8* p = u8*.from(0x4010_0000); *p = 0;", "write to read-only memory 0x40100000, by the code at 0x4010"),
+        (
+            "comptime b8[4] table = [0x01, 0x02, 0x03, 0x04]; usize i = 1; in b8* q = &table[i]; qemu_virt.poke(usize.from(q));",
+            "write to read-only memory 0x4010",
+        ),
+        (
+            "mut b8[8] data = [0x00; 8]; qemu_virt.execute(usize.from(&data[0]));",
+            "cannot execute memory, by the code at 0x4",
+        ),
+        ("qemu_virt.execute(0x0900_0000);", "cannot execute memory, by the code at 0x9000000"),
+        (
+            "volatile u32* p = volatile u32*.from(0x5000_0000); u32 x = *p;",
+            "access to memory that does not answer 0x50000000",
+        ),
+    ];
+    std::thread::scope(|scope| {
+        for (i, (code, message)) in cases.iter().enumerate() {
+            scope.spawn(move || {
+                let dir = std::env::temp_dir().join(format!("jackc-forbidden-{}-{i}", std::process::id()));
+                std::fs::create_dir_all(&dir).unwrap();
+                let main = format!(
+                    "import qemu_virt; comptime std.layout.Memory memory = qemu_virt.memory_map;\n\
+                     void stdout_write(in b8[] bytes) {{ for (b8 byte : bytes) {{ qemu_virt.put(byte); }} }}\n\
+                     never panic_handler(in PanicInfo* info) {{ std.io.stdout.print(info.message); qemu_virt.qemu_power_off(); }}\n\
+                     never main() {{ {code} std.io.stdout.print(\"not stopped\"); qemu_virt.qemu_power_off(); }}"
+                );
+                std::fs::write(dir.join("main.jack"), main).unwrap();
+                let image = build_a72(&dir, library(), &[qemu_dir().join("qemu_virt.c")]);
+                std::fs::remove_dir_all(&dir).unwrap();
+                let image = image.map_err(|e| e.join("\n")).unwrap();
+                let run = run_qemu(&image.elf, 10).map_err(|e| e.join("\n")).unwrap();
+                let output = String::from_utf8_lossy(&run.stdout).into_owned();
+                assert!(output.starts_with(message), "{code}\nexpected {message:?}, got {output:?}");
+            });
+        }
+    });
+}

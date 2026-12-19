@@ -150,7 +150,7 @@ impl<'a> Bounds<'a> {
     /// each level, and every unmaskable one.
     pub fn program(&mut self) -> Result<u64, String> {
         let mut total = 0;
-        for start in ["jack_start", "jack_before_memory", "jack_memory_init", "jack_interrupts_init"] {
+        for start in ["jack_start", "jack_before_memory", "jack_memory_init", "jack_mmu_init", "jack_interrupts_init"] {
             total = total.max(self.of(start)?);
         }
         // An exception that is not an interrupt panics, wherever it happens.
@@ -251,7 +251,14 @@ jack_panic_at:
     #[test]
     fn handlers_add_up_by_level() {
         let mut code = Code::default();
-        let names = ["jack_start", "jack_before_memory", "jack_memory_init", "jack_interrupts_init", "jack_unexpected"];
+        let names = [
+            "jack_start",
+            "jack_before_memory",
+            "jack_memory_init",
+            "jack_mmu_init",
+            "jack_interrupts_init",
+            "jack_unexpected",
+        ];
         let mut usage: String = names.iter().map(|n| format!("a.c:1:{n}\t0\tstatic\n")).collect();
         usage.push_str("a.c:1:jack_irq\t32\tstatic\na.c:1:jack_fiq\t16\tstatic\n");
         usage.push_str("a.c:1:a\t100\tstatic\na.c:1:b\t300\tstatic\na.c:1:c\t10\tstatic\na.c:1:nmi\t20\tstatic\n");

@@ -314,6 +314,8 @@ Every member is a comptime value, written without parentheses:
 A type that is not generic is its own generic, and has no arguments: reading
 one is a compile error. Arrays and slices are built-in generic types:
 `@(u8[4]).arguments` holds `T` and `N`, `@(u8[]).arguments` holds `T`.
+Pointers, arrays and slices are written with a suffix, so their generic type
+has no name: reading their `generic` is a compile error.
 
 Descriptions have types named in `std.reflect`: `Type`, `Field`, `Function`,
 `Parameter`, `Variable` and `Error`, so that comptime code can declare variables
@@ -668,7 +670,8 @@ include::{ex}/data_types/strings.jack[]
 
 `string(N)` holds up to `N` bytes of text and a `length`. It is a value: it can
 live on the stack, in a global variable or in a structure, and a function can
-return it. `s.text()` gives a `str` viewing its first `length` bytes.
+return it. `s.text()` gives a `str` viewing its first `length` bytes. It is
+laid out like a padded structure: its `N` bytes, then `length`, a `usize`.
 
 [source]
 ----
@@ -1287,7 +1290,7 @@ include::{ex}/memory/registers.jack[]
 ----
 
 A type accepts every bit pattern when it is made only of bits, integers,
-floating-point numbers, `bool` inside a structure (one bit), backed enums that
+`char`, floating-point numbers, `bool` inside a structure (one bit), backed enums that
 cover every pattern, and arrays and structures of those. This one definition
 serves volatile reads, values made from bytes (see <<Conversions>>) and values
 received from C (see <<C types>>). Hardware can put any pattern in a register,
@@ -1350,7 +1353,9 @@ is possible:
 
 Any other access, such as a read-modify-write, a `u64` on a 32-bit target or a
 structure, is an error when a context that can preempt it uses the same
-variable and one of the two writes it. Shared data does not need `volatile`,
+variable and one of the two writes it. A panic is not such a use: the
+operations that panic in a checked build do not make every context use what the
+panic handler uses. Shared data does not need `volatile`,
 which stays for registers.
 
 [source]
@@ -1391,7 +1396,7 @@ include::{ex}/concurrency/atomics.jack[]
 
 `critical` does not block an unmaskable handler. Data shared with one is
 accessed through single accesses or atomic operations only, checked the same
-way.
+way. Two different unmaskable handlers can interrupt each other.
 
 Barriers and waiting, such as `DMB`, `DSB`, `ISB` and `WFI`, are library
 functions in `std.arch`, provided by the compiler, since there is no inline
@@ -1970,8 +1975,9 @@ include::{ex}/layout/memory.jack[]
 `region("name")` in front of a function or a global places it in a region of
 the memory map; a name that is not in the map is a compile error. A function
 placed in a writable region is copied there at startup, like an initial value,
-and its size counts in that region. Data at an exact address is a region of
-that size at that origin.
+and its size counts in that region. A `mut` global cannot be placed in a
+read-only region. Data at an exact address is a region of that size at that
+origin.
 
 [source]
 ----
@@ -2146,7 +2152,9 @@ include::{ex}/c_interop/keeps.jack[]
 
 External globals are declared with their qualifiers, such as
 `extern mut u32 SystemCoreClock;` or `extern shared` for one a C interrupt
-writes. The qualifiers are trusted as declared.
+writes. The qualifiers are trusted as declared. Since the compiler does not see
+the C interrupt, an `extern shared` global can change at any time outside a
+critical section.
 
 [source]
 ----

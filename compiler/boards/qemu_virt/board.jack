@@ -1,0 +1,58 @@
+// board.jack, for QEMU's virt machine with a Cortex-A72 and a GICv3: the same
+// names as for a real board. Needs drivers/pl011.jack.
+//
+//     qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -m 128M \
+//         -nographic -kernel program.elf
+
+import pl011;
+import std.arch.aarch64;
+
+// The first MiB of RAM is left to the device tree
+public comptime std.layout.Memory memory_map = std.layout.Memory {
+    regions = [
+        std.layout.Region { name = "ram", origin = 0x4010_0000, size = 64 * 1024 * 1024, kind = std.layout.RegionKind.read_write },
+    ],
+    code = "ram",
+    data = "ram",
+    stack = "ram",
+    sections = [],
+};
+
+// The GICv3, for the vectors hook
+public comptime usize gic_distributor = 0x0800_0000;
+public comptime usize gic_redistributor = 0x080A_0000;
+
+public comptime volatile pl011.Pl011* console = volatile pl011.Pl011*.from(0x0900_0000);
+
+interrupt(1) void default_handler() {
+}
+
+// The GIC's table: one field per interrupt number, in order
+public struct Vectors {
+    fn void()[27] low;           // 0 to 26: software and unused private interrupts
+    fn void() virtual_timer;     // 27
+    fn void()[2] private_28;     // 28 and 29
+    fn void() physical_timer;    // 30
+    fn void()[2] interrupts_31;  // 31 and 32
+    fn void() console;           // 33
+
+    public comptime Vectors default = Vectors {
+        low = [default_handler; 27],
+        virtual_timer = default_handler,
+        private_28 = [default_handler; 2],
+        physical_timer = default_handler,
+        interrupts_31 = [default_handler; 2],
+        console = default_handler,
+    };
+}
+
+// PSCI, which QEMU answers in place of a hypervisor
+public never reset() {
+    _ = aarch64.hypervisor_call(0x8400_0009, 0, 0, 0);
+    panic("the machine did not reset");
+}
+
+public never power_off() {
+    _ = aarch64.hypervisor_call(0x8400_0008, 0, 0, 0);
+    panic("the machine did not turn off");
+}

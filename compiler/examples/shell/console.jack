@@ -1,0 +1,63 @@
+// The console: bytes written wait for the UART, bytes received wait in a
+// queue that an interrupt fills. When the queue is full, they wait in the UART
+// instead, then are lost.
+import board;
+import pl011;
+import std.collections;
+
+public type Received = collections.Vector(b8, 64);
+
+shared Received received = Received.init();
+shared u32 lost = 0;
+
+public void start() {
+    pl011.notify(board.console, true);
+}
+
+// Above the clock: the UART holds a few bytes only
+public interrupt(2) void receive() {
+    while (!received.is_full()) {
+        match (pl011.take(board.console)) {
+            Optional(pl011.Data).some(pl011.Data data) => {
+                if (data.overrun) {
+                    lost += 1;
+                }
+                received.push(data.byte) catch panic("the queue is full");
+            },
+            Optional(pl011.Data).none => return,
+        }
+    }
+    // Until read makes room
+    pl011.notify(board.console, false);
+}
+
+// Waits for at least one byte, and takes all there are
+public Received read() {
+    loop {
+        critical {
+            if (!received.is_empty()) {
+                Received batch = received;
+                received.clear();
+                pl011.notify(board.console, true);
+                return batch;
+            }
+            // A byte that comes now still ends the wait
+            std.arch.wait_for_interrupt();
+        }
+    }
+}
+
+// How many times the UART had no room left
+public u32 overruns() {
+    return lost;
+}
+
+// A terminal needs a carriage return to go back to the start of the line
+public void write(in b8[] bytes) {
+    for (b8 byte : bytes) {
+        if (byte == 0x0A) {
+            pl011.put(board.console, 0x0D);
+        }
+        pl011.put(board.console, byte);
+    }
+}

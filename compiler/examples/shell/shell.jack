@@ -1,0 +1,75 @@
+// The shell: edits a line, finds its command and runs it.
+import commands;
+import console;
+import parse;
+import std.collections;
+
+type Line = collections.Vector(char, 80);
+
+public never run() {
+    std.io.stdout.print("\nJack shell, try help\n> ");
+    mut Line line = Line.init();
+    loop {
+        console.Received batch = console.read();
+        for (b8 byte : batch.items()) {
+            if (edit(&line, char.from(u8.from(byte)))) {
+                std.io.stdout.print("\n");
+                execute(str.from(line.items()));
+                line.clear();
+                std.io.stdout.print("> ");
+            }
+        }
+    }
+}
+
+// Adds a character typed to the line, and shows it; true when the line is
+// complete
+bool edit(inout Line* line, char typed) {
+    match (typed) {
+        '\r', '\n' => return true,
+        // Backspace, as terminals send it
+        '\x08', '\x7F' => {
+            match (line.pop()) {
+                Optional(char).some(char erased) => std.io.stdout.print("\x08 \x08"),
+                Optional(char).none => { },
+            }
+        },
+        ' '..='~' => {
+            line.push(typed) catch (e) {
+                return false;  // full: what is typed is not shown either
+            };
+            std.io.stdout.print(f"{typed}");
+        },
+        else => { },
+    }
+    return false;
+}
+
+void execute(str text) {
+    parse.Words words = parse.words(text) catch (e) {
+        std.io.stdout.print(f"at most {parse.max_words} words\n");
+        return;
+    };
+    if (words.is_empty()) {
+        return;
+    }
+    for (commands.Command command : commands.table) {
+        if (command.name.equals(words.get(0))) {
+            command.run(&words) catch (e) {
+                explain(e, &command);
+                return;
+            };
+            return;
+        }
+    }
+    std.io.stdout.print(f"{words.get(0)} is not a command, try help\n");
+}
+
+void explain(commands.CommandError error, in commands.Command* command) {
+    match (error) {
+        commands.CommandError.usage => std.io.stdout.print(f"usage: {command.name} {command.arguments}\n"),
+        commands.CommandError.not_a_number => std.io.stdout.print("that is not a number\n"),
+        commands.CommandError.too_large => std.io.stdout.print("the number is too large\n"),
+        commands.CommandError.unaligned => std.io.stdout.print("the address is not a multiple of 4, or is 0\n"),
+    }
+}

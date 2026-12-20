@@ -1,0 +1,62 @@
+// pl011.jack: Arm's PL011, the UART of QEMU's virt machine and of the
+// LX2160A. Its speed is left as the firmware set it.
+
+// A byte received comes with what went wrong
+public struct Data : b32 {
+    b20;
+    bool overrun;  // others were lost before it
+    bool is_break;
+    bool parity_error;
+    bool framing_error;
+    b8 byte;
+}
+
+// The first field holds the most significant bits
+public struct Flags : b32 {
+    b24;
+    bool tx_empty;
+    bool rx_full;
+    bool tx_full;
+    bool rx_empty;
+    bool busy;
+    b3;
+}
+
+// Why the UART interrupts, in each of the registers that tell or choose it
+public struct Interrupts : b32 {
+    b25;
+    bool receive_timeout;  // bytes wait, and no other came for a while
+    b1;
+    bool receive;          // enough bytes wait
+    b4;
+}
+
+public struct Pl011 {
+    Data data;             // 0x00
+    b32[5];
+    Flags flags;           // 0x18
+    b32[7];
+    Interrupts enabled;    // 0x38
+    b32[2];
+    Interrupts clear;      // 0x44
+}
+
+public void put(comptime volatile Pl011* uart, b8 byte) {
+    while (uart.flags.tx_full) {
+    }
+    uart.data = Data { overrun = false, is_break = false, parity_error = false, framing_error = false, byte = byte };
+}
+
+// The next byte received, if there is one
+public Optional(Data) take(comptime volatile Pl011* uart) {
+    if (uart.flags.rx_empty) {
+        return Optional(Data).none;
+    }
+    return Optional(Data).some(uart.data);
+}
+
+// Whether bytes received interrupt. Without it, they wait in the UART, which
+// holds 32
+public void notify(comptime volatile Pl011* uart, bool on) {
+    uart.enabled = Interrupts { receive_timeout = on, receive = on };
+}

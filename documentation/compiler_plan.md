@@ -377,7 +377,7 @@ From `compiler/`:
     tests/firmware, which does what TF-A and U-Boot do: EL3, then the program
     at EL2 with the MMU and caches on, group 0 kept, a timer running, and
     garbage in memory. QEMU does not model the caches themselves.
-  - boards/lx2160ardb: memory map, console and a first program for the
+  - boards/lx2160ardb: memory map and console, and a first program for the
     LX2160A-RDB (rev 2, U-Boot, console on UART1). Built by the tests, its
     logic tried on QEMU, not on the board.
 - **Aligned accesses** (2026-12-20): the generator read and wrote integers in
@@ -442,5 +442,22 @@ From `compiler/`:
   - The reference passed `&buffer` to `terminate`: it takes a slice, which an
     array becomes by itself, so that it is an ordinary function.
   - It gives the debugger 64 bytes at a time: each call stops the processor.
+- **A command shell** (2026-12-20): examples/shell, the first program that is
+  not a test: seven modules, received bytes queued by an interrupt, a clock, a
+  table of commands that can fail. Same sources for QEMU and the LX2160A-RDB;
+  the tests type a session at it, started by QEMU and after a firmware.
+  - `jackc ... --with DIR` adds the modules of another directory: drivers/ has
+    the UART, boards/ a board.jack for each board, examples/ the programs.
+  - Added to the language, from what it made awkward: a function type says
+    what the function fails with (`fn void(u8) fails E`), which the checker
+    dropped silently; a function that cannot fail fits too, through an
+    adapter in the C. A loop's variable, or an immutable local, that holds an
+    element of a comptime table can be called (`keep_functions`).
+  - Interrupts left as in the `default` table are not enabled: one raised by
+    what a firmware left running would fire forever.
+  - `hypervisor_call` and `secure_monitor_call`, to reset the board.
+  - Seen, and left for a decision: formatted text has no width for a `str`, to
+    line up columns; reading an address where nothing answers stops the
+    program, as any fault does.
 - Next: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

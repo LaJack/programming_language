@@ -1,0 +1,46 @@
+// The time since startup: the processor's counter, and an interrupt that wakes
+// what waits.
+import std.arch.aarch64;
+
+comptime u64 ticks_per_second = 100;
+
+shared u64 ticks = 0;
+
+u64 frequency() {
+    return u64.from(aarch64.read_register("cntfrq_el0"));
+}
+
+u64 counter() {
+    std.arch.instruction_synchronization_barrier();
+    return u64.from(aarch64.read_register("cntvct_el0"));
+}
+
+void arm() {
+    aarch64.write_register("cntv_tval_el0", b64.from(frequency() / ticks_per_second));
+}
+
+public void start() {
+    arm();
+    aarch64.write_register("cntv_ctl_el0", 0x1);
+    std.arch.instruction_synchronization_barrier();
+}
+
+public interrupt(1) void tick() {
+    ticks += 1;
+    arm();
+}
+
+public u64 tick_count() {
+    return ticks;
+}
+
+public u64 milliseconds() {
+    return counter() / (frequency() / 1000);
+}
+
+public void sleep(u64 duration) {
+    u64 start_time = milliseconds();
+    while (milliseconds() - start_time < duration) {
+        std.arch.wait_for_interrupt();
+    }
+}

@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use jackc::build::{QEMU_OUTPUT, Run, build_a72, run_qemu, sources};
+use jackc::build::{Image, QEMU_OUTPUT, Run, build_a72, modules, run_qemu, sources};
 use jackc::sema::SourceFile;
 use jackc::stack::elf_symbol;
 
@@ -80,22 +80,26 @@ fn firmware(dir: &Path) -> PathBuf {
 /// Runs an image after the firmware, on a machine with EL3 and EL2. What
 /// startup must zero or write, the firmware fills with garbage.
 fn run_after_firmware(elf: &Path, firmware: &Path) -> Run {
+    let output = after_firmware(elf, firmware).output().unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(errors.is_empty(), "{errors}");
+    Run { stdout: output.stdout, status: output.status.code().unwrap_or(-1) }
+}
+
+fn after_firmware(elf: &Path, firmware: &Path) -> Command {
     let image = std::fs::read(elf).unwrap();
     let symbol = |name: &str| elf_symbol(&image, name).unwrap();
     let (start, end) = (symbol("__bss_start"), symbol("__tables_end"));
-    let output = Command::new("timeout")
+    let mut command = Command::new("timeout");
+    command
         .args(["10", "qemu-system-aarch64", "-M", "virt,gic-version=3,secure=on,virtualization=on"])
         .args(["-cpu", "cortex-a72", "-m", "128M", "-display", "none", "-monitor", "none"])
         .args(QEMU_OUTPUT)
         .args(["-device", &format!("loader,file={}", elf.display())])
         .args(["-device", &format!("loader,addr=0x45ff0000,data={start:#x},data-len=8")])
         .args(["-device", &format!("loader,addr=0x45ff0008,data={end:#x},data-len=8")])
-        .args(["-device", &format!("loader,file={},cpu-num=0", firmware.display())])
-        .output()
-        .unwrap();
-    let errors = String::from_utf8_lossy(&output.stderr);
-    assert!(errors.is_empty(), "{errors}");
-    Run { stdout: output.stdout, status: output.status.code().unwrap_or(-1) }
+        .args(["-device", &format!("loader,file={},cpu-num=0", firmware.display())]);
+    command
 }
 
 /// A directory for a test's files, removed with it.
@@ -151,10 +155,85 @@ fn board_programs() {
         eprintln!("clang or ld.lld is missing: the board's programs are not built");
         return;
     }
-    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("boards/lx2160ardb");
-    let image = build_a72(&dir, Vec::new(), &[]).map_err(|e| e.join("\n")).unwrap();
-    // U-Boot enters the image at its first byte.
-    assert_eq!(elf_symbol(&std::fs::read(image.elf).unwrap(), "_start"), Some(0x9000_0000));
+    for example in ["hello", "shell"] {
+        let image = build_example(example, "lx2160ardb");
+        // U-Boot enters the image at its first byte.
+        assert_eq!(elf_symbol(&std::fs::read(image.elf).unwrap(), "_start"), Some(0x9000_0000));
+    }
+}
+
+/// Builds a program of examples/ for a board of boards/.
+fn build_example(name: &str, board: &str) -> Image {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut files = modules(&root.join("drivers")).unwrap();
+    files.extend(modules(&root.join("boards").join(board)).unwrap());
+    build_a72(&root.join("examples").join(name), files, &[]).map_err(|e| e.join("\n")).unwrap()
+}
+
+/// A session with the shell, typed faster than it answers: started by QEMU,
+/// and after a firmware.
+#[test]
+fn shell_session() {
+    if !(available("clang") && available("ld.lld") && available("qemu-system-aarch64")) {
+        eprintln!("clang, ld.lld or QEMU is missing: the shell is not tried");
+        return;
+    }
+    let image = build_example("shell", "qemu_virt");
+    let work = Work::new("shell");
+    let firmware = firmware(&work.0);
+    let lines: Vec<String> = (0..100).map(|i| format!("echo line {i}")).collect();
+    let typed = format!(
+        "\r  help\recho a  b\rnope\rsleep\rsleep x1\rsleep 99999999999999999999\rread 3\recx\x7fho {}\r\
+         write 0x42000000 0xDEADBEEF\rread 0x41fffffc 2\r{}\ruptime\roff\r",
+        "x".repeat(100),
+        lines.join("\r")
+    );
+    let check = |run: Run| {
+        let output = String::from_utf8_lossy(&run.stdout).replace('\r', "");
+        let mut rest = &output[..];
+        let long = format!("{} \n", "x".repeat(75));
+        let expected = [
+            "Jack shell",
+            "help : list",
+            "off : turn",
+            "a b \n",
+            "nope is not a command",
+            "usage: sleep MS",
+            "that is not a number",
+            "the number is too large",
+            "not a multiple of 4",
+            "\u{8} \u{8}",
+            &long,
+            "deadbeef\n",
+        ];
+        for text in expected.into_iter().map(String::from).chain((0..100).map(|i| format!("\nline {i} \n"))) {
+            let Some(at) = rest.find(&text) else { panic!("no {text:?} in order in\n{output}") };
+            rest = &rest[at + text.len() - 1..];
+        }
+        assert!(rest.contains(" 0 overruns\n") && rest.ends_with("bye\n"), "{output}");
+        assert_eq!(run.status, 0);
+    };
+    let mut qemu = Command::new("timeout");
+    qemu.args(["10", "qemu-system-aarch64", "-M", "virt,gic-version=3", "-cpu", "cortex-a72", "-m", "128M"]);
+    qemu.args(["-display", "none", "-monitor", "none"]).args(QEMU_OUTPUT).arg("-kernel").arg(&image.elf);
+    check(type_at(qemu, &typed));
+    check(type_at(after_firmware(&image.elf, &firmware), &typed));
+}
+
+/// Runs QEMU with this typed on its UART.
+fn type_at(mut qemu: Command, typed: &str) -> Run {
+    use std::io::Write;
+    let pipe = std::process::Stdio::piped;
+    let mut child = qemu.stdin(pipe()).stdout(pipe()).spawn().unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let typed = typed.to_string();
+    let writer = std::thread::spawn(move || {
+        let _ = input.write_all(typed.as_bytes());
+        input
+    });
+    let output = child.wait_with_output().unwrap();
+    drop(writer.join());
+    Run { stdout: output.stdout, status: output.status.code().unwrap_or(-1) }
 }
 
 /// The GIC's priorities, between the entry point's and the unmaskable

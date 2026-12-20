@@ -1,0 +1,34 @@
+// A command shell over a board's UART. The same modules run on QEMU and on
+// the LX2160A-RDB, whose board.jack has the same names:
+//
+//     jackc build examples/shell --with drivers --with boards/qemu_virt \
+//         --target qemu-a72 -o shell.elf
+//     qemu-system-aarch64 -M virt,gic-version=3 -cpu cortex-a72 -m 128M \
+//         -nographic -kernel shell.elf
+import board;
+import clock;
+import console;
+import shell;
+
+comptime std.layout.Memory memory = board.memory_map;
+
+comptime board.Vectors vectors = board.Vectors {
+    ..board.Vectors.default,
+    virtual_timer = clock.tick,
+    console = console.receive,
+};
+
+void stdout_write(in b8[] bytes) {
+    console.write(bytes);
+}
+
+never panic_handler(in PanicInfo* info) {
+    std.io.stdout.print(f"\npanic: {info.message}, at {info.file}:{info.line}\n");
+    loop { }
+}
+
+never main() {
+    console.start();
+    clock.start();
+    shell.run();
+}

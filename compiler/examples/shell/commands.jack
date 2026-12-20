@@ -1,0 +1,115 @@
+// The commands, and their table.
+import board;
+import clock;
+import console;
+import parse;
+
+// What the shell explains to the user
+public errors CommandError { usage, not_a_number, too_large, unaligned }
+
+public struct Command {
+    str name;
+    str arguments;
+    str about;
+    fn void(in parse.Words*) fails CommandError run;
+}
+
+public comptime Command[8] table = [
+    Command { name = "help", arguments = "", about = "list the commands", run = help },
+    Command { name = "echo", arguments = "WORD...", about = "write the words back", run = echo },
+    Command { name = "uptime", arguments = "", about = "time since startup", run = uptime },
+    Command { name = "sleep", arguments = "MS", about = "wait", run = sleep },
+    Command { name = "read", arguments = "ADDRESS [COUNT]", about = "read 32-bit words", run = read },
+    Command { name = "write", arguments = "ADDRESS VALUE", about = "write a 32-bit word", run = write },
+    Command { name = "reset", arguments = "", about = "restart the board", run = reset },
+    Command { name = "off", arguments = "", about = "turn the board off", run = off },
+];
+
+void help(in parse.Words* words) {
+    for (Command command : table) {
+        std.io.stdout.print(f"  {command.name} {command.arguments}: {command.about}\n");
+    }
+}
+
+void echo(in parse.Words* words) {
+    for (str word : words.items()[1..]) {
+        std.io.stdout.print(f"{word} ");
+    }
+    std.io.stdout.print("\n");
+}
+
+void uptime(in parse.Words* words) {
+    u64 time = clock.milliseconds();
+    std.io.stdout.print(f"{time / 1000}.{time % 1000:03} s, {clock.tick_count()} ticks, {console.overruns()} overruns\n");
+}
+
+void sleep(in parse.Words* words) fails CommandError {
+    if (words.length() != 2) {
+        fail CommandError.usage;
+    }
+    u64 duration = try number(words, 1);
+    clock.sleep(duration);
+}
+
+// The number in a word of the command
+u64 number(in parse.Words* words, usize index) fails CommandError {
+    return parse.number(words.get(index)) catch (e) match (e) {
+        parse.ParseError.too_large => fail CommandError.too_large,
+        else => fail CommandError.not_a_number,
+    };
+}
+
+// A register or a word of memory, from an address typed in. An address where
+// nothing answers still stops the program
+volatile b32* word_at(u64 address) fails CommandError {
+    if (address % 4 != 0) {
+        fail CommandError.unaligned;
+    }
+    match (Optional(volatile b32*).from(usize.from(address))) {
+        Optional(volatile b32*).some(volatile b32* word) => return word,
+        Optional(volatile b32*).none => fail CommandError.unaligned,
+    }
+}
+
+void read(in parse.Words* words) fails CommandError {
+    if (words.length() < 2 || words.length() > 3) {
+        fail CommandError.usage;
+    }
+    u64 address = try number(words, 1);
+    mut u64 count = 1;
+    if (words.length() == 3) {
+        count = try number(words, 2);
+    }
+    for (u64 i : 0..count) {
+        volatile b32* word = try word_at(address + 4 * i);
+        if (i % 4 == 0) {
+            std.io.stdout.print(f"{address + 4 * i:08x}:");
+        }
+        std.io.stdout.print(f" {*word:08x}");
+        if (i % 4 == 3 || i == count - 1) {
+            std.io.stdout.print("\n");
+        }
+    }
+}
+
+void write(in parse.Words* words) fails CommandError {
+    if (words.length() != 3) {
+        fail CommandError.usage;
+    }
+    u64 address = try number(words, 1);
+    u64 value = try number(words, 2);
+    u32 word = u32.from(value) catch (e) {
+        fail CommandError.too_large;
+    };
+    volatile b32* place = try word_at(address);
+    *place = b32.from(word);
+}
+
+void reset(in parse.Words* words) {
+    board.reset();
+}
+
+void off(in parse.Words* words) {
+    std.io.stdout.print("bye\n");
+    board.power_off();
+}

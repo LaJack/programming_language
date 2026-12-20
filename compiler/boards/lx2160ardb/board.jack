@@ -1,9 +1,12 @@
-// lx2160a.jack: a chip support library for the NXP LX2160A, as the LX2160A-RDB
-// uses it: where U-Boot loads a program, and the console.
+// board.jack, for the LX2160A-RDB: where U-Boot loads a program, the console,
+// the interrupts and the reset. Needs drivers/pl011.jack.
 //
 // Not tried on a board yet. The addresses come from the device trees of Linux
 // and U-Boot (fsl-lx2160a.dtsi); the part of memory is to check with `bdinfo`
 // in U-Boot, which must not use it.
+
+import pl011;
+import std.arch.aarch64;
 
 // DDR starts at 0x8000_0000. U-Boot moves itself to the end of the first
 // 2 GiB, next to what the secure firmware keeps
@@ -21,28 +24,38 @@ public comptime std.layout.Memory memory_map = std.layout.Memory {
 public comptime usize gic_distributor = 0x0600_0000;
 public comptime usize gic_redistributor = 0x0620_0000;
 
-// PL011 flag register: the first field holds the most significant bits
-struct Flags : b32 {
-    b24;
-    bool tx_empty;
-    bool rx_full;
-    bool tx_full;
-    bool rx_empty;
-    bool busy;
-    b3;
-}
-
-struct Pl011 {
-    b32 data;     // 0x00
-    b32[5];       // reserved
-    Flags flags;  // 0x18
-}
-
 // UART1, the console, which U-Boot has configured
-comptime volatile Pl011* uart1 = volatile Pl011*.from(0x021C_0000);
+public comptime volatile pl011.Pl011* console = volatile pl011.Pl011*.from(0x021C_0000);
 
-public void put(b8 byte) {
-    while (uart1.flags.tx_full) {
-    }
-    uart1.data = b32.from(u32.from(u8.from(byte)));
+interrupt(1) void default_handler() {
+}
+
+// The GIC's table: one field per interrupt number, in order
+public struct Vectors {
+    fn void()[27] low;             // 0 to 26: software and unused private interrupts
+    fn void() virtual_timer;       // 27
+    fn void()[2] private_28;       // 28 and 29
+    fn void() physical_timer;      // 30
+    fn void()[33] interrupts_31;   // 31 to 63
+    fn void() console;             // 64: UART1
+
+    public comptime Vectors default = Vectors {
+        low = [default_handler; 27],
+        virtual_timer = default_handler,
+        private_28 = [default_handler; 2],
+        physical_timer = default_handler,
+        interrupts_31 = [default_handler; 33],
+        console = default_handler,
+    };
+}
+
+// PSCI, which the secure firmware answers
+public never reset() {
+    _ = aarch64.secure_monitor_call(0x8400_0009, 0, 0, 0);
+    panic("the firmware did not reset the board");
+}
+
+public never power_off() {
+    _ = aarch64.secure_monitor_call(0x8400_0008, 0, 0, 0);
+    panic("the firmware did not turn the board off");
 }

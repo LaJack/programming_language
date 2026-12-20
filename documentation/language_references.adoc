@@ -753,6 +753,11 @@ unaligned accesses may use them instead. Such a structure cannot be read
 through a volatile pointer. `align(N)` in front of a type or a variable raises
 its alignment, for example for a DMA buffer or a cache line.
 
+A pointer or a slice always points to aligned data, so what uses it needs no
+check and pays no cost. Taking the address of a field that may not be aligned,
+because its structure has a lower alignment than the field's type, is a compile
+error: copy the field to a variable first.
+
 [source]
 ----
 include::{ex}/data_types/alignment.jack[]
@@ -1195,6 +1200,8 @@ include::{ex}/memory/allocators.jack[]
 Address 0 is never a pointer, so `T*.from(0)` is an error. An address known
 only at runtime, for example read from a DMA register or received from C, goes
 through `Optional(T*).from(address)`, which gives `none` for 0 and never fails.
+The address is a multiple of `T`'s alignment: one known at compile time is
+checked there, and a checked build panics on any other.
 `usize.from(p)` gives a pointer's address.
 
 There is no pointer arithmetic. `T[].init(p, n)` and indexing walk memory, and

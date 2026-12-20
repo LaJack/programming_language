@@ -2,6 +2,7 @@
 // Address 0 is never a pointer
 comptime u32* boot_flag = u32*.from(0x2000_0000);
 comptime u32* nothing = u32*.from(0);  // error: address 0 is not a pointer
+comptime u32* odd = u32*.from(0x2000_0002);  // error: 0x20000002 is not a multiple of 4, the alignment of u32
 
 usize received = read_address();
 u32* p = u32*.from(received);  // error: the address must be known at compile time

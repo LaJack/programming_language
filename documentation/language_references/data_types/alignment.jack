@@ -33,6 +33,12 @@ align(1) byte_order(big) struct Record {
     u32 timestamp;  // offset 1
 }
 
+// A pointer is always aligned: there is none to such a field
+Record record = read_record();
+in u32* unaligned = &record.timestamp;  // error: record.timestamp is aligned to 1, u32 needs 4: copy it to a variable first
+u32 timestamp = record.timestamp;       // ok: a copy
+in u32* aligned = &timestamp;
+
 // align(N) raises the alignment of a type or a variable
 align(32) b8[512] dma_buffer = undefined;
 comptime usize c = @dma_buffer.type.alignment;  // 1: the type is unchanged

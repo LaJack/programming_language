@@ -1340,7 +1340,8 @@ equal priority never preempt each other, and the entry point is the lowest.
 The numbers are levels: the target's library maps them to the hardware, for
 example inverting them for a Cortex-M. Startup code configures the hardware
 from the declarations, through `@handler.priority`, so the hardware runs the
-priorities the compiler checks. Attaching a handler to its vector is specified
+priorities the compiler checks. A priority the target does not have is a
+compile error: the GIC of a Cortex-A72 has 1 to 14. Attaching a handler to its vector is specified
 with <<Vector table>>.
 
 `interrupt(unmaskable)` declares a handler that nothing can mask, such as a
@@ -1418,7 +1419,10 @@ way. Two different unmaskable handlers can interrupt each other.
 
 Barriers and waiting, such as `DMB`, `DSB`, `ISB` and `WFI`, are library
 functions in `std.arch`, provided by the compiler, since there is no inline
-assembly. What one architecture has of its own is in a module of `std.arch`,
+assembly. An interrupt that `critical` masks still ends
+`std.arch.wait_for_interrupt()`, and its handler runs after the critical
+section: testing a flag and waiting in the same section cannot miss an
+interrupt. What one architecture has of its own is in a module of `std.arch`,
 which exists on that target only. `std.arch.aarch64` has
 `read_register("cntpct_el0")` and `write_register("vbar_el1", value)` for the
 system registers, as `b64`, with a name known at compile time; and
@@ -2044,10 +2048,12 @@ Cortex-A, the hardware's own vector table is code of the standard library, and
 the structure is the controller's table: one field per interrupt number, in
 order, with an array field standing for a run of numbers. The library's entry
 code acknowledges an interrupt, runs its handler with higher priorities
-enabled, and ends it; unmaskable handlers are the controller's fast interrupts,
-which `critical` does not mask. The chip support library gives the
-controller's addresses. A secure firmware may keep the fast interrupts to
-itself: a program with an unmaskable handler then panics at startup.
+enabled, and ends it. Unmaskable handlers have the controller's highest
+priority, and `critical` makes the controller hold back every lower one, rather
+than the processor all of them. So they need nothing that a secure firmware
+keeps to itself, such as the fast interrupts. The entry code of another
+interrupt, a few dozen instructions, can still delay them. The chip support
+library gives the controller's addresses.
 
 === Standard output
 

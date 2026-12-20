@@ -14,3 +14,35 @@ comptime fn void(u8)[2] actions = [blink, beep];
 void run(usize command, u8 times) {
     actions[command](times);  // calls blink or beep
 }
+
+// A function type says what the function can fail with. One that cannot fail
+// goes in the same table
+errors CommandError { usage, denied }
+
+struct Command {
+    str name;
+    fn void(str) fails CommandError run;
+}
+
+void help(str arguments) {
+    ...
+}
+
+void erase(str arguments) fails CommandError {
+    ...
+}
+
+comptime Command[2] commands = [
+    Command { name = "help", run = help },
+    Command { name = "erase", run = erase },
+];
+
+void execute(str name, str arguments) fails CommandError {
+    for (Command command : commands) {
+        if (command.name.equals(name)) {
+            try command.run(arguments);  // one of the functions of the table
+        }
+    }
+}
+
+comptime fn void(str) quiet = erase;  // error: erase can fail, with CommandError

@@ -204,7 +204,11 @@ include::{ex}/comptime/duck_typing.jack[]
 === Function values
 
 The type of a function is its declaration with the name replaced by `fn`:
-`void blink(u8 times)` has the type `fn void(u8)`.
+`void blink(u8 times)` has the type `fn void(u8)`, and `void store(u8 value)
+fails StorageError` the type `fn void(u8) fails StorageError`. A function type
+names one error set, or one of its errors. A function that fails with fewer
+errors than the type says, or with none, has that type too; one that fails with
+others does not.
 
 A function value is always known at compile time. A function that takes one
 gets a specialization for each function passed to it, so every call has a known
@@ -225,7 +229,8 @@ include::{ex}/comptime/function_values.expanded.jack[]
 A comptime array of function values can be indexed at runtime. The set of
 functions the call can reach is still known at compile time, so the call graph
 stays complete. This is the shape of an interrupt vector table or a command
-dispatch table. Like any comptime array indexed at runtime, the table is placed
+dispatch table. An immutable variable that holds an element of the table, such
+as the variable of a `for` over it, can be called as well. Like any comptime array indexed at runtime, the table is placed
 in read-only memory.
 
 [source]
@@ -1445,6 +1450,8 @@ system registers, as `b64`, with a name known at compile time; and
 and `invalidate_translations()` for the caches; and
 `semihosting_call(operation, parameter)`, which asks the debugger for one of
 Arm's semihosting operations and gives its result, all as `usize`.
+`hypervisor_call(function, a, b, c)` and `secure_monitor_call(function, a, b, c)`
+ask the firmware, for example to reset the board.
 
 [source]
 ----
@@ -2070,7 +2077,9 @@ priority, and `critical` makes the controller hold back every lower one, rather
 than the processor all of them. So they need nothing that a secure firmware
 keeps to itself, such as the fast interrupts. The entry code of another
 interrupt, a few dozen instructions, can still delay them. The chip support
-library gives the controller's addresses.
+library gives the controller's addresses. Startup enables the interrupts the
+program gives a handler to, and no other: one left as in the `default` table
+stays off.
 
 === Standard output
 
@@ -2533,7 +2542,7 @@ type             = { type_qualifier } type_base { type_suffix } ;
 type_qualifier   = "in" | "out" | "inout" | "volatile" | "shared" ;
 type_base        = name_path [ "(" argument_list ")" ]
                  | "void" | "never" | "type"
-                 | "fn" type "(" [ type { "," type } [ "," ] ] ")"
+                 | "fn" type "(" [ type { "," type } [ "," ] ] ")" [ "fails" name_path ]
                  | "(" type ")"
                  | description ;                (* a type description *)
 type_suffix      = "*" | "[" "]" | "[" expression "]" ;

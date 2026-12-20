@@ -1442,7 +1442,9 @@ which exists on that target only. `std.arch.aarch64` has
 `read_register("cntpct_el0")` and `write_register("vbar_el1", value)` for the
 system registers, as `b64`, with a name known at compile time; and
 `clean_data(address)`, `invalidate_data(address)`, `invalidate_instructions()`
-and `invalidate_translations()` for the caches.
+and `invalidate_translations()` for the caches; and
+`semihosting_call(operation, parameter)`, which asks the debugger for one of
+Arm's semihosting operations and gives its result, all as `usize`.
 
 [source]
 ----
@@ -2083,7 +2085,8 @@ libraries provide ready-made write functions, such as
 There is no default: a program that uses `std.io.stdout` without declaring
 `stdout_write` is a compile error. Discarding output silently would hide why
 nothing shows, and semihosting halts a microcontroller with no debugger
-attached. An empty hook has no observable effect, so the compiler removes the
+attached. `std.io.semihosting` exists on targets that a debugger can serve; on a
+Cortex-A72, writing without a debugger panics. An empty hook has no observable effect, so the compiler removes the
 calls and the formatting with them: a build without output is a `comptime if`
 in the hook.
 
@@ -2155,9 +2158,10 @@ include::{ex}/c_interop/received_values.jack[]
 === C strings
 
 `c"..."` is a zero-terminated literal (see <<Strings>>). `str.from_c(p)` scans a
-C string for its terminating zero, an explicit loop like `equals`.
-`std.c.terminate(text, &buffer)` copies a `str` into a buffer with a terminating
-zero, and fails if the buffer is too small. Variadic C functions, such as
+C string for its terminating zero, an explicit loop like `equals`, and gives its
+text where it is, without a copy. `std.c.terminate(text, buffer)` copies a `str`
+into a buffer, an `out char[]`, with a terminating zero, and fails with
+`std.c.TextError.too_small` if it does not fit. Variadic C functions, such as
 `printf`, cannot be called: their arguments are not checked, and on ARM with
 hardware floating point they travel in other registers. A fixed wrapper
 written in C covers the rare cases.

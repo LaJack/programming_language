@@ -12,7 +12,7 @@ str name = match (device_name()) {
 // A runtime str has no terminating zero: std.c.terminate copies it into a
 // buffer and adds one. It fails if the buffer is too small
 mut char[32] buffer = undefined;
-try std.c.terminate(name, &buffer);
+try std.c.terminate(name, buffer);
 usize length = strlen(&buffer[0]);
 
 // Variadic C functions, such as int printf(const char *format, ...), cannot

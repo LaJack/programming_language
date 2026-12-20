@@ -1348,6 +1348,13 @@ impl Checker<'_> {
                 let members = self.members(id);
                 let none = members.iter().position(|m| m.name.as_deref() == Some("none")).unwrap_or(0);
                 let some = members.iter().position(|m| m.name.as_deref() == Some("some")).unwrap_or(1);
+                if let Ty::Pointer(p) = &members[some].ty {
+                    let (align, shown) = (self.align_of(&p.to), self.show(&p.to));
+                    if address % align as i128 != 0 {
+                        let message = format!("{address:#x} is not a multiple of {align}, the alignment of {shown}");
+                        return Err(self.fail_error(message, span));
+                    }
+                }
                 result(if *address == 0 {
                     Const::Member(id, none, None)
                 } else {

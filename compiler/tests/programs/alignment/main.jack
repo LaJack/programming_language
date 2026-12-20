@@ -1,0 +1,117 @@
+// Data that is not aligned, in align(1) structures, next to the same data
+// aligned: values, arrays, nested structures, byte orders
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+struct Point {
+    i16 x;
+    i16 y;
+    f32 weight;
+}
+
+enum Kind : b8 { small = 0x01, large = 0x02 }
+
+struct Word : b32 {
+    b12;
+    b12 middle;
+    Kind kind;
+}
+
+align(1) struct Packed {
+    u8 tag;
+    u16 half;
+    u32 word;
+    u64 long;
+    f64 real;
+    u16[3] list;
+    Point point;
+    Word bits;
+    str name;
+    b24 odd;
+    bool flag;
+    b7;
+}
+
+align(1) byte_order(big) struct Wire {
+    u8 tag;
+    u16 half;
+    u32 word;
+    u64 long;
+    b24 odd;
+}
+
+struct Aligned {
+    u64 long;
+    u32 word;
+    u16 half;
+    b8[2];
+}
+
+align(4) struct Four {
+    u32 first;
+    u64 long;
+}
+
+shared Packed last = undefined;
+mut Packed[2] kept = undefined;
+Wire wire = Wire { tag = 9, half = 0x0102, word = 0x0304_0506, long = 0x0708_090A_0B0C_0D0E, odd = 0x0F1011 };
+
+Packed make(u8 tag) {
+    return Packed {
+        tag = tag,
+        half = 1000,
+        word = 100_000,
+        long = 10_000_000_000,
+        real = 0.5,
+        list = [1, 2, 3],
+        point = Point { x = -1, y = 2, weight = 1.5 },
+        bits = Word { middle = 0xABC, kind = Kind.large },
+        name = "packed",
+        odd = 0x123456,
+        flag = true,
+    };
+}
+
+void show(in Packed* p) {
+    std.io.stdout.print(f"{p.tag} {p.half} {p.word} {p.long} {p.real} {p.list[1]} {p.point.x} {p.point.weight} ");
+    std.io.stdout.print(f"{p.bits.middle} {p.bits.kind} {p.name} {p.odd} {p.flag}\n");
+}
+
+never main() {
+    mut Packed a = make(1);
+    a.half += 1;
+    a.long += 1;
+    a.list[2] = 7;
+    a.point.y = 5;
+    a.bits = Word { ..a.bits, middle = 0x123 };
+    show(&a);
+    mut u32 sum = 0;
+    for (u16 x : a.list) {
+        sum += u32.from(x);
+    }
+    Point copy = a.point;
+    in i16* y = &copy.y;
+    u16[3] list = a.list;
+    in u16[] view = list;
+    std.io.stdout.print(f"{sum} {*y} {view[2]} {a.point == copy}\n");
+    for (usize i : 0..2) {
+        kept[i] = a;
+        kept[i].word = u32.from(i) catch 0;
+    }
+    show(&kept[1]);
+    critical {
+        last = kept[1];
+    }
+    show(&kept[0]);
+    b8[18] bytes = b8[18].from(wire);
+    std.io.stdout.print(f"{wire.half} {wire.word} {wire.long} {wire.odd} {bytes[1]} {bytes[17]}\n");
+    mut Aligned b = Aligned { long = wire.long, word = wire.word, half = wire.half };
+    u64* long = &b.long;
+    *long += 1;
+    Four four = Four { first = 1, long = b.long };
+    std.io.stdout.print(f"{b.long} {b.word} {b.half} {four.long} {four == Four { first = 1, long = b.long }}\n");
+    host.exit(0);
+}

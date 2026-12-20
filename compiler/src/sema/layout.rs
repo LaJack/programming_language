@@ -8,7 +8,7 @@ use std::rc::Rc;
 use super::resolve::int_value;
 use super::ty::{Const, Ty, TypeId, pointer_bytes};
 use super::{Checker, TypeKind};
-use crate::ast::{self, Annotation, DeclKind};
+use crate::ast::{self, Annotation, DeclKind, Expr, ExprKind};
 use crate::source::Span;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +31,11 @@ impl Layout {
 /// A scalar's alignment: the largest power of two that divides its size.
 pub fn natural_alignment(size: u64) -> u64 {
     if size == 0 { 1 } else { size.isolate_lowest_one() }
+}
+
+/// The alignment of what is at an offset, in bytes, from an aligned address.
+pub fn align_at(align: u64, offset: u64) -> u64 {
+    if offset == 0 { align } else { align.min(natural_alignment(offset)) }
 }
 
 /// The bits that number `count` members: at least one.
@@ -97,6 +102,56 @@ impl Checker<'_> {
             Ty::Named(id) => return self.type_layout(*id).layout,
             _ => return None,
         })
+    }
+
+    /// The alignment every value of a type has on its own; 1 when not known.
+    pub fn align_of(&mut self, ty: &Ty) -> u64 {
+        self.layout(ty).map_or(1, |l| l.align)
+    }
+
+    /// The alignment the address of a place is known to have: a field of an
+    /// `align(1)` structure, or of one inside it, may have less than its type
+    /// needs.
+    pub fn place_align(&mut self, e: &Expr) -> u64 {
+        let whole = self.ty_of(e, None);
+        match &e.kind {
+            ExprKind::Paren(inner) => self.place_align(inner),
+            ExprKind::Member(base, member) if self.global_named(e).is_none() => {
+                let (container, ty) = match self.ty_of(base, None) {
+                    Ty::Pointer(p) => (self.align_of(&p.to), p.to.clone()),
+                    ty => (self.place_align(base), ty),
+                };
+                let Ty::Named(id) = ty else { return self.align_of(&whole) };
+                let position = self.members(id).iter().position(|m| m.name.as_deref() == Some(&member.name));
+                match position.and_then(|i| self.type_layout(id).fields.get(i).copied()) {
+                    Some((offset, _)) => align_at(container, offset / 8),
+                    None => self.align_of(&whole),
+                }
+            }
+            ExprKind::Index(base, _) => match self.ty_of(base, None) {
+                Ty::Array(of, _) => {
+                    let size = self.layout(&of).map_or(1, |l| l.size);
+                    align_at(self.place_align(base), size)
+                }
+                _ => self.align_of(&whole),
+            },
+            _ => self.align_of(&whole),
+        }
+    }
+
+    /// Why no pointer to a place can be made: it would be trusted to have
+    /// its type's alignment (see "Structures").
+    pub fn misaligned(&mut self, e: &Expr) -> Option<String> {
+        let ty = self.ty_of(e, None);
+        let needed = self.align_of(&ty);
+        if needed == 1 {
+            return None;
+        }
+        let known = self.place_align(e);
+        let shown = self.show(&ty);
+        let name = super::flow::render(e);
+        (known < needed)
+            .then(|| format!("{name} is aligned to {known}, {shown} needs {needed}: copy it to a variable first"))
     }
 
     /// A named type's layout, computed once. Its errors are the
@@ -493,6 +548,9 @@ impl Checker<'_> {
                 return Some(format!("{name} is align(1): its fields are not aligned registers"));
             }
             for member in self.members(id) {
+                if notes.align.is_some_and(|a| a < self.align_of(&member.ty)) {
+                    return Some(format!("{name} is align({}): its fields are not aligned registers", notes.align?));
+                }
                 if member.name.is_some()
                     && let Some(reason) = self.register_error(&member.ty)
                 {

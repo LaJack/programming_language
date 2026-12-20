@@ -19,6 +19,7 @@ use std::fmt::Write as _;
 use super::eval::Mode;
 use super::expr::{Builtin, Val};
 use super::failures::Fails;
+use super::layout::align_at;
 use super::ty::{Const, Ty, TypeId};
 use super::{Binding, Checker, DeclId, Item, LocalKind, TypeKind, decl_name};
 use crate::ast::{
@@ -114,6 +115,8 @@ struct Place {
     sub: Option<Sub>,
     volatile: bool,
     big: bool,
+    /// What its address is known to be a multiple of.
+    align: u64,
 }
 
 /// A call that can fail: statements that run it, then the variables that
@@ -629,9 +632,9 @@ impl Checker<'_> {
             let offset = |i: usize| layout.fields.get(i).map_or(0, |f| f.0 / 8);
             let _ = write!(
                 body,
-                "    {blob} info;\n    memset(&info, 0, sizeof info);\n    jack_slice m = {{(uint8_t *)message, length}};\n    \
-                 jack_slice f = {{(uint8_t *)file, file_length}};\n    memcpy(info.b + {}, &m, sizeof m);\n    \
-                 memcpy(info.b + {}, &f, sizeof f);\n    jack_st(info.b + {}, 4, 0, line);\n    {name}(info.b);\n",
+                "    {blob} info;\n    __builtin_memset(&info, 0, sizeof info);\n    jack_slice m = {{(uint8_t *)message, length}};\n    \
+                 jack_slice f = {{(uint8_t *)file, file_length}};\n    __builtin_memcpy(info.b + {}, &m, sizeof m);\n    \
+                 __builtin_memcpy(info.b + {}, &f, sizeof f);\n    jack_st(info.b + {}, 4, 0, 4, line);\n    {name}(info.b);\n",
                 offset(0),
                 offset(1),
                 offset(2)
@@ -1212,8 +1215,14 @@ impl Checker<'_> {
                 "{pad}uint8_t *{id}_p = {ptr};\n{pad}for (uintptr_t {index_name} = 0; {index_name} < {len}; {index_name}++) {{\n"
             );
             let at = format!("({id}_p + {index_name} * {es})");
-            let elem_place =
-                Place { base: Base::Mem(at.clone()), ty: elem_ty.clone(), sub: None, volatile: false, big: false };
+            let elem_place = Place {
+                align: self.align_of(&elem_ty),
+                base: Base::Mem(at.clone()),
+                ty: elem_ty.clone(),
+                sub: None,
+                volatile: false,
+                big: false,
+            };
             if let Ty::Pointer(_) = declared {
                 let _ = writeln!(first, "{pad}    uint8_t *l_{element} = {at};");
             } else {
@@ -1364,6 +1373,7 @@ impl Checker<'_> {
                     let v = self.gen_expr(g, &m.scrutinee, None)?;
                     let _ = writeln!(setup, "{pad}{ct} {s}_v = {v};");
                     Place {
+                        align: self.align_of(&ty),
                         base: Base::Mem(format!("{s}_v.b")),
                         ty: ty.clone(),
                         sub: None,
@@ -1445,7 +1455,7 @@ impl Checker<'_> {
         let ct = self.ctype(g, &ty, span)?;
         let r = g.temp("r");
         let (setup, s, sty, place) = self.scrutinee(g, m, "")?;
-        let mut out = format!("({{ {ct} {r}; memset(&{r}, 0, sizeof {r}); {setup}");
+        let mut out = format!("({{ {ct} {r}; __builtin_memset(&{r}, 0, sizeof {r}); {setup}");
         let mut first = true;
         for arm in &m.arms {
             self.ctx.scopes.push(HashMap::new());
@@ -1479,11 +1489,19 @@ impl Checker<'_> {
                     // A comptime value in memory is in read-only memory.
                     Some(Binding::Local { ty, value: Some(v), .. } | Binding::ConstParam(ty, v)) => {
                         let name = self.constant(g, &v, &ty, e.span)?;
-                        return Ok(Place { base: Base::Mem(name), ty, sub: None, volatile: false, big: false });
+                        return Ok(Place {
+                            align: self.align_of(&ty),
+                            base: Base::Mem(name),
+                            ty,
+                            sub: None,
+                            volatile: false,
+                            big: false,
+                        });
                     }
                     Some(Binding::Local { ty, .. }) => {
                         if self.is_blob(&ty) {
                             return Ok(Place {
+                                align: self.align_of(&ty),
                                 base: Base::Mem(format!("l_{name}.b")),
                                 ty,
                                 sub: None,
@@ -1492,6 +1510,7 @@ impl Checker<'_> {
                             });
                         }
                         return Ok(Place {
+                            align: self.align_of(&ty),
                             base: Base::Scalar(format!("l_{name}")),
                             ty,
                             sub: None,
@@ -1522,7 +1541,7 @@ impl Checker<'_> {
                 let pty = self.ty_of(pointer, None);
                 let p = self.gen_expr(g, pointer, None)?;
                 let volatile = matches!(&pty, Ty::Pointer(q) if q.volatile || q.shared);
-                Ok(Place { base: Base::Mem(p), ty, sub: None, volatile, big: false })
+                Ok(Place { align: self.align_of(&ty), base: Base::Mem(p), ty, sub: None, volatile, big: false })
             }
             ExprKind::Member(base, member) => {
                 let bty = self.ty_of(base, None);
@@ -1530,6 +1549,7 @@ impl Checker<'_> {
                     Ty::Pointer(p) => {
                         let ptr = self.gen_expr(g, base, None)?;
                         let place = Place {
+                            align: self.align_of(&p.to),
                             base: Base::Mem(ptr),
                             ty: p.to.clone(),
                             sub: None,
@@ -1559,6 +1579,7 @@ impl Checker<'_> {
                         let s = self.gen_expr(g, base, None)?;
                         let es = self.layout(&p.to).map_or(1, |l| l.size);
                         Ok(Place {
+                            align: self.align_of(&p.to),
                             base: Base::Mem(format!("(({s}).ptr + (uintptr_t)({i}) * {es})")),
                             ty: p.to.clone(),
                             sub: None,
@@ -1569,6 +1590,7 @@ impl Checker<'_> {
                     Ty::Str => {
                         let s = self.gen_expr(g, base, None)?;
                         Ok(Place {
+                            align: self.align_of(&Ty::Char),
                             base: Base::Mem(format!("(({s}).ptr + (uintptr_t)({i}))")),
                             ty: Ty::Char,
                             sub: None,
@@ -1580,6 +1602,7 @@ impl Checker<'_> {
                         let Ty::Array(of, n) = &p.to else { return unsupported(e.span, "indexing this pointer") };
                         let ptr = self.gen_expr(g, base, None)?;
                         let place = Place {
+                            align: self.align_of(&p.to),
                             base: Base::Mem(ptr),
                             ty: p.to.clone(),
                             sub: None,
@@ -1603,7 +1626,7 @@ impl Checker<'_> {
         let packed = matches!(&ty, Ty::Named(t) if self.types[*t].kind == TypeKind::Struct
             && self.struct_notes(*t).align == Some(1));
         let volatile = self.decls[id].decl.qualifiers.shared && !packed;
-        Ok(Place { base: Base::Mem(global), ty, sub: None, volatile, big: false })
+        Ok(Place { align: self.align_of(&ty), base: Base::Mem(global), ty, sub: None, volatile, big: false })
     }
 
     /// `x.@(name)` as `x.name`.
@@ -1630,8 +1653,9 @@ impl Checker<'_> {
     fn gen_slice(&mut self, g: &mut Gen, e: &Expr, array: &Ty, slice: &Ty) -> R<String> {
         let (Ty::Array(_, n), Ty::Slice(view)) = (array, slice) else { return unsupported(e.span, "this slice") };
         let ptr = match self.gen_place(g, e) {
-            Ok(place) => self.address(&place, e.span)?,
-            Err(_) => match self.folded(e, Some(array)) {
+            Ok(place) if place.align >= self.align_of(array) => self.address(&place, e.span)?,
+            // An array that is not aligned is only read here: from a copy.
+            _ => match self.folded(e, Some(array)) {
                 Some(v @ Const::List(_)) if !view.access.writes() => self.constant(g, &v, array, e.span)?,
                 _ => {
                     let value = self.gen_expr(g, e, Some(array))?;
@@ -1676,6 +1700,7 @@ impl Checker<'_> {
             };
             let container_bytes = container.sub.as_ref().map_or(bytes, |s| s.container);
             return Ok(Place {
+                align: container.align,
                 base: Base::Mem(ptr.clone()),
                 ty,
                 sub: Some(Sub { container: container_bytes, start, width }),
@@ -1687,9 +1712,17 @@ impl Checker<'_> {
             return unsupported(span, "a plain structure inside a backed one");
         }
         if offset % 8 == 0 && width % 8 == 0 {
-            return Ok(Place { base: Base::Mem(format!("({ptr} + {})", offset / 8)), ty, sub: None, volatile, big });
+            return Ok(Place {
+                align: align_at(container.align, offset / 8),
+                base: Base::Mem(format!("({ptr} + {})", offset / 8)),
+                ty,
+                sub: None,
+                volatile,
+                big,
+            });
         }
         Ok(Place {
+            align: align_at(container.align, offset / 8),
             base: Base::Mem(format!("({ptr} + {})", offset / 8)),
             ty,
             sub: Some(Sub { container: 1, start: (offset % 8).to_string(), width }),
@@ -1707,6 +1740,7 @@ impl Checker<'_> {
             let ew = sub.width / n.max(1);
             let start = format!("({} + {} - ((uintptr_t)({i}) + 1) * {ew})", sub.start, sub.width);
             return Ok(Place {
+                align: array.align,
                 base: Base::Mem(ptr.clone()),
                 ty: of.clone(),
                 sub: Some(Sub { container: sub.container, start, width: ew }),
@@ -1715,6 +1749,7 @@ impl Checker<'_> {
             });
         }
         Ok(Place {
+            align: align_at(array.align, l.size),
             base: Base::Mem(format!("({ptr} + (uintptr_t)({i}) * {})", l.size)),
             ty: of.clone(),
             sub: None,
@@ -1730,6 +1765,7 @@ impl Checker<'_> {
         let Base::Mem(ptr) = &place.base else { return unsupported(Span { start: 0, end: 0 }, "a union in a scalar") };
         let tag = if tag_width.is_multiple_of(8) {
             Place {
+                align: place.align,
                 base: Base::Mem(ptr.clone()),
                 ty: Ty::Int { signed: false, bits: 64 },
                 sub: None,
@@ -1738,6 +1774,7 @@ impl Checker<'_> {
             }
         } else {
             Place {
+                align: place.align,
                 base: Base::Mem(ptr.clone()),
                 ty: Ty::Int { signed: false, bits: 64 },
                 sub: Some(Sub { container: 1, start: "0".into(), width: tag_width }),
@@ -1746,7 +1783,7 @@ impl Checker<'_> {
             }
         };
         if tag.sub.is_none() {
-            return Ok(format!("jack_ld({ptr}, {}, 0)", tag_width / 8));
+            return Ok(format!("jack_ld({ptr}, {}, 0, {})", tag_width / 8, place.align));
         }
         self.load_place(g, &tag, Span { start: 0, end: 0 })
     }
@@ -1765,6 +1802,7 @@ impl Checker<'_> {
         let Base::Mem(ptr) = &place.base else { unreachable!() };
         if tag_width % 8 == 0 {
             Place {
+                align: align_at(place.align, tag_width / 8),
                 base: Base::Mem(format!("({ptr} + {})", tag_width / 8)),
                 ty,
                 sub: None,
@@ -1773,6 +1811,7 @@ impl Checker<'_> {
             }
         } else {
             Place {
+                align: place.align,
                 base: Base::Mem(ptr.clone()),
                 ty,
                 sub: Some(Sub { container: 1, start: tag_width.to_string(), width }),
@@ -1792,6 +1831,7 @@ impl Checker<'_> {
         // On its own, a packed value takes its usual form.
         if place.sub.is_some() && self.is_blob(&place.ty) {
             let whole = Place {
+                align: self.align_of(&place.ty),
                 base: Base::Mem("jack_p.b".into()),
                 ty: place.ty.clone(),
                 sub: None,
@@ -1799,7 +1839,7 @@ impl Checker<'_> {
                 big: false,
             };
             let copy = self.copy_packed(g, &whole, place, span)?;
-            return Ok(format!("({{ {ct} jack_p; memset(&jack_p, 0, sizeof jack_p); {copy}jack_p; }})"));
+            return Ok(format!("({{ {ct} jack_p; __builtin_memset(&jack_p, 0, sizeof jack_p); {copy}jack_p; }})"));
         }
         if let Some(sub) = &place.sub {
             let c = sub.container;
@@ -1808,12 +1848,12 @@ impl Checker<'_> {
         }
         if self.is_blob(&place.ty) {
             let size = self.layout(&place.ty).map_or(1, |l| l.size);
-            if place.volatile && one_access(size) {
+            if whole_access(place, size) {
                 return Ok(format!(
-                    "({{ {ct} jack_t; jack_st(jack_t.b, {size}, 0, jack_vld({ptr}, {size})); jack_t; }})"
+                    "({{ {ct} jack_t; jack_st(jack_t.b, {size}, 0, 1, jack_vld({ptr}, {size})); jack_t; }})"
                 ));
             }
-            return Ok(format!("({{ {ct} jack_t; memcpy(&jack_t, {ptr}, {size}); jack_t; }})"));
+            return Ok(format!("({{ {ct} jack_t; jack_copy(&jack_t, 1, {ptr}, {}, {size}); jack_t; }})", place.align));
         }
         let size = self.layout(&place.ty).map_or(8, |l| l.size);
         let raw = raw_load(place, &ptr, size);
@@ -1827,7 +1867,10 @@ impl Checker<'_> {
             Ty::Function(_) => format!("(({ct})(uintptr_t){raw})"),
             Ty::Named(id) if self.optional_pointer(*id) => format!("((uint8_t *)(uintptr_t){raw})"),
             Ty::Slice(_) | Ty::Str => {
-                format!("({{ jack_slice jack_t; memcpy(&jack_t, {ptr}, sizeof jack_t); jack_t; }})")
+                format!(
+                    "({{ jack_slice jack_t; jack_copy(&jack_t, 1, {ptr}, {}, sizeof jack_t); jack_t; }})",
+                    place.align
+                )
             }
             _ => format!("(({ct}){raw})"),
         })
@@ -1843,6 +1886,7 @@ impl Checker<'_> {
         if place.sub.is_some() && self.is_blob(&place.ty) {
             let ct = self.ctype(g, &place.ty, span)?;
             let whole = Place {
+                align: self.align_of(&place.ty),
                 base: Base::Mem("jack_p.b".into()),
                 ty: place.ty.clone(),
                 sub: None,
@@ -1863,17 +1907,20 @@ impl Checker<'_> {
         if self.is_blob(&place.ty) {
             let ct = self.ctype(g, &place.ty, span)?;
             let size = self.layout(&place.ty).map_or(1, |l| l.size);
-            if place.volatile && one_access(size) {
+            if whole_access(place, size) {
                 return Ok(format!(
-                    "{{ {ct} jack_t = {value}; jack_vst({ptr}, {size}, jack_ld(jack_t.b, {size}, 0)); }}"
+                    "{{ {ct} jack_t = {value}; jack_vst({ptr}, {size}, jack_ld(jack_t.b, {size}, 0, 1)); }}"
                 ));
             }
-            return Ok(format!("{{ {ct} jack_t = {value}; memcpy({ptr}, &jack_t, {size}); }}"));
+            return Ok(format!("{{ {ct} jack_t = {value}; jack_copy({ptr}, {}, &jack_t, 1, {size}); }}", place.align));
         }
         let size = self.layout(&place.ty).map_or(8, |l| l.size);
         let bits = match &place.ty {
             Ty::Slice(_) | Ty::Str => {
-                return Ok(format!("{{ jack_slice jack_t = {value}; memcpy({ptr}, &jack_t, sizeof jack_t); }}"));
+                return Ok(format!(
+                    "{{ jack_slice jack_t = {value}; jack_copy({ptr}, {}, &jack_t, 1, sizeof jack_t); }}",
+                    place.align
+                ));
             }
             Ty::Pointer(_) | Ty::Function(_) => format!("(uint64_t)(uintptr_t)({value})"),
             Ty::Float { exponent: 5, .. } => format!("jack_f16_bits({value})"),
@@ -1912,10 +1959,14 @@ impl Checker<'_> {
         Ok(out)
     }
 
-    /// The address of a place, as a `uint8_t*`.
+    /// The address of a place, as a `uint8_t*`: what uses it trusts it to
+    /// have its type's alignment, which the checker made sure of.
     fn address(&mut self, place: &Place, span: Span) -> R<String> {
         if place.sub.is_some() {
             return unsupported(span, "the address of bits inside a byte");
+        }
+        if place.align < self.align_of(&place.ty) {
+            return unsupported(span, "the address of what is not aligned");
         }
         Ok(match &place.base {
             Base::Scalar(name) => format!("((uint8_t *)&{name})"),
@@ -2257,7 +2308,7 @@ impl Checker<'_> {
             Const::Struct(..) | Const::List(..) | Const::Member(..) => {
                 let name = self.constant(g, value, ty, span)?;
                 let size = self.layout(ty).map_or(1, |l| l.size);
-                format!("({{ {ct} jack_t; memcpy(&jack_t, {name}, {size}); jack_t; }})")
+                format!("({{ {ct} jack_t; __builtin_memcpy(&jack_t, {name}, {size}); jack_t; }})")
             }
             _ => return unsupported(span, "this comptime value"),
         })
@@ -2361,11 +2412,17 @@ impl Checker<'_> {
                         let _ = write!(out, "jack_l = {b}; ");
                     }
                     None => {
-                        let _ = write!(out, "memset(&jack_l, 0, {size}); ");
+                        let _ = write!(out, "__builtin_memset(&jack_l, 0, {size}); ");
                     }
                 }
-                let whole =
-                    Place { base: Base::Mem("jack_l.b".into()), ty: t.clone(), sub: None, volatile: false, big: false };
+                let whole = Place {
+                    align: self.align_of(&t),
+                    base: Base::Mem("jack_l.b".into()),
+                    ty: t.clone(),
+                    sub: None,
+                    volatile: false,
+                    big: false,
+                };
                 for entry in entries {
                     let mut place = self.field_place(g, &whole, id, &entry.field.name, false, entry.field.span)?;
                     for index in &entry.indices {
@@ -2389,8 +2446,14 @@ impl Checker<'_> {
                 let Ty::Array(of, n) = &t else { return unsupported(e.span, "this array literal") };
                 let ct = self.ctype(g, &t, e.span)?;
                 let mut out = format!("({{ {ct} jack_a; ");
-                let whole =
-                    Place { base: Base::Mem("jack_a.b".into()), ty: t.clone(), sub: None, volatile: false, big: false };
+                let whole = Place {
+                    align: self.align_of(&t),
+                    base: Base::Mem("jack_a.b".into()),
+                    ty: t.clone(),
+                    sub: None,
+                    volatile: false,
+                    big: false,
+                };
                 for (i, element) in elements.iter().enumerate() {
                     let place = self.element_place(g, &whole, of, *n, &i.to_string(), element.span)?;
                     let v = self.gen_expr(g, element, Some(of))?;
@@ -2408,8 +2471,14 @@ impl Checker<'_> {
                 let Ty::Array(of, n) = &t else { return unsupported(e.span, "this repeat literal") };
                 let ct = self.ctype(g, &t, e.span)?;
                 let v = self.gen_expr(g, element, Some(of))?;
-                let whole =
-                    Place { base: Base::Mem("jack_a.b".into()), ty: t.clone(), sub: None, volatile: false, big: false };
+                let whole = Place {
+                    align: self.align_of(&t),
+                    base: Base::Mem("jack_a.b".into()),
+                    ty: t.clone(),
+                    sub: None,
+                    volatile: false,
+                    big: false,
+                };
                 let place = self.element_place(g, &whole, of, *n, "jack_i", element.span)?;
                 let store = self.store_place(g, &place, "jack_v", element.span)?;
                 let ect = self.ctype(g, of, element.span)?;
@@ -2470,7 +2539,11 @@ impl Checker<'_> {
                 (Ty::Slice(_) | Ty::Str, "length") => return Ok(format!("(({}).len)", self.gen_expr(g, base, None)?)),
                 (Ty::StringN(n), "length") => {
                     let place = self.string_place(g, base)?;
-                    return Ok(format!("jack_ld({place} + {}, {}, 0)", string_length(*n), super::ty::pointer_bytes()));
+                    return Ok(format!(
+                        "jack_ld({place} + {}, {p}, 0, {p})",
+                        string_length(*n),
+                        p = super::ty::pointer_bytes()
+                    ));
                 }
                 (Ty::Slice(_), "pointer") => return Ok(format!("(({}).ptr)", self.gen_expr(g, base, None)?)),
                 _ => {}
@@ -2481,6 +2554,7 @@ impl Checker<'_> {
                 let v = self.gen_expr(g, base, None)?;
                 let Ty::Named(id) = bty else { return unsupported(e.span, "this member") };
                 let whole = Place {
+                    align: self.align_of(&bty),
                     base: Base::Mem("jack_m.b".into()),
                     ty: bty.clone(),
                     sub: None,
@@ -2880,6 +2954,7 @@ impl Checker<'_> {
             // A copy of bytes, checked where an enum misses a pattern.
             (Ty::Named(id), _) if self.types[*id].kind == TypeKind::Struct => {
                 let whole = Place {
+                    align: self.align_of(to),
                     base: Base::Mem(format!("{value}.b")),
                     ty: to.clone(),
                     sub: None,
@@ -2889,10 +2964,10 @@ impl Checker<'_> {
                 let mut tests = Vec::new();
                 self.enum_tests(g, &whole, &mut tests, span)?;
                 let copy = if self.is_blob(&from) {
-                    format!("{sct} jack_x = {x}; memcpy(&{value}, &jack_x, sizeof {value});")
+                    format!("{sct} jack_x = {x}; __builtin_memcpy(&{value}, &jack_x, sizeof {value});")
                 } else {
                     let size = self.layout(to).map_or(1, |l| l.size);
-                    format!("jack_st({value}.b, {size}, 0, (uint64_t)({x}));")
+                    format!("jack_st({value}.b, {size}, 0, 1, (uint64_t)({x}));")
                 };
                 format!(
                     "{ct} {value}; uint16_t {error} = 0; {{ {copy} if (!({})) {error} = {code}; }}",
@@ -2994,7 +3069,7 @@ impl Checker<'_> {
             Some(v) if !void => format!("{r} = {v};"),
             _ => String::new(),
         };
-        let decl = if void { String::new() } else { format!("{ct} {r}; memset(&{r}, 0, sizeof {r});") };
+        let decl = if void { String::new() } else { format!("{ct} {r}; __builtin_memset(&{r}, 0, sizeof {r});") };
         let result = if void { "(void)0;".to_string() } else { format!("{r};") };
         Ok(format!("({{ {decl} {} if ({}) {{ {bind} {handled} }} else {{ {success} }} {result} }})", f.setup, f.error))
     }
@@ -3042,19 +3117,25 @@ impl Checker<'_> {
                     .unwrap_or(0);
                 let ct = self.ctype(g, &t, e.span)?;
                 let size = self.layout(&t).map_or(1, |l| l.size);
-                let whole =
-                    Place { base: Base::Mem("jack_u.b".into()), ty: t.clone(), sub: None, volatile: false, big: false };
+                let whole = Place {
+                    align: self.align_of(&t),
+                    base: Base::Mem("jack_u.b".into()),
+                    ty: t.clone(),
+                    sub: None,
+                    volatile: false,
+                    big: false,
+                };
                 let tag_width = self.type_layout(union).fields.first().map_or(8, |f| f.0);
                 let tag = self.tag_value(union, index);
                 let tag_store = if tag_width.is_multiple_of(8) {
-                    format!("jack_st(jack_u.b, {}, 0, {tag});", tag_width / 8)
+                    format!("jack_st(jack_u.b, {}, 0, 1, {tag});", tag_width / 8)
                 } else {
                     format!("jack_u.b[0] = (uint8_t)jack_set_bits(jack_u.b[0], 1, 0, {tag_width}, {tag});")
                 };
                 let payload_place = self.union_payload(&whole, union, index);
                 let v = self.gen_expr(g, arg, Some(&payload))?;
                 let store = self.store_place(g, &payload_place, &v, arg.span)?;
-                Ok(format!("({{ {ct} jack_u; memset(&jack_u, 0, {size}); {tag_store} {store} jack_u; }})"))
+                Ok(format!("({{ {ct} jack_u; __builtin_memset(&jack_u, 0, {size}); {tag_store} {store} jack_u; }})"))
             }
             Builtin::Truncate(to) => {
                 let [arg] = args else { return unsupported(e.span, "this truncate") };
@@ -3074,7 +3155,18 @@ impl Checker<'_> {
                 let _ = expected;
                 Ok(match (&to, &from) {
                     (Ty::Pointer(_), _) => format!("((uint8_t *)(uintptr_t)({x}))"),
-                    (Ty::Named(id), _) if self.optional_pointer(*id) => format!("((uint8_t *)(uintptr_t)({x}))"),
+                    (Ty::Named(id), _) if self.optional_pointer(*id) => {
+                        let align = match self.types[*id].args.first() {
+                            Some((_, Const::Type(Ty::Pointer(p)))) => self.align_of(&p.to.clone()),
+                            _ => 1,
+                        };
+                        if g.checked && align > 1 {
+                            return Ok(format!(
+                                "({{ uintptr_t jack_a = (uintptr_t)({x}); if (jack_a % {align}) jack_panic(\"misaligned address\", 18, {w}); (uint8_t *)jack_a; }})"
+                            ));
+                        }
+                        format!("((uint8_t *)(uintptr_t)({x}))")
+                    }
                     (_, Ty::Pointer(_)) => format!("(({ct})(uintptr_t)({x}))"),
                     (
                         Ty::Int { .. } | Ty::Bits(_) | Ty::Char | Ty::Float { .. },
@@ -3110,15 +3202,15 @@ impl Checker<'_> {
                         let size = self.layout(&to).map_or(1, |l| l.size);
                         if self.is_blob(&to) && self.is_blob(&from) {
                             format!(
-                                "({{ {} jack_x = {x}; {ct} jack_r; memcpy(&jack_r, &jack_x, {size}); jack_r; }})",
+                                "({{ {} jack_x = {x}; {ct} jack_r; __builtin_memcpy(&jack_r, &jack_x, {size}); jack_r; }})",
                                 self.ctype(g, &from, e.span)?
                             )
                         } else if self.is_blob(&to) {
-                            format!("({{ {ct} jack_r; jack_st(jack_r.b, {size}, 0, (uint64_t)({x})); jack_r; }})")
+                            format!("({{ {ct} jack_r; jack_st(jack_r.b, {size}, 0, 1, (uint64_t)({x})); jack_r; }})")
                         } else {
                             let fsize = self.layout(&from).map_or(1, |l| l.size);
                             format!(
-                                "({{ {} jack_x = {x}; ({ct})jack_ld(jack_x.b, {fsize}, 0); }})",
+                                "({{ {} jack_x = {x}; ({ct})jack_ld(jack_x.b, {fsize}, 0, 1); }})",
                                 self.ctype(g, &from, e.span)?
                             )
                         }
@@ -3133,7 +3225,7 @@ impl Checker<'_> {
                 let place = self.string_place(g, base)?;
                 let p = super::ty::pointer_bytes();
                 Ok(format!(
-                    "({{ uint8_t *jack_s = {place}; (jack_slice){{jack_s, jack_ld(jack_s + {}, {p}, 0)}}; }})",
+                    "({{ uint8_t *jack_s = {place}; (jack_slice){{jack_s, jack_ld(jack_s + {}, {p}, 0, {p})}}; }})",
                     string_length(n)
                 ))
             }
@@ -3253,7 +3345,7 @@ impl Checker<'_> {
         for arg in &args[1..] {
             let v = self.gen_expr(g, arg, Some(&of))?;
             values.push(if blob {
-                format!("({word})({{ {ct} jack_t = {v}; jack_ld(jack_t.b, {size}, 0); }})")
+                format!("({word})({{ {ct} jack_t = {v}; jack_ld(jack_t.b, {size}, 0, 1); }})")
             } else if matches!(of, Ty::Pointer(_) | Ty::Function(_)) || v.starts_with("((uint8_t *)") {
                 format!("({word})(uintptr_t)({v})")
             } else if let Ty::Float { exponent, .. } = of {
@@ -3276,7 +3368,14 @@ impl Checker<'_> {
             _ => return unsupported(e.span, "this atomic operation"),
         };
         // Reads the result as the value in memory would be.
-        let held = Place { base: Base::Mem("jack_w".into()), ty: of, sub: None, volatile: false, big: false };
+        let held = Place {
+            align: self.align_of(&of),
+            base: Base::Mem("jack_w".into()),
+            ty: of,
+            sub: None,
+            volatile: false,
+            big: false,
+        };
         let value = self.load_place(g, &held, e.span)?;
         Ok(format!("({{ {word} jack_v = {raw}; uint8_t *jack_w = (uint8_t *)&jack_v; {value}; }})"))
     }
@@ -3289,8 +3388,15 @@ impl Checker<'_> {
         }
         let name = format!("jack_equal_{}", g.equals.len());
         g.equals.insert(ty.clone(), name.clone());
-        let side =
-            |p: &str| Place { base: Base::Mem(p.into()), ty: ty.clone(), sub: None, volatile: false, big: false };
+        let align = self.align_of(ty);
+        let side = |p: &str| Place {
+            align,
+            base: Base::Mem(p.into()),
+            ty: ty.clone(),
+            sub: None,
+            volatile: false,
+            big: false,
+        };
         let body = self.equal_parts(g, &side("a"), &side("b"), 0, span)?;
         let signature = format!("static uint8_t {name}(const uint8_t *a_, const uint8_t *b_)");
         let _ = writeln!(g.protos, "{signature};");
@@ -3361,8 +3467,8 @@ impl Checker<'_> {
         let ct = self.ctype(g, &Ty::StringN(capacity), e.span)?;
         let pieces = self.gen_pieces(g, arg, "jack_append(&jack_w, ")?;
         Ok(format!(
-            "({{ {ct} jack_f; memset(&jack_f, 0, sizeof jack_f); jack_slice jack_w = {{jack_f.b, 0}}; {pieces} \
-             jack_st(jack_f.b + {}, {}, 0, jack_w.len); jack_f; }})",
+            "({{ {ct} jack_f; __builtin_memset(&jack_f, 0, sizeof jack_f); jack_slice jack_w = {{jack_f.b, 0}}; {pieces} \
+             jack_st(jack_f.b + {}, {}, 0, 1, jack_w.len); jack_f; }})",
             string_length(capacity),
             super::ty::pointer_bytes()
         ))
@@ -3557,21 +3663,26 @@ fn one_access(size: u64) -> bool {
     matches!(size, 1 | 2 | 4 | 8)
 }
 
-/// The bytes of a place as an integer, in the place's byte order; through a
-/// volatile or shared place, in one access.
+/// Whether a place is read and written in one access: it is volatile or
+/// shared, and it can be.
+fn whole_access(place: &Place, size: u64) -> bool {
+    place.volatile && one_access(size) && place.align >= size
+}
+
+/// The bytes of a place as an integer, in the place's byte order.
 fn raw_load(place: &Place, ptr: &str, size: u64) -> String {
-    match (place.volatile && one_access(size), place.big) {
+    match (whole_access(place, size), place.big) {
         (true, false) => format!("jack_vld({ptr}, {size})"),
         (true, true) => format!("jack_swap(jack_vld({ptr}, {size}), {size})"),
-        (false, big) => format!("jack_ld({ptr}, {size}, {})", big as u8),
+        (false, big) => format!("jack_ld({ptr}, {size}, {}, {})", big as u8, place.align),
     }
 }
 
 fn raw_store(place: &Place, ptr: &str, size: u64, value: &str) -> String {
-    match (place.volatile && one_access(size), place.big) {
+    match (whole_access(place, size), place.big) {
         (true, false) => format!("jack_vst({ptr}, {size}, {value});"),
         (true, true) => format!("jack_vst({ptr}, {size}, jack_swap({value}, {size}));"),
-        (false, big) => format!("jack_st({ptr}, {size}, {}, {value});", big as u8),
+        (false, big) => format!("jack_st({ptr}, {size}, {}, {}, {value});", big as u8, place.align),
     }
 }
 

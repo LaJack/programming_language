@@ -195,7 +195,20 @@ impl Checker<'_> {
     pub fn expect(&mut self, e: &Expr, ty: &Ty) -> Value {
         let v = self.value_of(e, Some(ty));
         self.coerce(&v, ty, e.span);
+        if matches!(ty, Ty::Slice(_)) {
+            self.check_viewed(e, &v);
+        }
         v
+    }
+
+    /// An array that becomes a slice: its elements are aligned.
+    pub fn check_viewed(&mut self, e: &Expr, v: &Value) {
+        if matches!(v.ty, Ty::Array(..))
+            && v.place.is_some()
+            && let Some(message) = self.misaligned(e)
+        {
+            self.error(e.span, message);
+        }
     }
 
     /// Reports a value that does not convert implicitly to a type.
@@ -588,7 +601,8 @@ impl Checker<'_> {
             _ => (false, v.place),
         };
         let comptime = matches!(&base.kind, ExprKind::Name(n) if self.is_comptime_name(n));
-        super::Receiver { name: super::flow::render(base), writable, comptime, pointer, tracked }
+        let misaligned = if pointer { None } else { self.misaligned(base) };
+        super::Receiver { name: super::flow::render(base), writable, comptime, pointer, tracked, misaligned }
     }
 
     /// A path in `std` as written in full: an import of one of its modules
@@ -932,6 +946,9 @@ impl Checker<'_> {
                 self.no_read += 1;
                 let target = self.value_of(inner, Some(&p.to));
                 self.no_read -= 1;
+                if let Some(message) = self.misaligned(inner) {
+                    self.error(arg.span, message);
+                }
                 self.coerce(&Value::of(target.ty), &p.to, arg.span);
                 if let Some((span, field)) = tracked {
                     self.flow_assign(span, field.as_deref(), arg.span);
@@ -990,6 +1007,9 @@ impl Checker<'_> {
         match first {
             Some(Ty::Pointer(q)) => {
                 let mode = mode_name(q.access);
+                if let Some(message) = &r.misaligned {
+                    self.error(span, message.clone());
+                }
                 if q.access.writes() && !r.pointer {
                     if r.comptime {
                         self.error(span, format!("{f} takes {mode}, and {x} is read-only"));
@@ -1136,6 +1156,9 @@ impl Checker<'_> {
             Builtin::From(target) => {
                 if let Some(arg) = one(self, "from") {
                     let source = self.value_of(&arg, None);
+                    if matches!(target, Ty::Slice(_)) {
+                        self.check_viewed(&arg, &source);
+                    }
                     self.check_conversion(&target, &source.ty, arg.span);
                     self.check_reinterpretation(&target, &source.ty, &arg, e.span);
                     if let Some(errs) = self.conversion_errors(&target, &source.ty) {
@@ -1461,6 +1484,13 @@ impl Checker<'_> {
                 if address == Const::Int(0) {
                     self.error(arg.span, "address 0 is not a pointer");
                 }
+                let align = self.align_of(&p.to);
+                if let Const::Int(a) = address
+                    && a % align as i128 != 0
+                {
+                    let shown = self.show(&p.to);
+                    self.error(arg.span, format!("{a:#x} is not a multiple of {align}, the alignment of {shown}"));
+                }
                 if p.volatile
                     && let Some(reason) = self.register_error(&p.to)
                 {
@@ -1601,6 +1631,7 @@ impl Checker<'_> {
 
     fn check_slice(&mut self, base: &Expr, low: Option<&Expr>, high: Option<&Expr>) -> Val {
         let v = self.value_of(base, None);
+        self.check_viewed(base, &v);
         for bound in [low, high].into_iter().flatten() {
             self.value_of(bound, Some(&Ty::usize()));
             if let (Const::Int(b), Ty::Array(_, n)) = (self.const_eval(bound), &v.ty)
@@ -1789,6 +1820,9 @@ impl Checker<'_> {
                 self.no_read += 1;
                 let v = self.value_of(inner, None);
                 self.no_read -= 1;
+                if let Some(message) = self.misaligned(inner) {
+                    self.error(e.span, message);
+                }
                 let access = if v.place == Some(false) { Access::In } else { Access::ReadWrite };
                 let shared = matches!(&inner.kind, ExprKind::Name(n) if self.is_shared_global(n));
                 let mut ty = Ty::pointer(v.ty, access);

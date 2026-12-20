@@ -124,12 +124,16 @@ pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Res
     write(&c, &generated.c)?;
     write(&script, generated.linker_script.as_deref().unwrap_or_default())?;
     let target = ["--target=aarch64-none-elf", "-mcpu=cortex-a72"];
+    // Before the MMU is on, an access that is not aligned is a fault. With
+    // that rule, clang's vector loops go through the stack and are slower.
     let flags = [
         "-std=gnu11",
         "-O2",
         "-ffreestanding",
         "-fno-builtin",
         "-mstrict-align",
+        "-fno-vectorize",
+        "-fno-slp-vectorize",
         "-Wall",
         "-Wextra",
         "-Werror",
@@ -223,7 +227,10 @@ pub fn run_host_files(files: &[SourceFile], c_files: &[PathBuf]) -> Result<Run, 
     let binary = work.join("program");
     std::fs::write(&source, c).map_err(|e| vec![e.to_string()])?;
     let compiled = Command::new("clang")
-        .args(["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror", "-o"])
+        .args(["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"])
+        // The generated C says how each address is aligned: here, it is
+        // checked.
+        .args(["-fsanitize=alignment", "-fsanitize-trap=alignment", "-o"])
         .arg(&binary)
         .arg(&source)
         .args(c_files)

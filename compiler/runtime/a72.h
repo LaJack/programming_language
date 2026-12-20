@@ -154,16 +154,25 @@ __asm__(
     "2:\n" JACK_SAVE "    bl jack_fast_interrupt\n" JACK_RESTORE
     ".text\n");
 
-/* What clang calls for copies of structures. */
+/* What clang calls for copies and zeros too long to write in place. */
+typedef uint64_t __attribute__((may_alias)) jack_word;
+
 void *memcpy(void *destination, const void *source, size_t n) {
     uint8_t *d = destination;
     const uint8_t *s = source;
+    if ((((uintptr_t)d | (uintptr_t)s) & 7) == 0) {
+        for (; n >= 8; n -= 8, d += 8, s += 8) *(jack_word *)d = *(const jack_word *)s;
+    }
     while (n--) *d++ = *s++;
     return destination;
 }
 
 void *memset(void *destination, int value, size_t n) {
     uint8_t *d = destination;
+    if (((uintptr_t)d & 7) == 0) {
+        uint64_t word = (uint8_t)value * 0x0101010101010101ull;
+        for (; n >= 8; n -= 8, d += 8) *(jack_word *)d = word;
+    }
     while (n--) *d++ = (uint8_t)value;
     return destination;
 }

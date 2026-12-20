@@ -290,3 +290,36 @@ fn imported_std_modules() {
     );
     rejects("shared u32 n = 0; void f() { _ = std.atomic.ad(&n, 1); }", "std.atomic has no declaration ad");
 }
+
+/// A pointer or a slice is trusted to be aligned: none is made to a field
+/// that may not be.
+#[test]
+fn alignment_of_addresses() {
+    let types = "align(1) struct R { u8 tag; u32 word; u16[2] list; } align(4) struct F { u64 long; u32 word; }
+                 struct N { u32 word; } align(1) struct O { b8 tag; N inner; } void take(in u16[] s) { } void set(out u32* p) { *p = 1; }";
+    let rejects = |code: &str, needle: &str| rejects(&format!("{types} {code}"), needle);
+    let ok = |code: &str| ok(&format!("{types} {code}"));
+    ok(
+        "R r = R { tag = 1, word = 2, list = [3, 4] }; u32 a = r.word; u16[2] b = r.list; in u8* t = &r.tag; for (u16 x : r.list) { }",
+    );
+    ok(
+        "F f = F { long = 1, word = 2 }; in u32* a = &f.word; R[4] many = [R { tag = 1, word = 2, list = [3, 4] }; 4]; in R* p = &many[1];",
+    );
+    rejects(
+        "R r = undefined; in u32* p = &r.word;",
+        "r.word is aligned to 1, u32 needs 4: copy it to a variable first",
+    );
+    rejects("F f = undefined; in u64* p = &f.long;", "f.long is aligned to 4, u64 needs 8");
+    rejects("O o = undefined; in u32* p = &o.inner.word;", "o.inner.word is aligned to 1, u32 needs 4");
+    rejects("O o = undefined; in N* p = &o.inner;", "o.inner is aligned to 1, N needs 4");
+    rejects("R[4] many = undefined; in R* p = &many[1]; in u32* q = &p.word;", "p.word is aligned to 1");
+    rejects("mut R r = undefined; set(&r.word);", "r.word is aligned to 1");
+    rejects("R r = undefined; take(r.list);", "r.list is aligned to 1, u16[2] needs 2");
+    rejects("R r = undefined; in u16[] s = r.list[..];", "r.list is aligned to 1");
+    rejects("R r = undefined; for (in u16* x : r.list) { }", "r.list is aligned to 1");
+    rejects("comptime u32* p = u32*.from(0x2000_0002);", "0x20000002 is not a multiple of 4, the alignment of u32");
+    rejects(
+        "comptime volatile F* p = volatile F*.from(0x2000_0000);",
+        "F is align(4): its fields are not aligned registers",
+    );
+}

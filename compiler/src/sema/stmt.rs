@@ -289,6 +289,7 @@ impl Checker<'_> {
             if let Some(element) = element {
                 match &declared {
                     Ty::Pointer(p) if same(&p.to, &element) => {
+                        self.check_viewed(&f.source, &source);
                         if p.access.writes() && !writable {
                             let what = if source.ty == Ty::Str { "a str" } else { "the source" };
                             self.error(

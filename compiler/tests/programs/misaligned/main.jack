@@ -1,0 +1,20 @@
+// A checked build refuses an address that its type cannot have
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+Optional(u32*) at(usize address) {
+    return Optional(u32*).from(address);
+}
+
+never main() {
+    u32[2] words = [1, 2];
+    match (at(usize.from(&words[1]))) {
+        Optional(u32*).some(u32* word) => std.io.stdout.print(f"{*word}\n"),
+        Optional(u32*).none => panic("none"),
+    }
+    _ = at(usize.from(&words[0]) + 2);
+    host.exit(0);
+}

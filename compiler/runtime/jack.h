@@ -32,21 +32,26 @@ JACK_NORETURN void jack_panic_at(const char *message, uintptr_t length, const ch
 
 /* ------------------------------------------------------------ memory */
 
-static inline JACK_UNUSED uint64_t jack_ld(const uint8_t *p, unsigned n, int big) {
-    uint64_t v = 0;
-    for (unsigned i = 0; i < n; i++) {
-        unsigned shift = big ? 8 * (n - 1 - i) : 8 * i;
-        v |= (uint64_t)p[i] << shift;
-    }
-    return v;
-}
+/* Copies n bytes between addresses known to be multiples of `to_align` and
+ * `from_align`: in as few accesses as they allow. */
+#define jack_copy(to, to_align, from, from_align, n) \
+    ((void)__builtin_memcpy(__builtin_assume_aligned(to, to_align), __builtin_assume_aligned(from, from_align), n))
 
-static inline JACK_UNUSED void jack_st(uint8_t *p, unsigned n, int big, uint64_t v) {
-    for (unsigned i = 0; i < n; i++) {
-        unsigned shift = big ? 8 * (n - 1 - i) : 8 * i;
-        p[i] = (uint8_t)(v >> shift);
-    }
-}
+/* Loads and stores of n bytes in a byte order, at an address known to be a
+ * multiple of `align`. Every target is little-endian. */
+#define jack_ld(p, n, big, align)               \
+    ({                                          \
+        uint64_t jack_v_ = 0;                   \
+        jack_copy(&jack_v_, 8, p, align, n);    \
+        (big) ? jack_swap(jack_v_, n) : jack_v_; \
+    })
+
+#define jack_st(p, n, big, align, v)                  \
+    ({                                                \
+        uint64_t jack_v_ = (v);                       \
+        if (big) jack_v_ = jack_swap(jack_v_, n);     \
+        jack_copy(p, align, &jack_v_, 8, n);          \
+    })
 
 /* A volatile access: one load or store of exactly the register's width. */
 static inline JACK_UNUSED uint64_t jack_vld(const uint8_t *p, unsigned n) {
@@ -88,47 +93,47 @@ static inline JACK_UNUSED uint64_t jack_set_bits(uint64_t container, unsigned n,
 
 static inline JACK_UNUSED uint8_t *jack_ld_ptr(const uint8_t *p) {
     uint8_t *v;
-    memcpy(&v, p, sizeof v);
+    __builtin_memcpy(&v, p, sizeof v);
     return v;
 }
 
 static inline JACK_UNUSED void jack_st_ptr(uint8_t *p, const void *v) {
-    memcpy(p, &v, sizeof v);
+    __builtin_memcpy(p, &v, sizeof v);
 }
 
 static inline JACK_UNUSED float jack_f32(uint32_t bits) {
     float f;
-    memcpy(&f, &bits, 4);
+    __builtin_memcpy(&f, &bits, 4);
     return f;
 }
 
 static inline JACK_UNUSED _Float16 jack_f16(uint16_t bits) {
     _Float16 f;
-    memcpy(&f, &bits, 2);
+    __builtin_memcpy(&f, &bits, 2);
     return f;
 }
 
 static inline JACK_UNUSED uint16_t jack_f16_bits(_Float16 f) {
     uint16_t bits;
-    memcpy(&bits, &f, 2);
+    __builtin_memcpy(&bits, &f, 2);
     return bits;
 }
 
 static inline JACK_UNUSED double jack_f64(uint64_t bits) {
     double f;
-    memcpy(&f, &bits, 8);
+    __builtin_memcpy(&f, &bits, 8);
     return f;
 }
 
 static inline JACK_UNUSED uint32_t jack_f32_bits(float f) {
     uint32_t bits;
-    memcpy(&bits, &f, 4);
+    __builtin_memcpy(&bits, &f, 4);
     return bits;
 }
 
 static inline JACK_UNUSED uint64_t jack_f64_bits(double f) {
     uint64_t bits;
-    memcpy(&bits, &f, 8);
+    __builtin_memcpy(&bits, &f, 8);
     return bits;
 }
 
@@ -243,7 +248,7 @@ static inline JACK_UNUSED uintptr_t jack_fmt_i(uint8_t *buf, int64_t v, unsigned
 /* Adds text at the end of a buffer that is large enough: the compiler
  * checked it. */
 static inline JACK_UNUSED void jack_append(jack_slice *buffer, jack_slice text) {
-    memcpy(buffer->ptr + buffer->len, text.ptr, text.len);
+    __builtin_memcpy(buffer->ptr + buffer->len, text.ptr, text.len);
     buffer->len += text.len;
 }
 
@@ -365,12 +370,12 @@ static JACK_UNUSED uintptr_t jack_fmt_float(uint8_t *buf, uint64_t bits, unsigne
     uint64_t fraction = bits & (((uint64_t)1 << mantissa) - 1);
     unsigned biased = (unsigned)(bits >> mantissa) & ((1u << exponent) - 1);
     if (biased == (1u << exponent) - 1 && fraction != 0) {
-        memcpy(p, "nan", 3);
+        __builtin_memcpy(p, "nan", 3);
         return 3;
     }
     if (bits >> (exponent + mantissa) & 1) *p++ = '-';
     if (biased == (1u << exponent) - 1) {
-        memcpy(p, "inf", 3);
+        __builtin_memcpy(p, "inf", 3);
         return (uintptr_t)(p + 3 - buf);
     }
     uint64_t m = biased ? fraction | (uint64_t)1 << mantissa : fraction;

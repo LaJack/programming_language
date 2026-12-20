@@ -120,6 +120,14 @@ fn shared_data() {
          never main() { critical { u64 x = n; } loop { } }",
         "nmi is unmaskable and writes n",
     );
+    // What is not aligned takes several accesses, whatever its size.
+    let packed =
+        "align(1) struct R { u8 tag; u32 word; } shared R r = R { tag = 0, word = 0 }; interrupt(1) void tick()";
+    rejects(
+        &format!("{packed} {{ r.word = 1; }} never main() {{ u32 x = r.word; loop {{ }} }}"),
+        "tick can write r during this read",
+    );
+    ok(&format!("{packed} {{ r.tag = 1; }} never main() {{ u8 x = r.tag; loop {{ }} }}"));
     // Through a shared pointer, the variable is not known.
     rejects(
         "void bump(inout shared u32* p) { *p += 1; } never main() { loop { } }",

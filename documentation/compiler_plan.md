@@ -384,9 +384,21 @@ From `compiler/`:
   - boards/lx2160ardb: memory map, console and a first program for the
     LX2160A-RDB (rev 2, U-Boot, console on UART1). Built by the tests, its
     logic tried on QEMU, not on the board.
-- Known to be slow: the generator reads and writes integers in memory byte by
-  byte (`jack_ld`, `jack_st`), as it does not know that an address is aligned,
-  and the A72 is compiled with `-mstrict-align`. Places should carry their
-  alignment.
+- **Aligned accesses** (2026-12-20): the generator read and wrote integers in
+  memory byte by byte. Places now carry the alignment their address is known
+  to have, and loads, stores and copies use it. On the A72, in instructions: a
+  sort takes 6.4 times fewer, a loop over structures 2 times; a copy takes as many as
+  before. The functions of the tests/qemu programs are about half the size.
+  - The rule that makes it sound, now in the spec: pointers and slices are
+    always aligned, and none is made to a field that may not be
+    (`Checker::misaligned`). The host programs are compiled with clang's
+    alignment sanitizer, which stops on a wrong claim.
+  - Fixed on the way: a field that is not aligned counted as a single access
+    for shared data, and was read in several; structures with `align(N)` below
+    their fields' alignment were accepted as registers.
+  - Vector loops are off on the A72: with `-mstrict-align`, needed before the
+    MMU is on, clang makes them slower than plain ones. Compiling what runs
+    before the MMU apart would allow them (a copy would take 2.8 times fewer
+    instructions).
 - Next: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

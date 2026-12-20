@@ -444,7 +444,8 @@ impl Checker<'_> {
                 let Some(base) = self.walk_place(w, target) else { return };
                 let bits = self.is_part_of_a_byte(target);
                 let what = if *op != AssignOp::Assign || bits { Use::ReadWrite } else { Use::Write };
-                self.record(w, &base, what, &ty, target.span, stmt.span);
+                let aligned = self.is_aligned(target, &ty);
+                self.record(w, &base, what, &ty, aligned, target.span, stmt.span);
                 if self.holds_pointer(&ty) {
                     self.walk_store(w, base, origins, value.span);
                 }
@@ -715,13 +716,20 @@ impl Checker<'_> {
         self.layout(ty).is_none_or(|l| l.size <= super::ty::pointer_bytes() && l.size.is_power_of_two())
     }
 
+    /// Whether a place is aligned as one access to it needs.
+    fn is_aligned(&mut self, e: &Expr, ty: &Ty) -> bool {
+        let needed = self.align_of(ty);
+        needed == 1 || self.place_align(e) >= needed
+    }
+
     /// Records the use of a place, and checks one through a shared pointer,
     /// whose variable is not known.
-    fn record(&mut self, w: &mut Walk, base: &Base, what: Use, ty: &Ty, span: Span, whole: Span) {
+    #[allow(clippy::too_many_arguments)]
+    fn record(&mut self, w: &mut Walk, base: &Base, what: Use, ty: &Ty, aligned: bool, span: Span, whole: Span) {
         if !w.last {
             return;
         }
-        let single = self.is_single(ty) && what != Use::ReadWrite;
+        let single = aligned && self.is_single(ty) && what != Use::ReadWrite;
         let span = if what == Use::ReadWrite { whole } else { span };
         match base {
             Base::Global(id) => {
@@ -1002,7 +1010,8 @@ impl Checker<'_> {
             return Vec::new();
         };
         let ty = self.ty_of(e, None);
-        self.record(w, &base, Use::Read, &ty, e.span, e.span);
+        let aligned = self.is_aligned(e, &ty);
+        self.record(w, &base, Use::Read, &ty, aligned, e.span, e.span);
         if !self.holds_pointer(&ty) {
             return Vec::new();
         }

@@ -1,0 +1,64 @@
+import board;
+import std.collections;
+
+comptime std.layout.Memory memory = board.memory_map;
+
+void stdout_write(in b8[] bytes) {
+    board.write(bytes);
+}
+
+enum Level { cold, normal, hot }
+
+struct Reading {
+    u32 time;
+    i32 degrees;
+}
+
+type Log = collections.Vector(Reading, 4);
+
+Level level_of(i32 degrees) {
+    return match (degrees) {
+        18..25 => Level.normal,
+        25.. => Level.hot,
+        else => Level.cold,
+    };
+}
+
+// A read-only view of readings, wherever they are. There may be none
+Optional(Reading) hottest(in Reading[] readings) {
+    if (readings.length == 0) {
+        return Optional(Reading).none;
+    }
+    mut Reading best = readings[0];
+    for (Reading reading : readings) {
+        if (reading.degrees > best.degrees) {
+            best = reading;
+        }
+    }
+    return Optional(Reading).some(best);
+}
+
+void report(in Log* log) {
+    match (hottest(log.items())) {
+        Optional(Reading).some(Reading r) => {
+            std.io.stdout.print(f"hottest of {log.length()}: {r.degrees} at {r.time}\n");
+        },
+        Optional(Reading).none => std.io.stdout.print("no reading\n"),
+    }
+}
+
+never main() {
+    mut Log log = Log.init();
+    report(&log);
+    i32[5] measured = [17, 21, 26, 24, 30];
+    for (usize i, i32 degrees : measured) {
+        Reading reading = Reading { time = u32.truncate(u64.from(i)), degrees = degrees };
+        std.io.stdout.print(f"{degrees} is {level_of(degrees)}\n");
+        log.push(reading) catch (e) {
+            std.io.stdout.print("the log is full\n");
+            break;
+        };
+    }
+    report(&log);
+    board.power_off();
+}

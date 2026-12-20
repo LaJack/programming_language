@@ -1,0 +1,5 @@
+sample 0:  1400 is  18376 thousandths
+sample 1:  1437 is  20183 thousandths
+sample 2:  1512 is  23846 thousandths
+sample 3:  1466 is  21599 thousandths
+average: 21001

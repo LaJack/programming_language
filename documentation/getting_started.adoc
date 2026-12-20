@@ -1,0 +1,625 @@
+= Getting Started with Jack
+:toc: left
+:source-language: jack
+:guide: ../compiler/examples/guide
+
+Jack is a language for programs that run without an operating system. This
+guide takes you from installing the tools to a command shell that runs on a
+Cortex-A72 and receives what you type through interrupts.
+
+It is written for people who know C, or a language like it, and have never seen
+Jack. It shows what you need to write a program, not every rule: those are in
+the link:language_references.adoc[language reference], which the sections below
+point to by name.
+
+Every program here is in `compiler/examples/`, and the compiler's tests run them
+all, so what you read is what works. Jack itself is young: some of what the
+reference specifies is still missing from the compiler, which says so when you
+meet it.
+
+== Install the tools
+
+You need three things:
+
+* *Rust*, to build the compiler: install it from https://rustup.rs, or update it
+  with `rustup update`. The compiler is developed with Rust 1.100.
+* *clang and lld*, which the compiler uses to produce machine code.
+* *QEMU*, to run programs for a Cortex-A72 without a board.
+
+On Ubuntu, Debian, or Windows with WSL:
+
+[source,console]
+----
+$ sudo apt install clang lld qemu-system-arm
+----
+
+Then build the compiler, `jackc`, and put it where your shell finds it:
+
+[source,console]
+----
+$ cd compiler
+$ cargo install --path .
+$ jackc
+usage:
+  jackc check DIR [--with DIR]... [--target host|qemu-a72]
+...
+----
+
+All the commands of this guide are run from the `compiler` directory.
+
+== A first program
+
+A program is a directory with a `main.jack`. This one is
+`examples/guide/1_hello/main.jack`:
+
+[source]
+----
+include::{guide}/1_hello/main.jack[]
+----
+
+Run it on your computer:
+
+[source,console]
+----
+$ jackc run examples/guide/1_hello --with boards/host
+Hello from Jack
+----
+
+Run the same file on a Cortex-A72 with no operating system, which QEMU imitates:
+
+[source,console]
+----
+$ jackc run examples/guide/1_hello --with drivers --with boards/qemu_virt \
+    --target qemu-a72
+running on QEMU: to stop it, press Ctrl-A, then X
+Hello from Jack
+----
+
+Here is what each part does.
+
+`import board;`:: Makes the module `board` available under its name. `--with`
+tells the compiler where to find it: each directory of `boards/` has its own
+`board.jack`, with the same names in it. That is why the program does not change.
+
+`never main()`:: The entry point. `never` is the return type of a function that
+does not return. Without an operating system there is nothing to return to, so
+`main` ends with a loop, or by turning the machine off.
+
+`stdout_write`:: Jack does not know where your output should go, so you say it.
+`std.io.stdout.print` formats its text, and calls this function of yours for each
+piece. Such a function, which the language or the library looks for in `main.jack`,
+is called a _hook_.
+
+`memory`:: Another hook: where code, data and the stack go. A board's library
+gives a map that suits it. On your computer, nothing reads it.
+
+`in b8[] bytes`:: A parameter that is only read (`in`), and is a slice (`[]`): a
+pointer and a length that travel together. `b8` is 8 bits without a meaning as a
+number; `u8` is a number.
+
+== Values and types
+
+The next programs read a thermometer. First, turn what its converter gives into
+degrees. From now on, only what is new is shown; the hooks stay the same.
+
+.examples/guide/2_values/main.jack
+[source]
+----
+// What a 12-bit converter gives, from 0 to 4095, stands for -50 to 150 degrees
+comptime i32 lowest = -50_000;
+comptime i32 highest = 150_000;
+
+// In thousandths of a degree
+i32 temperature(u16 raw) {
+    return lowest + i32.from(raw) * (highest - lowest) / 4095;
+}
+
+never main() {
+    u16[4] samples = [1400, 1437, 1512, 1466];
+    mut i32 sum = 0;
+    for (usize i, u16 raw : samples) {
+        i32 degrees = temperature(raw);
+        sum += degrees;
+        std.io.stdout.print(f"sample {i}: {raw:5} is {degrees:6} thousandths\n");
+    }
+    std.io.stdout.print(f"average: {sum / 4}\n");
+    board.power_off();
+}
+----
+
+[source,console]
+----
+$ jackc run examples/guide/2_values --with boards/host
+include::{guide}/2_values/expected.txt[]
+----
+
+* *Types name their width*: `u16`, `i32`. There is no `int`.
+* *Variables do not change* unless they are declared `mut`.
+* *`comptime` values* are known while compiling, and take no memory.
+* *An array's size goes with its type*: `u16[4] samples`, not `u16 samples[4]`.
+* *`for` goes over a range or a sequence*: `0..10`, an array, a slice. The index,
+  `usize i`, is optional.
+* *`f"..."`* puts values in text. After the colon comes a width, and more: see
+  "Formatted strings" in the reference.
+
+Try removing `i32.from` around `raw`. Jack never converts a number by itself,
+and tells you what to write:
+
+[source,console]
+----
+main.jack:15:21: error: u16 and i32 are different types: convert one, as with `i32.from`
+      return lowest + raw * (highest - lowest) / 4095;
+                      ^^^^^^^^^^^^^^^^^^^^^^^^
+----
+
+A conversion that could lose something, such as `u8.from` of a `u16`, can fail.
+That is the subject of the next section.
+
+== Things that go wrong
+
+A function says with `fails` which errors it can end with. The caller cannot
+forget them.
+
+.examples/guide/3_errors/main.jack
+[source]
+----
+errors SensorError { disconnected, not_ready }
+
+// Stands for a sensor: some readings go wrong
+u16 read_sensor(u32 attempt) fails SensorError {
+    if (attempt == 1) {
+        fail SensorError.not_ready;
+    }
+    if (attempt > 3) {
+        fail SensorError.disconnected;
+    }
+    return 1400 + 10 * u16.truncate(attempt);
+}
+
+// try passes the error to the caller
+u16 average(u32 first) fails SensorError {
+    u16 a = try read_sensor(first);
+    u16 b = try read_sensor(first + 1);
+    return a / 2 + b / 2;
+}
+
+never main() {
+    for (u32 attempt : 0..5) {
+        // catch handles it: here, each error has its answer
+        u16 raw = read_sensor(attempt) catch (e) match (e) {
+            SensorError.not_ready => 0,
+            SensorError.disconnected => {
+                std.io.stdout.print(f"{attempt}: disconnected\n");
+                break;
+            },
+        };
+        std.io.stdout.print(f"{attempt}: {raw}\n");
+    }
+    std.io.stdout.print(f"average from 2: {average(2) catch 0}\n");
+    std.io.stdout.print(f"average from 3: {average(3) catch 0}\n");
+    board.power_off();
+}
+----
+
+[source,console]
+----
+$ jackc run examples/guide/3_errors --with boards/host
+include::{guide}/3_errors/expected.txt[]
+----
+
+There are two ways to deal with a call that can fail:
+
+* `try f()` gives the result, or ends the function with the same error. The
+  function must declare it in its own `fails`.
+* `f() catch ...` handles the error here: with a value to use instead, such as
+  `catch 0`; with a block that leaves, such as `catch (e) { return; }`; or with a
+  `match` that answers each error.
+
+Without either, the program does not compile:
+
+[source,console]
+----
+main.jack:24:13: error: the error of read_sensor is not handled: use try or catch
+      u16 a = read_sensor(first);
+              ^^^^^^^^^^^^^^^^^^
+----
+
+Errors are ordinary return values: there are no exceptions, and nothing is
+allocated.
+
+A mistake of the program itself, such as adding two numbers whose sum does not
+fit, is not an error to handle. It is a _panic_: the program prints where it
+happened and stops.
+
+== Structures, choices and lists
+
+.examples/guide/4_structures/main.jack
+[source]
+----
+enum Level { cold, normal, hot }
+
+struct Reading {
+    u32 time;
+    i32 degrees;
+}
+
+type Log = collections.Vector(Reading, 4);
+
+Level level_of(i32 degrees) {
+    return match (degrees) {
+        18..25 => Level.normal,
+        25.. => Level.hot,
+        else => Level.cold,
+    };
+}
+
+// A read-only view of readings, wherever they are. There may be none
+Optional(Reading) hottest(in Reading[] readings) {
+    if (readings.length == 0) {
+        return Optional(Reading).none;
+    }
+    mut Reading best = readings[0];
+    for (Reading reading : readings) {
+        if (reading.degrees > best.degrees) {
+            best = reading;
+        }
+    }
+    return Optional(Reading).some(best);
+}
+
+void report(in Log* log) {
+    match (hottest(log.items())) {
+        Optional(Reading).some(Reading r) => {
+            std.io.stdout.print(f"hottest of {log.length()}: {r.degrees} at {r.time}\n");
+        },
+        Optional(Reading).none => std.io.stdout.print("no reading\n"),
+    }
+}
+----
+
+* *`match`* compares a value with several cases, and gives a value itself. Ranges
+  leave out their end: `18..25` is 18 to 24. All cases must be covered, so adding
+  a `Level` shows every `match` that has to change.
+* *`Optional(Reading)`* is a reading that may be absent. Jack has no null pointer:
+  a pointer always points to something, and what may be missing says so in its
+  type.
+* *`collections.Vector(Reading, 4)`* is a list of up to four readings. Its memory
+  is part of the variable: Jack has no heap. Adding a fifth fails, and the full
+  program, in the file, handles that like any other error.
+* *A slice*, `in Reading[]`, accepts an array, a part of one, or the items of a
+  vector. The function works for every length.
+
+[source,console]
+----
+$ jackc run examples/guide/4_structures --with boards/host
+include::{guide}/4_structures/expected.txt[]
+----
+
+== Interrupts
+
+This program needs the Cortex-A72: your computer keeps its interrupts to itself.
+A timer takes a measure a hundred times a second, while `main` prints them.
+
+.examples/guide/5_interrupts/main.jack
+[source]
+----
+// The table of interrupts: the board's, with our handler for the timer
+comptime board.Vectors vectors = board.Vectors {
+    ..board.Vectors.default,
+    virtual_timer = measure,
+};
+----
+
+`vectors` is a third hook. `..board.Vectors.default` takes the board's table, and
+the line after it puts your function in the timer's place. The compiler
+configures the interrupt controller from this table.
+
+.examples/guide/5_interrupts/main.jack
+[source]
+----
+type Measures = collections.Vector(u32, 8);
+
+// Used by the handler and by main
+shared Measures waiting = Measures.init();
+
+// Used by the handler only
+mut u32 count = 0;
+----
+
+.examples/guide/5_interrupts/main.jack
+[source]
+----
+// Runs a hundred times a second. The sensor is a counter here
+interrupt(1) void measure() {
+    count += 1;
+    waiting.push(20 + count % 5) catch panic("main is too slow");
+    start_timer();
+}
+
+never main() {
+    start_timer();
+    mut u32 done = 0;
+    while (done < 10) {
+        mut Measures batch = undefined;
+        critical {
+            if (waiting.is_empty()) {
+                std.arch.wait_for_interrupt();
+            }
+            batch = waiting;
+            waiting.clear();
+        }
+        for (u32 degrees : batch.items()) {
+            done += 1;
+            std.io.stdout.print(f"{done:2}: {degrees}\n");
+        }
+    }
+    board.power_off();
+}
+----
+
+* *`interrupt(1)`* declares a handler with its priority. A higher number
+  interrupts a lower one.
+* *`shared`* marks a variable that a handler and other code both use. Without it,
+  the compiler refuses the program.
+* *`critical { ... }`* holds the handlers back until its end. It is kept short:
+  it copies the whole vector, then `main` prints from its copy.
+* *`undefined`* leaves a variable without a value until it gets one. A variable
+  always starts with a value, or with this word.
+
+`critical` is easy to forget, and the mistake shows once a month. Take it out, and
+the compiler finds the races:
+
+[source,console]
+----
+main.jack:44:17: error: measure can write waiting during this read
+              if (waiting.is_empty()) {
+                  ^^^^^^^^^^^^^^^^^^
+----
+
+Run the correct one:
+
+[source,console]
+----
+$ jackc run examples/guide/5_interrupts --with drivers --with boards/qemu_virt \
+    --target qemu-a72
+running on QEMU: to stop it, press Ctrl-A, then X
+include::{guide}/5_interrupts/expected.txt[]
+----
+
+== A larger program: the shell
+
+`examples/shell` puts all of this together. Try it first:
+
+[source,console]
+----
+$ jackc run examples/shell --with drivers --with boards/qemu_virt --target qemu-a72
+
+Jack shell, try help
+> help
+  help                      list the commands
+  echo    WORD...           write the words back
+  uptime                    time since startup
+...
+> sleep abc
+that is not a number
+> off
+bye
+----
+
+It is six modules, each a file. Read them in this order.
+
+=== main.jack: the wiring
+
+It declares the hooks and starts the rest. Each interrupt goes to the module that
+handles it:
+
+.examples/shell/main.jack
+[source]
+----
+comptime board.Vectors vectors = board.Vectors {
+    ..board.Vectors.default,
+    virtual_timer = clock.tick,
+    console = console.receive,
+};
+----
+
+A declaration is private to its module unless it is `public`, as `clock.tick` and
+`console.receive` are.
+
+=== console.jack: receiving
+
+You can type while the shell is busy, so an interrupt stores each byte in a
+`Vector`, as the thermometer did. When it is full, the handler stops listening,
+and the bytes wait in the UART. `clock.jack` is the other interrupt, a simple one.
+
+.examples/shell/console.jack
+[source]
+----
+public Received read() {
+    loop {
+        critical {
+            if (!received.is_empty()) {
+                Received batch = received;
+                received.clear();
+                pl011.notify(board.console, true);
+                return batch;
+            }
+            // A byte that comes now still ends the wait
+            std.arch.wait_for_interrupt();
+        }
+    }
+}
+----
+
+`return` inside `critical` is fine: the handlers are let go on every way out.
+
+=== parse.jack: from text to values
+
+It splits a line into words, and reads numbers. Arithmetic that could overflow
+says what to do then:
+
+.examples/shell/parse.jack
+[source]
+----
+    mut u64 value = 0;
+    for (char c : digits) {
+        u64 digit = try digit_of(c, base);
+        value = std.math.mul_checked(value, base) catch (e) {
+            fail ParseError.too_large;
+        };
+        value = std.math.add_checked(value, digit) catch (e) {
+            fail ParseError.too_large;
+        };
+    }
+    return value;
+----
+
+=== commands.jack: a table of functions
+
+Each command is a function that takes the words of the line, and may fail:
+
+.examples/shell/commands.jack
+[source]
+----
+public struct Command {
+    str name;
+    str arguments;
+    str about;
+    fn void(in parse.Words*) fails CommandError run;
+}
+----
+
+The type of `run` reads like a declaration with `fn` in front and without its
+name. To add a command, write its function and a line in the table. This is the
+whole of `sleep`:
+
+.examples/shell/commands.jack
+[source]
+----
+void sleep(in parse.Words* words) fails CommandError {
+    if (words.length() != 2) {
+        fail CommandError.usage;
+    }
+    u64 duration = try number(words, 1);
+    clock.sleep(duration);
+}
+----
+
+=== shell.jack: putting it together
+
+It edits the line as you type, then finds the command and runs it. Whatever goes
+wrong in any command is explained in one place:
+
+.examples/shell/shell.jack
+[source]
+----
+    for (commands.Command command : commands.table) {
+        if (command.name.equals(words.get(0))) {
+            command.run(&words) catch (e) {
+                explain(e, &command);
+                return;
+            };
+            return;
+        }
+    }
+----
+
+The table is `comptime`, so the compiler knows every function this call can
+reach. That is how it computes the most stack the program can ever use, and
+checks that it fits. It prints the result when you build a file to load:
+
+[source,console]
+----
+$ jackc build examples/shell --with drivers --with boards/qemu_virt \
+    --target qemu-a72 -o shell.elf
+shell.elf: the stack takes at most 3760 bytes
+----
+
+=== Your turn
+
+Add a command `add A B` that prints the sum of two numbers. You need a function
+like `sleep`, a line in the table, and the table's new size. Then try to make it
+overflow: what should it say?
+
+== On a real board
+
+`boards/lx2160ardb` is for NXP's LX2160A-RDB. Build with it instead of
+`boards/qemu_virt`, and keep `--target qemu-a72`, which stands for any
+Cortex-A72:
+
+[source,console]
+----
+$ jackc build examples/hello --with drivers --with boards/lx2160ardb \
+    --target qemu-a72 -o hello.elf
+----
+
+`examples/hello/main.jack` says how to load the file from U-Boot. No program has
+run on this board yet, so expect surprises there.
+
+For another board with a Cortex-A72 and a GICv3, write its `board.jack`. Start
+from `boards/qemu_virt/board.jack`: it holds the memory map, the addresses of the
+interrupt controller and of the console, and the table of interrupts.
+
+== If you come from C
+
+[cols="1,2"]
+|===
+| In C | In Jack
+
+| `int`, `unsigned`
+| `i32`, `u32`: the width is always written.
+
+| `const`
+| The default. What changes is `mut`.
+
+| `(uint8_t)x`
+| `u8.from(x)`, which can fail, or `u8.truncate(x)`, which keeps the low bits.
+
+| `x & 0x0F`
+| Numbers have no bit operators. Bits do: `b32.from(x) & 0x0F`.
+
+| `a && f()`
+| Both sides are always evaluated. Use an `if` inside another when the second
+  needs the first.
+
+| `T *p`, maybe null
+| `T* p`, never null; `Optional(T*)` when it may be absent.
+
+| `T *p, size_t n`
+| A slice, `T[] p`, with `p.length`.
+
+| `+p->x+`
+| `p.x`.
+
+| `switch`
+| `match`, without fallthrough, and with every case covered.
+
+| `i++`
+| `i += 1`, as a statement.
+
+| `malloc`
+| No heap. `std.collections.Vector` has a fixed capacity.
+
+| `#include`, `#define`
+| `import`, and `comptime` values and functions.
+
+| `volatile` on a variable shared with a handler
+| `shared`, and `critical`. `volatile` is for registers.
+
+| Recursion
+| Not at runtime: the stack's size must be known.
+|===
+
+If you write the C form by habit, the compiler usually answers with the Jack one.
+
+== Where to go next
+
+* `jackc check DIR` reports errors without building, and takes the same options
+  as `build`. It is the quickest way to try something.
+* The link:language_references.adoc[language reference] explains every feature
+  through short examples. After this guide, read "Errors", "Concurrency" and
+  "Program layout".
+* `compiler/tests/programs/` has small programs for your computer, each around
+  one feature.
+* `drivers/pl011.jack` is a complete driver in under a hundred lines: how registers are
+  described and used.

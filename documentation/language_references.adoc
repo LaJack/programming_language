@@ -8,7 +8,8 @@ Jack is a programming language for embedded software and bare-metal
 programming.
 
 This reference specifies the language through examples. It is a work in
-progress: sections are added as the design is decided.
+progress: sections are added as the design is decided. To learn the language,
+start with link:getting_started.adoc[Getting Started with Jack].
 
 == Principles
 

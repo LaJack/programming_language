@@ -1,0 +1,12 @@
+import board;
+
+comptime std.layout.Memory memory = board.memory_map;
+
+void stdout_write(in b8[] bytes) {
+    board.write(bytes);
+}
+
+never main() {
+    std.io.stdout.print("Hello from Jack\n");
+    board.power_off();
+}

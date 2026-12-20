@@ -1,0 +1,8 @@
+no reading
+17 is cold
+21 is normal
+26 is hot
+24 is normal
+30 is hot
+the log is full
+hottest of 4: 26 at 2

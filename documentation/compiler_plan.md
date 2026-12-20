@@ -461,5 +461,13 @@ From `compiler/`:
     with zeros before. tests/programs/widths compares with Python.
   - Reading an address where nothing answers stops the program, as any fault
     does; kept so for now.
-- Next: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
+- **A getting-started guide** (2026-12-20): documentation/getting_started.adoc,
+  from the tools to the shell. Its programs are in examples/guide, and
+  tests/guide.rs runs them and checks every excerpt and error it quotes.
+  - boards/host, and the same `board.write` and `board.power_off` everywhere:
+    one program runs on the computer, on QEMU and on a board. `jackc run` takes
+    `--target qemu-a72`, and shows the output as it comes.
+  - Seen: a pattern cannot leave out the start of a range (`..18`), as a slice
+    can; `else` covers it. To decide.
+- Next, from 2027-01-04: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

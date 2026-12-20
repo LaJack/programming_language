@@ -1,0 +1,44 @@
+import board;
+
+comptime std.layout.Memory memory = board.memory_map;
+
+void stdout_write(in b8[] bytes) {
+    board.write(bytes);
+}
+
+errors SensorError { disconnected, not_ready }
+
+// Stands for a sensor: some readings go wrong
+u16 read_sensor(u32 attempt) fails SensorError {
+    if (attempt == 1) {
+        fail SensorError.not_ready;
+    }
+    if (attempt > 3) {
+        fail SensorError.disconnected;
+    }
+    return 1400 + 10 * u16.truncate(attempt);
+}
+
+// try passes the error to the caller
+u16 average(u32 first) fails SensorError {
+    u16 a = try read_sensor(first);
+    u16 b = try read_sensor(first + 1);
+    return a / 2 + b / 2;
+}
+
+never main() {
+    for (u32 attempt : 0..5) {
+        // catch handles it: here, each error has its answer
+        u16 raw = read_sensor(attempt) catch (e) match (e) {
+            SensorError.not_ready => 0,
+            SensorError.disconnected => {
+                std.io.stdout.print(f"{attempt}: disconnected\n");
+                break;
+            },
+        };
+        std.io.stdout.print(f"{attempt}: {raw}\n");
+    }
+    std.io.stdout.print(f"average from 2: {average(2) catch 0}\n");
+    std.io.stdout.print(f"average from 3: {average(3) catch 0}\n");
+    board.power_off();
+}

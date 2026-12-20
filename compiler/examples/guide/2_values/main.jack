@@ -1,0 +1,28 @@
+import board;
+
+comptime std.layout.Memory memory = board.memory_map;
+
+void stdout_write(in b8[] bytes) {
+    board.write(bytes);
+}
+
+// What a 12-bit converter gives, from 0 to 4095, stands for -50 to 150 degrees
+comptime i32 lowest = -50_000;
+comptime i32 highest = 150_000;
+
+// In thousandths of a degree
+i32 temperature(u16 raw) {
+    return lowest + i32.from(raw) * (highest - lowest) / 4095;
+}
+
+never main() {
+    u16[4] samples = [1400, 1437, 1512, 1466];
+    mut i32 sum = 0;
+    for (usize i, u16 raw : samples) {
+        i32 degrees = temperature(raw);
+        sum += degrees;
+        std.io.stdout.print(f"sample {i}: {raw:5} is {degrees:6} thousandths\n");
+    }
+    std.io.stdout.print(f"average: {sum / 4}\n");
+    board.power_off();
+}

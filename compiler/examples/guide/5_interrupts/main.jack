@@ -1,0 +1,56 @@
+import board;
+import std.arch.aarch64;
+import std.collections;
+
+comptime std.layout.Memory memory = board.memory_map;
+
+// The table of interrupts: the board's, with our handler for the timer
+comptime board.Vectors vectors = board.Vectors {
+    ..board.Vectors.default,
+    virtual_timer = measure,
+};
+
+void stdout_write(in b8[] bytes) {
+    board.write(bytes);
+}
+
+type Measures = collections.Vector(u32, 8);
+
+// Used by the handler and by main
+shared Measures waiting = Measures.init();
+
+// Used by the handler only
+mut u32 count = 0;
+
+void start_timer() {
+    u64 frequency = u64.from(aarch64.read_register("cntfrq_el0"));
+    aarch64.write_register("cntv_tval_el0", b64.from(frequency / 100));
+    aarch64.write_register("cntv_ctl_el0", 0x1);
+}
+
+// Runs a hundred times a second. The sensor is a counter here
+interrupt(1) void measure() {
+    count += 1;
+    waiting.push(20 + count % 5) catch panic("main is too slow");
+    start_timer();
+}
+
+never main() {
+    start_timer();
+    mut u32 done = 0;
+    while (done < 10) {
+        mut Measures batch = undefined;
+        critical {
+            if (waiting.is_empty()) {
+                std.arch.wait_for_interrupt();
+            }
+            batch = waiting;
+            waiting.clear();
+        }
+        for (u32 degrees : batch.items()) {
+            done += 1;
+            std.io.stdout.print(f"{done:2}: {degrees}\n");
+        }
+    }
+    board.power_off();
+}

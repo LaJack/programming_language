@@ -1,0 +1,13 @@
+may 100
+never 2
+always 200
+may 20
+never 3
+always 200
+6 0
+worse
+quiet 3
+never 7
+always stopped
+200 4 7
+40 9

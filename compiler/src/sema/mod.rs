@@ -379,6 +379,9 @@ pub struct Checker<'d> {
     pub receiver: Option<Receiver>,
     /// The member being checked is called: it is a function, not a field.
     pub calling: bool,
+    /// What an immutable local that holds functions can be, by declaration: an
+    /// element of a comptime table, for each specialization checked.
+    pub known_functions: HashMap<Span, Vec<Const>>,
     /// The formatted string checked next is where one may be.
     pub formatting: bool,
     /// The functions and type names whose types are being resolved.
@@ -437,6 +440,7 @@ impl<'d> Checker<'d> {
             in_defer: 0,
             receiver: None,
             calling: false,
+            known_functions: HashMap::new(),
             formatting: false,
             resolving: Vec::new(),
             path: Vec::new(),

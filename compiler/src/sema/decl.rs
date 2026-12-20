@@ -189,6 +189,9 @@ impl Checker<'_> {
             {
                 self.error(param.ty.span, reason);
             }
+            if (external || export) && matches!(&pinfo.ty, Ty::Function(sig) if sig.fails.is_some()) {
+                self.error(param.ty.span, "C cannot receive an error: the function must not fail");
+            }
             if export {
                 if param.comptime {
                     self.error(param.ty.span, "C cannot pass a comptime argument");

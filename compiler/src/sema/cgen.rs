@@ -167,6 +167,8 @@ pub struct Gen {
     constants: HashMap<(Const, Ty), String>,
     /// Function pointer types, by signature, and their C declarations.
     function_types: HashMap<Ty, String>,
+    /// Functions that give one that cannot fail the form of one that can.
+    adapters: std::collections::HashSet<String>,
     typedefs: String,
     /// Functions that compare two values of a type, field by field.
     equals: HashMap<Ty, String>,
@@ -244,6 +246,7 @@ impl Checker<'_> {
             globals: HashMap::new(),
             constants: HashMap::new(),
             function_types: HashMap::new(),
+            adapters: Default::default(),
             typedefs: String::new(),
             equals: HashMap::new(),
             errors: HashMap::new(),
@@ -422,9 +425,16 @@ impl Checker<'_> {
         let distributor = address(self, "gic_distributor")?;
         let redistributor = address(self, "gic_redistributor")?;
         let entries = Self::table_entries(&value);
+        // A line left at the library's default is not enabled: nothing would
+        // handle what raised it.
+        let defaults = match self.namespace_entry(*table, "default").map(|id| self.global_value(id)) {
+            Some(Some(value)) => Self::table_entries(&value),
+            _ => Vec::new(),
+        };
         let mut lines = Vec::new();
-        for entry in &entries {
-            let Some(decl) = *entry else {
+        for (i, entry) in entries.iter().enumerate() {
+            let given = entry.filter(|decl| defaults.get(i).copied().flatten() != Some(*decl));
+            let Some(decl) = given else {
                 lines.push(("0".to_string(), 0, 0));
                 continue;
             };
@@ -474,7 +484,11 @@ impl Checker<'_> {
              const struct {{ uint64_t distributor, redistributor; const void *lines; uint64_t count; }}\n    \
              jack_interrupt_lines __asm__(\"jack_interrupts\") = {{{distributor:#x}, {redistributor:#x}, jack_lines, {n}}};\n\
              __attribute__((noinline)) void jack_run_handler(uint32_t line) {{\n    \
-             if (line < {n}u && jack_vectors[line]) jack_vectors[line]();\n}}\n",
+             if (line >= {n}u) return;\n    \
+             /* Volatile: with one handler, clang would put it here, and its\n     \
+              * stack could not be told from this function's. */\n    \
+             void (*handler)(void) = *(void (*const volatile *)(void))&jack_vectors[line];\n    \
+             if (handler) handler();\n}}\n",
             if n == 0 { "0".to_string() } else { handlers.join(", ") },
             if n == 0 { "{0, 0}".to_string() } else { uses.join(", ") },
         );
@@ -771,6 +785,17 @@ impl Checker<'_> {
                 }
                 let ret = self.ctype(g, &sig.returns, span)?;
                 let params: Vec<String> = sig.params.iter().map(|p| self.ctype(g, p, span)).collect::<R<_>>()?;
+                let mut params = params;
+                // Like a function that can fail: the error is returned, and
+                // the result goes through a pointer.
+                let ret = if sig.fails.is_some() {
+                    if sig.returns != Ty::Void {
+                        params.push(format!("{ret} *"));
+                    }
+                    "uint16_t".to_string()
+                } else {
+                    ret
+                };
                 let params = if params.is_empty() { "void".to_string() } else { params.join(", ") };
                 let name = format!("jf_{}", g.function_types.len());
                 let _ = writeln!(g.typedefs, "typedef {ret} (*{name})({params});");
@@ -2241,7 +2266,7 @@ impl Checker<'_> {
                 Ok(())
             }
             Const::Function(decl, instance) => {
-                let name = self.function_pointer(g, *decl, *instance, span)?;
+                let name = self.function_pointer(g, *decl, *instance, ty, span)?;
                 data.addresses.push((byte, name));
                 Ok(())
             }
@@ -2275,11 +2300,45 @@ impl Checker<'_> {
 
     /// A function as a pointer: one that cannot fail, since function types
     /// have no errors.
-    fn function_pointer(&mut self, g: &mut Gen, decl: DeclId, instance: Option<TypeId>, span: Span) -> R<String> {
-        if !matches!(self.fn_fails(decl), Fails::Cannot) {
-            return unsupported(span, "a pointer to a function that can fail");
+    fn function_pointer(
+        &mut self,
+        g: &mut Gen,
+        decl: DeclId,
+        instance: Option<TypeId>,
+        ty: &Ty,
+        span: Span,
+    ) -> R<String> {
+        let name = self.fn_name(g, FnKey { decl, instance, bound: Vec::new(), values: Vec::new() });
+        let can_fail = !matches!(self.fn_fails(decl), Fails::Cannot);
+        let Ty::Function(sig) = ty else { return Ok(name) };
+        if can_fail == sig.fails.is_some() {
+            return Ok(name);
         }
-        Ok(self.fn_name(g, FnKey { decl, instance, bound: Vec::new(), values: Vec::new() }))
+        if can_fail {
+            return unsupported(span, "a function that can fail where none may");
+        }
+        // Where functions that can fail are expected: one that returns no
+        // error.
+        let adapter = format!("{name}_without_error");
+        if g.adapters.insert(adapter.clone()) {
+            let mut params = Vec::new();
+            for (i, p) in sig.params.iter().enumerate() {
+                params.push(format!("{} a{i}", self.ctype(g, p, span)?));
+            }
+            let args: Vec<String> = (0..params.len()).map(|i| format!("a{i}")).collect();
+            let call = format!("{name}({})", args.join(", "));
+            let body = match &sig.returns {
+                Ty::Void | Ty::Never => format!("{call};"),
+                returns => {
+                    params.push(format!("{} *result", self.ctype(g, returns, span)?));
+                    format!("*result = {call};")
+                }
+            };
+            let params = if params.is_empty() { "void".to_string() } else { params.join(", ") };
+            let _ = writeln!(g.protos, "static uint16_t {adapter}({params});");
+            let _ = write!(g.functions, "\nstatic uint16_t {adapter}({params}) {{\n    {body}\n    return 0;\n}}\n");
+        }
+        Ok(adapter)
     }
 
     /// A comptime value as C: a literal, or a constant blob.
@@ -2294,7 +2353,7 @@ impl Checker<'_> {
             Const::Bool(b) => format!("((uint8_t){})", *b as u8),
             Const::Float(bits) => format!("(({ct})jack_f64({bits}ULL))"),
             Const::Address(id, offset) => format!("({} + {offset})", self.global(g, *id, span)?),
-            Const::Function(decl, instance) => self.function_pointer(g, *decl, *instance, span)?,
+            Const::Function(decl, instance) => self.function_pointer(g, *decl, *instance, ty, span)?,
             Const::List(items) if matches!(ty, Ty::Slice(_)) => {
                 let Ty::Slice(view) = ty else { unreachable!() };
                 let array = Ty::Array(std::rc::Rc::new(view.to.clone()), items.len() as u64);
@@ -2785,7 +2844,8 @@ impl Checker<'_> {
                 [] => return unsupported(callee.span, "a call through a runtime function value"),
                 targets => {
                     let targets = targets.to_vec();
-                    return self.gen_table_call(g, callee, args, &targets).map(|c| (c, false));
+                    let fails = matches!(self.ty_of(callee, None), Ty::Function(sig) if sig.fails.is_some());
+                    return self.gen_table_call(g, callee, args, &targets).map(|c| (c, fails));
                 }
             },
             _ => return unsupported(callee.span, "a call to a function the compiler does not know"),
@@ -2829,7 +2889,7 @@ impl Checker<'_> {
             let Const::Function(decl, instance) = target else {
                 return unsupported(callee.span, "a table with entries that are not known");
             };
-            names.push(self.function_pointer(g, *decl, *instance, callee.span)?);
+            names.push(self.function_pointer(g, *decl, *instance, &Ty::Function(sig.clone()), callee.span)?);
         }
         g.stack.tables.push((g.current.clone(), names));
         g.through_table = true;
@@ -2905,8 +2965,15 @@ impl Checker<'_> {
                     return Ok(Fallible { setup, error, value: Some(value) });
                 }
                 let (call, fails) = self.call_code(g, e, callee, args, expected)?;
+                // The type says that it can fail, and the function given here
+                // does not.
                 if !fails {
-                    return unsupported(e.span, "try or catch on a call that cannot fail");
+                    if ty == Ty::Void {
+                        return Ok(Fallible { setup: format!("{call}; uint16_t {error} = 0;"), error, value: None });
+                    }
+                    let ct = self.ctype(g, &ty, e.span)?;
+                    let setup = format!("{ct} {value} = {call}; uint16_t {error} = 0;");
+                    return Ok(Fallible { setup, error, value: Some(value) });
                 }
                 if ty == Ty::Void {
                     return Ok(Fallible { setup: format!("uint16_t {error} = {call};"), error, value: None });
@@ -3326,6 +3393,26 @@ impl Checker<'_> {
                             "({{ uint64_t jack_o = {o}, jack_p = {p}; register uint64_t jack_x0 __asm__(\"x0\") = jack_o; \
                              register uint64_t jack_x1 __asm__(\"x1\") = jack_p; __asm__ volatile(\"hlt #0xf000\" : \"+r\"(jack_x0) \
                              : \"r\"(jack_x1) : \"memory\"); jack_x0; }})"
+                        )
+                    }
+                    // Arm's calling convention for firmware: the function and
+                    // its arguments, then a result, in x0 to x3; the others
+                    // up to x17 may change.
+                    ("hypervisor_call" | "secure_monitor_call", [_, _, _, _]) => {
+                        let mut registers = String::new();
+                        for (i, arg) in args.iter().enumerate() {
+                            let a = self.gen_expr(g, arg, Some(&Ty::usize()))?;
+                            let _ = write!(registers, "uint64_t jack_a{i} = {a}; ");
+                        }
+                        for i in 0..4 {
+                            let _ = write!(registers, "register uint64_t jack_x{i} __asm__(\"x{i}\") = jack_a{i}; ");
+                        }
+                        let call = if f == "hypervisor_call" { "hvc" } else { "smc" };
+                        let changed: Vec<String> = (4..18).map(|i| format!("\"x{i}\"")).collect();
+                        format!(
+                            "({{ {registers}__asm__ volatile(\"{call} #0\" : \"+r\"(jack_x0), \"+r\"(jack_x1), \"+r\"(jack_x2), \
+                             \"+r\"(jack_x3) : : {}, \"memory\"); jack_x0; }})",
+                            changed.join(", ")
                         )
                     }
                     ("invalidate_instructions", []) => barrier("ic iallu"),

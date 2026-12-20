@@ -1,0 +1,85 @@
+// Functions that can fail as values: in tables next to functions that cannot,
+// in the variable of a loop, as a comptime parameter, and at compile time
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+errors E { bad, worse }
+
+struct Case {
+    str name;
+    fn u32(u32) fails E run;
+}
+
+u32 may(u32 x) fails E {
+    if (x == 1) {
+        fail E.bad;
+    }
+    return x * 10;
+}
+
+u32 never_fails(u32 x) {
+    return x + 1;
+}
+
+u32 always(u32 x) fails E.worse {
+    fail E.worse;
+}
+
+void show(u32 x) fails E {
+    if (x == 3) {
+        fail E.worse;
+    }
+    std.io.stdout.print(f"show {x}\n");
+}
+
+void quiet(u32 x) {
+    std.io.stdout.print(f"quiet {x}\n");
+}
+
+comptime Case[3] cases = [
+    Case { name = "may", run = may },
+    Case { name = "never", run = never_fails },
+    Case { name = "always", run = always },
+];
+comptime fn void(u32) fails E[2] actions = [show, quiet];
+comptime u32 at_build = cases[0].run(4) catch 0;
+comptime u32 failed_at_build = cases[2].run(4) catch 9;
+
+u32 twice(comptime fn u32(u32) fails E f, u32 x) fails E {
+    return try f(try f(x));
+}
+
+void all(u32 x) fails E {
+    for (in Case* case : cases[1..]) {
+        std.io.stdout.print(f"{case.name} {try case.run(x)}\n");
+    }
+}
+
+never main() {
+    for (u32 x : 1..3) {
+        for (Case case : cases) {
+            u32 result = case.run(x) catch (e) match (e) {
+                E.bad => 100,
+                E.worse => 200,
+            };
+            std.io.stdout.print(f"{case.name} {result}\n");
+        }
+    }
+    mut usize i = 1;
+    Case chosen = cases[i];
+    i += 1;
+    std.io.stdout.print(f"{chosen.run(5) catch 0} {cases[i].run(5) catch 0}\n");
+    for (fn void(u32) fails E action : actions) {
+        action(3) catch (e) match (e) {
+            E.bad => { },
+            E.worse => std.io.stdout.print("worse\n"),
+        };
+    }
+    all(6) catch std.io.stdout.print("stopped\n");
+    std.io.stdout.print(f"{twice(may, 2) catch 0} {twice(never_fails, 2) catch 0} {twice(always, 2) catch 7}\n");
+    std.io.stdout.print(f"{at_build} {failed_at_build}\n");
+    host.exit(0);
+}

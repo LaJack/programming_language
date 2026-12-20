@@ -9,16 +9,62 @@ use jackc::source::Source;
 
 const USAGE: &str = "\
 usage:
-  jackc check DIR [--target host|qemu-a72]
+  jackc check DIR [--with DIR]... [--target host|qemu-a72]
                            check the program in DIR, and report its errors
   jackc check FILE...      check the syntax of Jack modules on their own
   jackc examples [DIR]     check the reference's examples (default:
                            documentation/language_references)
-  jackc build DIR [-o FILE] [--target host|qemu-a72]
+  jackc build DIR [--with DIR]... [-o FILE] [--target host|qemu-a72]
                            compile the program in DIR (main.jack is the
                            root) to C; for qemu-a72, a FILE ending in .elf
                            is the linked image, with its stack checked
-  jackc run DIR            build for this computer with clang, and run";
+  jackc run DIR [--with DIR]...
+                           build for this computer with clang, and run
+--with adds the modules and the C files of another directory, such as a
+board's";
+
+/// What follows the program's directory on the command line.
+struct Options {
+    dir: PathBuf,
+    /// The modules and the C files of the directories `--with` gives.
+    modules: Vec<jackc::sema::SourceFile>,
+    c: Vec<PathBuf>,
+    output: Option<String>,
+    target: jackc::sema::ty::Target,
+}
+
+impl Options {
+    fn read(args: &[String]) -> Result<Options, ExitCode> {
+        let mut options = Options {
+            dir: PathBuf::from(&args[0]),
+            modules: Vec::new(),
+            c: Vec::new(),
+            output: None,
+            target: jackc::sema::ty::HOST,
+        };
+        let wrong = |message: String| {
+            eprintln!("{message}\n{USAGE}");
+            ExitCode::from(2)
+        };
+        for pair in args[1..].chunks(2) {
+            let [option, value] = pair else { return Err(wrong(format!("{} takes a value", pair[0]))) };
+            match option.as_str() {
+                "-o" => options.output = Some(value.clone()),
+                "--target" => {
+                    options.target = jackc::build::target(value)
+                        .ok_or_else(|| wrong(format!("unknown target {value}: host or qemu-a72")))?
+                }
+                "--with" => {
+                    let dir = Path::new(value);
+                    options.modules.extend(jackc::build::modules(dir).map_err(|e| report(&e))?);
+                    options.c.extend(jackc::build::c_files(dir).map_err(|e| report(&e))?);
+                }
+                _ => return Err(wrong(format!("unknown option {option}"))),
+            }
+        }
+        Ok(options)
+    }
+}
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -26,7 +72,7 @@ fn main() -> ExitCode {
         Some("check") if args.len() > 1 => check(&args[1..]),
         Some("examples") => run_examples(args.get(1).map(PathBuf::from)),
         Some("build") if args.len() > 1 => build(&args[1..]),
-        Some("run") if args.len() == 2 => run(Path::new(&args[1])),
+        Some("run") if args.len() > 1 => run(&args[1..]),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)
@@ -47,16 +93,11 @@ fn report(errors: &[String]) -> ExitCode {
 
 fn check(files: &[String]) -> ExitCode {
     if Path::new(&files[0]).is_dir() {
-        let target = match &files[1..] {
-            [] => Some(jackc::sema::ty::HOST),
-            [option, name] if option == "--target" => jackc::build::target(name),
-            _ => None,
+        let options = match Options::read(files) {
+            Ok(options) => options,
+            Err(code) => return code,
         };
-        let Some(target) = target else {
-            eprintln!("{USAGE}");
-            return ExitCode::from(2);
-        };
-        return match jackc::build::check(Path::new(&files[0]), target) {
+        return match jackc::build::check(&options.dir, options.modules, options.target) {
             Ok(()) => ExitCode::SUCCESS,
             Err(errors) => report(&errors),
         };
@@ -83,30 +124,16 @@ fn check(files: &[String]) -> ExitCode {
 }
 
 fn build(args: &[String]) -> ExitCode {
-    let dir = Path::new(&args[0]);
-    let mut output = None;
-    let mut target = "host".to_string();
-    let mut rest = args[1..].iter();
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "-o" => output = rest.next().cloned(),
-            "--target" => target = rest.next().cloned().unwrap_or_default(),
-            other => {
-                eprintln!("unknown option {other}\n{USAGE}");
-                return ExitCode::from(2);
-            }
-        }
-    }
-    let Some(target) = jackc::build::target(&target) else {
-        eprintln!("unknown target {target}: host or qemu-a72");
-        return ExitCode::from(2);
+    let Options { dir, modules, c, output, target } = match Options::read(args) {
+        Ok(options) => options,
+        Err(code) => return code,
     };
     if let Some(file) = output.as_ref().filter(|o| o.ends_with(".elf")) {
         if target != jackc::sema::ty::A72 {
             eprintln!("{file}: an image needs --target qemu-a72");
             return ExitCode::from(2);
         }
-        let built = jackc::build::build_a72(dir, Vec::new(), &[])
+        let built = jackc::build::build_a72(&dir, modules, &c)
             .and_then(|image| std::fs::copy(&image.elf, file).map(|_| image.stack).map_err(|e| vec![e.to_string()]));
         return match built {
             Ok(stack) => {
@@ -116,7 +143,7 @@ fn build(args: &[String]) -> ExitCode {
             Err(errors) => report(&errors),
         };
     }
-    match jackc::build::to_c(dir, target) {
+    match jackc::build::to_c(&dir, modules, target) {
         Ok(generated) => {
             if generated.linker_script.is_some() {
                 eprintln!("note: the stack, and assertions on @f.stack_size, are checked with -o FILE.elf only");
@@ -139,8 +166,12 @@ fn build(args: &[String]) -> ExitCode {
     }
 }
 
-fn run(dir: &Path) -> ExitCode {
-    match jackc::build::run_host(dir) {
+fn run(args: &[String]) -> ExitCode {
+    let options = match Options::read(args) {
+        Ok(options) => options,
+        Err(code) => return code,
+    };
+    match jackc::build::run_host(&options.dir, options.modules, &options.c) {
         Ok(run) => {
             use std::io::Write;
             let _ = std::io::stdout().write_all(&run.stdout);

@@ -94,6 +94,14 @@ impl Checker<'_> {
                         false => None,
                     };
                     let align = self.align_annotation(&decl.qualifiers.annotations);
+                    if let Some(init) = init
+                        && !mutable
+                        && !comptime
+                        && self.holds_function(&t)
+                    {
+                        let values = self.candidates(init);
+                        self.keep_functions(name, values);
+                    }
                     self.declare_local(name, t.clone(), mutable, value);
                     if !comptime && init.as_ref().is_some_and(|i| matches!(i.kind, ast::ExprKind::Undefined)) {
                         self.track(name.span, &name.name, &t, mutable, false);
@@ -341,6 +349,14 @@ impl Checker<'_> {
             let t = self.resolve_type(ty);
             self.declare_local(name, t, false, None);
             self.set_kind(&name.name, LocalKind::LoopVar);
+        }
+        if self.holds_function(&declared) {
+            let elements = self.candidates(&f.source).into_iter().flat_map(|source| match source {
+                Const::List(items) => (*items).clone(),
+                _ => Vec::new(),
+            });
+            let elements = elements.collect();
+            self.keep_functions(&f.element.1, elements);
         }
         self.declare_local(&f.element.1, declared, false, None);
         self.set_kind(&f.element.1.name, LocalKind::LoopVar);

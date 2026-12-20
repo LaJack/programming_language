@@ -89,10 +89,11 @@ impl Checker<'_> {
             TypeBase::Type => Ty::Type,
             TypeBase::Paren(inner) => self.resolve_type(inner),
             TypeBase::Description(e) => self.type_of_expr(e),
-            TypeBase::Function { returns, parameters } => {
+            TypeBase::Function { returns, parameters, fails } => {
                 let returns = self.resolve_type(returns);
                 let params = parameters.iter().map(|p| self.resolve_type(p)).collect();
-                Ty::Function(Rc::new(Signature { params, returns }))
+                let fails = fails.as_ref().map(|path| self.named_errors(path));
+                Ty::Function(Rc::new(Signature { params, returns, fails }))
             }
             TypeBase::Named { path, arguments } => {
                 let mut e = Expr { kind: ExprKind::Name(path[0].name.clone()), span: path[0].span };
@@ -449,6 +450,11 @@ pub fn same(a: &Ty, b: &Ty) -> bool {
             f.params.len() == g.params.len()
                 && f.params.iter().zip(&g.params).all(|(x, y)| same(x, y))
                 && same(&f.returns, &g.returns)
+                && match (&f.fails, &g.fails) {
+                    (Some(a), Some(b)) => a.within(b) && b.within(a),
+                    (None, None) => true,
+                    _ => false,
+                }
         }
         _ => a == b,
     }

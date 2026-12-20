@@ -78,6 +78,8 @@ pub struct Pointer {
 pub struct Signature {
     pub params: Vec<Ty>,
     pub returns: Ty,
+    /// The errors it can fail with, in order; None when it cannot.
+    pub fails: Option<super::failures::Errs>,
 }
 
 impl Ty {
@@ -179,7 +181,12 @@ impl fmt::Display for Shown<'_> {
             Ty::Named(id) => write!(f, "{}", self.names.get(*id).map_or("?", String::as_str)),
             Ty::Function(sig) => {
                 let params: Vec<String> = sig.params.iter().map(show).collect();
-                write!(f, "fn {}({})", show(&sig.returns), params.join(", "))
+                write!(f, "fn {}({})", show(&sig.returns), params.join(", "))?;
+                let Some(errs) = &sig.fails else { return Ok(()) };
+                let mut sets: Vec<usize> = errs.items.iter().map(|(set, _)| *set).collect();
+                sets.dedup();
+                let sets: Vec<String> = sets.into_iter().map(|set| show(&Ty::Named(set))).collect();
+                write!(f, " fails {}", sets.join(", "))
             }
             Ty::Param(name) => write!(f, "{name}"),
         }

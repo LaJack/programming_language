@@ -1321,7 +1321,10 @@ impl Checker<'_> {
                         self.frames.pop();
                         return result;
                     }
-                    return Err(Stop::Unknown);
+                    // A function in a field, as in a table's element.
+                    if !matches!(self.eval(callee, None, mode), Ok(Tv { value: Const::Function(..), .. })) {
+                        return Err(Stop::Unknown);
+                    }
                 }
             }
         }

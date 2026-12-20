@@ -1240,7 +1240,15 @@ impl Checker<'_> {
             return vec![value];
         }
         match &e.kind {
-            ExprKind::Paren(inner) => self.candidates(inner),
+            ExprKind::Paren(inner) | ExprKind::Unary(UnaryOp::Deref | UnaryOp::AddressOf, inner) => {
+                self.candidates(inner)
+            }
+            // An element of a comptime table, kept in a local.
+            ExprKind::Name(name) => match self.lookup_binding(name) {
+                Some(Binding::Local { span, .. }) => self.known_functions.get(span).cloned().unwrap_or_default(),
+                _ => Vec::new(),
+            },
+            ExprKind::Slice(table, ..) => self.candidates(table),
             ExprKind::Index(table, _) => self
                 .candidates(table)
                 .iter()
@@ -1258,6 +1266,33 @@ impl Checker<'_> {
                 out
             }
             _ => Vec::new(),
+        }
+    }
+
+    /// Remembers what an immutable local that holds functions can be: one of
+    /// these values.
+    pub fn keep_functions(&mut self, name: &ast::Ident, values: Vec<Const>) {
+        if values.is_empty() {
+            return;
+        }
+        let known = self.known_functions.entry(name.span).or_default();
+        for value in values {
+            if !known.contains(&value) {
+                known.push(value);
+            }
+        }
+    }
+
+    pub fn holds_function(&mut self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Function(_) => true,
+            Ty::Pointer(p) => self.holds_function(&p.to.clone()),
+            Ty::Array(of, _) => self.holds_function(&of.clone()),
+            Ty::Named(id) if self.types[*id].kind == TypeKind::Struct => self
+                .members(*id)
+                .iter()
+                .any(|m| matches!(m.ty, Ty::Function(_) | Ty::Array(..) | Ty::Named(_)) && self.holds_function(&m.ty)),
+            _ => false,
         }
     }
 

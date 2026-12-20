@@ -408,7 +408,12 @@ impl Checker<'_> {
             Ty::Array(of, n) => format!("{}[{n}]", self.canonical(of)),
             Ty::Function(sig) => {
                 let params: Vec<String> = sig.params.iter().map(|p| self.canonical(p)).collect();
-                format!("fn {}({})", self.canonical(&sig.returns), params.join(", "))
+                let fails = if sig.fails.is_some() {
+                    self.show(t).rsplit(" fails ").next().map(|e| format!(" fails {e}"))
+                } else {
+                    None
+                };
+                format!("fn {}({}){}", self.canonical(&sig.returns), params.join(", "), fails.unwrap_or_default())
             }
             Ty::Named(id) => {
                 let info = &self.types[*id];

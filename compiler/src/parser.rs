@@ -1152,7 +1152,18 @@ impl<'a> Parser<'a> {
                     suffixes = rest;
                     (returns, parameters)
                 };
-                TypeBase::Function { returns: Box::new(returns), parameters }
+                // One set: a list would run into what follows, as between
+                // two parameters.
+                let fails = if self.eat_kw("fails") {
+                    if !matches!(self.tok(), Tok::Ident(_)) {
+                        return Err(self
+                            .error_here("a function type names the errors it fails with, as in `fn void() fails E`"));
+                    }
+                    Some(self.name_path()?)
+                } else {
+                    None
+                };
+                TypeBase::Function { returns: Box::new(returns), parameters, fails }
             }
             Tok::P("(") => {
                 self.advance();

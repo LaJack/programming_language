@@ -1536,7 +1536,7 @@ never main() {
     loop { }
 }
 ---
-main.jack:4:13: error: expected u32, found fn u32(): it is not called, which takes parentheses
+main.jack:4:13: error: expected u32, found fn u32() fails UartError: it is not called, which takes parentheses
       u32 x = uart.receive;
               ^^^^^^^^^^^^
 
@@ -1835,3 +1835,91 @@ never main() { loop { } }
 main.jack:1:1: error: there is no module `std.foo`
   import std.foo;
   ^^^^^^^^^^^^^^^
+
+=== failing function where none may
+errors E { bad, worse }
+void may(u8 x) fails E { fail E.bad; }
+struct C { fn void(u8) fails E run; }
+comptime C[1] table = [C { run = may }];
+comptime fn void(u8) f = may;
+never main() {
+    
+    loop { }
+}
+---
+main.jack:5:26: error: expected fn void(u8), found fn void(u8) fails E: it can fail with E.bad
+  comptime fn void(u8) f = may;
+                           ^^^
+
+=== function type with too few errors
+errors E { bad, worse }
+void may(u8 x) fails E { fail E.bad; }
+struct C { fn void(u8) fails E run; }
+comptime C[1] table = [C { run = may }];
+comptime fn void(u8) fails E.worse f = may;
+never main() {
+    
+    loop { }
+}
+---
+main.jack:5:40: error: expected fn void(u8) fails E, found fn void(u8) fails E: it can fail with E.bad
+  comptime fn void(u8) fails E.worse f = may;
+                                         ^^^
+
+=== function type without its errors
+errors E { bad, worse }
+void may(u8 x) fails E { fail E.bad; }
+struct C { fn void(u8) fails E run; }
+comptime C[1] table = [C { run = may }];
+comptime fn void(u8) fails f = may;
+never main() {
+    
+    loop { }
+}
+---
+main.jack:5:1: error: a module holds declarations only
+  comptime fn void(u8) fails f = may;
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== call of an unknown function
+errors E { bad, worse }
+void may(u8 x) fails E { fail E.bad; }
+struct C { fn void(u8) fails E run; }
+comptime C[1] table = [C { run = may }];
+never main() {
+    mut C c = table[0]; c.run(1) catch { };
+    loop { }
+}
+---
+main.jack:6:40: error: expected an expression, found `{`; an array is in brackets, as in `[1, 2]`
+      mut C c = table[0]; c.run(1) catch { };
+                                         ^
+
+=== call of a structure's function from a parameter
+errors E { bad, worse }
+void may(u8 x) fails E { fail E.bad; }
+struct C { fn void(u8) fails E run; }
+comptime C[1] table = [C { run = may }];
+void f(C c) { c.run(1) catch panic("x"); }
+never main() {
+    f(table[0]);
+    loop { }
+}
+---
+main.jack:5:15: error: which functions c.run can be is not known: call it from a comptime table, as in `table[i](...)`, or take it as a comptime parameter
+  void f(C c) { c.run(1) catch panic("x"); }
+                ^^^^^
+
+=== unhandled error of a table's function
+errors E { bad, worse }
+void may(u8 x) fails E { fail E.bad; }
+struct C { fn void(u8) fails E run; }
+comptime C[1] table = [C { run = may }];
+never main() {
+    for (C c : table) { c.run(1); }
+    loop { }
+}
+---
+main.jack:6:25: error: the error of c.run is not handled: use try or catch
+      for (C c : table) { c.run(1); }
+                          ^^^^^^^^

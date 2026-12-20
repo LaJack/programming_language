@@ -13,7 +13,7 @@ use crate::source::Span;
 
 /// Errors a call can fail with, as (error set, member). `unknown` when
 /// some are not known, such as an inferred set.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Errs {
     pub items: Vec<(TypeId, usize)>,
     pub unknown: bool,
@@ -57,7 +57,54 @@ fn strip(e: &Expr) -> &Expr {
     }
 }
 
+impl Errs {
+    /// Whether what handles `other` handles all of these.
+    pub fn within(&self, other: &Errs) -> bool {
+        other.unknown || !self.unknown && self.items.iter().all(|item| other.items.contains(item))
+    }
+}
+
 impl Checker<'_> {
+    /// A function's type (see "Function values"): what it can fail with is a
+    /// part of it.
+    pub fn function_type(&mut self, decl: DeclId, params: Vec<Ty>, returns: Ty) -> Ty {
+        let mut fails = self.call_errors(decl);
+        if let Some(errs) = &mut fails {
+            errs.items.sort_unstable();
+        }
+        Ty::Function(std::rc::Rc::new(super::ty::Signature { params, returns, fails }))
+    }
+
+    /// The errors a function type names: a set, or one member.
+    pub fn named_errors(&mut self, path: &[crate::ast::Ident]) -> Errs {
+        let mut e = Expr { kind: ExprKind::Name(path[0].name.clone()), span: path[0].span };
+        for segment in &path[1..] {
+            let span = e.span.to(segment.span);
+            e = Expr { kind: ExprKind::Member(Box::new(e), segment.clone()), span };
+        }
+        let mut errs = Errs::default();
+        match self.check_expr(&e, None) {
+            Val::Type(Ty::Named(set)) if self.types[set].kind == TypeKind::Errors => {
+                errs.items = (0..self.members(set).len()).map(|i| (set, i)).collect();
+            }
+            Val::Value(v) => match v.ty {
+                Ty::Named(set) if self.types[set].kind == TypeKind::Errors => {
+                    let member = path.last().map(|p| p.name.as_str());
+                    let i = self.members(set).iter().position(|m| m.name.as_deref() == member);
+                    errs.items.extend(i.map(|i| (set, i)));
+                }
+                _ => errs.unknown = true,
+            },
+            Val::Unknown => errs.unknown = true,
+            _ => {
+                let name = super::flow::render(&e);
+                self.error(e.span, format!("{name} is not a set of errors"));
+                errs.unknown = true;
+            }
+        }
+        errs
+    }
+
     /// What a function declares about failing, with its list resolved.
     pub fn fn_fails(&mut self, decl: DeclId) -> Fails {
         let entry = self.decls[decl].decl.clone();

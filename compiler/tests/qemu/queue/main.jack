@@ -45,6 +45,8 @@ void stdout_write(in b8[] bytes) {
 }
 
 never main() {
+    // An interrupt without a handler is not enabled: it does not fire forever
+    qemu_virt.physical_timer_start(10);
     qemu_virt.virtual_timer_start(500);
     mut u32 taken = 0;
     mut u32 wrong = 0;

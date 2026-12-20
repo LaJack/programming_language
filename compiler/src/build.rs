@@ -21,6 +21,16 @@ pub fn target(name: &str) -> Option<Target> {
 /// The modules of a program: every `.jack` file under `dir`, named by its
 /// path, `drivers/uart.jack` being `drivers.uart`.
 pub fn sources(dir: &Path) -> Result<Vec<SourceFile>, Vec<String>> {
+    let files = modules(dir)?;
+    if !files.iter().any(|f| f.name == "main") {
+        return Err(vec![format!("{}: no main.jack, the root module", dir.display())]);
+    }
+    Ok(files)
+}
+
+/// The modules under a directory, such as a board's, which complete a
+/// program.
+pub fn modules(dir: &Path) -> Result<Vec<SourceFile>, Vec<String>> {
     let mut files = Vec::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
@@ -42,9 +52,6 @@ pub fn sources(dir: &Path) -> Result<Vec<SourceFile>, Vec<String>> {
         let name = relative.with_extension("").to_string_lossy().replace(['/', '\\'], ".");
         out.push(SourceFile { name, path: path.display().to_string(), text });
     }
-    if !out.iter().any(|f| f.name == "main") {
-        return Err(vec![format!("{}: no main.jack, the root module", dir.display())]);
-    }
     Ok(out)
 }
 
@@ -58,8 +65,10 @@ pub struct Generated {
 }
 
 /// Compiles the program in `dir` to C.
-pub fn to_c(dir: &Path, target: Target) -> Result<Generated, Vec<String>> {
-    files_to_c(&sources(dir)?, target)
+pub fn to_c(dir: &Path, extra: Vec<SourceFile>, target: Target) -> Result<Generated, Vec<String>> {
+    let mut files = sources(dir)?;
+    files.extend(extra);
+    files_to_c(&files, target)
 }
 
 /// Compiles a program's files to C.
@@ -73,6 +82,7 @@ fn generate(
     stack_sizes: &HashMap<String, u64>,
 ) -> Result<Generated, Vec<String>> {
     let platform = if target == ty::HOST { Platform::Host } else { Platform::BareMetal };
+    distinct(files)?;
     let output = build_program(files, target, platform, stack_sizes, true);
     match output.c {
         Some(c) if output.errors.is_empty() => Ok(Generated {
@@ -85,10 +95,23 @@ fn generate(
     }
 }
 
+/// Two directories of a build cannot have a module of the same name.
+fn distinct(files: &[SourceFile]) -> Result<(), Vec<String>> {
+    for (i, file) in files.iter().enumerate() {
+        if let Some(other) = files[..i].iter().find(|other| other.name == file.name) {
+            return Err(vec![format!("{}: module {} is also {}", file.path, file.name, other.path)]);
+        }
+    }
+    Ok(())
+}
+
 /// Checks the program in `dir`, without generating anything.
-pub fn check(dir: &Path, target: Target) -> Result<(), Vec<String>> {
+pub fn check(dir: &Path, extra: Vec<SourceFile>, target: Target) -> Result<(), Vec<String>> {
     let platform = if target == ty::HOST { Platform::Host } else { Platform::BareMetal };
-    let errors = build_program(&sources(dir)?, target, platform, &HashMap::new(), false).errors;
+    let mut files = sources(dir)?;
+    files.extend(extra);
+    distinct(&files)?;
+    let errors = build_program(&files, target, platform, &HashMap::new(), false).errors;
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
@@ -229,8 +252,12 @@ pub struct Run {
 
 /// Builds the program in `dir` for this computer, compiles it with clang
 /// and runs it.
-pub fn run_host(dir: &Path) -> Result<Run, Vec<String>> {
-    run_host_files(&sources(dir)?, &c_files(dir)?)
+pub fn run_host(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Result<Run, Vec<String>> {
+    let mut files = sources(dir)?;
+    files.extend(extra);
+    let mut c = c_files(dir)?;
+    c.extend(extra_c.iter().cloned());
+    run_host_files(&files, &c)
 }
 
 /// The C files of a program's directory.

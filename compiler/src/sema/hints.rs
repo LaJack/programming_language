@@ -173,6 +173,12 @@ impl Checker<'_> {
                     return None;
                 }
             }
+            (Ty::Function(f), Ty::Function(g)) => {
+                let errs = f.fails.as_ref()?;
+                let handled = g.fails.clone().unwrap_or_default();
+                let item = *errs.items.iter().find(|item| !handled.items.contains(item))?;
+                format!("it can fail with {}", self.error_name(item))
+            }
             (Ty::Function(f), _) if super::resolve::same(&f.returns, to) => {
                 "it is not called, which takes parentheses".into()
             }
@@ -280,6 +286,25 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+
+    /// Why a function value cannot be called: the functions it can be are not
+    /// known, so neither is the call graph.
+    pub fn unknown_function(&mut self, callee: &Expr) -> Option<String> {
+        let mut root = callee;
+        while let ExprKind::Member(inner, _) | ExprKind::Index(inner, _) | ExprKind::Paren(inner) = &root.kind {
+            root = inner;
+        }
+        let ExprKind::Name(name) = &root.kind else { return None };
+        if !matches!(self.lookup_binding(name), Some(Binding::Local { value: None, .. }))
+            || !self.candidates(callee).is_empty()
+        {
+            return None;
+        }
+        let shown = super::flow::render(callee);
+        Some(format!(
+            "which functions {shown} can be is not known: call it from a comptime table, as in `table[i](...)`, or take it as a comptime parameter"
+        ))
     }
 
     /// Why a placeholder cannot be written, if it cannot (see "Formatted

@@ -98,6 +98,8 @@ pub const AARCH64: &[&str] = &[
     "invalidate_instructions",
     "invalidate_translations",
     "semihosting_call",
+    "hypervisor_call",
+    "secure_monitor_call",
 ];
 /// Two integers of one type, then one float.
 pub const MATH: &[&str] = &[
@@ -184,7 +186,7 @@ impl Checker<'_> {
                     return Value::of(Ty::Unknown);
                 }
                 let params = info.params.into_iter().map(|p| p.ty).collect();
-                Value::of(Ty::Function(Rc::new(Signature { params, returns: info.returns })))
+                Value::of(self.function_type(decl, params, info.returns))
             }
             _ => Value::of(Ty::Unknown),
         }
@@ -250,6 +252,21 @@ impl Checker<'_> {
         match (from, to) {
             (Ty::IntLiteral, Ty::Int { .. } | Ty::Bits(_) | Ty::Float { .. }) => true,
             (Ty::FloatLiteral, Ty::Float { .. }) => true,
+            // A function fits where more errors are handled, or some.
+            (Ty::Function(f), Ty::Function(g)) => {
+                let without = |s: &Signature| {
+                    Ty::Function(Rc::new(Signature {
+                        params: s.params.clone(),
+                        returns: s.returns.clone(),
+                        fails: None,
+                    }))
+                };
+                let handled = match (&f.fails, &g.fails) {
+                    (Some(a), Some(b)) => a.within(b),
+                    (fails, _) => fails.is_none(),
+                };
+                handled && same(&without(f), &without(g))
+            }
             (Ty::Array(of, _), Ty::Slice(p)) => same(of, &p.to) && (!p.access.writes() || v.place != Some(false)),
             (Ty::Pointer(p), Ty::Pointer(q)) | (Ty::Slice(p), Ty::Slice(q)) => {
                 same(&p.to, &q.to)
@@ -1023,6 +1040,13 @@ impl Checker<'_> {
                 for (arg, param) in args.iter().zip(&sig.params) {
                     self.expect(arg, param);
                 }
+                let name = super::flow::render(callee);
+                if let Some(message) = self.unknown_function(callee) {
+                    self.error(callee.span, message);
+                }
+                if let Some(errs) = &sig.fails {
+                    self.register_failure(e.span, errs.clone(), Some(name));
+                }
                 Val::Value(Value::of(sig.returns.clone()))
             }
             other => {
@@ -1300,6 +1324,7 @@ impl Checker<'_> {
                     "write_register" => &[Ty::Str, Ty::Bits(64)],
                     "clean_data" | "invalidate_data" => &[Ty::usize()],
                     "semihosting_call" => &[Ty::usize(), Ty::usize()],
+                    "hypervisor_call" | "secure_monitor_call" => &[Ty::usize(), Ty::usize(), Ty::usize(), Ty::usize()],
                     _ => &[],
                 };
                 if args.len() != params.len() {
@@ -1314,7 +1339,7 @@ impl Checker<'_> {
                 }
                 Val::Value(Value::of(match f {
                     "read_register" => Ty::Bits(64),
-                    "semihosting_call" => Ty::usize(),
+                    "semihosting_call" | "hypervisor_call" | "secure_monitor_call" => Ty::usize(),
                     _ => Ty::Void,
                 }))
             }

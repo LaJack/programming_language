@@ -87,6 +87,8 @@ pub enum TypeBase {
     Function {
         returns: Box<Type>,
         parameters: Vec<Type>,
+        /// The errors it fails with, when it can.
+        fails: Option<Vec<Ident>>,
     },
     Paren(Box<Type>),
     /// `@name...` or `@(type)...` standing for a type.

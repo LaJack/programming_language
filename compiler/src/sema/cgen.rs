@@ -1998,7 +1998,6 @@ impl Checker<'_> {
             g.globals.insert(id, symbol.clone());
             return Ok(format!("((uint8_t *){symbol})"));
         }
-        g.globals.insert(id, cname.clone());
         let q = &decl.qualifiers;
         let constant = !(q.mutable || q.shared);
         let undefined = matches!(&decl.kind, DeclKind::Var { init: Some(Expr { kind: ExprKind::Undefined, .. }), .. });
@@ -2031,6 +2030,8 @@ impl Checker<'_> {
                 let _ = writeln!(g.data, "static _Alignas({align}) uint8_t {cname}[{size}]{section};");
             }
         }
+        // Only now: another use must not trust a definition that failed.
+        g.globals.insert(id, cname.clone());
         Ok(format!("((uint8_t *){cname})"))
     }
 
@@ -2345,6 +2346,7 @@ impl Checker<'_> {
                         | Const::Symbol(_)
                         | Const::Void
                         | Const::Ref(..)
+                        | Const::View(..)
                 )
             {
                 let ty = match (&tv.ty, expected) {

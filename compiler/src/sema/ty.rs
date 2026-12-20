@@ -216,6 +216,9 @@ pub enum Const {
     /// A pointer to a local of a comptime evaluation: its frame, its name,
     /// and the path of field and element indices inside it.
     Ref(usize, Rc<str>, Rc<Vec<usize>>),
+    /// A slice of an array that is in a local of a comptime evaluation:
+    /// where the array is, like a `Ref`, the first element and the length.
+    View(usize, Rc<str>, Rc<Vec<usize>>, usize, usize),
     Module(usize),
     /// A value of the standard library the compiler knows by name, such as
     /// `std.target.Arch.arm`.

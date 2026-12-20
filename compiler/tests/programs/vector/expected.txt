@@ -1,0 +1,12 @@
+0 true false
+full
+3 true -15 50
+pop 3
+pop 50
+pop 1
+no room
+hello
+0 0
+10 29 10
+1 0 true
+panic: the assertion is false at std/collections.jack:45

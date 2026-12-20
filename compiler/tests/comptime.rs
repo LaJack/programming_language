@@ -223,3 +223,53 @@ fn math() {
     assert_eq!(int(source), 3);
     rejects("comptime u8 a = std.math.add_saturate(200, 300);", "300 does not fit in u8");
 }
+
+/// A slice refers to the array, at compile time too: what is written through
+/// it is in the array.
+#[test]
+fn slices() {
+    let functions = "u32 sum(in u32[] v) { mut u32 t = 0; for (u32 x : v) { t += x; } return t; }
+        void double(inout u32[] v) { for (u32* x : v) { *x *= 2; } } void set(inout u32[] v, usize i, u32 x) { v[i] = x; }
+        u32[] tail(inout u32[] v) { return v[1..]; }";
+    let run = |body: &str| int(&format!("{functions} u32 f() {{ {body} }} comptime u32 r = f();"));
+    assert_eq!(run("u32[4] a = [1, 2, 3, 4]; return sum(a) * 1000 + sum(a[1..3]) * 10 + sum(a[..1]);"), 10_051);
+    assert_eq!(run("mut u32[3] a = [1, 2, 3]; double(a[1..]); return a[0] * 100 + a[1] * 10 + a[2];"), 146);
+    assert_eq!(run("mut u32[3] a = [1, 2, 3]; set(a, 2, 9); return a[2];"), 9);
+    assert_eq!(run("mut u32[3] a = [1, 2, 3]; tail(tail(a))[0] = 7; return a[2];"), 7);
+    assert_eq!(run("mut u32[3] a = [1, 2, 3]; u32[] v = a; a[0] = 5; return v[0];"), 5);
+    assert_eq!(
+        run(
+            "mut u32[3] a = [1, 1, 1]; mut u32 t = 0; for (usize i, u32 x : a) { if (i == 0) { a[2] = 8; } t += x; } return t;"
+        ),
+        10
+    );
+    assert_eq!(
+        run(
+            "u32[3] a = [1, 2, 3]; in u32[] v = a[1..]; if (v.equals([2, 3])) { return u32.truncate(u64.from(v.length)); } return 0;"
+        ),
+        2
+    );
+    let rejects = |body: &str, needle: &str| {
+        rejects(&format!("{functions} u32 f(usize n) {{ {body} }} comptime u32 r = f(3);"), needle)
+    };
+    rejects("u32[3] a = [1, 2, 3]; return a[0..2][n - 1];", "index 2 is out of bounds for an array of 2");
+    rejects("u32[3] a = [1, 2, 3]; return sum(a[0..n + 1]);", "4 is out of bounds for an array of 3");
+    rejects("u32[3] a = [1, 2, 3]; return sum(a[n..1]);", "the slice ends at 1, before it starts at 3");
+}
+
+#[test]
+fn vectors() {
+    let line = "type V = std.collections.Vector(u32, 3);";
+    let source = format!(
+        "{line} V make() {{ mut V v = V.init(); v.push(4) catch panic(\"\"); v.append([5, 6]) catch panic(\"\"); v.set(0, 1);
+             v.mutable_items()[1] = 9; v.push(7) catch (e) {{ return v; }}; return V.init(); }}
+         comptime V made = make(); comptime u32 r = made.get(0) * 100 + made.get(1) * 10 + made.items()[2];"
+    );
+    assert_eq!(int(&source), 196);
+    rejects(
+        &format!(
+            "{line} V make() {{ mut V v = V.init(); v.push(4) catch panic(\"\"); return v; }} comptime u32 r = make().get(1);"
+        ),
+        "the assertion is false",
+    );
+}

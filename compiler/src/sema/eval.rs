@@ -396,6 +396,14 @@ impl Checker<'_> {
     // -------------------------------------------------------- expressions
 
     pub fn eval(&mut self, e: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        // An array that becomes a slice is used where it is.
+        if matches!(expected, Some(Ty::Slice(_)))
+            && matches!(e.kind, ExprKind::Name(_) | ExprKind::Member(..) | ExprKind::Index(..) | ExprKind::Paren(_))
+            && let Ok((frame, name, path, Ty::Array(of, n))) = self.place(e, mode)
+        {
+            let view = Const::View(frame, name.into(), Rc::new(path), 0, n as usize);
+            return Ok(Tv::new(view, Ty::slice((*of).clone(), super::ty::Access::ReadWrite)));
+        }
         Ok(in_format(self.eval_exact(e, expected, mode)?))
     }
 
@@ -417,7 +425,8 @@ impl Checker<'_> {
             ExprKind::Str(s) => Ok(Tv::new(Const::Str(s.clone()), Ty::Str)),
             ExprKind::Bool(b) => Ok(Tv::new(Const::Bool(*b), Ty::Bool)),
             ExprKind::Undefined => Ok(Tv::new(Const::Undefined, expected.cloned().unwrap_or(Ty::Unknown))),
-            ExprKind::CStr(_) | ExprKind::Format(_) | ExprKind::Elided | ExprKind::Slice(..) => Err(Stop::Unknown),
+            ExprKind::Slice(base, low, high) => self.eval_slice(e, base, low.as_deref(), high.as_deref(), mode),
+            ExprKind::CStr(_) | ExprKind::Format(_) | ExprKind::Elided => Err(Stop::Unknown),
             ExprKind::Paren(inner) | ExprKind::Try(inner) => self.eval(inner, expected, mode),
             ExprKind::Comptime(inner) => match self.eval(inner, expected, Mode::Comptime) {
                 Ok(tv) => Ok(tv),
@@ -607,6 +616,7 @@ impl Checker<'_> {
                 self.val_to_tv(val)
             }
             Const::List(items) if name == "length" => Ok(Tv::new(Const::Int(items.len() as i128), Ty::usize())),
+            Const::View(.., length) if name == "length" => Ok(Tv::new(Const::Int(length as i128), Ty::usize())),
             Const::Str(s) if name == "length" => Ok(Tv::new(Const::Int(s.len() as i128), Ty::usize())),
             Const::Struct(id, fields) => {
                 let members = self.members(id);
@@ -682,6 +692,67 @@ impl Checker<'_> {
         }
     }
 
+    /// The value in a local of a comptime evaluation, at a path inside it.
+    fn read(&self, frame: usize, name: &str, path: &[usize]) -> R<Const> {
+        let scopes = self.frames.get(frame).map(|f| &f.scopes).ok_or(Stop::Unknown)?;
+        let slot = scopes.iter().rev().find_map(|s| s.get(name)).ok_or(Stop::Unknown)?;
+        read_path(&slot.value, path)
+    }
+
+    /// An element of a slice, where it is.
+    fn view_path(path: &[usize], start: usize, i: usize) -> Vec<usize> {
+        path.iter().copied().chain([start + i]).collect()
+    }
+
+    /// The elements of an array or a slice, when they are known.
+    fn elements(&self, value: &Const) -> R<Vec<Const>> {
+        match value {
+            Const::List(items) => Ok((**items).clone()),
+            Const::View(frame, name, path, start, length) => {
+                (0..*length).map(|i| self.read(*frame, name, &Self::view_path(path, *start, i))).collect()
+            }
+            _ => Err(Stop::Unknown),
+        }
+    }
+
+    /// `a[low..high]`: a view of an array in a local, or of a part of
+    /// another view; a part of a constant, which nothing changes.
+    fn eval_slice(&mut self, e: &Expr, base: &Expr, low: Option<&Expr>, high: Option<&Expr>, mode: Mode) -> R<Tv> {
+        let view = Ty::slice(Ty::Unknown, super::ty::Access::ReadWrite);
+        let b = self.eval(base, Some(&view), mode)?;
+        let length = match &b.value {
+            Const::List(items) => items.len(),
+            Const::Str(s) => s.len(),
+            Const::View(.., length) => *length,
+            Const::Pointer(_) | Const::Address(..) => return Err(self.memory_access(&b.ty, mode)),
+            _ => return Err(Stop::Unknown),
+        };
+        let mut bound = |bound: Option<&Expr>, default: usize| -> R<usize> {
+            let Some(bound) = bound else { return Ok(default) };
+            let Const::Int(i) = self.eval(bound, Some(&Ty::usize()), mode)?.value else { return Err(Stop::Unknown) };
+            if i < 0 || i as usize > length {
+                let message = format!("{i} is out of bounds for an array of {length}");
+                return Err(self.fail_error(message, bound.span));
+            }
+            Ok(i as usize)
+        };
+        let (low, high) = (bound(low, 0)?, bound(high, length)?);
+        if low > high {
+            return Err(self.fail_error(format!("the slice ends at {high}, before it starts at {low}"), e.span));
+        }
+        let of = match &b.ty {
+            Ty::Array(of, _) => Ty::slice((**of).clone(), super::ty::Access::In),
+            ty => ty.clone(),
+        };
+        let value = match b.value {
+            Const::List(items) => Const::List(Rc::new(items[low..high].to_vec())),
+            Const::Str(s) => Const::Str(s[low..high].to_vec()),
+            Const::View(frame, name, path, start, _) => Const::View(frame, name, path, start + low, high - low),
+            _ => unreachable!(),
+        };
+        Ok(Tv::new(value, of))
+    }
+
     fn eval_index(&mut self, e: &Expr, base: &Expr, index: &Expr, mode: Mode) -> R<Tv> {
         let b = self.eval(base, None, mode)?;
         if let Const::Type(_) = b.value {
@@ -693,6 +764,7 @@ impl Checker<'_> {
             (Const::List(items), Ty::Array(of, _)) => (items.len(), (**of).clone()),
             (Const::List(items), _) => (items.len(), Ty::Unknown),
             (Const::Str(s), _) => (s.len(), Ty::Char),
+            (Const::View(.., length), Ty::Slice(p)) => (*length, p.to.clone()),
             (Const::Pointer(_) | Const::Address(..), _) => return Err(self.memory_access(&b.ty, mode)),
             _ => return Err(Stop::Unknown),
         };
@@ -703,6 +775,9 @@ impl Checker<'_> {
         let value = match &b.value {
             Const::List(items) => items[i as usize].clone(),
             Const::Str(s) => Const::Int(s[i as usize] as i128),
+            Const::View(frame, name, path, start, _) => {
+                self.read(*frame, name, &Self::view_path(path, *start, i as usize))?
+            }
             _ => unreachable!(),
         };
         if matches!(value, Const::Undefined | Const::Unknown) {
@@ -902,16 +977,25 @@ impl Checker<'_> {
                 Ok((frame, name, path, members[i].ty.clone()))
             }
             ExprKind::Index(base, index) => {
-                let (frame, name, mut path, ty) = self.place(base, mode)?;
+                let (frame, name, path, start, n, of) = match self.place(base, mode) {
+                    Ok((frame, name, path, Ty::Array(of, n))) => (frame, name, path, 0, n as usize, (*of).clone()),
+                    // A slice: the element is where the array is.
+                    Ok(_) | Err(Stop::Unknown) => {
+                        let b = self.eval(base, None, mode)?;
+                        let (Const::View(frame, name, path, start, n), Ty::Slice(p)) = (b.value, b.ty) else {
+                            return Err(Stop::Unknown);
+                        };
+                        (frame, name.to_string(), (*path).clone(), start, n, p.to.clone())
+                    }
+                    Err(stop) => return Err(stop),
+                };
                 let Const::Int(i) = self.eval(index, Some(&Ty::usize()), mode)?.value else {
                     return Err(Stop::Unknown);
                 };
-                let Ty::Array(of, n) = ty else { return Err(Stop::Unknown) };
-                if i < 0 || i as u64 >= n {
+                if i < 0 || i as usize >= n {
                     return Err(self.fail_error(format!("index {i} is out of bounds for an array of {n}"), index.span));
                 }
-                path.push(i as usize);
-                Ok((frame, name, path, (*of).clone()))
+                Ok((frame, name, Self::view_path(&path, start, i as usize), of))
             }
             _ => Err(Stop::Unknown),
         }
@@ -1168,6 +1252,21 @@ impl Checker<'_> {
                     let Const::Str(t) = other.value else { return Err(Stop::Unknown) };
                     return Ok(Tv::new(Const::Bool(*s == t), Ty::Bool));
                 }
+                (Const::List(_) | Const::View(..), "equals") => {
+                    let [arg] = args else { return Err(Stop::Unknown) };
+                    let view = Ty::slice(Ty::Unknown, super::ty::Access::In);
+                    let other = self.eval(arg, Some(&view), mode)?;
+                    let (a, b) = (self.elements(&base_tv.value)?, self.elements(&other.value)?);
+                    if a.len() != b.len() {
+                        return Ok(Tv::new(Const::Bool(false), Ty::Bool));
+                    }
+                    for (x, y) in a.iter().zip(&b) {
+                        if !self.equal(x, y)? {
+                            return Ok(Tv::new(Const::Bool(false), Ty::Bool));
+                        }
+                    }
+                    return Ok(Tv::new(Const::Bool(true), Ty::Bool));
+                }
                 (Const::Type(_) | Const::Module(_) | Const::Desc(_), _) => {}
                 _ => {
                     // A function named on the value's type, with the value
@@ -1180,20 +1279,44 @@ impl Checker<'_> {
                         && let Some(decl) = self.namespace_entry(id, name)
                     {
                         let info = self.signature(decl, Some(id));
-                        let receiver = match info.params.first().map(|p| &p.ty) {
-                            Some(Ty::Pointer(_)) if !matches!(base_tv.ty, Ty::Pointer(_)) => {
-                                self.address_of(base, mode)?
-                            }
-                            _ => base_tv,
-                        };
                         if mode == Mode::Fold {
                             return Err(Stop::Unknown);
                         }
+                        // A constant is not in a local: it gets a place for
+                        // the call, which only reads it.
+                        let mut constant = None;
+                        let receiver = match info.params.first().map(|p| &p.ty) {
+                            Some(Ty::Pointer(p)) if !matches!(base_tv.ty, Ty::Pointer(_)) => {
+                                if !p.access.writes() && self.place(base, mode).is_err() {
+                                    let ty = Ty::pointer(base_tv.ty.clone(), super::ty::Access::In);
+                                    constant = Some(Slot { ty: base_tv.ty, value: base_tv.value });
+                                    let path = Rc::new(Vec::new());
+                                    Tv::new(Const::Ref(self.frames.len(), "a constant".into(), path), ty)
+                                } else {
+                                    self.address_of(base, mode)?
+                                }
+                            }
+                            _ => base_tv,
+                        };
                         let mut values = vec![receiver];
                         for (arg, param) in args.iter().zip(info.params.iter().skip(1)) {
                             values.push(self.eval(arg, Some(&param.ty), mode)?);
                         }
-                        return self.call(decl, Some(id), values, e.span, mode);
+                        let Some(constant) = constant else {
+                            return self.call(decl, Some(id), values, e.span, mode);
+                        };
+                        let frame = self.frames.len();
+                        self.frames.push(Frame { scopes: vec![HashMap::from([("a constant".to_string(), constant)])] });
+                        let result = self.call(decl, Some(id), values, e.span, mode).and_then(|tv| match &tv.value {
+                            // What points into the constant is constant too.
+                            Const::View(f, ..) if *f == frame => {
+                                Ok(Tv::new(Const::List(Rc::new(self.elements(&tv.value)?)), tv.ty))
+                            }
+                            Const::Ref(f, ..) if *f == frame => Err(Stop::Unknown),
+                            _ => Ok(tv),
+                        });
+                        self.frames.pop();
+                        return result;
                     }
                     return Err(Stop::Unknown);
                 }
@@ -1632,7 +1755,8 @@ impl Checker<'_> {
                 (low..high).map(|i| Tv::new(Const::Int(i), declared.clone())).collect()
             }
             None => {
-                let source = self.eval(&f.source, None, mode)?;
+                let view = Ty::slice(Ty::Unknown, super::ty::Access::ReadWrite);
+                let source = self.eval(&f.source, Some(&view), mode)?;
                 let element = match &source.ty {
                     Ty::Array(of, _) => (**of).clone(),
                     Ty::Str => Ty::Char,
@@ -1641,25 +1765,51 @@ impl Checker<'_> {
                 match source.value {
                     Const::List(items) => items.iter().map(|v| Tv::new(v.clone(), element.clone())).collect(),
                     Const::Str(s) => s.iter().map(|b| Tv::new(Const::Int(*b as i128), Ty::Char)).collect(),
+                    // Each element is read, or pointed to, at its turn: the
+                    // loop can change the array.
+                    Const::View(frame, name, path, start, length) => {
+                        let of = match &source.ty {
+                            Ty::Slice(p) => p.to.clone(),
+                            _ => Ty::Unknown,
+                        };
+                        let by_pointer = matches!(&declared, Ty::Pointer(q) if super::resolve::same(&of, &q.to));
+                        for i in 0..length {
+                            let path = Self::view_path(&path, start, i);
+                            let element = if by_pointer {
+                                Const::Ref(frame, name.clone(), Rc::new(path))
+                            } else {
+                                self.read(frame, &name, &path)?
+                            };
+                            if self.run_iteration(f, i, Tv::new(element, declared.clone()), span, mode)? {
+                                break;
+                            }
+                        }
+                        return Ok(());
+                    }
                     _ => return Err(Stop::Unknown),
                 }
             }
         };
         for (i, element) in elements.into_iter().enumerate() {
-            self.step(span)?;
-            self.push_scope();
-            if let Some((ty, name)) = &f.index {
-                let ty = self.resolve_type(ty);
-                self.bind(&name.name, Tv::new(Const::Int(i as i128), ty));
-            }
-            self.bind(&f.element.1.name, element);
-            let done = self.loop_body(&f.body, &f.label, mode);
-            self.pop_frame_scope();
-            if done? {
+            if self.run_iteration(f, i, element, span, mode)? {
                 break;
             }
         }
         Ok(())
+    }
+
+    /// Runs the body of a `for` with an element; true when the loop ends.
+    fn run_iteration(&mut self, f: &ast::For, i: usize, element: Tv, span: Span, mode: Mode) -> R<bool> {
+        self.step(span)?;
+        self.push_scope();
+        if let Some((ty, name)) = &f.index {
+            let ty = self.resolve_type(ty);
+            self.bind(&name.name, Tv::new(Const::Int(i as i128), ty));
+        }
+        self.bind(&f.element.1.name, element);
+        let done = self.loop_body(&f.body, &f.label, mode);
+        self.pop_frame_scope();
+        done
     }
 
     /// Evaluates a `match`: the first arm whose pattern matches.

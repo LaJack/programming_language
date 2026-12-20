@@ -408,5 +408,19 @@ From `compiler/`:
     clear: startup clears it, and panics if the firmware holds it set.
   - Priorities outside 1 to 14 are an error: they were clamped, so 14 and 15
     did not preempt each other, and 0 preempted `main`.
+- **`std.collections.Vector`** (2026-12-20): std/collections.jack, ordinary
+  Jack with no help from the compiler. tests/qemu/queue shares one with an
+  interrupt handler.
+  - Fixed on the way, a hole in the analysis of shared data: calling a
+    function on it, or slicing it, was not a use, so races through them were
+    not reported, and a slice could leave its critical section. Such a borrow
+    is now a use of several accesses (`walk_borrow`), and what it gives ends
+    with the section (`Root::Shared`).
+  - The lifetime analysis tells a pointer into memory from a pointer held in
+    it (`Root::Held`): taking a pointer out of a vector does not tie it to the
+    vector.
+  - `&` of a part of a shared variable is now a shared pointer too.
+  - The interpreter evaluates slices (`Const::View`, which refers to the array
+    where it is), and calls on a comptime constant.
 - Next: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

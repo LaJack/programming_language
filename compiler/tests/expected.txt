@@ -110,5 +110,6 @@
 7 layout/stdout.jack
 7 memory/escape.jack
 7 memory/escape_calls.jack
+7 memory/std_vector.jack
 7 memory/no_recursion.jack
 7 functions/results.jack

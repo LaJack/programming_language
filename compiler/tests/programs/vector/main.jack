@@ -1,0 +1,81 @@
+// std.collections.Vector: structures, bytes, vectors of vectors, and a table
+// filled at compile time
+import host;
+import std.collections;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+struct Sample {
+    u32 time;
+    i16 value;
+    b16;
+}
+
+type Samples = collections.Vector(Sample, 3);
+type Line = std.collections.Vector(b8, 8);
+
+Primes find_primes() {
+    mut Primes found = Primes.init();
+    for (u32 n : 2..100) {
+        mut bool prime = true;
+        for (u32 p : found.items()) {
+            if (n % p == 0) {
+                prime = false;
+            }
+        }
+        if (prime) {
+            found.push(n) catch (e) {
+                break;
+            };
+        }
+    }
+    return found;
+}
+
+type Primes = collections.Vector(u32, 10);
+comptime Primes primes = find_primes();
+
+void fill(inout Samples* samples) fails collections.VectorError {
+    for (u32 i : 1..6) {
+        try samples.push(Sample { time = i, value = -1 });
+    }
+}
+
+never main() {
+    mut Samples samples = Samples.init();
+    std.io.stdout.print(f"{samples.length()} {samples.is_empty()} {samples.is_full()}\n");
+    fill(&samples) catch (e) match (e) {
+        collections.VectorError.full => std.io.stdout.print("full\n"),
+    };
+    for (Sample* s : samples.mutable_items()) {
+        s.value = s.value * 10;
+    }
+    samples.set(1, Sample { time = 50, value = 5 });
+    mut i32 sum = 0;
+    for (Sample s : samples.items()) {
+        sum += i32.from(s.value);
+    }
+    std.io.stdout.print(f"{samples.length()} {samples.is_full()} {sum} {samples.get(1).time}\n");
+    while (!samples.is_empty()) {
+        match (samples.pop()) {
+            Optional(Sample).some(Sample s) => std.io.stdout.print(f"pop {s.time}\n"),
+            Optional(Sample).none => {},
+        }
+    }
+    mut Line line = Line.init();
+    line.append([0x68, 0x65, 0x6C, 0x6C, 0x6F]) catch panic("line");
+    line.append([0x21, 0x21, 0x21, 0x21]) catch std.io.stdout.print("no room\n");
+    line.push(0x0A) catch panic("line");
+    host.write_bytes(line.items());
+    line.clear();
+    std.io.stdout.print(f"{line.length()} {line.items().length}\n");
+    std.io.stdout.print(f"{primes.length()} {primes.get(9)} {Primes.max}\n");
+    mut collections.Vector(Line, 2) lines = collections.Vector(Line, 2).init();
+    lines.push(line) catch panic("lines");
+    lines.mutable_items()[0].push(0x41) catch panic("line");
+    std.io.stdout.print(f"{lines.get(0).length()} {line.length()} {lines.get(0).items().equals([0x41])}\n");
+    _ = lines.get(1);
+    host.exit(0);
+}

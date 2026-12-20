@@ -1,0 +1,85 @@
+// std.collections: containers of a fixed capacity, without an allocator (see
+// "Dynamic memory" in the reference).
+
+public errors VectorError { full }
+
+// A list of up to `capacity` items, stored where the variable is. It starts
+// empty, from init
+public padded struct Vector(comptime type T, comptime usize capacity) {
+    private T[capacity] storage;  // the items from `count` on are not assigned
+    private usize count;
+
+    public comptime usize max = capacity;
+
+    public Vector init() {
+        mut Vector empty = undefined;
+        empty.count = 0;
+        return empty;
+    }
+
+    public usize length(in Vector* self) {
+        return self.count;
+    }
+
+    public bool is_empty(in Vector* self) {
+        return self.count == 0;
+    }
+
+    public bool is_full(in Vector* self) {
+        return self.count == capacity;
+    }
+
+    // The items, to read: for loops, indexing and functions take this slice.
+    // It is a view: items pushed later are not in it
+    public in T[] items(in Vector* self) {
+        return self.storage[0..self.count];
+    }
+
+    // The items, to change in place
+    public T[] mutable_items(inout Vector* self) {
+        return self.storage[0..self.count];
+    }
+
+    // An index past the length is a bug, which assertions catch
+    public T get(in Vector* self, usize index) {
+        assert(index < self.count);
+        return self.storage[index];
+    }
+
+    public void set(inout Vector* self, usize index, T item) {
+        assert(index < self.count);
+        self.storage[index] = item;
+    }
+
+    public void push(inout Vector* self, T item) fails VectorError {
+        if (self.count == capacity) {
+            fail VectorError.full;
+        }
+        self.storage[self.count] = item;
+        self.count += 1;
+    }
+
+    // Pushes every item, or none
+    public void append(inout Vector* self, in T[] items) fails VectorError {
+        if (items.length > capacity - self.count) {
+            fail VectorError.full;
+        }
+        for (usize i, T item : items) {
+            self.storage[self.count + i] = item;
+        }
+        self.count += items.length;
+    }
+
+    // Removes the last item
+    public Optional(T) pop(inout Vector* self) {
+        if (self.count == 0) {
+            return Optional(T).none;
+        }
+        self.count -= 1;
+        return Optional(T).some(self.storage[self.count]);
+    }
+
+    public void clear(inout Vector* self) {
+        self.count = 0;
+    }
+}

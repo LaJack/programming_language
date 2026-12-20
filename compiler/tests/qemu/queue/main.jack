@@ -1,0 +1,68 @@
+// A vector shared with an interrupt handler, as a queue: the handler pushes
+// what it received, and the entry point takes everything at once.
+import qemu_virt;
+import std.collections;
+
+comptime std.layout.Memory memory = qemu_virt.memory_map;
+
+comptime qemu_virt.Vectors vectors = qemu_virt.Vectors {
+    ..qemu_virt.Vectors.default,
+    virtual_timer = receive,
+};
+
+struct Message {
+    u32 number;
+    u16 checksum;
+    b16;
+}
+
+type Queue = collections.Vector(Message, 4);
+
+shared Queue queue = Queue.init();
+shared u32 lost = 0;
+shared u32 received = 0;
+
+// No other context preempts it: it needs no critical section
+interrupt(1) void receive() {
+    received += 1;
+    u32 number = received;
+    queue.push(Message { number = number, checksum = u16.truncate(number *% 40_503) }) catch (e) match (e) {
+        collections.VectorError.full => {
+            lost += 1;
+        },
+    };
+    if (number < 200) {
+        qemu_virt.virtual_timer_start(500);
+    } else {
+        qemu_virt.virtual_timer_stop();
+    }
+}
+
+void stdout_write(in b8[] bytes) {
+    for (b8 byte : bytes) {
+        qemu_virt.put(byte);
+    }
+}
+
+never main() {
+    qemu_virt.virtual_timer_start(500);
+    mut u32 taken = 0;
+    mut u32 wrong = 0;
+    mut u32 last = 0;
+    while (taken + lost < 200) {
+        mut Queue batch = undefined;
+        critical {
+            batch = queue;
+            queue.clear();
+        }
+        for (Message message : batch.items()) {
+            if (message.checksum != u16.truncate(message.number *% 40_503) || message.number <= last) {
+                wrong += 1;
+            }
+            last = message.number;
+        }
+        taken += u32.truncate(u64.from(batch.length()));
+    }
+    std.io.stdout.print(f"{received} received, {taken + lost} taken or lost, {wrong} wrong\n");
+    qemu_virt.qemu_power_off();
+}

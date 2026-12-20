@@ -47,6 +47,7 @@ const STD_MODULES: &[(&str, &str)] = &[
     ("std.prelude", PRELUDE),
     ("std.layout", include_str!("../../std/layout.jack")),
     ("std.math", include_str!("../../std/math.jack")),
+    ("std.collections", include_str!("../../std/collections.jack")),
 ];
 
 /// The startup of a Cortex-A72, only in programs built for it.

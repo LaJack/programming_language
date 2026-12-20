@@ -1,0 +1,44 @@
+// main.jack
+import std.collections;
+
+struct Reading {
+    u32 time;
+    i16 value;
+    b8[2];
+}
+
+type Readings = collections.Vector(Reading, 8);
+
+// Filled by an interrupt handler, emptied by main
+shared Readings readings = Readings.init();
+shared u32 lost = 0;
+
+interrupt(1) void sample_handler() {
+    // push fails when the vector is full
+    readings.push(Reading { time = now(), value = sample() }) catch (e) match (e) {
+        collections.VectorError.full => {
+            lost += 1;
+        },
+    };
+}
+
+never main() {
+    mut Readings batch = Readings.init();
+    usize waiting = readings.length();  // error: sample_handler can write readings during this read
+    in Reading[] view = undefined;
+    loop {
+        critical {
+            batch = readings;  // a copy of the whole vector
+            readings.clear();
+        }
+
+        // items is a view of the vector, not a copy
+        for (Reading reading : batch.items()) {
+            send(reading);
+        }
+
+        critical {
+            view = readings.items();  // error: readings is shared, and view lives longer than the critical section
+        }
+    }
+}

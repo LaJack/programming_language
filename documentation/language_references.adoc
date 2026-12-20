@@ -1176,9 +1176,22 @@ ordinary structure specialized by comptime parameters. The examples of this
 reference use this `Vector` as their own type; the standard library provides
 one as `std.collections.Vector`.
 
+`std.collections.Vector(T, capacity)` is empty after `init()`. `push(item)` and
+`append(items)` fail with `std.collections.VectorError.full`, and `append` adds
+every item or none. `pop()` removes the last item, as an `Optional(T)`, and
+`clear()` removes them all. `length()`, `is_empty()` and `is_full()` tell how
+many there are, and `max` is the capacity. `items()` and `mutable_items()` give
+the items as a slice; `get(i)` and `set(i, item)` assert that `i` is below the
+length.
+
 [source]
 ----
 include::{ex}/memory/bounded_vector.jack[]
+----
+
+[source]
+----
+include::{ex}/memory/std_vector.jack[]
 ----
 
 Allocators are library types. Code that allocates takes its allocator type as a
@@ -1374,7 +1387,9 @@ Any other access, such as a read-modify-write, a `u64` on a 32-bit target or a
 structure, is an error when a context that can preempt it uses the same
 variable and one of the two writes it. A panic is not such a use: the
 operations that panic in a checked build do not make every context use what the
-panic handler uses. Shared data does not need `volatile`,
+panic handler uses. Calling a function on shared data, or taking a slice of it,
+is such an access, for as long as the call or the slice lasts: the slice cannot
+outlive the critical section it was made in, nor be returned or stored. Shared data does not need `volatile`,
 which stays for registers.
 
 [source]
@@ -1398,7 +1413,7 @@ include::{ex}/concurrency/critical.jack[]
 
 === Atomic operations
 
-`&` of a shared variable is a `shared T*`, a pointer qualifier like
+`&` of a shared variable, or of a part of one, is a `shared T*`, a pointer qualifier like
 `volatile`, so that functions taking shared data stay checked. `std.atomic`
 provides `load`, `store`, `swap`, `add`, `sub`, `and`, `or` and
 `compare_exchange`: single accesses that the target guarantees to be atomic,

@@ -704,9 +704,13 @@ When every placeholder is known at compile time, the result is a constant.
 include::{ex}/data_types/formatted_strings.jack[]
 ----
 
-A placeholder can choose how its value is written. Integers are decimal by
-default, with `x` for hexadecimal, `b` for binary and a zero-padded width such
-as `08`. Bits are hexadecimal by default, since they are raw patterns. A float
+A placeholder can choose how its value is written: `{value:options}`. A width,
+from 1 to 64, is a least length in bytes: spaces complete what is shorter, after
+text and before numbers, so that columns line up, and nothing is ever cut.
+Options come in this order: the width, the decimals of a float, then the base.
+
+Integers are decimal by default, with `x` for hexadecimal and `b` for binary. A
+width that starts with `0`, such as `08`, completes a number with zeros. Bits are hexadecimal by default, since they are raw patterns. A float
 is written in the shortest form that reads back exactly, or with a fixed number
 of decimals such as `.3`. Float formatting code is large, and only linked when
 a program uses it.

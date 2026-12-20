@@ -10,3 +10,12 @@ std.io.stdout.print(f"{flags}");     // 0xa0: bits are hexadecimal by default
 std.io.stdout.print(f"{true}");      // true
 std.io.stdout.print(f"{ratio}");     // 0.25: the shortest exact form
 std.io.stdout.print(f"{ratio:.3}");  // 0.250
+
+// A width completes with spaces: after text, before numbers
+str name = "uart";
+std.io.stdout.print(f"[{name:8}]");     // [uart    ]
+std.io.stdout.print(f"[{value:8}]");    // [     160]
+std.io.stdout.print(f"[{value:8x}]");   // [      a0]
+std.io.stdout.print(f"[{ratio:8.3}]");  // [   0.250]
+std.io.stdout.print(f"[{name:2}]");     // [uart]: never cut
+std.io.stdout.print(f"[{name:08}]");    // error: zeros complete numbers only

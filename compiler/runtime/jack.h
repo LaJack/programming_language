@@ -198,16 +198,24 @@ JACK_ROUNDING(round, x - t >= 0.5 ? 1 : x - t <= -0.5 ? -1 : 0)
 /* -------------------------------------------------- critical sections */
 
 /* Masks interrupts and returns the previous state; accesses to shared data
- * never move across either end. On the host, no interrupt runs. */
+ * never move across either end. On the host, no interrupt runs.
+ *
+ * On the A72, the GIC's priority mask does it: it lets through priorities
+ * below its value, which are those of unmaskable handlers, 0. The processor's
+ * own mask would stop those too, and the fast interrupts, which it masks
+ * apart, belong to the firmware. Writing the mask takes effect at once. */
 #ifdef JACK_BARE_METAL
+#define JACK_MASK_HANDLERS 0x10ull
+#define JACK_MASK_NOTHING 0xffull
+
 static inline JACK_UNUSED uint64_t jack_critical_enter(void) {
     uint64_t state;
-    __asm__ volatile("mrs %0, daif\n\tmsr daifset, #2" : "=r"(state) : : "memory");
+    __asm__ volatile("mrs %0, icc_pmr_el1\n\tmsr icc_pmr_el1, %1" : "=&r"(state) : "r"(JACK_MASK_HANDLERS) : "memory");
     return state;
 }
 
 static inline JACK_UNUSED void jack_critical_exit(uint64_t state) {
-    __asm__ volatile("msr daif, %0" : : "r"(state) : "memory");
+    __asm__ volatile("msr icc_pmr_el1, %0" : : "r"(state) : "memory");
 }
 #else
 static inline JACK_UNUSED uint64_t jack_critical_enter(void) {
@@ -457,7 +465,21 @@ static inline JACK_UNUSED uint8_t jack_char_is_alpha(uint8_t c) {
 JACK_ARCH(data_memory_barrier, "dmb sy")
 JACK_ARCH(data_synchronization_barrier, "dsb sy")
 JACK_ARCH(instruction_synchronization_barrier, "isb")
-JACK_ARCH(wait_for_interrupt, "wfi")
+
+/* An interrupt that critical masks must still wake the processor, as on
+ * other targets, and the GIC does not signal one below its mask. So the
+ * processor masks them meanwhile, which does not prevent waking. */
+static inline JACK_UNUSED void jack_arch_wait_for_interrupt(void) {
+#ifdef JACK_BARE_METAL
+    uint64_t masked, state;
+    __asm__ volatile("mrs %0, daif\n\tmsr daifset, #2\n\tmrs %1, icc_pmr_el1\n\tmsr icc_pmr_el1, %2\n\t"
+                     "dsb sy\n\twfi\n\tmsr icc_pmr_el1, %1\n\tmsr daif, %0"
+                     : "=&r"(masked), "=&r"(state) : "r"(JACK_MASK_NOTHING) : "memory");
+#else
+    __asm__ volatile("" : : : "memory");
+#endif
+}
+
 JACK_ARCH(no_operation, "nop")
 
 #endif

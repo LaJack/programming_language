@@ -38,7 +38,9 @@ milestone 6 settled:
   interrupts arrive through the GIC: the `vectors` hook is the GIC's
   dispatch table, behind entry stubs (in the spec's "Vector table");
 - priorities map to GIC priority registers, level n being 0xF0 - 16n, and
-  unmaskable handlers are the GIC's group 0, the fast interrupts;
+  unmaskable handlers 0, the highest. All are in the GIC's group 1, since a
+  firmware such as TF-A keeps group 0, the fast interrupts. `critical` raises
+  the GIC's priority mask (`ICC_PMR_EL1`) to 0x10;
 - startup sets the stack pointer itself and parks the secondary cores until
   multi-core is specified. It runs at EL1, entered at EL1 (QEMU) or at EL2
   (U-Boot), whose MMU and caches it turns off first. It does not run as the
@@ -46,10 +48,6 @@ milestone 6 settled:
 
 Still open, for the board and for later milestones:
 
-- unmaskable handlers on the board: TF-A keeps the GIC's group 0, so there
-  are no fast interrupts. `critical` could raise the GIC's priority mask
-  instead of masking interrupts in the processor, as Linux does for its
-  pseudo-NMI. Until then, startup panics on such a program;
 - there is no flash: code and immutable globals live in DRAM, read-only only
   once the MMU is on;
 - `SMPEN` in `CPUECTLR_EL1`, which the A72 needs set for its caches: startup
@@ -278,7 +276,7 @@ From `compiler/`:
     registers a C function may change and the return state; the dispatch
     acknowledges, runs the handler with higher priorities enabled, and
     ends the interrupt. Level n is GIC priority 0xF0 - 16n; unmaskable
-    handlers are group 0, the fast interrupts. Startup configures each
+    handlers are group 0, the fast interrupts (changed since: see below). Startup configures each
     line from the table, with the GIC's addresses from the chip support
     library (`gic_distributor`, `gic_redistributor`). `critical` masks IRQ
     and restores DAIF on every exit; `shared` scalars are accessed as
@@ -400,5 +398,15 @@ From `compiler/`:
     MMU is on, clang makes them slower than plain ones. Compiling what runs
     before the MMU apart would allow them (a copy would take 2.8 times fewer
     instructions).
+- **Unmaskable handlers after a firmware** (2026-12-20): `critical` masks by
+  priority in the GIC, as Linux does for its pseudo-NMI, instead of in the
+  processor; the fast interrupts are not used any more.
+  - The GIC does not signal what its mask holds back, so `wfi` would sleep
+    through it: `wait_for_interrupt` opens the mask meanwhile, with interrupts
+    masked in the processor.
+  - Leaving `critical` needs no barrier as long as `ICC_CTLR_EL1.PMHE` is
+    clear: startup clears it, and panics if the firmware holds it set.
+  - Priorities outside 1 to 14 are an error: they were clamped, so 14 and 15
+    did not preempt each other, and 0 preempted `main`.
 - Next: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

@@ -14,6 +14,8 @@ const PANIC: &str = "jack_panic_at";
 /// What the entry point calls, one after the other (runtime/a72.h).
 const STARTUP: [&str; 5] =
     ["jack_start", "jack_before_memory", "jack_initialize_memory", "jack_turn_on_mmu", "jack_start_interrupts"];
+/// What an interrupt entry calls.
+const DISPATCH: &str = "jack_interrupt";
 /// Calls the handlers through their table: they are counted by priority.
 const RUN_HANDLER: &str = "jack_run_handler";
 
@@ -141,10 +143,7 @@ impl<'a> Bounds<'a> {
     pub fn of(&mut self, name: &str) -> Result<u64, String> {
         let size = self.cost(name, false, &mut Vec::new())?;
         match self.facts.handlers.iter().find(|(n, _)| n == name) {
-            Some((_, level)) => {
-                let dispatch = if level.is_some() { "jack_interrupt" } else { "jack_fast_interrupt" };
-                Ok(size + ENTRY + self.cost(dispatch, false, &mut Vec::new())?)
-            }
+            Some(_) => Ok(size + ENTRY + self.cost(DISPATCH, false, &mut Vec::new())?),
             None => Ok(size),
         }
     }
@@ -256,13 +255,13 @@ jack_panic_at:
         let mut code = Code::default();
         let mut usage: String =
             STARTUP.iter().chain(&["jack_unexpected"]).map(|n| format!("a.c:1:{n}\t0\tstatic\n")).collect();
-        usage.push_str("a.c:1:jack_interrupt\t32\tstatic\na.c:1:jack_fast_interrupt\t16\tstatic\n");
+        usage.push_str("a.c:1:jack_interrupt\t32\tstatic\n");
         usage.push_str("a.c:1:a\t100\tstatic\na.c:1:b\t300\tstatic\na.c:1:c\t10\tstatic\na.c:1:nmi\t20\tstatic\n");
         code.add("", &usage);
         let handlers = vec![("a".into(), Some(1)), ("b".into(), Some(1)), ("c".into(), Some(2)), ("nmi".into(), None)];
         let facts = StackFacts { handlers, ..StackFacts::default() };
         let mut bounds = Bounds::new(&code, &facts);
         assert_eq!(bounds.of("a"), Ok(100 + 768 + 32));
-        assert_eq!(bounds.program(), Ok((300 + 800) + (10 + 800) + (20 + 784)));
+        assert_eq!(bounds.program(), Ok((300 + 800) + (10 + 800) + (20 + 800)));
     }
 }

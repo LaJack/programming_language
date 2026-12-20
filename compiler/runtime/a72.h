@@ -86,6 +86,14 @@ __asm__(
     "    isb\n"
     "    msr cntp_ctl_el0, xzr\n" /* its timers may be running */
     "    msr cntv_ctl_el0, xzr\n"
+    /* The GIC's system registers, for critical; nothing is signaled yet. */
+    "    mrs x0, icc_sre_el1\n"
+    "    orr x0, x0, #1\n"
+    "    msr icc_sre_el1, x0\n"
+    "    isb\n"
+    "    msr icc_igrpen1_el1, xzr\n"
+    "    mov x0, #0xff\n"
+    "    msr icc_pmr_el1, x0\n"
     "    msr spsel, #1\n"
     "    ldr x0, =__stack_top\n"
     "    mov sp, x0\n"
@@ -99,7 +107,7 @@ __asm__(
     "    mov x0, sp\n"
     "    bl jack_turn_on_mmu\n"
     "    bl jack_start_interrupts\n"
-    "    msr daifclr, #7\n"
+    "    msr daifclr, #6\n" /* errors and interrupts; fast ones are not used */
     "    bl jack_start\n"
     "9:  wfe\n"
     "    b 9b\n"
@@ -146,12 +154,11 @@ __asm__(
     JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED
     JACK_UNEXPECTED
     "    .balign 128\n    b 1f\n"
-    "    .balign 128\n    b 2f\n"
+    JACK_UNEXPECTED
     JACK_UNEXPECTED
     JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED
     JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED JACK_UNEXPECTED
     "1:\n" JACK_SAVE "    bl jack_interrupt\n" JACK_RESTORE
-    "2:\n" JACK_SAVE "    bl jack_fast_interrupt\n" JACK_RESTORE
     ".text\n");
 
 /* What clang calls for copies and zeros too long to write in place. */

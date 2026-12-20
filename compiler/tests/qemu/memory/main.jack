@@ -52,7 +52,10 @@ assert(@deep.stack_size >= 512);
 assert(@deep.stack_size < 1024);
 
 never main() {
-    counter += 1;
+    // There is no interrupt here: critical needs nothing of the program
+    critical {
+        counter += 1;
+    }
     scratch[0] = 0x2A;
     usize in_fast = usize.from(&scratch[0]);
     bool placed = in_fast >= 0x4030_0000;

@@ -58,11 +58,6 @@ fn run(dir: &Path, firmware: &Path) -> Result<(), String> {
     };
     let image = build(library())?;
     check("at EL1", &expected, run_qemu(&image.elf, 10).map_err(|e| e.join("\n"))?)?;
-    // This one has an unmaskable handler, for a fast interrupt: a firmware
-    // keeps those, and startup says so.
-    if dir.ends_with("interrupts") {
-        return Ok(());
-    }
     check("after a firmware", &expected, run_after_firmware(&image.elf, firmware))
 }
 
@@ -159,6 +154,29 @@ fn board_programs() {
     let image = build_a72(&dir, Vec::new(), &[]).map_err(|e| e.join("\n")).unwrap();
     // U-Boot enters the image at its first byte.
     assert_eq!(elf_symbol(&std::fs::read(image.elf).unwrap(), "_start"), Some(0x9000_0000));
+}
+
+/// The GIC's priorities, between the entry point's and the unmaskable
+/// handlers'.
+#[test]
+fn interrupt_priorities() {
+    if !(available("clang") && available("ld.lld")) {
+        eprintln!("clang or ld.lld is missing: priorities are not checked");
+        return;
+    }
+    let program = |priority: u32| {
+        let main = format!(
+            "import qemu_virt; comptime std.layout.Memory memory = qemu_virt.memory_map;
+             comptime qemu_virt.Vectors vectors = qemu_virt.Vectors {{ ..qemu_virt.Vectors.default, uart0 = f }};
+             interrupt({priority}) void f() {{ }} never main() {{ loop {{ }} }}"
+        );
+        build_error(&main, "")
+    };
+    assert_eq!(program(14), "");
+    for wrong in [0, 15] {
+        let error = program(wrong);
+        assert!(error.contains(&format!("this target has priorities 1 to 14, not {wrong}")), "{error}");
+    }
 }
 
 /// The functions of `std.arch.aarch64`, as the checker sees them.
@@ -320,24 +338,4 @@ fn forbidden_accesses() {
             });
         }
     });
-}
-
-/// The fast interrupts belong to the firmware when there is one: a program
-/// with an unmaskable handler stops at startup, and says why.
-#[test]
-fn unmaskable_after_a_firmware() {
-    if !(available("clang") && available("ld.lld") && available("qemu-system-aarch64")) {
-        eprintln!("clang, ld.lld or QEMU is missing: the firmware is not tried");
-        return;
-    }
-    let work = Work::new("unmaskable");
-    let program = work.0.join("program");
-    std::fs::create_dir_all(&program).unwrap();
-    let main = std::fs::read_to_string(qemu_dir().join("interrupts/main.jack")).unwrap()
-        + "\nnever panic_handler(in PanicInfo* info) { std.io.stdout.print(info.message); qemu_virt.qemu_power_off(); }\n";
-    std::fs::write(program.join("main.jack"), main).unwrap();
-    let image = build_a72(&program, library(), &[qemu_dir().join("qemu_virt.c")]).map_err(|e| e.join("\n")).unwrap();
-    let run = run_after_firmware(&image.elf, &firmware(&work.0));
-    let output = String::from_utf8_lossy(&run.stdout).into_owned();
-    assert_eq!(output, "an unmaskable handler needs the fast interrupts, which the firmware keeps");
 }

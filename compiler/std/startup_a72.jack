@@ -287,11 +287,11 @@ struct Translation : b64 {
 
 // The vectors hook, as the compiler gives it: how each line of the GIC is
 // configured. A line without a handler is unused
-enum Use : b8 { unused = 0x00, maskable = 0x01, unmaskable = 0x02 }
+enum Use : b8 { unused = 0x00, handled = 0x01 }
 
 struct Line {
     Use use;
-    u8 priority;
+    u8 priority;  // 0 is the highest: unmaskable
 }
 
 struct Interrupts {
@@ -326,13 +326,11 @@ assert(@Distributor.size == 0x6000 + 1020 * 8);
 
 struct GicControl : b32 {
     bool write_pending;
-    b24;
-    bool single_security;  // false when the firmware keeps group 0 to itself
-    b1;
+    b26;
     bool affinity_routing;
     b2;
     bool enable_group1;
-    bool enable_group0;
+    b1;
 }
 
 struct Redistributor {
@@ -355,7 +353,8 @@ volatile T* device_at(comptime type T, usize address) {
 }
 
 // Configures each line that has a handler and turns the others off: the
-// firmware may have left some on
+// firmware may have left some on. Every line is in group 1, the ordinary
+// interrupts: a firmware such as TF-A keeps group 0, the fast ones, to itself
 export("jack_start_interrupts") void start_interrupts() {
     in Line[] lines = slice_at(Line, interrupts.lines.address, interrupts.lines.count);
     if (lines.length == 0) {
@@ -368,14 +367,17 @@ export("jack_start_interrupts") void start_interrupts() {
     redistributor.waker = Waker { ..redistributor.waker, sleep = false };
     while (redistributor.waker.asleep) {
     }
-    aarch64.write_register("icc_sre_el1", aarch64.read_register("icc_sre_el1") | 0x1);
-    std.arch.instruction_synchronization_barrier();
-    aarch64.write_register("icc_pmr_el1", 0xFF);
+    // Every bit of a priority counts for preemption. The GIC must not use the
+    // priority mask to choose a core: leaving critical would need a barrier
     aarch64.write_register("icc_bpr1_el1", 0x0);
-    distributor.control = GicControl { write_pending = false, single_security = false, affinity_routing = true, enable_group1 = true, enable_group0 = true };
+    aarch64.write_register("icc_ctlr_el1", aarch64.read_register("icc_ctlr_el1") & ~mask_hint);
+    std.arch.instruction_synchronization_barrier();
+    if (aarch64.read_register("icc_ctlr_el1") & mask_hint != 0x0) {
+        panic("the firmware set PMHE in ICC_CTLR_EL3, which critical does not support");
+    }
+    distributor.control = GicControl { write_pending = false, affinity_routing = true, enable_group1 = true };
     wait_for(distributor);
 
-    bool fast = distributor.control.single_security;
     usize groups = usize.from(u32.from(distributor.features) % 32) + 1;
     for (usize i : 0..groups) {
         volatile Distributor* owner = if (i == 0) private_lines else distributor;
@@ -387,22 +389,14 @@ export("jack_start_interrupts") void start_interrupts() {
         if (line.use == Use.unused) {
             continue;
         }
-        if (line.use == Use.unmaskable && !fast) {
-            panic("an unmaskable handler needs the fast interrupts, which the firmware keeps");
-        }
         volatile Distributor* owner = if (id < 32) private_lines else distributor;
         b32 bit = b32.from(u32.from(1) << id % 32);
-        b32 others = owner.group[id / 32] & ~bit;
-        owner.group[id / 32] = if (line.use == Use.unmaskable) others else others | bit;
+        owner.group[id / 32] = owner.group[id / 32] | bit;
         owner.priority[id] = line.priority;
         if (id >= 32) {
             distributor.route[id] = 0x0;  // core 0
         }
         owner.enable[id / 32] = bit;
-    }
-    if (fast) {
-        aarch64.write_register("icc_bpr0_el1", 0x0);
-        aarch64.write_register("icc_igrpen0_el1", 0x1);
     }
     aarch64.write_register("icc_igrpen1_el1", 0x1);
     std.arch.instruction_synchronization_barrier();
@@ -413,38 +407,26 @@ void wait_for(in volatile Distributor* distributor) {
     }
 }
 
-// The lines of the GIC end at 1019: above, there is no interrupt to run
-u32 line_of(b64 acknowledged) {
-    return u32.truncate(u64.from(acknowledged & 0xFF_FFFF));
-}
+// PMHE, in ICC_CTLR_EL1
+comptime b64 mask_hint = 0x40;
 
-// The interrupts that critical masks, in the DAIF register
-comptime b64 maskable = 0x80;
+// Ordinary interrupts, in the DAIF register
+comptime b64 interrupts_masked = 0x80;
 
 // An interrupt: its handler runs with higher priorities enabled; the GIC
-// signals only those while it runs
+// signals only those while it runs. The lines end at 1019: above, there is no
+// interrupt to run
 export("jack_interrupt") void interrupt_happened() {
     b64 acknowledged = aarch64.read_register("icc_iar1_el1");
-    u32 line = line_of(acknowledged);
+    u32 line = u32.truncate(u64.from(acknowledged & 0xFF_FFFF));
     if (line >= 1020) {
         return;
     }
     b64 masked = aarch64.read_register("daif");
-    aarch64.write_register("daif", masked & ~maskable);
+    aarch64.write_register("daif", masked & ~interrupts_masked);
     run_handler(line);
     aarch64.write_register("daif", masked);
     aarch64.write_register("icc_eoir1_el1", acknowledged);
-}
-
-// A fast interrupt: an unmaskable handler
-export("jack_fast_interrupt") void fast_interrupt_happened() {
-    b64 acknowledged = aarch64.read_register("icc_iar0_el1");
-    u32 line = line_of(acknowledged);
-    if (line >= 1020) {
-        return;
-    }
-    run_handler(line);
-    aarch64.write_register("icc_eoir0_el1", acknowledged);
 }
 
 // -------------------------------------------------------------- exceptions

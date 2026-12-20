@@ -1,5 +1,6 @@
 // Interrupts on the Cortex-A72: a handler for the virtual timer, and an
-// unmaskable one for the physical timer, which runs inside critical.
+// unmaskable one for the physical timer, which runs inside critical: that of
+// main, and that of a handler. A masked interrupt still ends a wait.
 import qemu_virt;
 
 comptime std.layout.Memory memory = qemu_virt.memory_map;
@@ -19,6 +20,12 @@ interrupt(1) void tick() {
         qemu_virt.virtual_timer_start(62_500);
     } else {
         qemu_virt.virtual_timer_stop();
+        critical {
+            u32 before = watchdog_runs;
+            qemu_virt.physical_timer_start(10);
+            while (watchdog_runs == before) {
+            }
+        }
     }
 }
 
@@ -47,6 +54,14 @@ never main() {
     }
     while (ticks < 3) {
     }
-    std.io.stdout.print(f"after critical: ticks {ticks}\n");
+    std.io.stdout.print(f"after critical: ticks {ticks}, watchdog {watchdog_runs}\n");
+    critical {
+        qemu_virt.virtual_timer_start(62_500);
+        std.arch.wait_for_interrupt();
+        std.io.stdout.print(f"woken in critical: ticks {ticks}\n");
+    }
+    while (ticks == 3) {
+    }
+    std.io.stdout.print(f"after it: ticks {ticks}, watchdog {watchdog_runs}\n");
     qemu_virt.qemu_power_off();
 }

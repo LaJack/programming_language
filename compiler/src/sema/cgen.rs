@@ -423,24 +423,27 @@ impl Checker<'_> {
                 _ => None,
             });
             // Levels count up, the GIC's priorities count down: level n is
-            // 0xF0 - 16n, and unmaskable handlers are group 0, the fast
-            // interrupts.
-            let (byte, group0) = match priority {
+            // 0xF0 - 16n. Unmaskable handlers have the highest, 0, which no
+            // priority mask stops; `critical` masks 0x10 and below.
+            let (byte, level) = match priority {
                 Some(Some(e)) => {
                     let ctx = self.decl_ctx(decl);
                     match self.in_ctx(ctx, |c| c.comptime_eval(&e, Some(&Ty::usize()), "")) {
-                        Const::Int(level) => ((0xF0 - 16 * level).clamp(0x10, 0xF0), 0),
+                        Const::Int(level @ 1..=14) => (0xF0 - 16 * level, Some(level)),
+                        Const::Int(level) => {
+                            self.error(e.span, format!("this target has priorities 1 to 14, not {level}"));
+                            continue;
+                        }
                         _ => return unsupported(e.span, "a priority not known at compile time"),
                     }
                 }
-                Some(None) => (0, 1),
+                Some(None) => (0, None),
                 None => return unsupported(span, "a vector that is not an interrupt handler"),
             };
-            let level = (group0 == 0).then(|| (0xF0 - byte) / 16);
             if !g.stack.handlers.iter().any(|(n, _)| *n == name) {
                 g.stack.handlers.push((name.clone(), level));
             }
-            lines.push((name, 1 + group0, byte));
+            lines.push((name, 1, byte));
         }
         Self::interrupt_table(g, distributor, redistributor, &lines);
         Ok(())
@@ -1039,7 +1042,7 @@ impl Checker<'_> {
             // Masks interrupts, and restores the previous state on every
             // exit of the block.
             StmtKind::Critical(block) => {
-                let state = g.temp("daif");
+                let state = g.temp("masked");
                 let exit = Deferred::C(format!("jack_critical_exit({state});\n"));
                 let inner = self.gen_block_with(g, block, depth + 1, vec![exit])?;
                 format!("{pad}{{\n{pad}    uint64_t {state} = jack_critical_enter();\n{inner}{pad}}}\n")

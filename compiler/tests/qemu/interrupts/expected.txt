@@ -1,3 +1,5 @@
 interrupts on a Cortex-A72
 in critical: watchdog 1, ticks 0
-after critical: ticks 3
+after critical: ticks 3, watchdog 2
+woken in critical: ticks 3
+after it: ticks 4, watchdog 3

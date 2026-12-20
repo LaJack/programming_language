@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use super::cgen::FnKey;
 use super::expr::{Builtin, Val, path_of};
+use super::resolve::same;
 use super::ty::{Const, Ty};
 use super::{Binding, Checker, Ctx, DeclId, Item, LocalKind, ModRef, TypeKind, decl_name, decl_params, is_type_param};
 use crate::ast::{
@@ -65,7 +66,14 @@ enum Root {
     Local(Span),
     /// What a parameter points to.
     Param(usize),
+    /// What the pointers held where a parameter points to point to.
+    Held(usize),
     Global(DeclId),
+    /// Shared data, through an ordinary pointer: a function called on it, or
+    /// a slice of it. It is valid in the critical section it was made in,
+    /// whose scope has this depth, or in the function (depth 0). None when
+    /// the data is behind a shared pointer.
+    Shared(Option<DeclId>, usize),
 }
 
 /// One place a pointer may come from, through these calls.
@@ -92,9 +100,10 @@ enum Dest {
 pub struct Summary {
     calls: Vec<Call>,
     uses: Vec<GlobalUse>,
-    /// The parameters the result can point into, and through which calls.
-    returns: Vec<(usize, Vec<String>)>,
-    stores: Vec<(usize, Dest, Vec<String>)>,
+    /// What the result can point into, a `Param` or a `Held`, and through
+    /// which calls.
+    returns: Vec<Origin>,
+    stores: Vec<(Origin, Dest)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +130,8 @@ struct Walk {
     /// bring a later assignment back.
     points: HashMap<Span, Origins>,
     critical: u32,
+    /// The depth of the outermost critical section's scope.
+    critical_depth: usize,
     /// The last pass, which reports and records.
     last: bool,
     changed: bool,
@@ -162,6 +173,29 @@ fn add(into: &mut Origins, from: Origins) -> bool {
         }
     }
     changed
+}
+
+/// What the pointers held in memory point to, from what points to that
+/// memory. A global, shared or not, holds pointers to static memory only.
+fn loaded(w: &Walk, origins: Origins) -> Origins {
+    let mut out = Vec::new();
+    for origin in origins {
+        match origin.root {
+            Root::Local(x) => {
+                add(&mut out, w.points.get(&x).cloned().unwrap_or_default());
+            }
+            Root::Param(i) | Root::Held(i) => {
+                add(&mut out, vec![Origin { root: Root::Held(i), through: origin.through }]);
+            }
+            Root::Global(_) | Root::Shared(..) => {}
+        }
+    }
+    out
+}
+
+/// Whether a slice of an array can be written, as far as its use tells.
+fn writes(expected: Option<&Ty>) -> bool {
+    !matches!(expected, Some(Ty::Slice(p)) if !p.access.writes())
 }
 
 fn chain(through: &[String]) -> String {
@@ -277,9 +311,8 @@ impl Checker<'_> {
                     for name in names {
                         match params.iter().position(|p| p.name.name == name.name) {
                             Some(i) => summary.stores.push((
-                                i,
+                                Origin { root: Root::Param(i), through: Vec::new() },
                                 Dest::Kept(self.name_of(key.decl), name.name.clone()),
-                                Vec::new(),
                             )),
                             None => {
                                 let message = format!("{} has no parameter {}", self.name_of(key.decl), name.name);
@@ -322,6 +355,7 @@ impl Checker<'_> {
             locals: HashMap::new(),
             points: HashMap::new(),
             critical: 0,
+            critical_depth: 0,
             last: false,
             changed: false,
             summary: Summary::default(),
@@ -355,7 +389,9 @@ impl Checker<'_> {
         if elided && !returns.is_unknown() && self.holds_pointer(&returns) {
             for (i, p) in info.params.iter().enumerate() {
                 if !p.type_param && !p.comptime && self.holds_pointer(&p.ty) {
-                    walk.summary.returns.push((i, Vec::new()));
+                    for root in [Root::Param(i), Root::Held(i)] {
+                        walk.summary.returns.push(Origin { root, through: Vec::new() });
+                    }
                 }
             }
         }
@@ -475,9 +511,15 @@ impl Checker<'_> {
             StmtKind::Loop { body, .. } => self.walk_block(w, body, Scope::Iteration),
             StmtKind::Block(block) => self.walk_block(w, block, Scope::Block),
             StmtKind::Critical(block) => {
+                if w.critical == 0 {
+                    w.critical_depth = w.scopes.len() + 1;
+                }
                 w.critical += 1;
                 self.walk_block(w, block, Scope::Block);
                 w.critical -= 1;
+                if w.critical == 0 {
+                    w.critical_depth = 0;
+                }
             }
             StmtKind::For(f) => self.walk_for(w, f),
             StmtKind::Match(m) => {
@@ -521,9 +563,16 @@ impl Checker<'_> {
                 Vec::new()
             }
             None => {
-                let array = matches!(self.ty_of(&f.source, None), Ty::Array(..));
-                match (array, &declared) {
-                    (true, Ty::Pointer(_)) => self.walk_address(w, &f.source),
+                match (self.ty_of(&f.source, None), &declared) {
+                    (Ty::Array(of, _), Ty::Pointer(p)) if same(&of, &p.to) => {
+                        self.walk_borrow(w, &f.source, p.access.writes(), f.source.span)
+                    }
+                    // The elements themselves, or pointers to them.
+                    (Ty::Slice(s), declared) => {
+                        let origins = self.walk_expr(w, &f.source, None);
+                        let by_pointer = matches!(declared, Ty::Pointer(p) if same(&s.to, &p.to));
+                        if by_pointer { origins } else { loaded(w, origins) }
+                    }
                     _ => self.walk_expr(w, &f.source, None),
                 }
             }
@@ -556,8 +605,10 @@ impl Checker<'_> {
                     // A pointer binding points into the value matched; a
                     // payload that is a pointer is copied.
                     let mut origins = scrutinee.clone();
-                    if matches!(t, Ty::Pointer(_)) && !self.payload_is_pointer(pattern) {
-                        origins = self.walk_address(w, &m.scrutinee);
+                    if let Ty::Pointer(p) = &t
+                        && !self.payload_is_pointer(pattern)
+                    {
+                        origins = self.walk_borrow(w, &m.scrutinee, p.access.writes(), m.scrutinee.span);
                     }
                     self.walk_local(w, name, t, origins);
                 }
@@ -604,14 +655,21 @@ impl Checker<'_> {
                     };
                     self.error(value.span, message);
                 }
-                Root::Param(i) => {
-                    if !w.summary.returns.iter().any(|(p, _)| *p == i) {
-                        w.summary.returns.push((i, origin.through));
-                    }
+                Root::Param(_) | Root::Held(_) => {
+                    add(&mut w.summary.returns, vec![origin]);
                 }
                 Root::Global(_) => {}
+                Root::Shared(id, _) => {
+                    let what = self.shared_name(id);
+                    let through = chain(&origin.through);
+                    self.error(value.span, format!("the result points into {what}, which is shared{through}"));
+                }
             }
         }
+    }
+
+    fn shared_name(&self, id: Option<DeclId>) -> String {
+        id.map_or("what a shared pointer points to".into(), |id| self.name_of(id))
     }
 
     // ----------------------------------------------------- places and uses
@@ -726,11 +784,19 @@ impl Checker<'_> {
     /// whose variable is not known.
     #[allow(clippy::too_many_arguments)]
     fn record(&mut self, w: &mut Walk, base: &Base, what: Use, ty: &Ty, aligned: bool, span: Span, whole: Span) {
+        let single = aligned && self.is_single(ty) && what != Use::ReadWrite;
+        let span = if what == Use::ReadWrite { whole } else { span };
+        self.record_use(w, base, what, single, span);
+    }
+
+    fn record_several(&mut self, w: &mut Walk, base: &Base, what: Use, span: Span) {
+        self.record_use(w, base, what, false, span);
+    }
+
+    fn record_use(&mut self, w: &mut Walk, base: &Base, what: Use, single: bool, span: Span) {
         if !w.last {
             return;
         }
-        let single = aligned && self.is_single(ty) && what != Use::ReadWrite;
-        let span = if what == Use::ReadWrite { whole } else { span };
         match base {
             Base::Global(id) => {
                 let critical = w.critical > 0;
@@ -767,6 +833,36 @@ impl Checker<'_> {
         }
     }
 
+    /// A place used through an ordinary pointer or a slice that the program
+    /// does not write as `&`: a function called on it, a slice of it. Shared
+    /// data is used during all of that, so this counts as one use of several
+    /// accesses, and what points into it does not outlive it.
+    fn walk_borrow(&mut self, w: &mut Walk, e: &Expr, writes: bool, span: Span) -> Origins {
+        let what = if writes { Use::ReadWrite } else { Use::Read };
+        match self.walk_place(w, e) {
+            Some(Base::Local(span)) => vec![Origin { root: Root::Local(span), through: Vec::new() }],
+            Some(Base::Global(id)) if !self.decls[id].decl.qualifiers.shared => {
+                let critical = w.critical > 0;
+                if w.last {
+                    let what = if writes { Use::Address } else { Use::Read };
+                    w.summary.uses.push(GlobalUse { global: id, span, what, single: true, critical });
+                }
+                vec![Origin { root: Root::Global(id), through: Vec::new() }]
+            }
+            Some(Base::Global(id)) => {
+                self.record_several(w, &Base::Global(id), what, span);
+                vec![Origin { root: Root::Shared(Some(id), w.critical_depth), through: Vec::new() }]
+            }
+            Some(base @ Base::Through { shared: true, .. }) => {
+                self.record_several(w, &base, what, span);
+                vec![Origin { root: Root::Shared(None, w.critical_depth), through: Vec::new() }]
+            }
+            Some(Base::Through { origins, .. }) => origins,
+            Some(Base::Static) => Vec::new(),
+            None => self.walk_expr(w, e, None),
+        }
+    }
+
     /// Checks that pointers stored in a place do not outlive what they point
     /// to, and remembers them.
     fn walk_store(&mut self, w: &mut Walk, base: Base, origins: Origins, span: Span) {
@@ -782,7 +878,9 @@ impl Checker<'_> {
                     match dest.root {
                         Root::Local(variable) => self.store_in_local(w, variable, origins.clone(), span),
                         Root::Global(id) => self.store_in(w, Some(Dest::Global(id)), origins.clone(), span),
-                        Root::Param(j) => self.store_in(w, Some(Dest::Param(j)), origins.clone(), span),
+                        Root::Param(j) | Root::Held(j) => self.store_in(w, Some(Dest::Param(j)), origins.clone(), span),
+                        Root::Shared(Some(id), _) => self.store_in(w, Some(Dest::Global(id)), origins.clone(), span),
+                        Root::Shared(None, _) => self.store_in(w, None, origins.clone(), span),
                     }
                 }
             }
@@ -796,6 +894,15 @@ impl Checker<'_> {
         let (name, depth) = (name.clone(), *depth);
         if w.last {
             for origin in &origins {
+                if let Root::Shared(id, section) = origin.root
+                    && depth < section
+                {
+                    let (what, through) = (self.shared_name(id), chain(&origin.through));
+                    self.error(
+                        span,
+                        format!("{what} is shared, and {name} lives longer than the critical section{through}"),
+                    );
+                }
                 if let Root::Local(x) = &origin.root
                     && let Some(local) = w.locals.get(x)
                     && local.depth > depth
@@ -844,13 +951,18 @@ impl Checker<'_> {
                     };
                     self.error(span, message);
                 }
-                Root::Param(i) => {
+                Root::Param(i) | Root::Held(i) => {
                     let Some(dest) = &dest else { continue };
-                    if *dest != Dest::Param(i) && !w.summary.stores.iter().any(|(p, d, _)| *p == i && d == dest) {
-                        w.summary.stores.push((i, dest.clone(), origin.through));
+                    let known = |(o, d): &(Origin, Dest)| o.root == origin.root && d == dest;
+                    if *dest != Dest::Param(i) && !w.summary.stores.iter().any(known) {
+                        w.summary.stores.push((origin, dest.clone()));
                     }
                 }
                 Root::Global(_) => {}
+                Root::Shared(id, _) => {
+                    let (what, through) = (self.shared_name(id), chain(&origin.through));
+                    self.error(span, format!("{what} is shared: an ordinary pointer into it cannot be kept{through}"));
+                }
             }
         }
     }
@@ -865,7 +977,7 @@ impl Checker<'_> {
             && !matches!(e.kind, ExprKind::ArrayLiteral(_) | ExprKind::Repeat(..))
             && matches!(self.ty_of(e, expected), Ty::Array(..))
         {
-            return self.walk_address(w, e);
+            return self.walk_borrow(w, e, writes(expected), e.span);
         }
         match &e.kind {
             ExprKind::Paren(inner) | ExprKind::Try(inner) => self.walk_expr(w, inner, expected),
@@ -890,7 +1002,7 @@ impl Checker<'_> {
                     self.walk_expr(w, bound, Some(&Ty::usize()));
                 }
                 match self.ty_of(base, None) {
-                    Ty::Array(..) => self.walk_address(w, base),
+                    Ty::Array(..) => self.walk_borrow(w, base, writes(expected), e.span),
                     _ => self.walk_expr(w, base, None),
                 }
             }
@@ -1017,7 +1129,7 @@ impl Checker<'_> {
         }
         match base {
             Base::Local(span) => w.points.get(&span).cloned().unwrap_or_default(),
-            Base::Through { origins, .. } => origins,
+            Base::Through { origins, .. } => loaded(w, origins),
             // A global holds pointers to static memory only.
             Base::Global(_) | Base::Static => Vec::new(),
         }
@@ -1046,7 +1158,7 @@ impl Checker<'_> {
                 if let ExprKind::Member(base, _) = &callee.kind {
                     match builtin {
                         // A view of the string itself.
-                        Builtin::Text => return self.walk_address(w, base),
+                        Builtin::Text => return self.walk_borrow(w, base, false, e.span),
                         Builtin::Equals(_) | Builtin::CharFn(_) => {
                             self.walk_expr(w, base, None);
                             for arg in args {
@@ -1169,8 +1281,17 @@ impl Checker<'_> {
         let mut given: Vec<Origins> = Vec::new();
         if let Some(base) = receiver {
             let first = info.params.first().map(|p| p.ty.clone()).unwrap_or(Ty::Unknown);
-            let by_address = matches!(first, Ty::Pointer(_)) && !matches!(self.ty_of(base, None), Ty::Pointer(_));
-            given.push(if by_address { self.walk_address(w, base) } else { self.walk_expr(w, base, Some(&first)) });
+            given.push(match (&first, self.ty_of(base, None)) {
+                (Ty::Pointer(to), Ty::Pointer(from)) if from.shared && !to.shared => {
+                    let origins = self.walk_expr(w, base, Some(&first));
+                    let what = if to.access.writes() { Use::ReadWrite } else { Use::Read };
+                    self.record_several(w, &Base::Through { origins, shared: true }, what, e.span);
+                    vec![Origin { root: Root::Shared(None, w.critical_depth), through: Vec::new() }]
+                }
+                (_, Ty::Pointer(_)) => self.walk_expr(w, base, Some(&first)),
+                (Ty::Pointer(to), _) => self.walk_borrow(w, base, to.access.writes(), e.span),
+                _ => self.walk_expr(w, base, Some(&first)),
+            });
         }
         let mut bound: HashMap<String, Ty> = HashMap::new();
         let mut values = Vec::new();
@@ -1216,9 +1337,15 @@ impl Checker<'_> {
                 })
                 .collect()
         };
-        for (i, dest, through) in &summary.stores {
-            let Some(origins) = given.get(*i) else { continue };
-            let origins = if external { origins.clone() } else { via(origins, through) };
+        // What an origin in the function is here, from the argument given.
+        let here = |w: &Walk, root: &Root| match root {
+            Root::Param(i) => given.get(*i).cloned(),
+            Root::Held(i) => given.get(*i).map(|origins| loaded(w, origins.clone())),
+            _ => None,
+        };
+        for (origin, dest) in &summary.stores {
+            let Some(origins) = here(w, &origin.root) else { continue };
+            let origins = if external { origins } else { via(&origins, &origin.through) };
             match dest {
                 Dest::Param(j) => {
                     if let Some(into) = given.get(*j).cloned() {
@@ -1230,9 +1357,9 @@ impl Checker<'_> {
         }
         // A pointer received from C is trusted as static memory.
         let mut result = Vec::new();
-        for (i, through) in &summary.returns {
-            if let Some(origins) = given.get(*i) {
-                add(&mut result, via(origins, through));
+        for origin in &summary.returns {
+            if let Some(origins) = here(w, &origin.root) {
+                add(&mut result, via(&origins, &origin.through));
             }
         }
         result
@@ -1305,6 +1432,7 @@ impl Checker<'_> {
             locals: HashMap::new(),
             points: HashMap::new(),
             critical: 0,
+            critical_depth: 0,
             last: false,
             changed: false,
             summary: Summary::default(),

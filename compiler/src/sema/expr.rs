@@ -1824,7 +1824,7 @@ impl Checker<'_> {
                     self.error(e.span, message);
                 }
                 let access = if v.place == Some(false) { Access::In } else { Access::ReadWrite };
-                let shared = matches!(&inner.kind, ExprKind::Name(n) if self.is_shared_global(n));
+                let shared = self.is_shared_place(inner);
                 let mut ty = Ty::pointer(v.ty, access);
                 if shared && let Ty::Pointer(p) = &mut ty {
                     Rc::make_mut(p).shared = true;
@@ -1867,13 +1867,21 @@ impl Checker<'_> {
             _ => false,
         }
     }
-
-    fn is_shared_global(&self, name: &str) -> bool {
-        if self.lookup_binding(name).is_some() {
-            return false;
+    /// Whether a place is shared data, or a part of some: its address is a
+    /// shared pointer.
+    fn is_shared_place(&mut self, e: &Expr) -> bool {
+        if let Some(id) = self.global_named(e) {
+            return self.decls[id].decl.qualifiers.shared;
         }
-        match self.lookup_item(self.ctx.module, name) {
-            Some(Item::Decl(id)) => self.decls[id].decl.qualifiers.shared,
+        match &e.kind {
+            ExprKind::Paren(inner) => self.is_shared_place(inner),
+            ExprKind::Unary(UnaryOp::Deref, base)
+            | ExprKind::Member(base, _)
+            | ExprKind::NamedMember(base, _)
+            | ExprKind::Index(base, _) => match self.ty_of(base, None) {
+                Ty::Pointer(p) | Ty::Slice(p) => p.shared,
+                _ => self.is_shared_place(base),
+            },
             _ => false,
         }
     }

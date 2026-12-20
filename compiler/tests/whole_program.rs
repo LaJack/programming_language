@@ -224,3 +224,68 @@ fn before_main() {
     ok(&map("region(\"flash\") void f() { } void early_init() { f(); }"));
     rejects(&map("region(\"ram\") void f() { } void early_init() { f(); }"), "f is placed in RAM");
 }
+
+/// A function called on shared data, or a slice of it, uses it for as long
+/// as the call lasts, or the slice.
+#[test]
+fn shared_data_borrowed() {
+    let types = "padded struct V { u32[4] s; usize n; str[2] names;
+            u32[] all(inout V* self) { return self.s[0..self.n]; } in u32[] seen(in V* self) { return self.s[0..self.n]; }
+            void push(inout V* self, u32 x) { self.s[self.n] = x; self.n += 1; } usize length(in V* self) { return self.n; }
+            str name(in V* self) { return self.names[0]; } }
+        shared V q = V { s = [0; 4], n = 0, names = [\"a\", \"b\"] }; u32 sum(in u32[] x) { return x[0]; } interrupt(1) void tick() { q.push(1); }";
+    let main = |code: &str| format!("{types} never main() {{ {code} loop {{ }} }}");
+    let rejects = |code: &str, message: &str| rejects(&main(code), message);
+    let ok = |code: &str| ok(&main(code));
+    ok(
+        "critical { q.push(2); usize n = q.length(); for (u32 x : q.seen()) { } in u32[] part = q.s[1..]; u32 s = sum(q.s); }",
+    );
+    rejects("q.push(2);", "tick can preempt this read-modify-write of q");
+    rejects("usize n = q.length();", "tick can write q during this read");
+    rejects("u32 s = sum(q.s);", "tick can write q during this read");
+    rejects("u32 s = sum(q.s[1..]);", "tick can write q during this read");
+    rejects(
+        "in u32[] w = undefined; critical { w = q.seen(); }",
+        "q is shared, and w lives longer than the critical section, through V.seen",
+    );
+    rejects("in u32[] w = undefined; critical { w = q.s[..]; }", "q is shared, and w lives longer");
+    // Nested: the outer section protects it still.
+    ok("critical { mut in u32[] w = q.seen(); critical { w = q.s[..]; } u32 x = w[0]; }");
+    // A pointer held in shared data points to static memory, not into it.
+    ok("str s = undefined; critical { s = q.name(); }");
+    // Through a shared pointer, the variable is not known.
+    let through = |code: &str| format!("{types} void f(inout shared V* p) {{ {code} }} never main() {{ loop {{ }} }}");
+    self::ok(&through("critical { p.push(1); } shared u32* first = &p.s[0]; u32 x = *first;"));
+    self::rejects(&through("p.push(1);"), "a read-modify-write through a shared pointer needs critical");
+    self::rejects(&through("usize n = p.length();"), "a read of several accesses through a shared pointer");
+    self::rejects(
+        &through("in u32[] w = undefined; critical { w = p.seen(); }"),
+        "what a shared pointer points to is shared, and w lives longer than the critical section",
+    );
+    // Neither returned nor kept, even where no critical section is needed.
+    self::rejects(
+        &format!("{types} in u32[] view() {{ return q.seen(); }} never main() {{ loop {{ }} }}"),
+        "the result points into q, which is shared, through V.seen",
+    );
+    self::rejects(
+        &format!(
+            "{types} mut in u32[] kept = [1]; interrupt(1) void other() {{ kept = q.seen(); }} never main() {{ loop {{ }} }}"
+        ),
+        "q is shared: an ordinary pointer into it cannot be kept",
+    );
+}
+
+/// What a pointer held in a structure points to, not the structure.
+#[test]
+fn pointers_held() {
+    let types = "struct S { in u32* p; } in u32* held(in S* s) { return s.p; } u32 g = 1; mut in u32* kept = &g;
+        void keep(in S* s) { kept = s.p; } in S* same(in S* s) { return s; }";
+    let program = |code: &str| format!("{types} {code} never main() {{ loop {{ }} }}");
+    ok(&program("in u32* f() { S s = S { p = &g }; return held(&s); }"));
+    ok(&program("in u32* f() { S s = S { p = &g }; in S* t = &s; return t.p; }"));
+    ok(&program("void f() { S s = S { p = &g }; keep(&s); }"));
+    rejects(&program("in u32* f() { u32 x = 1; S s = S { p = &x }; return held(&s); }"), "the result points into x");
+    rejects(&program("in u32* f() { u32 x = 1; S s = S { p = &x }; return same(&s).p; }"), "x ends with f");
+    rejects(&program("void f() { u32 x = 1; S s = S { p = &x }; keep(&s); }"), "x would be stored in kept, a global");
+    rejects(&program("in S* f() { S s = S { p = &g }; return same(&s); }"), "the result points into s");
+}

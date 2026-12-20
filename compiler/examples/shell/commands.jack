@@ -27,7 +27,7 @@ public comptime Command[8] table = [
 
 void help(in parse.Words* words) {
     for (Command command : table) {
-        std.io.stdout.print(f"  {command.name} {command.arguments}: {command.about}\n");
+        std.io.stdout.print(f"  {command.name:8}{command.arguments:18}{command.about}\n");
     }
 }
 

@@ -1292,7 +1292,7 @@ never main() {
     loop { }
 }
 ---
-main.jack:4:28: error: `q` is not a format option of an integer literal, which takes a width such as `08`, then `x` or `b`
+main.jack:4:28: error: `q` is not a format option of an integer literal, which takes a width such as `8`, or `08` for zeros, then `x` or `b`
       std.io.stdout.print(f"{5:q}");
                              ^
 
@@ -1923,3 +1923,51 @@ never main() {
 main.jack:6:25: error: the error of c.run is not handled: use try or catch
       for (C c : table) { c.run(1); }
                           ^^^^^^^^
+
+=== width of zeros for text
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    str s = "a"; std.io.stdout.print(f"{s:08}");
+    loop { }
+}
+---
+main.jack:4:41: error: `08` is not a format option of str, which takes a width such as `8`
+      str s = "a"; std.io.stdout.print(f"{s:08}");
+                                          ^
+
+=== width too large
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    std.io.stdout.print(f"{5:100}");
+    loop { }
+}
+---
+main.jack:4:28: error: a width is at most 64
+      std.io.stdout.print(f"{5:100}");
+                             ^
+
+=== decimals of an integer
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    std.io.stdout.print(f"{5:8.2}");
+    loop { }
+}
+---
+main.jack:4:28: error: `8.2` is not a format option of an integer literal, which takes a width such as `8`, or `08` for zeros, then `x` or `b`
+      std.io.stdout.print(f"{5:8.2}");
+                             ^
+
+=== width counted in a string
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u8 x = 1; string(8) s = string(8).format(f"{x:10}");
+    loop { }
+}
+---
+main.jack:4:29: error: needs up to 10 bytes, and string(8) holds 8
+      u8 x = 1; string(8) s = string(8).format(f"{x:10}");
+                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^

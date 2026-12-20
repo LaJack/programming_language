@@ -1612,32 +1612,31 @@ impl Checker<'_> {
             let saved = self.diags.len();
             let value = self.fold(expr, None);
             self.diags.truncate(saved);
-            let digits: String = options.chars().take_while(char::is_ascii_digit).collect();
-            let width: u64 = digits.parse().unwrap_or(0);
-            let base = &options[digits.len()..];
+            // What cannot be read is reported already.
+            let parsed = super::options::FormatOptions::parse(options).unwrap_or_default();
+            let width = parsed.width as u64;
+            let zeros = if parsed.zeros { width } else { 0 };
             let bound = match (self.quiet_value_type(expr), value) {
                 (Ty::Int { .. } | Ty::IntLiteral, Const::Int(v)) if options.is_empty() => v.to_string().len() as u64,
                 (Ty::Int { signed, bits }, _) => {
-                    let most = match base {
-                        "x" => bits as u64 / 4,
-                        "b" => bits as u64,
+                    let most = match parsed.base {
+                        Some('x') => bits as u64 / 4,
+                        Some(_) => bits as u64,
                         _ => (if signed { 1u128 << (bits - 1) } else { (1u128 << bits) - 1 }).to_string().len() as u64,
                     };
-                    (most + signed as u64).max(width)
+                    most + signed as u64
                 }
-                (Ty::Bits(n), _) => match base {
-                    "x" => (n as u64).div_ceil(4).max(width),
-                    "b" => (n as u64).max(width),
-                    _ => 2 + (n as u64).div_ceil(4).max(width),
+                (Ty::Bits(n), _) => match parsed.base {
+                    Some('x') => (n as u64).div_ceil(4),
+                    Some(_) => n as u64,
+                    None => 2 + (n as u64).div_ceil(4).max(zeros),
                 },
                 // The shortest form has at most 17 digits; with a number of
                 // decimals, every digit of the integer part.
-                (Ty::Float { exponent, .. }, _) => {
-                    match options.strip_prefix('.').and_then(|d| d.parse::<u64>().ok()) {
-                        Some(decimals) => 3 + (1u64 << (exponent - 1)) * 30103 / 100_000 + 1 + decimals,
-                        None => 24,
-                    }
-                }
+                (Ty::Float { exponent, .. }, _) => match parsed.decimals {
+                    Some(decimals) => 3 + (1u64 << (exponent - 1)) * 30103 / 100_000 + 1 + decimals as u64,
+                    None => 24,
+                },
                 (Ty::Bool, _) => 5,
                 (Ty::Char, _) => 1,
                 (Ty::StringN(n), _) => n,
@@ -1653,7 +1652,8 @@ impl Checker<'_> {
                 }
                 _ => return,
             };
-            longest += bound;
+            // A width is a least length.
+            longest += bound.max(width);
         }
         if longest > capacity {
             self.error(span, format!("needs up to {longest} bytes, and string({capacity}) holds {capacity}"));

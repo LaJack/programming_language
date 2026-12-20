@@ -456,8 +456,10 @@ From `compiler/`:
   - Interrupts left as in the `default` table are not enabled: one raised by
     what a firmware left running would fire forever.
   - `hypervisor_call` and `secure_monitor_call`, to reset the board.
-  - Seen, and left for a decision: formatted text has no width for a `str`, to
-    line up columns; reading an address where nothing answers stops the
-    program, as any fault does.
+  - Placeholders take a width, for text too (`{name:10}`): spaces after text
+    and before numbers, zeros with `08` (`sema/options.rs`). `{x:8}` padded
+    with zeros before. tests/programs/widths compares with Python.
+  - Reading an address where nothing answers stops the program, as any fault
+    does; kept so for now.
 - Next: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

@@ -3657,54 +3657,68 @@ impl Checker<'_> {
             ty => ty,
         };
         let v = if matches!(ty, Ty::StringN(_)) { String::new() } else { self.gen_expr(g, expr, Some(&ty))? };
-        let options = options.unwrap_or("");
-        if let Ty::Float { exponent, mantissa } = &ty {
-            let decimals = match options {
-                "" => "-1".to_string(),
-                _ => match options.strip_prefix('.').map(str::parse::<u32>) {
-                    Some(Ok(n)) if n <= 99 => n.to_string(),
-                    _ => return unsupported(expr.span, format!("the format option {options}")),
-                },
-            };
-            let bits = match exponent {
-                5 => format!("jack_f16_bits({v})"),
-                8 => format!("jack_f32_bits({v})"),
-                _ => format!("jack_f64_bits({v})"),
-            };
-            return Ok(format!(
-                "{{ uint8_t jack_d[440]; {sink}(jack_slice){{jack_d, jack_fmt_float(jack_d, {bits}, {exponent}, {mantissa}, {decimals})}}); }} "
-            ));
-        }
-        let digits: String = options.chars().take_while(|c| c.is_ascii_digit()).collect();
-        let width: u32 = digits.parse().unwrap_or(0);
-        let base = match &options[digits.len()..] {
-            "" => None,
-            "x" => Some(16),
-            "b" => Some(2),
-            other => return unsupported(expr.span, format!("the format option {other}")),
+        let text = options.unwrap_or("");
+        let Some(options) = super::options::FormatOptions::parse(text) else {
+            return unsupported(expr.span, format!("the format option {text}"));
         };
-        let buffer = "uint8_t jack_d[72];";
+        let (width, zeros) = (options.width, if options.zeros { options.width } else { 0 });
+        // A number goes after its padding, so that digits line up; text
+        // before it.
+        let number = |digits: String, room: u32| {
+            if width == 0 || options.zeros {
+                return format!("{{ uint8_t jack_d[{room}]; {sink}(jack_slice){{jack_d, {digits}}}); }} ");
+            }
+            format!(
+                "{{ uint8_t jack_d[{room}]; jack_slice jack_n = {{jack_d, {digits}}}; \
+                 jack_slice jack_p = jack_padding(jack_n.len, {width}); if (jack_p.len) {sink}jack_p); {sink}jack_n); }} "
+            )
+        };
+        let padded = |text: String| {
+            if width == 0 {
+                return format!("{sink}{text}); ");
+            }
+            format!(
+                "{{ jack_slice jack_n = {text}; {sink}jack_n); \
+                 jack_slice jack_p = jack_padding(jack_n.len, {width}); if (jack_p.len) {sink}jack_p); }} "
+            )
+        };
+        let base = match options.base {
+            Some('x') => Some(16),
+            Some(_) => Some(2),
+            None => None,
+        };
         Ok(match &ty {
+            Ty::Float { exponent, mantissa } => {
+                let decimals = options.decimals.map_or(-1, |d| d as i32);
+                let bits = match exponent {
+                    5 => format!("jack_f16_bits({v})"),
+                    8 => format!("jack_f32_bits({v})"),
+                    _ => format!("jack_f64_bits({v})"),
+                };
+                number(format!("jack_fmt_float(jack_d, {bits}, {exponent}, {mantissa}, {decimals})"), 440)
+            }
             Ty::Int { signed, .. } => {
                 let f = if *signed { "jack_fmt_i(jack_d, (int64_t)" } else { "jack_fmt_u(jack_d, (uint64_t)" };
-                format!("{{ {buffer} {sink}(jack_slice){{jack_d, {f}({v}), {}, {width})}}); }} ", base.unwrap_or(10))
+                number(format!("{f}({v}), {}, {zeros})", base.unwrap_or(10)), 72)
             }
-            Ty::Bits(_) => {
-                let prefix = if base.is_none() { format!("{sink}{}); ", slice_literal(b"0x")) } else { String::new() };
-                format!(
-                    "{{ {prefix}{buffer} {sink}(jack_slice){{jack_d, jack_fmt_u(jack_d, (uint64_t)({v}), {}, {width})}}); }} ",
-                    base.unwrap_or(16)
-                )
-            }
-            Ty::Bool => format!("{{ {sink}({v}) ? {} : {}); }} ", slice_literal(b"true"), slice_literal(b"false")),
-            Ty::Char => format!("{{ uint8_t jack_c = {v}; {sink}(jack_slice){{&jack_c, 1}}); }} "),
+            Ty::Bits(_) => match base {
+                Some(base) => number(format!("jack_fmt_u(jack_d, (uint64_t)({v}), {base}, {zeros})"), 72),
+                None => number(
+                    format!(
+                        "(jack_d[0] = '0', jack_d[1] = 'x', 2 + jack_fmt_u(jack_d + 2, (uint64_t)({v}), 16, {zeros}))"
+                    ),
+                    72,
+                ),
+            },
+            Ty::Bool => padded(format!("(({v}) ? {} : {})", slice_literal(b"true"), slice_literal(b"false"))),
+            Ty::Char => format!("{{ uint8_t jack_c = {v}; {}}} ", padded("(jack_slice){&jack_c, 1}".into())),
             Ty::StringN(_) => {
                 let text = ast::Ident { name: "text".into(), span: expr.span };
                 let callee = Expr { kind: ExprKind::Member(Box::new(expr.clone()), text), span: expr.span };
                 let call = Expr { kind: ExprKind::Call(Box::new(callee), Vec::new()), span: expr.span };
-                format!("{sink}{}); ", self.gen_expr(g, &call, None)?)
+                padded(self.gen_expr(g, &call, None)?)
             }
-            Ty::Str => format!("{sink}{v}); "),
+            Ty::Str => padded(v),
             Ty::Named(id) if self.types[*id].kind == TypeKind::Enum => {
                 let id = *id;
                 let names: Vec<String> = self.members(id).iter().map(|m| m.name.clone().unwrap_or_default()).collect();
@@ -3713,9 +3727,12 @@ impl Checker<'_> {
                 let mut cases = String::new();
                 for (i, name) in names.iter().enumerate() {
                     let raw = if backed { values.get(i).copied().flatten().unwrap_or(0) } else { i as i128 };
-                    let _ = write!(cases, "if (jack_x == {raw}) {sink}{}); ", slice_literal(name.as_bytes()));
+                    let _ = write!(cases, "if (jack_x == {raw}) jack_e = {}; ", slice_literal(name.as_bytes()));
                 }
-                format!("{{ uint64_t jack_x = (uint64_t)({v}); {cases}}} ")
+                format!(
+                    "{{ uint64_t jack_x = (uint64_t)({v}); jack_slice jack_e = {{0, 0}}; {cases}{}}} ",
+                    padded("jack_e".into())
+                )
             }
             _ => return unsupported(expr.span, format!("formatting {}", self.show(&ty))),
         })

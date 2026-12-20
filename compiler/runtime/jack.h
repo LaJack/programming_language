@@ -255,6 +255,12 @@ static inline JACK_UNUSED uintptr_t jack_fmt_i(uint8_t *buf, int64_t v, unsigned
 
 /* Adds text at the end of a buffer that is large enough: the compiler
  * checked it. */
+/* The spaces that complete a text to a width, of 64 at most. */
+static inline JACK_UNUSED jack_slice jack_padding(uintptr_t length, uintptr_t width) {
+    static const char spaces[] = "                                                                ";
+    return (jack_slice){(uint8_t *)spaces, length < width ? width - length : 0};
+}
+
 static inline JACK_UNUSED void jack_append(jack_slice *buffer, jack_slice text) {
     __builtin_memcpy(buffer->ptr + buffer->len, text.ptr, text.len);
     buffer->len += text.len;

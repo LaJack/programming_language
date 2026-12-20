@@ -194,8 +194,8 @@ fn shell_session() {
         let long = format!("{} \n", "x".repeat(75));
         let expected = [
             "Jack shell",
-            "help : list",
-            "off : turn",
+            "help                      list",
+            "off                       turn",
             "a b \n",
             "nope is not a command",
             "usage: sleep MS",

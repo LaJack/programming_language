@@ -16,6 +16,7 @@ pub mod flow;
 mod hints;
 mod layout;
 mod mutability;
+mod options;
 mod program;
 mod reflect;
 mod resolve;

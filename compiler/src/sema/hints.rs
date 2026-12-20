@@ -2,6 +2,7 @@
 //! spelling of another language's word, a conversion.
 
 use super::expr::Val;
+use super::options::FormatOptions;
 use super::ty::{self, Const, Ty, TypeId};
 use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
 use crate::ast::{DeclKind, Expr, ExprKind};
@@ -311,18 +312,19 @@ impl Checker<'_> {
     /// strings").
     pub fn placeholder_error(&mut self, ty: &Ty, options: &str) -> Option<String> {
         let shown = self.show(ty);
-        let number = |digits: &str| digits.bytes().all(|b| b.is_ascii_digit());
+        let parsed = FormatOptions::parse(options);
+        let fits = |test: fn(FormatOptions) -> bool| parsed.is_some_and(test);
         let (allowed, valid) = match ty {
             Ty::Int { .. } | Ty::IntLiteral | Ty::Bits(_) => {
-                ("a width such as `08`, then `x` or `b`", number(options.strip_suffix(['x', 'b']).unwrap_or(options)))
+                ("a width such as `8`, or `08` for zeros, then `x` or `b`", fits(|o| o.decimals.is_none()))
             }
-            Ty::Float { .. } | Ty::FloatLiteral => (
-                "a number of decimals such as `.3`",
-                options.is_empty()
-                    || options.strip_prefix('.').is_some_and(|d| !d.is_empty() && d.len() < 3 && number(d)),
-            ),
-            Ty::Bool | Ty::Char | Ty::Str | Ty::StringN(_) => ("no option", options.is_empty()),
-            Ty::Named(id) if self.types[*id].kind == TypeKind::Enum => ("no option", options.is_empty()),
+            Ty::Float { .. } | Ty::FloatLiteral => {
+                ("a width such as `8`, then decimals such as `.3`", fits(|o| !o.zeros && o.base.is_none()))
+            }
+            Ty::Bool | Ty::Char | Ty::Str | Ty::StringN(_) => ("a width such as `8`", fits(FormatOptions::is_width)),
+            Ty::Named(id) if self.types[*id].kind == TypeKind::Enum => {
+                ("a width such as `8`", fits(FormatOptions::is_width))
+            }
             Ty::Pointer(_) | Ty::Slice(_) | Ty::Array(..) | Ty::Named(_) | Ty::Function(_) => {
                 let what = match ty {
                     Ty::Pointer(_) => "write what it points to, with `*`, or its address, with `usize.from`",
@@ -333,6 +335,10 @@ impl Checker<'_> {
             }
             _ => return None,
         };
+        let width: u32 = options.chars().take_while(char::is_ascii_digit).collect::<String>().parse().unwrap_or(0);
+        if width > super::options::WIDEST {
+            return Some(format!("a width is at most {}", super::options::WIDEST));
+        }
         (!valid).then(|| format!("`{options}` is not a format option of {shown}, which takes {allowed}"))
     }
 

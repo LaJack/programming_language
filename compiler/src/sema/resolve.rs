@@ -51,10 +51,28 @@ impl Checker<'_> {
                 TypeSuffix::Pointer => Ty::Pointer(Rc::new(pointer(qualifiers, ty))),
                 TypeSuffix::Slice => Ty::Slice(Rc::new(pointer(qualifiers, ty))),
                 TypeSuffix::Array(length) => {
+                    // What it names is declared, and is a value.
+                    let size = self.value_of(length, Some(&Ty::usize())).ty;
+                    if !size.is_unknown() && !size.is_integer() && size != Ty::Type {
+                        let shown = self.show(&size);
+                        self.error(length.span, format!("an array's size is an integer, not {shown}"));
+                        return Ty::Unknown;
+                    }
                     match self.comptime_eval(length, Some(&Ty::usize()), "array size must be known at compile time") {
                         Const::Int(n) if n >= 0 => {
                             self.check_array_element(&ty, t.span);
                             Ty::Array(Rc::new(ty), n as u64)
+                        }
+                        Const::Type(_) | Const::Bool(_) | Const::Str(_) | Const::Float(_) | Const::Int(_) => {
+                            self.error(
+                                length.span,
+                                if matches!(size, Ty::Type) {
+                                    "an array's size is an integer, not a type"
+                                } else {
+                                    "an array's size is not negative"
+                                },
+                            );
+                            Ty::Unknown
                         }
                         _ => Ty::Unknown,
                     }
@@ -94,10 +112,10 @@ impl Checker<'_> {
     pub fn type_of_expr(&mut self, e: &Expr) -> Ty {
         match self.check_expr(e, None) {
             super::expr::Val::Type(ty) => ty,
-            super::expr::Val::Unknown | super::expr::Val::Module(_) => Ty::Unknown,
+            super::expr::Val::Unknown | super::expr::Val::Module(ModRef::Unknown) => Ty::Unknown,
             super::expr::Val::Generic(decl) => {
-                let name = decl_name(&self.decls[decl].decl).map(|n| n.name.clone()).unwrap_or_default();
-                self.error(e.span, format!("{name} takes comptime arguments"));
+                let message = self.arguments_meant(decl, 0).unwrap_or_default();
+                self.error(e.span, message);
                 Ty::Unknown
             }
             super::expr::Val::Value(v) if v.ty.is_unknown() => Ty::Unknown,
@@ -108,7 +126,22 @@ impl Checker<'_> {
             }
             super::expr::Val::Const(_, Const::Unknown) => Ty::Unknown,
             _ => {
-                self.error(e.span, "not a type");
+                let shown = super::flow::render(e);
+                let message = match &e.kind {
+                    ExprKind::Name(n) if matches!(n.as_str(), "int" | "uint") => {
+                        let short = &n[..n.len() - 2];
+                        format!("{n} takes a width, as in `{n}(32)`, or `{short}32` for short")
+                    }
+                    ExprKind::Name(n) if n == "float" => {
+                        "float takes its format; `f32` and `f64` are the usual ones".into()
+                    }
+                    ExprKind::Name(n) if n == "string" => {
+                        "string takes a capacity, as in `string(16)`; text that does not change is a `str`".into()
+                    }
+                    ExprKind::Name(n) if n == "bits" => "bits takes a width, as in `bits(8)`, or `b8` for short".into(),
+                    _ => format!("{shown} is not a type"),
+                };
+                self.error(e.span, message);
                 Ty::Unknown
             }
         }
@@ -279,7 +312,10 @@ impl Checker<'_> {
         let DeclKind::Function { returns, params, .. } = &decl.kind else {
             return FnInfo { params: Vec::new(), returns: Ty::Unknown };
         };
-        self.in_ctx(ctx, |c| {
+        if !self.starts_resolving(id) {
+            return FnInfo { params: Vec::new(), returns: Ty::Unknown };
+        }
+        let info = self.in_ctx(ctx, |c| {
             c.ctx.scopes.push(HashMap::new());
             let mut infos = Vec::new();
             for param in params {
@@ -295,7 +331,22 @@ impl Checker<'_> {
             }
             let returns = c.resolve_type(returns);
             FnInfo { params: infos, returns }
-        })
+        });
+        self.resolving.pop();
+        info
+    }
+
+    /// Starts resolving the types a declaration names; false, after
+    /// reporting it, when they lead back to the declaration.
+    pub fn starts_resolving(&mut self, id: DeclId) -> bool {
+        if self.resolving.contains(&id) {
+            if let Some(name) = decl_name(&self.decls[id].decl).cloned() {
+                self.error(name.span, format!("the type of {} names {} itself", name.name, name.name));
+            }
+            return false;
+        }
+        self.resolving.push(id);
+        true
     }
 
     /// The declared type of a global, or of a comptime constant in a type.
@@ -342,7 +393,16 @@ impl Checker<'_> {
             }
             ("float", Some(e), Some(m)) => Ty::Float { exponent: e as u32, mantissa: m as u32 },
             ("string", Some(n), _) => Ty::StringN(n),
-            _ => Ty::Unknown,
+            _ if args.contains(&Const::Unknown) => Ty::Unknown,
+            _ => {
+                let takes = match name {
+                    "string" => "a capacity in bytes, as in `string(16)`",
+                    "float" => "the bits of its exponent and of its mantissa, as in `float(8, 23)`",
+                    _ => "a width in bits, as in `bits(12)` or `uint(32)`",
+                };
+                self.error(span, format!("{name} takes {takes}"));
+                Ty::Unknown
+            }
         }
     }
 }

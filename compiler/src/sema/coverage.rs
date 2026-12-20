@@ -29,6 +29,10 @@ impl Checker<'_> {
     /// the errors the call can produce.
     pub fn check_coverage(&mut self, m: &Match, scrutinee: &Ty, caught: Option<&Errs>) -> bool {
         let has_else = m.arms.iter().any(|a| a.patterns.is_empty());
+        let after = m.arms.iter().skip_while(|a| !a.patterns.is_empty()).nth(1);
+        if let Some(arm) = after {
+            self.error(arm.span, "this arm is never reached: `else` comes last");
+        }
         let domain = match (scrutinee, caught) {
             (_, Some(errs)) if !errs.unknown => Domain::Members(errs.items.clone()),
             (_, Some(_)) => return true,
@@ -135,7 +139,7 @@ impl Checker<'_> {
         if next <= high {
             let end = covered_end(m, next, high, self, ty).unwrap_or(high);
             let shown = self.interval_text(next, end, high, ty);
-            self.error(closing, format!("{shown} is not covered"));
+            self.error(closing, format!("{shown} is not covered: add an arm for it, or `else`"));
             return Some(false);
         }
         Some(true)
@@ -191,7 +195,7 @@ impl Checker<'_> {
         }
         if let Some(missing) = universe.iter().find(|u| !covered.contains(u)) {
             let shown = self.member_text(*missing);
-            self.error(closing, format!("{shown} is not covered"));
+            self.error(closing, format!("{shown} is not covered: add an arm for it, or `else`"));
             return Some(false);
         }
         Some(true)

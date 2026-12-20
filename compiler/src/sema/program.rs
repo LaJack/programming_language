@@ -329,7 +329,7 @@ impl Checker<'_> {
                                 summary.calls.push(Call { to, span: *span, critical: false });
                             }
                             Some(_) => self.error(name.span, format!("{} is not a function", name.name)),
-                            None => self.undeclared(name.span, &name.name),
+                            None => self.undeclared_name(name.span, &name.name, None),
                         }
                     }
                 }
@@ -648,7 +648,7 @@ impl Checker<'_> {
                 Root::Local(span) => {
                     let Some(local) = w.locals.get(&span) else { continue };
                     let message = if origin.through.is_empty() {
-                        format!("{} ends with {}", local.name, w.name)
+                        format!("{} ends with {}, and the pointer returned outlives it", local.name, w.name)
                     } else {
                         let through = chain(&origin.through);
                         format!("the result points into {}, a local of {}{through}", local.name, w.name)

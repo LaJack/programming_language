@@ -72,14 +72,18 @@ impl Checker<'_> {
                     LocalKind::Param => "a parameter is immutable; copy it into a mut local".to_string(),
                     LocalKind::LoopVar => format!("{name} is a loop variable: it is immutable"),
                     LocalKind::Binding => format!("{name} is a match binding: it is immutable"),
-                    LocalKind::Local => format!("{name} is not mut"),
+                    LocalKind::Local => format!("{name} is not mut: only a variable declared `mut` changes"),
                 }),
                 Some(_) => Err(format!("{name} is a comptime parameter")),
                 None => match self.lookup_item(self.ctx.module, name) {
                     Some(Item::Decl(id)) => match &self.decls[id].decl.kind {
                         DeclKind::Var { .. } => {
                             let q = &self.decls[id].decl.qualifiers;
-                            if q.mutable || q.shared { Ok(()) } else { Err(format!("{name} is not mut")) }
+                            if q.mutable || q.shared {
+                                Ok(())
+                            } else {
+                                Err(format!("{name} is not mut: only a variable declared `mut` changes"))
+                            }
                         }
                         _ => Err(format!("{name} cannot be assigned")),
                     },

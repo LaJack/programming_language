@@ -331,7 +331,7 @@ impl Checker<'_> {
                     _ => tracked.name.clone(),
                 };
                 if whole_assigned {
-                    self.error(at, format!("{} is not mut", tracked.name));
+                    self.error(at, format!("{} is not mut: only a variable declared `mut` changes", tracked.name));
                 } else {
                     self.error(at, format!("{shown} is already assigned"));
                 }
@@ -397,7 +397,15 @@ impl Checker<'_> {
     }
 
     /// A `break` or a `continue`: the state leaves through the loop.
-    pub fn flow_jump(&mut self, label: Option<&ast::Ident>, is_break: bool) {
+    pub fn flow_jump(&mut self, label: Option<&ast::Ident>, is_break: bool, span: Span) {
+        let word = if is_break { "break" } else { "continue" };
+        match label {
+            None if self.loops.is_empty() => self.error(span, format!("{word} is not inside a loop")),
+            Some(l) if !self.loops.iter().any(|at| at.label.as_deref() == Some(l.name.as_str())) => {
+                self.error(l.span, format!("no loop around this has the label {}", l.name));
+            }
+            _ => {}
+        }
         if self.flow_live() {
             let target = self
                 .loops

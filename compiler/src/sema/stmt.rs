@@ -39,7 +39,10 @@ impl Checker<'_> {
         } else {
             match self.items[self.ctx.module].get(n) {
                 Some(Item::Module(_)) => self.error(name.span, format!("{n} names an imported module")),
-                Some(Item::Decl(_)) => self.error(name.span, format!("{n} is already declared in this module")),
+                Some(Item::Decl(_)) => {
+                    let at = self.declared_at(self.ctx.module, n);
+                    self.error(name.span, format!("{n} is already declared in this module{at}"))
+                }
                 None if ty::is_language_name(n) => self.error(name.span, format!("{n} is provided by the language")),
                 None => {}
             }
@@ -131,6 +134,10 @@ impl Checker<'_> {
             StmtKind::Assign { target, op, value } => {
                 let (ty, assigned) = self.check_target(target, *op != ast::AssignOp::Assign);
                 self.check_register_write(target);
+                if matches!(self.val_of(target), super::expr::Val::Func { .. } | super::expr::Val::Builtin(_)) {
+                    let name = super::flow::render(target);
+                    self.error(target.span, format!("{name} is a function: it cannot be assigned"));
+                }
                 match op {
                     ast::AssignOp::Assign => {
                         self.expect(value, &ty);
@@ -189,6 +196,19 @@ impl Checker<'_> {
             StmtKind::Return(value) => {
                 let returns = self.ctx.returns.clone();
                 match (value, returns) {
+                    (Some(v), Some(Ty::Never)) => {
+                        self.value_of(v, None);
+                        self.error(stmt.span, "a function declared `never` does not return");
+                    }
+                    (Some(v), Some(Ty::Void)) => {
+                        let saved = self.value_of(v, None).ty;
+                        if matches!(saved, Ty::Void) {
+                            self.error(v.span, "the function returns nothing: call it, then return");
+                        } else if !saved.is_unknown() {
+                            let shown = self.show(&saved);
+                            self.error(v.span, format!("the function returns void, and no value: not {shown}"));
+                        }
+                    }
                     (Some(v), Some(t)) => {
                         self.expect(v, &t);
                     }
@@ -214,8 +234,8 @@ impl Checker<'_> {
                 self.in_defer -= 1;
                 self.flow = saved;
             }
-            StmtKind::Break(label) => self.flow_jump(label.as_ref(), true),
-            StmtKind::Continue(label) => self.flow_jump(label.as_ref(), false),
+            StmtKind::Break(label) => self.flow_jump(label.as_ref(), true, stmt.span),
+            StmtKind::Continue(label) => self.flow_jump(label.as_ref(), false, stmt.span),
             StmtKind::Elided => self.flow_elided(),
         }
     }
@@ -284,7 +304,13 @@ impl Checker<'_> {
                 Ty::Array(of, _) => (Some((**of).clone()), source.place != Some(false)),
                 Ty::Slice(p) => (Some(p.to.clone()), p.access.writes()),
                 Ty::Str => (Some(Ty::Char), false),
-                _ => (None, false),
+                Ty::Unknown | Ty::Param(_) => (None, false),
+                other => {
+                    let shown = self.show(other);
+                    let message = format!("a `for` goes over a range, such as `0..10`, or a slice, not {shown}");
+                    self.error(f.source.span, message);
+                    (None, false)
+                }
             };
             if let Some(element) = element {
                 match &declared {
@@ -398,8 +424,8 @@ impl Checker<'_> {
                     self.check_out_parameters(arm.span);
                     self.flow_stop();
                 }
-                ArmBody::Break(label) => self.flow_jump(label.as_ref(), true),
-                ArmBody::Continue(label) => self.flow_jump(label.as_ref(), false),
+                ArmBody::Break(label) => self.flow_jump(label.as_ref(), true, arm.span),
+                ArmBody::Continue(label) => self.flow_jump(label.as_ref(), false, arm.span),
             }
             if let Some((span, previous)) = narrowed {
                 self.caught.insert(span, previous);
@@ -727,7 +753,10 @@ impl Checker<'_> {
             return;
         }
         match returns {
-            Ty::Never => self.error(closing, format!("{name} returns{when}")),
+            Ty::Never => self.error(
+                closing,
+                format!("{name} returns{when}, but it is declared `never`: end it with a `loop`, or a call that never returns"),
+            ),
             _ if self.flow.uncertain => {}
             Ty::Void | Ty::Unknown | Ty::Param(_) => {}
             _ => self.error(closing, format!("{name} ends without returning a value{when}")),

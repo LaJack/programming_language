@@ -73,7 +73,7 @@ fn generate(
     stack_sizes: &HashMap<String, u64>,
 ) -> Result<Generated, Vec<String>> {
     let platform = if target == ty::HOST { Platform::Host } else { Platform::BareMetal };
-    let output = build_program(files, target, platform, stack_sizes);
+    let output = build_program(files, target, platform, stack_sizes, true);
     match output.c {
         Some(c) if output.errors.is_empty() => Ok(Generated {
             c,
@@ -83,6 +83,18 @@ fn generate(
         }),
         _ => Err(output.errors),
     }
+}
+
+/// Checks the program in `dir`, without generating anything.
+pub fn check(dir: &Path, target: Target) -> Result<(), Vec<String>> {
+    let platform = if target == ty::HOST { Platform::Host } else { Platform::BareMetal };
+    let errors = build_program(&sources(dir)?, target, platform, &HashMap::new(), false).errors;
+    if errors.is_empty() { Ok(()) } else { Err(errors) }
+}
+
+/// The errors of a program given as files, checked for this computer.
+pub fn errors_of(files: &[SourceFile]) -> Vec<String> {
+    build_program(files, ty::HOST, Platform::Host, &HashMap::new(), false).errors
 }
 
 /// A fresh directory for a build's files.

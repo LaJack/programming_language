@@ -130,7 +130,18 @@ impl<'a> Lexer<'a> {
         }
         self.pos += 1;
         let shown = self.bytes[start] as char;
-        self.error(start, self.pos, format!("unexpected character `{shown}`"));
+        let message = match shown {
+            '?' => "there is no `?:`: write `if (condition) a else b`".to_string(),
+            '#' => {
+                // The whole line is the preprocessor's.
+                while self.pos < self.end && self.bytes[self.pos] != b'\n' {
+                    self.pos += 1;
+                }
+                "there is no preprocessor: a module is named with `import`, and `comptime` replaces macros".to_string()
+            }
+            _ => format!("unexpected character `{shown}`"),
+        };
+        self.error(start, self.pos, message);
     }
 
     /// Digits of one base, with `_` only between two digits. Returns false
@@ -269,7 +280,15 @@ impl<'a> Lexer<'a> {
         if self.peek(0) == b'\'' {
             self.pos += 1;
         } else if value.is_some() {
-            self.error(start, self.pos, "a character literal holds one byte: missing `'`");
+            // Text in single quotes is read whole, up to its other quote.
+            let rest = &self.bytes[self.pos..self.end];
+            let word = rest.iter().take_while(|b| !matches!(b, b'\'' | b'\n' | b';' | b',' | b')')).count();
+            if rest.get(word) == Some(&b'\'') {
+                self.pos += word + 1;
+                self.error(start, self.pos, "a character literal holds one byte: text is in double quotes");
+            } else {
+                self.error(start, self.pos, "a character literal holds one byte: missing `'`");
+            }
         } else {
             while self.pos < self.end && !matches!(self.bytes[self.pos], b'\'' | b'\n') {
                 self.pos += 1;
@@ -306,8 +325,9 @@ impl<'a> Lexer<'a> {
     }
 
     /// A string body from its opening quote, at `self.pos`. A line break ends
-    /// the string with an error; to recover, the string runs on to its
-    /// closing quote, so the error spans every line it took.
+    /// the string with an error. When the next line seems to close it, the
+    /// string runs on to its closing quote, so the error spans every line it
+    /// took; otherwise the quote is missing on this line.
     fn string(&mut self, start: usize) -> Vec<u8> {
         self.pos += 1;
         let mut out = Vec::new();
@@ -326,6 +346,11 @@ impl<'a> Lexer<'a> {
                     return out;
                 }
                 b'\n' => {
+                    let next = self.bytes[self.pos + 1..self.end].split(|b| *b == b'\n').next().unwrap_or_default();
+                    if next.iter().filter(|b| **b == b'"').count().is_multiple_of(2) {
+                        self.error(start, self.pos, "a string needs its closing `\"` on the same line");
+                        return out;
+                    }
                     broken = true;
                     self.pos += 1;
                 }
@@ -352,11 +377,15 @@ impl<'a> Lexer<'a> {
     fn format_string(&mut self) {
         let start = self.pos;
         self.pos += 2;
+        let mut unclosed = false;
         let mut parts = Vec::new();
         let mut text = Vec::new();
         loop {
             if self.pos >= self.end || self.bytes[self.pos] == b'\n' {
-                self.error(start, self.pos, "a string ends on its line");
+                // A placeholder that does not end took the closing quote.
+                if !unclosed {
+                    self.error(start, self.pos, "a string needs its closing `\"` on the same line");
+                }
                 break;
             }
             match self.bytes[self.pos] {
@@ -377,8 +406,9 @@ impl<'a> Lexer<'a> {
                         parts.push(FormatPart::Text(String::from_utf8_lossy(&text).into_owned()));
                         text.clear();
                     }
-                    if let Some(part) = self.placeholder() {
-                        parts.push(part);
+                    match self.placeholder() {
+                        Some(part) => parts.push(part),
+                        None => unclosed = true,
                     }
                 }
                 b'}' => {
@@ -417,7 +447,7 @@ impl<'a> Lexer<'a> {
         let mut colon = None;
         loop {
             if self.pos >= self.end || self.bytes[self.pos] == b'\n' {
-                self.error(open, self.pos, "a placeholder needs its closing `}`");
+                self.error(open, self.pos, "a placeholder needs its closing `}`; a brace in the text is written `{{`");
                 return None;
             }
             match self.bytes[self.pos] {
@@ -436,6 +466,10 @@ impl<'a> Lexer<'a> {
                             break;
                         }
                         self.pos += 1;
+                    }
+                    // Unclosed: the line break is for the loop to see.
+                    if self.pos < self.end && self.bytes[self.pos] == b'\n' {
+                        continue;
                     }
                 }
                 _ => {}

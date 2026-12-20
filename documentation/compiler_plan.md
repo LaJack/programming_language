@@ -289,8 +289,6 @@ From `compiler/`:
     with C for the PSCI call and the timers' system registers.
   - The generator reports, as a compile error, what it does not support yet
     (most of it done since, see "Generator gaps").
-  - A parser defect seen on the way: `void out() {}` (`out` is a keyword)
-    reports its error on the next declaration's `public`.
 - **Milestone 7 done** (2026-12-19): whole-program analyses, in
   `sema/program.rs`, and stack bounds in `src/stack.rs`. 110 examples
   complete, no unexpected error, 17 error lines pending, all of them
@@ -422,5 +420,21 @@ From `compiler/`:
   - `&` of a part of a shared variable is now a shared pointer too.
   - The interpreter evaluates slices (`Const::View`, which refers to the array
     where it is), and calls on a comptime constant.
+- **Error messages** (2026-12-20): builds show the column, the line and a
+  caret; `jackc check DIR` checks a program without building it. The parser
+  knows the habits of other languages (`i++`, `->`, casts, `u32 a[4]`,
+  `const`, ...) and says how Jack writes them (`foreign_word`,
+  `foreign_operator`, `almost_a_declaration`); `sema/hints.rs` has the close
+  names, the conversions and the rest.
+  - tests/messages.txt has each mistake with the errors it gives, word for
+    word; JACKC_BLESS=1 rewrites them, to be read before they are kept.
+  - Fixed on the way, found by breaking the test programs at random: a type
+    that names itself overflowed the stack; types, modules and functions used
+    as values, unknown members of built-in types, bad format options and
+    loops over a number reached the generator unreported; clang rejected
+    valid programs such as `x == x`.
+  - Examples state undeclared names on purpose, so those errors are kept apart
+    (`Diagnostic::undeclared`).
+- In the reference and not written yet: `str.from_c`.
 - Next: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

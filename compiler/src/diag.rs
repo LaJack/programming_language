@@ -26,6 +26,8 @@ impl Diagnostic {
         let column = source.column_of(self.span.start);
         let text = source.line_text(line);
         let width = (self.span.end.min(source.line_start(line) + text.len())).saturating_sub(self.span.start).max(1);
+        // Tabs stay tabs, so that the caret is under its text.
+        let before: String = text[..column - 1].chars().map(|c| if c == '\t' { '\t' } else { ' ' }).collect();
         format!(
             "{}:{}:{}: error: {}\n  {}\n  {}{}",
             source.name,
@@ -33,7 +35,7 @@ impl Diagnostic {
             column,
             self.message,
             text,
-            " ".repeat(column - 1),
+            before,
             "^".repeat(width)
         )
     }

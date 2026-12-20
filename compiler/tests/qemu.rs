@@ -221,7 +221,7 @@ fn stack_bounds() {
     let main = "never main() { work(); loop { } }";
     assert_eq!(build_error(&format!("{map} {work} assert(@work.stack_size >= 4096); {main}"), ""), "");
     let error = build_error(&format!("{map} {work} assert(@work.stack_size < 4096); {main}"), "");
-    assert!(error.contains("main.jack:1: error: the assertion is false"), "{error}");
+    assert!(error.contains("main.jack:1:167: error: the assertion is false"), "{error}");
     // The program's whole stack fits in its region.
     let small = "import qemu_virt; comptime std.layout.Memory memory = std.layout.Memory { regions = [ \
         std.layout.Region { name = \"ram\", origin = 0x4010_0000, size = 1024 * 1024, kind = std.layout.RegionKind.read_write }, \

@@ -13,6 +13,7 @@ pub mod eval;
 mod expr;
 pub mod failures;
 pub mod flow;
+mod hints;
 mod layout;
 mod mutability;
 mod program;
@@ -27,7 +28,7 @@ use std::rc::Rc;
 use crate::ast::{self, Decl, DeclKind, Module, Stmt, StmtKind};
 use crate::diag::Diagnostic;
 use crate::parser::{Mode, parse};
-use crate::source::Span;
+use crate::source::{Source, Span};
 pub use resolve::int_value;
 use ty::{Const, Ty, TypeId};
 
@@ -91,12 +92,14 @@ pub struct BuildOutput {
 /// Builds a program for a target: checks it, then generates C. The files
 /// are concatenated, so that spans are unique; each error names its file.
 /// `stack_sizes` is empty until the code exists; a second build with them
-/// checks the assertions on `@f.stack_size`.
+/// checks the assertions on `@f.stack_size`. Without `generate`, the program
+/// is only checked.
 pub fn build_program(
     files: &[SourceFile],
     target: ty::Target,
     platform: cgen::Platform,
     stack_sizes: &HashMap<String, u64>,
+    generate: bool,
 ) -> BuildOutput {
     ty::set_target(target);
     // The standard library comes first, and its files are read like the
@@ -119,7 +122,8 @@ pub fn build_program(
     let mut diags = Vec::new();
     let mut modules = Vec::new();
     for ((name, _, _), (start, end)) in files.iter().zip(&ranges) {
-        let ast = parse(&text, *start, *end, Mode::Module, &mut diags);
+        // Without the line break added, so that its end is in the file.
+        let ast = parse(&text, *start, *end - 1, Mode::Module, &mut diags);
         modules.push(ModuleInput { name: name.to_string(), ast, snippet: false });
     }
     let mut c = None;
@@ -134,8 +138,13 @@ pub fn build_program(
         checker.stack_sizes = stack_sizes.clone();
         checker.collect();
         checker.check_all();
+        if !checker.items[root].contains_key("main") {
+            let start = ranges[root].0;
+            checker.error(Span { start, end: start }, "the root module declares no main: add `never main() { ... }`");
+        }
         measured = checker.measured.iter().map(|(id, _)| checker.plain_c_name(*id)).collect();
-        if checker.diags.is_empty()
+        if generate
+            && checker.diags.is_empty()
             && let Some((code, script)) = checker.generate(platform)
         {
             c = Some(code);
@@ -144,14 +153,20 @@ pub fn build_program(
         }
     }
     ty::set_target(ty::REFERENCE);
+    // In the order of the files, one per place.
+    diags.sort_by_key(|d| d.span.start);
+    diags.dedup_by(|b, a| a.span == b.span && a.message == b.message);
+    let mut sources: Vec<Option<Source>> = files.iter().map(|_| None).collect();
     let errors = diags
         .iter()
         .map(|d| {
-            let index = ranges.iter().position(|(s, e)| d.span.start >= *s && d.span.start < *e).unwrap_or(0);
-            let (start, _) = ranges.get(index).copied().unwrap_or((0, 0));
-            let line = text[start..d.span.start.min(text.len())].matches('\n').count() + 1;
-            let path = files.get(index).map_or("?", |f| f.1.as_str());
-            format!("{path}:{line}: error: {}", d.message)
+            let index = ranges.iter().rposition(|(start, _)| *start <= d.span.start).unwrap_or(0);
+            let (start, _) = ranges[index];
+            let source =
+                sources[index].get_or_insert_with(|| Source::new(files[index].1.clone(), files[index].2.to_string()));
+            let local = |at: usize| at.saturating_sub(start).min(source.text.len());
+            let span = Span::new(local(d.span.start), local(d.span.end));
+            Diagnostic::error(span, d.message.clone()).render(source)
         })
         .collect();
     BuildOutput { c, linker_script, errors, stack_facts, measured }
@@ -359,6 +374,10 @@ pub struct Checker<'d> {
     pub receiver: Option<Receiver>,
     /// The member being checked is called: it is a function, not a field.
     pub calling: bool,
+    /// The formatted string checked next is where one may be.
+    pub formatting: bool,
+    /// The functions and type names whose types are being resolved.
+    pub resolving: Vec<DeclId>,
     /// The conditions of the branches being checked, outermost first.
     pub path: Vec<String>,
     /// For a build: the text of every module, one after the other, and
@@ -413,6 +432,8 @@ impl<'d> Checker<'d> {
             in_defer: 0,
             receiver: None,
             calling: false,
+            formatting: false,
+            resolving: Vec::new(),
             path: Vec::new(),
             source_text: "".into(),
             module_starts: Vec::new(),
@@ -432,8 +453,8 @@ impl<'d> Checker<'d> {
         }
     }
 
-    pub fn undeclared(&mut self, span: Span, name: &str) {
-        let message = format!("`{name}` is not declared");
+    pub fn undeclared(&mut self, span: Span, name: &str, hint: &str) {
+        let message = format!("`{name}` is not declared{hint}");
         if !self.diags.iter().any(|d| d.span == span && d.message == message) {
             self.diags.push(Diagnostic::undeclared(span, message));
         }
@@ -538,8 +559,7 @@ impl<'d> Checker<'d> {
             && path[0].name != "std"
         {
             let full: Vec<&str> = path.iter().map(|p| p.name.as_str()).collect();
-            self.diags
-                .push(Diagnostic::undeclared(decl.span, format!("module `{}` is not in this example", full.join("."))));
+            self.diags.push(Diagnostic::undeclared(decl.span, format!("there is no module `{}`", full.join("."))));
         }
         if module > 0 && ty::is_language_name(&name.name) {
             self.error(name.span, format!("`{}` is provided by the language", name.name));
@@ -547,7 +567,8 @@ impl<'d> Checker<'d> {
         match branches.get(&name.name) {
             Some(previous) if previous.is_some() && branch.is_some() && previous.unwrap().0 == branch.unwrap().0 => {}
             Some(_) => {
-                self.error(name.span, format!("`{}` is already declared in this module", name.name));
+                let at = self.declared_at(module, &name.name);
+                self.error(name.span, format!("`{}` is already declared in this module{at}", name.name));
                 return;
             }
             None => {}
@@ -721,4 +742,12 @@ pub fn decl_params(decl: &Decl) -> Option<&Vec<ast::Param>> {
 
 pub fn is_type_param(param: &ast::Param) -> bool {
     param.comptime && matches!(param.ty.base, ast::TypeBase::Type) && param.ty.suffixes.is_empty()
+}
+
+/// A function's parameters; none for another declaration.
+fn decl_fn_params(decl: &Decl) -> &[ast::Param] {
+    match &decl.kind {
+        DeclKind::Function { params, .. } => params,
+        _ => &[],
+    }
 }

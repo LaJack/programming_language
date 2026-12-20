@@ -81,7 +81,7 @@ fn enums_and_unions() {
 fn structure_literals() {
     let p = "struct P { i16 x; i16 y; }";
     ok(&format!("{p} P a = P {{ x = 1, y = -2 }}; P b = P {{ ..a, y = 5 }};"));
-    rejects(&format!("{p} P a = P {{ x = 1 }};"), "y is not given");
+    rejects(&format!("{p} P a = P {{ x = 1 }};"), "the field y of P is not given");
     rejects(&format!("{p} P a = P {{ y = 2, x = 1 }};"), "x comes before y");
     rejects(&format!("{p} P a = P {{ x = 1, y = 2, z = 3 }};"), "has no field z");
 }
@@ -202,14 +202,14 @@ fn declarations_at_the_boundaries() {
 #[test]
 fn the_root_module() {
     let errors = program(&[("main", "void main() { }")], false);
-    assert_eq!(errors, ["the entry point returns never"]);
+    assert_eq!(errors, ["the entry point returns never: `never main()`"]);
     let errors = program(
         &[("main", "never main() { loop { } }"), ("drivers.uart", "never panic_handler(in PanicInfo* i) { loop { } }")],
         false,
     );
     assert_eq!(errors, ["program hooks are declared in the root module"]);
     let errors = program(&[("main", "never main() { std.io.stdout.print(\"x\"); loop { } }")], false);
-    assert_eq!(errors, ["the root module declares no stdout_write"]);
+    assert!(errors.len() == 1 && errors[0].starts_with("the root module declares no stdout_write"), "{errors:?}");
     assert!(snippet("std.io.stdout.print(\"x\");").is_empty());
 }
 

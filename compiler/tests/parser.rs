@@ -254,3 +254,34 @@ fn a_missing_semicolon_is_reported_on_its_own_line() {
     assert_eq!(diags.len(), 1);
     assert_eq!(diags[0].span.start, "u32 a = 1".len());
 }
+
+/// Whatever is missing from a program, the parser reports something and
+/// ends: each word and symbol of the examples is left out in turn.
+#[test]
+fn broken_programs_are_reported() {
+    let dir = jackc::examples::collect(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../documentation/language_references"
+    )));
+    assert!(dir.len() > 100);
+    std::thread::scope(|scope| {
+        for files in dir.chunks(dir.len().div_ceil(4)) {
+            scope.spawn(move || {
+                for file in files {
+                    let text = std::fs::read_to_string(file).unwrap();
+                    let mut ignored = Vec::new();
+                    for token in jackc::lexer::lex(&text, 0, text.len(), &mut ignored) {
+                        let broken = format!("{}{}", &text[..token.span.start], &text[token.span.end..]);
+                        for mode in [Mode::Module, Mode::Snippet] {
+                            let mut diags = Vec::new();
+                            parse(&broken, 0, broken.len(), mode, &mut diags);
+                            assert!(diags.iter().all(|d| d.span.end <= broken.len()), "{}", file.display());
+                        }
+                        // Cut short there.
+                        parse(&text[..token.span.start], 0, token.span.start, Mode::Module, &mut Vec::new());
+                    }
+                }
+            });
+        }
+    });
+}

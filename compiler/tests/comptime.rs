@@ -200,7 +200,7 @@ fn specializations_are_checked() {
     let source = "struct Arena { u8 used; }
                   struct Pool(comptime type A) { A allocator; public void release(inout Pool* self) { self.allocator.free(); } }
                   mut Pool(Arena) pool = undefined; pool.release();";
-    rejects(source, "Arena has no field free, needed by Pool(Arena).release");
+    rejects(source, "Arena has no function free, needed by Pool(Arena).release");
 }
 
 #[test]

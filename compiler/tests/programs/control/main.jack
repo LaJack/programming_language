@@ -59,6 +59,11 @@ never main() {
     }
     std.io.stdout.print(f"{tail.length} {tail[0]} {product}\n");
     _ = ignores(1);
+    mut u32 same = 4;
+    same = same;
+    if (same == same) {
+        std.io.stdout.print("itself\n");
+    }
     host.exit(0);
 }
 

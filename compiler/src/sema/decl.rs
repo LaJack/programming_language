@@ -172,7 +172,7 @@ impl Checker<'_> {
                 .iter()
                 .any(|q| matches!(q, TypeQualifier::In | TypeQualifier::Out | TypeQualifier::Inout));
             if top_is_reference && !has_mode && !param.comptime {
-                self.error(param.ty.span, "a pointer parameter needs in, out or inout");
+                self.error(param.ty.span, "a pointer parameter needs in, out or inout: to read, to assign, or both");
             }
             if self.optional_out(&pinfo.ty) {
                 self.error(param.ty.span, "an optional pointer cannot be out; use inout");
@@ -230,7 +230,7 @@ impl Checker<'_> {
         match name.name.as_str() {
             "main" => {
                 if !matches!(info.returns, Ty::Never | Ty::Unknown) {
-                    self.error(name.span, "the entry point returns never");
+                    self.error(name.span, "the entry point returns never: `never main()`");
                 }
                 if !params.is_empty() {
                     self.error(name.span, "the entry point has no parameters");
@@ -370,6 +370,6 @@ impl Checker<'_> {
         if self.modules[module].snippet || self.items[self.root].contains_key("stdout_write") {
             return;
         }
-        self.error(span, "the root module declares no stdout_write");
+        self.error(span, "the root module declares no stdout_write, which receives the output: `void stdout_write(in b8[] bytes) { ... }`");
     }
 }

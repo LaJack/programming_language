@@ -9,7 +9,9 @@ use jackc::source::Source;
 
 const USAGE: &str = "\
 usage:
-  jackc check FILE...      parse Jack modules and report errors
+  jackc check DIR [--target host|qemu-a72]
+                           check the program in DIR, and report its errors
+  jackc check FILE...      check the syntax of Jack modules on their own
   jackc examples [DIR]     check the reference's examples (default:
                            documentation/language_references)
   jackc build DIR [-o FILE] [--target host|qemu-a72]
@@ -32,7 +34,33 @@ fn main() -> ExitCode {
     }
 }
 
+/// Prints a program's errors, then how many there are.
+fn report(errors: &[String]) -> ExitCode {
+    for error in errors {
+        eprintln!("{error}");
+    }
+    if errors.len() > 1 {
+        eprintln!("{} errors", errors.len());
+    }
+    ExitCode::FAILURE
+}
+
 fn check(files: &[String]) -> ExitCode {
+    if Path::new(&files[0]).is_dir() {
+        let target = match &files[1..] {
+            [] => Some(jackc::sema::ty::HOST),
+            [option, name] if option == "--target" => jackc::build::target(name),
+            _ => None,
+        };
+        let Some(target) = target else {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        };
+        return match jackc::build::check(Path::new(&files[0]), target) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(errors) => report(&errors),
+        };
+    }
     let mut failed = false;
     for file in files {
         let text = match std::fs::read_to_string(file) {
@@ -85,10 +113,7 @@ fn build(args: &[String]) -> ExitCode {
                 println!("{file}: the stack takes at most {stack} bytes");
                 ExitCode::SUCCESS
             }
-            Err(errors) => {
-                errors.iter().for_each(|e| eprintln!("{e}"));
-                ExitCode::FAILURE
-            }
+            Err(errors) => report(&errors),
         };
     }
     match jackc::build::to_c(dir, target) {
@@ -110,12 +135,7 @@ fn build(args: &[String]) -> ExitCode {
             }
             ExitCode::SUCCESS
         }
-        Err(errors) => {
-            for error in errors {
-                eprintln!("{error}");
-            }
-            ExitCode::FAILURE
-        }
+        Err(errors) => report(&errors),
     }
 }
 
@@ -126,12 +146,7 @@ fn run(dir: &Path) -> ExitCode {
             let _ = std::io::stdout().write_all(&run.stdout);
             ExitCode::from(run.status as u8)
         }
-        Err(errors) => {
-            for error in errors {
-                eprintln!("{error}");
-            }
-            ExitCode::FAILURE
-        }
+        Err(errors) => report(&errors),
     }
 }
 

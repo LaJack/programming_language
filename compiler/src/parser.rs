@@ -22,14 +22,46 @@ pub enum Mode {
 
 /// Parses `text[start..end]`. Spans are offsets into the whole `text`.
 pub fn parse(text: &str, start: usize, end: usize, mode: Mode, diags: &mut Vec<Diagnostic>) -> Module {
+    let first = diags.len();
     let tokens = lex(text, start, end, diags);
-    let mut parser = Parser { text, tokens, pos: 0, diags };
+    let line = |at: usize| text[..at.min(text.len())].bytes().filter(|b| *b == b'\n').count();
+    let broken_lines: Vec<usize> = diags[first..].iter().map(|d| line(d.span.start)).collect();
+    let lexed = diags.len();
+    let mut parser = Parser { text, tokens, pos: 0, diags, missing_semicolon: false };
     let items = parser.items(false);
     let module = Module { items };
-    if mode == Mode::Module {
-        check_module_items(&module.items, parser.diags);
+    // What the lexer could not read is missing for the parser too: one
+    // mistake gives one error.
+    let mut index = 0;
+    diags.retain(|d| {
+        index += 1;
+        index <= lexed || !broken_lines.contains(&line(d.span.start))
+    });
+    if mode == Mode::Module && diags.len() == first {
+        check_module_items(&module.items, diags);
     }
     module
+}
+
+/// The words of other languages that start a statement or a declaration,
+/// and how it is written.
+fn foreign_word(word: &str) -> Option<&'static str> {
+    Some(match word {
+        "const" => "there is no `const`: a variable cannot change unless it is declared `mut`",
+        "static" => {
+            "there is no `static`: a function or a global is private to its module unless it is `public`, \
+             and a variable that lasts is a global"
+        }
+        "let" | "var" | "auto" => "a variable is declared with its type, such as `u32 count = 1;`",
+        "unsigned" | "signed" | "long" | "short" => "an integer type names its width, such as `u32` or `i16`",
+        "func" | "def" | "function" => "a function starts with the type it returns, such as `u32 next(u32 x) { ... }`",
+        "typedef" => "a type gets another name with `type Name = ...;`",
+        "goto" => "there is no `goto`: `break` and `continue` take a loop's label, and `defer` cleans up",
+        "switch" => "there is no `switch`: use `match`",
+        "do" => "there is no `do`: use `loop`, and `break` at its end",
+        "elif" => "`elif` is written `else if`",
+        _ => return None,
+    })
 }
 
 /// Rejects statements at module level: a module holds declarations only.
@@ -79,6 +111,9 @@ struct Parser<'a> {
     tokens: Vec<Token>,
     pos: usize,
     diags: &'a mut Vec<Diagnostic>,
+    /// The last error was a `;` missing at the end of a line: the next
+    /// statement is whole.
+    missing_semicolon: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -159,7 +194,11 @@ impl<'a> Parser<'a> {
     /// points at the end of the previous line, where the token is missing.
     fn expected(&mut self, what: &str) -> Fail {
         let found = self.tok().describe();
-        if self.at_line_start() {
+        if let Some(hint) = self.foreign_operator() {
+            return self.error_here(hint);
+        }
+        if self.at_line_start() && !matches!(self.tok(), Tok::Eof) {
+            self.missing_semicolon = what == "`;`";
             let end = self.prev_end();
             return self.error_at(
                 Span::new(end, end),
@@ -167,6 +206,76 @@ impl<'a> Parser<'a> {
             );
         }
         self.error_here(format!("expected {what}, found {found}"))
+    }
+
+    /// What is written here as in another language, where an operator or the
+    /// end of the expression should be.
+    fn foreign_operator(&self) -> Option<String> {
+        let after_paren = |at: usize| -> Option<String> {
+            // `(u8) a`: the parentheses just before.
+            let open = (0..at).rev().scan(0, |depth, i| {
+                match self.tokens[i].tok {
+                    Tok::P(")") => *depth += 1,
+                    Tok::P("(") => *depth -= 1,
+                    _ => {}
+                }
+                Some((i, *depth))
+            });
+            let (open, _) = open.into_iter().find(|(_, depth)| *depth == 0)?;
+            let inner = &self.tokens[open + 1..at - 1];
+            let a_type = !inner.is_empty()
+                && inner.iter().all(|t| matches!(t.tok, Tok::Ident(_) | Tok::P("." | "*" | "[" | "]") | Tok::Kw(_)));
+            let called =
+                open > 0 && matches!(self.tokens[open - 1].tok, Tok::Ident(_) | Tok::Kw(_) | Tok::P(")" | "]"));
+            (a_type && !called).then(|| self.text[inner[0].span.start..inner[inner.len() - 1].span.end].to_string())
+        };
+        let word = |at: usize| self.text[self.tokens[at].span.start..self.tokens[at].span.end].to_string();
+        match self.tok() {
+            Tok::Ident(w) if w == "or" => Some("`or` is written `||`".into()),
+            Tok::Ident(w) if w == "and" => Some("`and` is written `&&`".into()),
+            Tok::Kw("as") => {
+                let to = if matches!(self.peek(1), Tok::Ident(_)) { word(self.pos + 1) } else { "T".into() };
+                Some(format!("`as` does not convert: write `{to}.from(...)`"))
+            }
+            Tok::Ident(_) | Tok::Int(_) | Tok::Float(_) if self.pos > 1 => match &self.tokens[self.pos - 1].tok {
+                Tok::Ident(w) if w == "not" => Some("`not` is written `!`".into()),
+                Tok::P(")") if !self.at_line_start() => {
+                    let to = after_paren(self.pos)?;
+                    Some(format!("there is no cast: write `{to}.from({})`", word(self.pos)))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Whether the current token and the next are written together.
+    fn joined(&self, a: &str, b: &str) -> bool {
+        self.is_p(a)
+            && self.peek_is_p(1, b)
+            && self.tokens.get(self.pos + 1).is_some_and(|t| t.span.start == self.span().end)
+    }
+
+    /// `}`, which closes the `{` at `open`.
+    fn expect_close(&mut self, open: Span) -> PResult<Span> {
+        if matches!(self.tok(), Tok::Eof) {
+            return Err(self.error_at(open, "this `{` is never closed"));
+        }
+        self.expect_p("}")
+    }
+
+    /// A condition and the like, in parentheses after a keyword.
+    fn in_parentheses(&mut self, keyword: &str) -> PResult<Expr> {
+        if !self.is_p("(") {
+            return Err(self.error_here(format!("`{keyword}` takes parentheses: `{keyword} (...)`")));
+        }
+        self.advance();
+        let e = self.expr()?;
+        if self.is_p("=") {
+            return Err(self.error_here("`=` assigns, as a statement: `==` compares"));
+        }
+        self.expect_p(")")?;
+        Ok(e)
     }
 
     fn expect_p(&mut self, p: &str) -> PResult<Span> {
@@ -254,27 +363,47 @@ impl<'a> Parser<'a> {
         if self.pos == start && !matches!(self.tok(), Tok::Eof) && !self.is_p("}") {
             self.advance();
         }
-        let mut depth = 0usize;
+        if std::mem::take(&mut self.missing_semicolon) && self.pos > start {
+            return;
+        }
+        // What the statement had opened when it failed.
+        let mut open: Vec<char> = Vec::new();
+        for token in &self.tokens[start.min(self.pos)..self.pos] {
+            match token.tok {
+                Tok::P(p @ ("(" | "[" | "{")) => open.push(p.chars().next().unwrap()),
+                Tok::P(")" | "]" | "}") => {
+                    open.pop();
+                }
+                _ => {}
+            }
+        }
         loop {
+            // A parenthesis left open does not hide the end of a statement.
+            let in_braces = open.contains(&'{');
             match self.tok() {
                 Tok::Eof => return,
-                Tok::P("(" | "[" | "{") => depth += 1,
-                Tok::P(")" | "]") => depth = depth.saturating_sub(1),
+                Tok::P(p @ ("(" | "[" | "{")) => open.push(p.chars().next().unwrap()),
+                Tok::P(")" | "]") if matches!(open.last(), Some('(' | '[')) => {
+                    open.pop();
+                }
                 Tok::P("}") => {
-                    if depth == 0 {
+                    if !in_braces {
                         return;
                     }
-                    depth -= 1;
+                    while open.pop() != Some('{') {}
                     self.advance();
-                    if depth == 0 && (self.at_line_start() || self.is_p(";")) {
+                    if !open.contains(&'{') && (self.at_line_start() || self.is_p(";")) {
                         self.eat_p(";");
                         return;
                     }
                     continue;
                 }
-                Tok::P(";") if depth == 0 => {
+                Tok::P(";") if !in_braces => {
                     self.advance();
-                    return;
+                    if open.is_empty() || self.at_line_start() {
+                        return;
+                    }
+                    continue;
                 }
                 _ => {}
             }
@@ -292,7 +421,7 @@ impl<'a> Parser<'a> {
                 Tok::Eof => break,
                 Tok::P("}") if in_block => break,
                 Tok::P("}") => {
-                    self.error_here("unexpected `}`");
+                    self.error_here("unexpected `}`: no block is open here");
                     self.advance();
                     continue;
                 }
@@ -314,16 +443,16 @@ impl<'a> Parser<'a> {
 
     fn block(&mut self) -> PResult<Block> {
         let start = self.span().start;
-        self.expect_p("{")?;
+        let open = self.expect_p("{")?;
         let items = self.items(true);
-        self.expect_p("}")?;
+        self.expect_close(open)?;
         Ok(Block { items, span: self.since(start) })
     }
 
     /// A block where the grammar requires braces, such as after `if`.
     fn braced(&mut self) -> PResult<Block> {
         if !self.is_p("{") {
-            return Err(self.error_here("braces are required"));
+            return Err(self.error_here("braces are required, even around one statement"));
         }
         self.block()
     }
@@ -338,6 +467,16 @@ impl<'a> Parser<'a> {
 
     fn statement(&mut self) -> PResult<Stmt> {
         let start = self.span().start;
+        if let Tok::Ident(word) = self.tok()
+            && let Some(hint) = foreign_word(word)
+            && match word.as_str() {
+                "switch" => self.peek_is_p(1, "("),
+                "do" => self.peek_is_p(1, "{"),
+                _ => matches!(self.peek(1), Tok::Ident(_) | Tok::Kw(_)),
+            }
+        {
+            return Err(self.error_here(hint));
+        }
         let kind = match self.tok().clone() {
             Tok::P("...") => {
                 self.advance();
@@ -419,9 +558,7 @@ impl<'a> Parser<'a> {
 
     fn if_statement(&mut self) -> PResult<StmtKind> {
         self.expect_kw("if")?;
-        self.expect_p("(")?;
-        let condition = self.expr()?;
-        self.expect_p(")")?;
+        let condition = self.in_parentheses("if")?;
         let then = self.braced()?;
         let otherwise = if self.eat_kw("else") {
             let start = self.span().start;
@@ -437,9 +574,7 @@ impl<'a> Parser<'a> {
     /// `comptime if`, after `comptime`.
     fn comptime_if(&mut self) -> PResult<StmtKind> {
         self.expect_kw("if")?;
-        self.expect_p("(")?;
-        let condition = self.expr()?;
-        self.expect_p(")")?;
+        let condition = self.in_parentheses("if")?;
         let then = self.braced()?;
         let otherwise = if self.eat_kw("else") {
             let start = self.span().start;
@@ -461,9 +596,7 @@ impl<'a> Parser<'a> {
     fn loop_statement(&mut self, label: Option<Ident>) -> PResult<StmtKind> {
         let comptime = self.eat_kw("comptime");
         let kind = if self.eat_kw("while") {
-            self.expect_p("(")?;
-            let condition = self.expr()?;
-            self.expect_p(")")?;
+            let condition = self.in_parentheses("while")?;
             let body = self.braced()?;
             StmtKind::While { label, condition, body }
         } else if self.eat_kw("loop") {
@@ -471,7 +604,13 @@ impl<'a> Parser<'a> {
             StmtKind::Loop { label, body }
         } else {
             self.expect_kw("for")?;
-            self.expect_p("(")?;
+            if !self.is_p("(") {
+                return Err(self.error_here("`for` takes parentheses: `for (u32 i : 0..10)`"));
+            }
+            self.advance();
+            if matches!(self.tok(), Tok::Ident(_)) && (self.peek_is_kw(1, "in") || self.peek_is_p(1, ":")) {
+                return Err(self.error_here("the loop's variable needs its type: `for (u32 i : 0..10)`"));
+            }
             let first_ty = self.parse_type()?;
             let first_name = self.ident()?;
             let (index, element) = if self.eat_p(",") {
@@ -481,6 +620,10 @@ impl<'a> Parser<'a> {
             } else {
                 (None, (first_ty, first_name))
             };
+            if self.is_p("=") || self.is_kw("in") {
+                let message = "a `for` goes over a range or a slice, after a `:`, as in `for (u32 i : 0..10)`";
+                return Err(self.error_here(message));
+            }
             self.expect_p(":")?;
             let source = self.expr()?;
             let range_end = if self.eat_p("..") { Some(self.expr()?) } else { None };
@@ -682,6 +825,11 @@ impl<'a> Parser<'a> {
                         return Ok(None);
                     }
                 };
+                if let Some(failure) = self.almost_a_declaration(&ty) {
+                    self.diags.truncate(cp.diags);
+                    let (span, message) = failure;
+                    return Err(self.error_at(span, message));
+                }
                 if !matches!(self.tok(), Tok::Ident(_))
                     || !(self.peek_is_p(1, "(") || self.peek_is_p(1, "=") || self.peek_is_p(1, ";"))
                 {
@@ -700,6 +848,45 @@ impl<'a> Parser<'a> {
             }
         };
         Ok(Some(Decl { qualifiers, kind, span: self.since(start) }))
+    }
+
+    /// After a type, what is meant as a declaration but is not one: where,
+    /// and what to write.
+    fn almost_a_declaration(&self, ty: &Type) -> Option<(Span, String)> {
+        let declares = |at: usize| self.peek_is_p(at, "(") || self.peek_is_p(at, "=") || self.peek_is_p(at, ";");
+        let shown = &self.text[ty.span.start..ty.span.end];
+        match self.tok() {
+            // `f() catch (e) { ... }` is not `f() catch(e)`.
+            Tok::Kw(k) if !matches!(*k, "catch" | "as" | "else") && declares(1) => {
+                Some((self.span(), format!("`{k}` is a keyword, not a name")))
+            }
+            Tok::P("-") if matches!(ty.base, TypeBase::Function { .. }) && self.joined("-", ">") => {
+                Some((ty.span, "a function starts with the type it returns, such as `u32 next(u32 x) { ... }`".into()))
+            }
+            Tok::P("{") if matches!(ty.base, TypeBase::Function { .. }) => {
+                Some((ty.span, "a function starts with the type it returns, or `void`, and has no `fn`".into()))
+            }
+            Tok::Ident(name) if !matches!(ty.suffixes.last(), Some(TypeSuffix::Pointer)) => {
+                let after = Span::new(self.span().end, self.span().end);
+                let next = self.tokens.get(self.pos + 1)?;
+                match &next.tok {
+                    Tok::P("[") => {
+                        let close =
+                            (self.pos + 1..self.tokens.len()).find(|&i| matches!(self.tokens[i].tok, Tok::P("]")))?;
+                        let size = &self.text[next.span.start..self.tokens[close].span.end];
+                        Some((next.span, format!("an array's size is part of its type: `{shown}{size} {name}`")))
+                    }
+                    Tok::P(",") => Some((next.span, "each variable has its own declaration".into())),
+                    Tok::P(":") => None,
+                    // A word on the next line: the `;` is missing.
+                    Tok::Ident(_) | Tok::Kw(_) | Tok::P("}") | Tok::Eof => {
+                        Some((after, "expected `;`, or `=` and a value".into()))
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// A function or a variable, from its name on.
@@ -757,7 +944,13 @@ impl<'a> Parser<'a> {
         let mut params = Vec::new();
         while !self.is_p(")") {
             let comptime = self.eat_kw("comptime");
+            if self.is_kw("void") && self.peek_is_p(1, ")") {
+                return Err(self.error_here("a function without parameters has empty parentheses"));
+            }
             let ty = self.parse_type()?;
+            if let Some((span, message)) = self.array_after_name(&ty) {
+                return Err(self.error_at(span, message));
+            }
             let name = self.ident()?;
             params.push(Param { comptime, ty, name });
             if !self.eat_p(",") {
@@ -835,9 +1028,14 @@ impl<'a> Parser<'a> {
         Ok(kind)
     }
 
+    /// `u32 a[4]`, as in C.
+    fn array_after_name(&self, ty: &Type) -> Option<(Span, String)> {
+        if matches!(self.tok(), Tok::Ident(_)) && self.peek_is_p(1, "[") { self.almost_a_declaration(ty) } else { None }
+    }
+
     /// The body of a structure or a union: fields and declarations.
     fn members(&mut self) -> PResult<Vec<Member>> {
-        self.expect_p("{")?;
+        let open = self.expect_p("{")?;
         let mut members = Vec::new();
         while !self.is_p("}") && !matches!(self.tok(), Tok::Eof) {
             if self.is_p("...") {
@@ -851,7 +1049,7 @@ impl<'a> Parser<'a> {
                 Err(Fail) => self.recover(start),
             }
         }
-        self.expect_p("}")?;
+        self.expect_close(open)?;
         Ok(members)
     }
 
@@ -878,6 +1076,9 @@ impl<'a> Parser<'a> {
                 name: None,
                 span: self.since(start),
             });
+        }
+        if let Some((span, message)) = self.array_after_name(&ty) {
+            return Err(self.error_at(span, message));
         }
         let name = self.ident()?;
         if field_only && self.eat_p(";") {
@@ -1108,7 +1309,7 @@ impl<'a> Parser<'a> {
         self.advance();
         let rhs = self.binary(0)?;
         if self.comparison_op().is_some() {
-            return Err(self.error_here("comparisons are not associative: they do not chain"));
+            return Err(self.error_here("comparisons do not chain: join two of them with `&&`"));
         }
         Ok(Expr { kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)), span: self.since(start) })
     }
@@ -1134,6 +1335,16 @@ impl<'a> Parser<'a> {
                 _ => None,
             };
             let Some(op) = op else { return Ok(e) };
+            let arrow = self.joined("-", ">");
+            let step = (self.joined("+", "+") || self.joined("-", "-"))
+                && (self.peek_is_p(2, ";") || self.peek_is_p(2, ")") || self.peek_is_p(2, "]"));
+            if arrow {
+                return Err(self.error_here("there is no `->`: `.` goes through a pointer too"));
+            }
+            if step {
+                let sign = if self.is_p("+") { "+" } else { "-" };
+                return Err(self.error_here(format!("there is no `{sign}{sign}`: write `{sign}= 1`, as a statement")));
+            }
             self.advance();
             let rhs = self.binary(level + 1)?;
             e = Expr { kind: ExprKind::Binary(op, Box::new(e), Box::new(rhs)), span: self.since(start) };
@@ -1146,6 +1357,9 @@ impl<'a> Parser<'a> {
 
     fn prefix(&mut self) -> PResult<Expr> {
         let start = self.span().start;
+        if self.joined("+", "+") {
+            return Err(self.error_here("there is no `++`: write `+= 1`, as a statement"));
+        }
         let op = match self.tok() {
             Tok::P("-") => Some(UnaryOp::Negate),
             Tok::P("!") => Some(UnaryOp::Not),
@@ -1238,11 +1452,17 @@ impl<'a> Parser<'a> {
             } else if self.eat_p("...") {
                 elided = true;
             } else {
+                if self.is_p(".") {
+                    return Err(self.error_here("a field has no `.` before its name: `x = 1`"));
+                }
                 let field = self.ident()?;
                 let mut indices = Vec::new();
                 while self.eat_p("[") {
                     indices.push(self.expr()?);
                     self.expect_p("]")?;
+                }
+                if self.is_p(":") {
+                    return Err(self.error_here("a field is given with `=`, as in `x = 1`"));
                 }
                 self.expect_p("=")?;
                 let value = self.expr()?;
@@ -1345,9 +1565,7 @@ impl<'a> Parser<'a> {
             }
             Tok::Kw("if") => {
                 self.advance();
-                self.expect_p("(")?;
-                let condition = self.expr()?;
-                self.expect_p(")")?;
+                let condition = self.in_parentheses("if")?;
                 let then = self.expr()?;
                 if !self.eat_kw("else") {
                     return Err(self.error_here("an `if` expression needs `else`"));
@@ -1357,6 +1575,14 @@ impl<'a> Parser<'a> {
             }
             Tok::Kw("match") => ExprKind::Match(Box::new(self.match_expr(false)?)),
             Tok::Kw(k) => return Err(self.error_here(format!("`{k}` is a keyword, not a name"))),
+            Tok::P("{") => {
+                let named = matches!(self.peek(1), Tok::Ident(_)) && (self.peek_is_p(2, "=") || self.peek_is_p(2, ":"));
+                return Err(self.error_here(if named || self.peek_is_p(1, ".") {
+                    "a structure starts with its type, as in `Point { x = 1, y = 2 }`"
+                } else {
+                    "expected an expression, found `{`; an array is in brackets, as in `[1, 2]`"
+                }));
+            }
             _ => return Err(self.expected("an expression")),
         };
         Ok(Expr { kind, span: self.since(start) })
@@ -1370,7 +1596,8 @@ impl<'a> Parser<'a> {
                 FormatPart::Text(text) => pieces.push(FormatPiece::Text(text)),
                 FormatPart::Placeholder { expr: span, options } => {
                     let tokens = lex(self.text, span.start, span.end, self.diags);
-                    let mut sub = Parser { text: self.text, tokens, pos: 0, diags: &mut *self.diags };
+                    let mut sub =
+                        Parser { text: self.text, tokens, pos: 0, diags: &mut *self.diags, missing_semicolon: false };
                     let expr = match sub.expr() {
                         Ok(expr) => {
                             if !matches!(sub.tok(), Tok::Eof) {
@@ -1392,10 +1619,8 @@ impl<'a> Parser<'a> {
     fn match_expr(&mut self, comptime: bool) -> PResult<Match> {
         let start = self.span().start;
         self.expect_kw("match")?;
-        self.expect_p("(")?;
-        let scrutinee = self.expr()?;
-        self.expect_p(")")?;
-        self.expect_p("{")?;
+        let scrutinee = self.in_parentheses("match")?;
+        let open = self.expect_p("{")?;
         let mut arms = Vec::new();
         while !self.is_p("}") {
             let arm_start = self.span().start;
@@ -1429,11 +1654,17 @@ impl<'a> Parser<'a> {
                 _ => ArmBody::Expr(self.expr()?),
             };
             arms.push(Arm { patterns, body, span: self.since(arm_start) });
-            if !self.eat_p(",") {
+            if self.is_p(";") {
+                self.error_here("the arms of a `match` are separated by `,`");
+                self.advance();
+            } else if !self.eat_p(",") {
+                if !self.is_p("}") && !matches!(self.tok(), Tok::Eof) {
+                    return Err(self.expected("`,` after the arm"));
+                }
                 break;
             }
         }
-        self.expect_p("}")?;
+        self.expect_close(open)?;
         Ok(Match { comptime, scrutinee, arms, span: self.since(start) })
     }
 

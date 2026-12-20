@@ -131,7 +131,7 @@ impl Checker<'_> {
         for failure in pending {
             let message = match failure.what {
                 Some(f) => format!("the error of {f} is not handled: use try or catch"),
-                None => "the error is not handled: use catch".to_string(),
+                None => "the error is not handled: this conversion can fail, use catch".to_string(),
             };
             self.error(failure.span, message);
         }
@@ -152,7 +152,14 @@ impl Checker<'_> {
         match self.ctx.fails.clone() {
             Fails::Cannot => {
                 let name = self.ctx.function.clone().unwrap_or_else(|| "this code".into());
-                self.error(span, format!("{name} does not declare fails"));
+                self.error(
+                    span,
+                    if name == "main" {
+                        "main cannot fail: handle the error with catch".to_string()
+                    } else {
+                        format!("{name} does not declare fails")
+                    },
+                );
             }
             Fails::Inferred => {}
             Fails::Declared(declared) => {

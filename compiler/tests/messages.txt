@@ -1,0 +1,1769 @@
+What the compiler says of common mistakes. Each case is a program, main.jack,
+then the errors it gives. The second part has a module, uart.jack, which the
+first line of that part gives. tests/messages.rs checks the errors, and
+rewrites them with JACKC_BLESS=1: read the difference before keeping it.
+
+=== keyword as function name
+void out() {
+}
+
+public u32 f() {
+    return 1;
+}
+never main() { loop { } }
+---
+main.jack:1:6: error: `out` is a keyword, not a name
+  void out() {
+       ^^^
+
+=== keyword as variable
+never main() {
+    u32 in = 1;
+    u32 y = 2;
+    loop { }
+}
+---
+main.jack:2:9: error: `in` is a keyword, not a name
+      u32 in = 1;
+          ^^
+
+=== keyword as parameter
+void f(u32 type) { }
+never main() { loop { } }
+---
+main.jack:1:12: error: `type` is a keyword, not a name
+  void f(u32 type) { }
+             ^^^^
+
+=== keyword as field
+struct S {
+    u32 match;
+    u32 b;
+}
+never main() { loop { } }
+---
+main.jack:2:9: error: `match` is a keyword, not a name
+      u32 match;
+          ^^^^^
+
+=== missing semicolon
+never main() {
+    u32 x = 1
+    u32 y = 2;
+    loop { }
+}
+---
+main.jack:2:14: error: expected `;` at the end of the line, found `u32` on the next one
+      u32 x = 1
+               ^
+
+=== missing semicolon after call
+void g() { }
+never main() {
+    g()
+    loop { }
+}
+---
+main.jack:3:8: error: expected `;` at the end of the line, found keyword `loop` on the next one
+      g()
+         ^
+
+=== missing closing brace
+void f() {
+    u32 x = 1;
+
+never main() {
+    loop { }
+}
+---
+main.jack:1:10: error: this `{` is never closed
+  void f() {
+           ^
+
+=== extra closing brace
+void f() {
+}
+}
+never main() { loop { } }
+---
+main.jack:3:1: error: unexpected `}`: no block is open here
+  }
+  ^
+
+=== missing paren
+never main() {
+    if (true {
+    }
+    loop { }
+}
+---
+main.jack:2:14: error: expected `)`, found `{`
+      if (true {
+               ^
+
+=== if without parens
+never main() {
+    if true {
+    }
+    loop { }
+}
+---
+main.jack:2:8: error: `if` takes parentheses: `if (...)`
+      if true {
+         ^^^^
+
+=== c style for
+never main() {
+    for (u32 i = 0; i < 3; i++) {
+    }
+    loop { }
+}
+---
+main.jack:2:16: error: a `for` goes over a range or a slice, after a `:`, as in `for (u32 i : 0..10)`
+      for (u32 i = 0; i < 3; i++) {
+                 ^
+
+=== increment
+never main() {
+    mut u32 i = 0;
+    i++;
+    loop { }
+}
+---
+main.jack:3:6: error: there is no `++`: write `+= 1`, as a statement
+      i++;
+       ^
+
+=== or keyword
+never main() {
+    bool a = true or false;
+    loop { }
+}
+---
+main.jack:2:19: error: `or` is written `||`
+      bool a = true or false;
+                    ^^
+
+=== single and
+never main() {
+    bool a = true && false || true;
+    loop { }
+}
+---
+main.jack:2:28: error: `&&` and `||` do not mix without parentheses
+      bool a = true && false || true;
+                             ^^
+
+=== let
+never main() {
+    let x = 1;
+    loop { }
+}
+---
+main.jack:2:5: error: a variable is declared with its type, such as `u32 count = 1;`
+      let x = 1;
+      ^^^
+
+=== const
+const u32 x = 1;
+never main() { loop { } }
+---
+main.jack:1:1: error: there is no `const`: a variable cannot change unless it is declared `mut`
+  const u32 x = 1;
+  ^^^^^
+
+=== static
+static u32 x = 1;
+never main() { loop { } }
+---
+main.jack:1:1: error: there is no `static`: a function or a global is private to its module unless it is `public`, and a variable that lasts is a global
+  static u32 x = 1;
+  ^^^^^^
+
+=== c array decl
+never main() {
+    u32 a[4] = [1, 2, 3, 4];
+    loop { }
+}
+---
+main.jack:2:10: error: an array's size is part of its type: `u32[4] a`
+      u32 a[4] = [1, 2, 3, 4];
+           ^
+
+=== c pointer init
+never main() {
+    u32 x = 1;
+    u32 *p = &x;
+    loop { }
+}
+---
+main.jack:3:14: error: expected u32*, found in u32*: it only reads, or what it points to is not `mut`
+      u32 *p = &x;
+               ^^
+
+=== include
+#include <stdio.h>
+never main() { loop { } }
+---
+main.jack:1:1: error: there is no preprocessor: a module is named with `import`, and `comptime` replaces macros
+  #include <stdio.h>
+  ^^^^^^^^^^^^^^^^^^
+
+=== brace initializer
+struct P { u32 x; }
+never main() {
+    P p = { x = 1 };
+    loop { }
+}
+---
+main.jack:3:11: error: a structure starts with its type, as in `Point { x = 1, y = 2 }`
+      P p = { x = 1 };
+            ^
+
+=== colon in literal
+struct P { u32 x; }
+never main() {
+    P p = P { x: 1 };
+    loop { }
+}
+---
+main.jack:3:16: error: a field is given with `=`, as in `x = 1`
+      P p = P { x: 1 };
+                 ^
+
+=== fn keyword
+fn f() -> u32 {
+    return 1;
+}
+never main() { loop { } }
+---
+main.jack:1:1: error: a function starts with the type it returns, such as `u32 next(u32 x) { ... }`
+  fn f() -> u32 {
+  ^^^^^^
+
+=== ternary
+never main() {
+    u32 x = true ? 1 : 2;
+    loop { }
+}
+---
+main.jack:2:18: error: there is no `?:`: write `if (condition) a else b`
+      u32 x = true ? 1 : 2;
+                   ^
+
+=== switch
+never main() {
+    switch (1) {
+    }
+    loop { }
+}
+---
+main.jack:2:5: error: there is no `switch`: use `match`
+      switch (1) {
+      ^^^^^^
+
+=== unterminated string
+never main() {
+    std.io.stdout.print("hello);
+    loop { }
+}
+---
+main.jack:2:25: error: a string needs its closing `"` on the same line
+      std.io.stdout.print("hello);
+                          ^^^^^^^^
+
+=== bad number
+never main() {
+    u32 x = 12abc;
+    loop { }
+}
+---
+main.jack:2:13: error: a number cannot run into a name
+      u32 x = 12abc;
+              ^^^^^
+
+=== bad char
+never main() {
+    char c = 'ab';
+    loop { }
+}
+---
+main.jack:2:14: error: a character literal holds one byte: text is in double quotes
+      char c = 'ab';
+               ^^^^
+
+=== unterminated comment
+/* hello
+never main() { loop { } }
+---
+main.jack:1:1: error: `/*` is not a comment: comments start with `//`
+  /* hello
+  ^^
+
+=== else if missing brace
+never main() {
+    if (true) loop { }
+}
+---
+main.jack:2:15: error: braces are required, even around one statement
+      if (true) loop { }
+                ^^^^
+
+=== match arm semicolon
+never main() {
+    u32 x = match (1) { 1 => 2; else => 3; };
+    loop { }
+}
+---
+main.jack:2:31: error: the arms of a `match` are separated by `,`
+      u32 x = match (1) { 1 => 2; else => 3; };
+                                ^
+main.jack:2:42: error: the arms of a `match` are separated by `,`
+      u32 x = match (1) { 1 => 2; else => 3; };
+                                           ^
+
+=== two errors
+void out() { }
+void f() {
+    u32 x = ;
+}
+u32 g() {
+    return 1 +;
+}
+never main() { loop { } }
+---
+main.jack:1:6: error: `out` is a keyword, not a name
+  void out() { }
+       ^^^
+main.jack:3:13: error: expected an expression, found `;`
+      u32 x = ;
+              ^
+main.jack:6:15: error: expected an expression, found `;`
+      return 1 +;
+                ^
+
+=== undeclared variable
+never main() {
+    u32 count = 1;
+    u32 y = coutn;
+    loop { }
+}
+---
+main.jack:3:13: error: `coutn` is not declared: did you mean `count`?
+      u32 y = coutn;
+              ^^^^^
+
+=== undeclared function
+never main() {
+    foo(1);
+    loop { }
+}
+---
+main.jack:2:5: error: `foo` is not declared
+      foo(1);
+      ^^^
+
+=== undeclared type
+never main() {
+    uint32_t x = 1;
+    loop { }
+}
+---
+main.jack:2:5: error: `uint32_t` is not declared: write `u32`
+      uint32_t x = 1;
+      ^^^^^^^^
+
+=== int
+never main() {
+    int x = 1;
+    loop { }
+}
+---
+main.jack:2:5: error: int takes a width, as in `int(32)`, or `i32` for short
+      int x = 1;
+      ^^^
+
+=== unknown field
+struct P { u32 x; }
+never main() {
+    P p = P { x = 1 };
+    u32 y = p.y;
+    loop { }
+}
+---
+main.jack:4:15: error: P has no field y: it has x
+      u32 y = p.y;
+                ^
+
+=== unknown method
+struct P { u32 x; }
+never main() {
+    P p = P { x = 1 };
+    p.go();
+    loop { }
+}
+---
+main.jack:4:7: error: P has no function go
+      p.go();
+        ^^
+
+=== missing field
+struct P { u32 x; u32 y; }
+never main() {
+    P p = P { x = 1 };
+    loop { }
+}
+---
+main.jack:3:11: error: the field y of P is not given
+      P p = P { x = 1 };
+            ^^^^^^^^^^^
+
+=== wrong type
+never main() {
+    u16 a = 1;
+    u32 b = a;
+    loop { }
+}
+---
+main.jack:3:13: error: expected u32, found u16: convert it with `u32.from`
+      u32 b = a;
+              ^
+
+=== mixed widths
+never main() {
+    u16 a = 1;
+    u32 b = 2;
+    u32 c = a + b;
+    loop { }
+}
+---
+main.jack:4:13: error: u16 and u32 are different types: convert one, as with `u32.from`
+      u32 c = a + b;
+              ^^^^^
+
+=== bool from int
+never main() {
+    u32 a = 1;
+    if (a) { }
+    loop { }
+}
+---
+main.jack:3:9: error: expected bool, found u32: compare it, as in `x != 0`
+      if (a) { }
+          ^
+
+=== assign immutable
+never main() {
+    u32 a = 1;
+    a = 2;
+    loop { }
+}
+---
+main.jack:3:5: error: a is not mut: only a variable declared `mut` changes
+      a = 2;
+      ^
+
+=== wrong arg count
+u32 f(u32 a, u32 b) { return a + b; }
+never main() {
+    u32 x = f(1);
+    loop { }
+}
+---
+main.jack:3:13: error: f takes 2 arguments, found 1
+      u32 x = f(1);
+              ^^^^
+
+=== wrong arg type
+u32 f(str a) { return 1; }
+never main() {
+    u32 x = f(1);
+    loop { }
+}
+---
+main.jack:3:15: error: expected str, found an integer literal
+      u32 x = f(1);
+                ^
+
+=== missing return
+u32 f() {
+}
+never main() { loop { } }
+---
+main.jack:2:1: error: f ends without returning a value
+  }
+  ^
+
+=== return in void
+void f() {
+    return 1;
+}
+never main() { loop { } }
+---
+main.jack:2:12: error: the function returns void, and no value: not an integer literal
+      return 1;
+             ^
+
+=== main returns
+never main() {
+}
+---
+main.jack:2:1: error: main returns, but it is declared `never`: end it with a `loop`, or a call that never returns
+  }
+  ^
+
+=== no main
+void f() { }
+---
+main.jack:1:1: error: the root module declares no main: add `never main() { ... }`
+  void f() { }
+  ^
+
+=== main void
+void main() { loop { } }
+---
+main.jack:1:6: error: the entry point returns never: `never main()`
+  void main() { loop { } }
+       ^^^^
+
+=== unassigned
+never main() {
+    u32 x;
+    u32 y = x;
+    loop { }
+}
+---
+main.jack:2:9: error: missing initializer: write `= undefined` to leave it uninitialized
+      u32 x;
+          ^
+
+=== undefined used
+never main() {
+    mut u32 x = undefined;
+    u32 y = x;
+    loop { }
+}
+---
+main.jack:3:13: error: x is not assigned
+      u32 y = x;
+              ^
+
+=== unused error
+errors E { a }
+void f() fails E { fail E.a; }
+never main() {
+    f();
+    loop { }
+}
+---
+main.jack:4:5: error: the error of f is not handled: use try or catch
+      f();
+      ^^^
+
+=== try in main
+errors E { a }
+void f() fails E { fail E.a; }
+never main() {
+    try f();
+    loop { }
+}
+---
+main.jack:4:5: error: main cannot fail: handle the error with catch
+      try f();
+      ^^^^^^^
+
+=== match not exhaustive
+enum C { red, green }
+never main() {
+    C c = C.red;
+    match (c) { C.red => { }, }
+    loop { }
+}
+---
+main.jack:4:31: error: C.green is not covered: add an arm for it, or `else`
+      match (c) { C.red => { }, }
+                                ^
+
+=== wrong enum member
+enum C { red, green }
+never main() {
+    C c = C.blue;
+    loop { }
+}
+---
+main.jack:3:13: error: C has no member blue: it has red, green
+      C c = C.blue;
+              ^^^^
+
+=== bare enum member
+enum C { red, green }
+never main() {
+    C c = red;
+    loop { }
+}
+---
+main.jack:3:11: error: `red` is not declared: write `C.red`
+      C c = red;
+            ^^^
+
+=== int too big
+never main() {
+    u8 x = 256;
+    loop { }
+}
+---
+main.jack:2:12: error: 256 does not fit in u8
+      u8 x = 256;
+             ^^^
+
+=== negative unsigned
+never main() {
+    u8 x = -1;
+    loop { }
+}
+---
+main.jack:2:12: error: -1 does not fit in u8
+      u8 x = -1;
+             ^^
+
+=== string compare
+never main() {
+    str a = "x";
+    bool b = a == "x";
+    loop { }
+}
+---
+main.jack:3:14: error: strings have no ==; compare them with `a.equals(b)`
+      bool b = a == "x";
+               ^^^^^^^^
+
+=== print non-hook
+never main() {
+    std.io.stdout.print("x");
+    loop { }
+}
+---
+main.jack:2:5: error: the root module declares no stdout_write, which receives the output: `void stdout_write(in b8[] bytes) { ... }`
+      std.io.stdout.print("x");
+      ^^^^^^^^^^^^^
+
+=== print int
+void stdout_write(in b8[] b) { }
+never main() {
+    std.io.stdout.print(5);
+    loop { }
+}
+---
+main.jack:3:25: error: print takes text, not an integer literal: write `f"{5}"`
+      std.io.stdout.print(5);
+                          ^
+
+=== printf args
+void stdout_write(in b8[] b) { }
+never main() {
+    std.io.stdout.print("{}", 5);
+    loop { }
+}
+---
+main.jack:3:5: error: print takes one argument: a value goes inside the text, as in `f"{x}"`
+      std.io.stdout.print("{}", 5);
+      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== bits on ints
+never main() {
+    u32 a = 5 & 1;
+    u32 b = a & 1;
+    loop { }
+}
+---
+main.jack:2:13: error: integers have no bitwise operators: bits have them, such as `b32.from(x)`
+      u32 a = 5 & 1;
+              ^^^^^
+main.jack:3:13: error: integers have no bitwise operators: bits have them, such as `b32.from(x)`
+      u32 b = a & 1;
+              ^^^^^
+
+=== unknown import
+import foo.bar;
+never main() {
+    bar.x();
+    loop { }
+}
+---
+main.jack:1:1: error: there is no module `foo.bar`
+  import foo.bar;
+  ^^^^^^^^^^^^^^^
+
+=== unknown std
+never main() {
+    std.foo.bar();
+    loop { }
+}
+---
+main.jack:2:9: error: std has no module foo
+      std.foo.bar();
+          ^^^
+
+=== duplicate
+u32 x = 1;
+u32 x = 2;
+never main() { loop { } }
+---
+main.jack:2:5: error: `x` is already declared in this module, line 1
+  u32 x = 2;
+      ^
+
+=== null
+never main() {
+    u32* p = null;
+    loop { }
+}
+---
+main.jack:2:14: error: `null` is not declared: there is no null: what may be absent is an `Optional(T)`, such as `Optional(u32*)`
+      u32* p = null;
+               ^^^^
+
+=== call non function
+never main() {
+    u32 x = 1;
+    x();
+    loop { }
+}
+---
+main.jack:3:5: error: x is not a function, but a value of type u32
+      x();
+      ^
+
+=== arrow
+struct P { u32 x; }
+void f(in P* p) {
+    u32 y = p->x;
+}
+never main() { loop { } }
+---
+main.jack:3:14: error: there is no `->`: `.` goes through a pointer too
+      u32 y = p->x;
+               ^
+
+=== pointer no mode
+void f(u32* p) { }
+never main() { loop { } }
+---
+main.jack:1:8: error: a pointer parameter needs in, out or inout: to read, to assign, or both
+  void f(u32* p) { }
+         ^^^^
+
+=== cast
+never main() {
+    u32 a = 1;
+    u8 b = (u8) a;
+    loop { }
+}
+---
+main.jack:3:17: error: there is no cast: write `u8.from(a)`
+      u8 b = (u8) a;
+                  ^
+
+=== as cast
+never main() {
+    u32 a = 1;
+    u8 b = a as u8;
+    loop { }
+}
+---
+main.jack:3:14: error: `as` does not convert: write `u8.from(...)`
+      u8 b = a as u8;
+               ^^
+
+=== unhandled from
+never main() {
+    u32 a = 1;
+    u8 b = u8.from(a);
+    loop { }
+}
+---
+main.jack:3:12: error: the error is not handled: this conversion can fail, use catch
+      u8 b = u8.from(a);
+             ^^^^^^^^^^
+
+=== recursion
+u32 f(u32 x) { return f(x); }
+never main() {
+    u32 a = f(1);
+    loop { }
+}
+---
+main.jack:1:23: error: f calls itself, and runtime code calls it
+  u32 f(u32 x) { return f(x); }
+                        ^^^^
+
+=== uart.jack
+import std.collections;
+public enum Parity { none, even, odd }
+public errors UartError { overrun, framing }
+public struct Config { u32 baud; Parity parity; b6; public Config fast() { return Config { baud = 921_600, parity = Parity.none }; } }
+public void send(in b8[] bytes) { }
+void secret() { }
+public u32 receive() fails UartError { fail UartError.overrun; }
+public type Line = collections.Vector(b8, 16);
+---
+
+=== forgot module
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    send([0x01]);
+    loop { }
+}
+---
+main.jack:4:5: error: `send` is not declared: write `uart.send`
+      send([0x01]);
+      ^^^^
+
+=== forgot import
+void stdout_write(in b8[] b) { }
+never main() {
+    uart.send([0x01]);
+    loop { }
+}
+---
+main.jack:3:5: error: `uart` is not declared: it is a module, to name with `import uart;`
+      uart.send([0x01]);
+      ^^^^
+
+=== private
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.secret();
+    loop { }
+}
+---
+main.jack:4:10: error: secret is private to uart
+      uart.secret();
+           ^^^^^^
+
+=== misspelled in module
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.sned([0x01]);
+    loop { }
+}
+---
+main.jack:4:10: error: uart has no declaration sned: did you mean `send`?
+      uart.sned([0x01]);
+           ^^^^
+
+=== enum from module
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.Parity p = Parity.even;
+    loop { }
+}
+---
+main.jack:4:21: error: `Parity` is not declared: write `uart.Parity`
+      uart.Parity p = Parity.even;
+                      ^^^^^^
+
+=== bare member of module's enum
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.Parity p = even;
+    loop { }
+}
+---
+main.jack:4:21: error: `even` is not declared: write `uart.Parity.even`
+      uart.Parity p = even;
+                      ^^^^
+
+=== unhandled error
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = uart.receive();
+    loop { }
+}
+---
+main.jack:4:13: error: the error of receive is not handled: use try or catch
+      u32 x = uart.receive();
+              ^^^^^^^^^^^^^^
+
+=== wrong error arm
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = uart.receive() catch (e) match (e) { uart.UartError.overrun => 1, };
+    loop { }
+}
+---
+main.jack:4:79: error: UartError.framing is not covered: add an arm for it, or `else`
+      u32 x = uart.receive() catch (e) match (e) { uart.UartError.overrun => 1, };
+                                                                                ^
+
+=== catch type
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = uart.receive() catch "no";
+    loop { }
+}
+---
+main.jack:4:34: error: expected u32, found str
+      u32 x = uart.receive() catch "no";
+                                   ^^^^
+
+=== catch block falls through
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = uart.receive() catch (e) { };
+    loop { }
+}
+---
+main.jack:4:40: error: a catch block leaves the scope: end it with return, break or fail
+      u32 x = uart.receive() catch (e) { };
+                                         ^
+
+=== optional as value
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    mut uart.Line l = uart.Line.init(); b8 b = l.pop();
+    loop { }
+}
+---
+main.jack:4:48: error: expected b8, found Optional(b8): it may be absent: `match` tells `some` from `none`
+      mut uart.Line l = uart.Line.init(); b8 b = l.pop();
+                                                 ^^^^^^^
+
+=== value as optional
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    Optional(u32) o = 5;
+    loop { }
+}
+---
+main.jack:4:23: error: expected Optional(u32), found an integer literal: write `Optional(u32).some(...)`
+      Optional(u32) o = 5;
+                        ^
+
+=== optional none
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    Optional(u32) o = none;
+    loop { }
+}
+---
+main.jack:4:23: error: `none` is not declared: write `Optional(u32).none`
+      Optional(u32) o = none;
+                        ^^^^
+
+=== pass value for pointer
+struct P { u32 x; }
+void f(in P* p) { }
+never main() {
+    P p = P { x = 1 }; f(p);
+    loop { }
+}
+---
+main.jack:4:26: error: expected in P*, found P: its address is taken with `&`
+      P p = P { x = 1 }; f(p);
+                           ^
+
+=== pass pointer for value
+struct P { u32 x; }
+void f(P p) { }
+never main() {
+    P p = P { x = 1 }; f(&p);
+    loop { }
+}
+---
+main.jack:4:26: error: expected P, found in P*: `*` reads what a pointer points to
+      P p = P { x = 1 }; f(&p);
+                           ^^
+
+=== inout immutable
+void f(inout u32* p) { *p = 1; }
+never main() {
+    u32 x = 1; f(&x);
+    loop { }
+}
+---
+main.jack:3:18: error: expected inout u32*, found in u32*: it only reads, or what it points to is not `mut`
+      u32 x = 1; f(&x);
+                   ^^
+
+=== field on int
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = 1; u32 y = x.len;
+    loop { }
+}
+---
+main.jack:4:26: error: u32 has no field len
+      u32 x = 1; u32 y = x.len;
+                           ^^^
+
+=== method on array
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32[3] a = [1, 2, 3]; usize n = a.size();
+    loop { }
+}
+---
+main.jack:4:39: error: u32[3] has no function size
+      u32[3] a = [1, 2, 3]; usize n = a.size();
+                                        ^^^^
+
+=== length call
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32[3] a = [1, 2, 3]; usize n = a.length();
+    loop { }
+}
+---
+main.jack:4:37: error: a.length is not a function, but a value of type u64: it is read without parentheses
+      u32[3] a = [1, 2, 3]; usize n = a.length();
+                                      ^^^^^^^^
+
+=== array too long
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32[3] a = [1, 2, 3, 4];
+    loop { }
+}
+---
+main.jack:4:16: error: 4 elements for an array of 3
+      u32[3] a = [1, 2, 3, 4];
+                 ^^^^^^^^^^^^
+
+=== array index
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32[3] a = [1, 2, 3]; u32 x = a[3];
+    loop { }
+}
+---
+main.jack:4:37: error: index 3 is out of bounds for an array of 3
+      u32[3] a = [1, 2, 3]; u32 x = a[3];
+                                      ^
+
+=== str index
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    str s = "abc"; u8 x = s[0];
+    loop { }
+}
+---
+main.jack:4:27: error: expected u8, found char: convert it with `u8.from`
+      str s = "abc"; u8 x = s[0];
+                            ^^^^
+
+=== string plus
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    str s = "abc" + "def";
+    loop { }
+}
+---
+main.jack:4:13: error: text is not joined with +: build it with `string(N).format(f"{a}{b}")`
+      str s = "abc" + "def";
+              ^^^^^^^^^^^^^
+
+=== float int
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    f32 x = 1; u32 y = x;
+    loop { }
+}
+---
+main.jack:4:24: error: expected u32, found f32: convert it with `u32.from`, which can fail
+      f32 x = 1; u32 y = x;
+                         ^
+
+=== float literal
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 y = 1.5;
+    loop { }
+}
+---
+main.jack:4:13: error: expected u32, found a floating-point literal
+      u32 y = 1.5;
+              ^^^
+
+=== int plus float
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 a = 1; f32 b = 2.0; f32 c = a * b;
+    loop { }
+}
+---
+main.jack:4:37: error: u32 and f32 are different types: convert one, as with `f32.from`
+      u32 a = 1; f32 b = 2.0; f32 c = a * b;
+                                      ^^^^^
+
+=== bits arithmetic
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    b8 a = 0x01; b8 b = a + 0x01;
+    loop { }
+}
+---
+main.jack:4:25: error: bits have no arithmetic; convert to an integer first
+      b8 a = 0x01; b8 b = a + 0x01;
+                          ^^^^^^^^
+
+=== decimal bits
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    b8 a = 5;
+    loop { }
+}
+---
+main.jack:4:12: error: bits take binary or hexadecimal literals only
+      b8 a = 5;
+             ^
+
+=== hex width
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    b8 a = 0x100;
+    loop { }
+}
+---
+main.jack:4:12: error: 0x100 does not fit in 8 bits
+      b8 a = 0x100;
+             ^^^^^
+
+=== shift
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 a = 1; i32 n = 2; u32 b = a << n;
+    loop { }
+}
+---
+main.jack:4:40: error: a shift amount is an unsigned integer, not i32
+      u32 a = 1; i32 n = 2; u32 b = a << n;
+                                         ^
+
+=== return local pointer
+in u32* f() { u32 x = 1; return &x; }
+never main() {
+    _ = f();
+    loop { }
+}
+---
+main.jack:1:33: error: x ends with f, and the pointer returned outlives it
+  in u32* f() { u32 x = 1; return &x; }
+                                  ^^
+
+=== unused result
+u32 f() { return 1; }
+never main() {
+    f();
+    loop { }
+}
+---
+main.jack:3:5: error: the result is not used: use it, or discard it with `_ =`
+      f();
+      ^^^
+
+=== shadow
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = 1; { u32 x = 2; }
+    loop { }
+}
+---
+main.jack:4:22: error: x is already declared
+      u32 x = 1; { u32 x = 2; }
+                       ^
+
+=== struct literal type
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.Config c = uart.Config { baud = 9600, parity = 1 };
+    loop { }
+}
+---
+main.jack:4:57: error: expected Parity, found an integer literal
+      uart.Config c = uart.Config { baud = 9600, parity = 1 };
+                                                          ^
+
+=== struct field order
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.Config c = uart.Config { parity = uart.Parity.none, baud = 1 };
+    loop { }
+}
+---
+main.jack:4:62: error: baud comes before parity: fields are given in their order
+      uart.Config c = uart.Config { parity = uart.Parity.none, baud = 1 };
+                                                               ^^^^
+
+=== type call
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.Config c = uart.Config(9600, uart.Parity.none);
+    loop { }
+}
+---
+main.jack:4:21: error: uart.Config is a type, not a function: a value is built with `uart.Config { ... }`
+      uart.Config c = uart.Config(9600, uart.Parity.none);
+                      ^^^^^^^^^^^
+
+=== cast call
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u16 a = 1; u32 b = u32(a);
+    loop { }
+}
+---
+main.jack:4:24: error: u32 is a type, not a function: a conversion is `u32.from(...)`
+      u16 a = 1; u32 b = u32(a);
+                         ^^^
+
+=== match missing
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.Parity p = uart.Parity.none; match (p) { uart.Parity.none => { }, uart.Parity.even => { }, }
+    loop { }
+}
+---
+main.jack:4:101: error: Parity.odd is not covered: add an arm for it, or `else`
+      uart.Parity p = uart.Parity.none; match (p) { uart.Parity.none => { }, uart.Parity.even => { }, }
+                                                                                                      ^
+
+=== match int
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = 3; u32 y = match (x) { 1 => 2, 2 => 3 };
+    loop { }
+}
+---
+main.jack:4:51: error: 0 is not covered: add an arm for it, or `else`
+      u32 x = 3; u32 y = match (x) { 1 => 2, 2 => 3 };
+                                                    ^
+
+=== match twice
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.Parity p = uart.Parity.none; match (p) { uart.Parity.none => { }, else => { }, uart.Parity.odd => { }, }
+    loop { }
+}
+---
+main.jack:4:89: error: this arm is never reached: `else` comes last
+      uart.Parity p = uart.Parity.none; match (p) { uart.Parity.none => { }, else => { }, uart.Parity.odd => { }, }
+                                                                                          ^^^^^^^^^^^^^^^^^^^^^^
+
+=== format option
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    std.io.stdout.print(f"{5:q}");
+    loop { }
+}
+---
+main.jack:4:28: error: `q` is not a format option of an integer literal, which takes a width such as `08`, then `x` or `b`
+      std.io.stdout.print(f"{5:q}");
+                             ^
+
+=== print struct
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.Config c = uart.Config.fast(); std.io.stdout.print(f"{c}");
+    loop { }
+}
+---
+main.jack:4:64: error: Config has no text form: write its fields
+      uart.Config c = uart.Config.fast(); std.io.stdout.print(f"{c}");
+                                                                 ^
+
+=== print vector
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.Line l = uart.Line.init(); std.io.stdout.print(f"{l}");
+    loop { }
+}
+---
+main.jack:4:60: error: Vector(b8, 16) has no text form: write its fields
+      uart.Line l = uart.Line.init(); std.io.stdout.print(f"{l}");
+                                                             ^
+
+=== lone brace
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    std.io.stdout.print(f"{");
+    loop { }
+}
+---
+main.jack:4:27: error: a placeholder needs its closing `}`; a brace in the text is written `{{`
+      std.io.stdout.print(f"{");
+                            ^^^^
+
+=== vector args
+import std.collections;
+never main() {
+    collections.Vector(u8) v = undefined;
+    loop { }
+}
+---
+main.jack:3:5: error: Vector takes 2 comptime arguments, `Vector(T, capacity)`, found 1
+      collections.Vector(u8) v = undefined;
+      ^^^^^^^^^^^^^^^^^^^^^^
+
+=== vector no args
+import std.collections;
+never main() {
+    collections.Vector v = undefined;
+    loop { }
+}
+---
+main.jack:3:5: error: Vector takes 2 comptime arguments, `Vector(T, capacity)`
+      collections.Vector v = undefined;
+      ^^^^^^^^^^^^^^^^^^
+
+=== static method on value
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.Config c = uart.Config.fast(); uart.Config d = c.fast();
+    loop { }
+}
+---
+main.jack:4:59: error: fast has no receiver: it is called on the type, `uart.Config.fast`
+      uart.Config c = uart.Config.fast(); uart.Config d = c.fast();
+                                                            ^^^^
+
+=== break outside
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    break;
+    loop { }
+}
+---
+main.jack:4:5: error: break is not inside a loop
+      break;
+      ^^^^^^
+
+=== undeclared in call
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    uart.send(bufer);
+    loop { }
+}
+---
+main.jack:4:15: error: `bufer` is not declared
+      uart.send(bufer);
+                ^^^^^
+
+=== comptime runtime
+u32 f() { return 1; }
+mut u32 g = 1;
+never main() {
+    comptime u32 x = g;
+    loop { }
+}
+---
+main.jack:4:22: error: g is not known at compile time
+      comptime u32 x = g;
+                       ^
+
+=== array size runtime
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    usize n = 3; u32[n] a = undefined;
+    loop { }
+}
+---
+main.jack:4:22: error: array size must be known at compile time: n is not known at compile time
+      usize n = 3; u32[n] a = undefined;
+                       ^
+
+=== interrupt call
+interrupt(1) void tick() { }
+never main() {
+    tick();
+    loop { }
+}
+---
+main.jack:3:5: error: an interrupt handler is called by the hardware only
+      tick();
+      ^^^^^^
+
+=== assign in condition
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    mut u32 x = 1; if (x = 2) { }
+    loop { }
+}
+---
+main.jack:4:26: error: `=` assigns, as a statement: `==` compares
+      mut u32 x = 1; if (x = 2) { }
+                           ^
+
+=== negate unsigned
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = 1; u32 y = -x;
+    loop { }
+}
+---
+main.jack:4:24: error: u32 has no negation
+      u32 x = 1; u32 y = -x;
+                         ^^
+
+=== compare signed
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = 1; i32 y = 2; bool b = x < y;
+    loop { }
+}
+---
+main.jack:4:36: error: u32 and i32 are different types: convert one, as with `u32.from`
+      u32 x = 1; i32 y = 2; bool b = x < y;
+                                     ^^^^^
+
+=== char string
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    char c = "a";
+    loop { }
+}
+---
+main.jack:4:14: error: expected char, found str: a character is in single quotes, as in `'a'`
+      char c = "a";
+               ^^^
+
+=== bool op
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = 1; bool b = !x;
+    loop { }
+}
+---
+main.jack:4:26: error: expected bool, found u32: compare it, as in `x != 0`
+      u32 x = 1; bool b = !x;
+                           ^
+
+=== two mistakes
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 a = cout; u16 b = a;
+    uart.Parity p = uart.Parity.evn;
+    loop { }
+}
+---
+main.jack:4:13: error: `cout` is not declared
+      u32 a = cout; u16 b = a;
+              ^^^^
+main.jack:4:27: error: expected u16, found u32: convert it with `u16.from`, which can fail, or keep its low bits with `u16.truncate`
+      u32 a = cout; u16 b = a;
+                            ^
+main.jack:5:33: error: Parity has no member evn: did you mean `even`?
+      uart.Parity p = uart.Parity.evn;
+                                  ^^^
+
+=== type as value
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = u8;
+    loop { }
+}
+---
+main.jack:4:13: error: u8 is a type, not a value
+      u32 x = u8;
+              ^^
+
+=== module as value
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = uart;
+    loop { }
+}
+---
+main.jack:4:13: error: uart is a module, not a value
+      u32 x = uart;
+              ^^^^
+
+=== function not called
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = uart.receive;
+    loop { }
+}
+---
+main.jack:4:13: error: expected u32, found fn u32(): it is not called, which takes parentheses
+      u32 x = uart.receive;
+              ^^^^^^^^^^^^
+
+=== unknown member of a number type
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    f32 x = f32.infinite;
+    loop { }
+}
+---
+main.jack:4:17: error: f32 has no member infinite
+      f32 x = f32.infinite;
+                  ^^^^^^^^
+
+=== formatted string as value
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    str s = f"{1}";
+    loop { }
+}
+---
+main.jack:4:13: error: a formatted string is printed, or built with `string(N).format(...)`
+      str s = f"{1}";
+              ^^^^^^
+
+=== loop over a number
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    for (u32 i : 16) { }
+    loop { }
+}
+---
+main.jack:4:18: error: a `for` goes over a range, such as `0..10`, or a slice, not an integer literal
+      for (u32 i : 16) { }
+                   ^^
+
+=== index missing
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    mut u32[2] a = [1, 2]; a[] = 3;
+    loop { }
+}
+---
+main.jack:4:28: error: an index is missing between the brackets
+      mut u32[2] a = [1, 2]; a[] = 3;
+                             ^^^
+
+=== operand missing
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 a = 1; u32 b = (a * );
+    loop { }
+}
+---
+main.jack:4:25: error: an operand is missing after `*`
+      u32 a = 1; u32 b = (a * );
+                          ^^^
+
+=== assign to a function
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    mut uart.Line l = uart.Line.init(); l.push = 1;
+    loop { }
+}
+---
+main.jack:4:41: error: l.push is a function: it cannot be assigned
+      mut uart.Line l = uart.Line.init(); l.push = 1;
+                                          ^^^^^^
+
+=== misspelled print
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    std.io.stdout.prin("x");
+    loop { }
+}
+---
+main.jack:4:19: error: std.io.stdout has no declaration prin: it has print
+      std.io.stdout.prin("x");
+                    ^^^^
+
+=== catch on what cannot fail
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u16 a = 1; u32 b = u32.from(a) catch 0;
+    loop { }
+}
+---
+main.jack:4:24: error: u32.from cannot fail here: there is nothing to catch
+      u16 a = 1; u32 b = u32.from(a) catch 0;
+                         ^^^^^^^^^^^
+
+=== wrong generic argument
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    Optional(5) o = undefined;
+    loop { }
+}
+---
+main.jack:4:5: error: T is a type, and the argument is a value
+      Optional(5) o = undefined;
+      ^^^^^^^^^^^
+
+=== array size of a type
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32[u8] a = undefined;
+    loop { }
+}
+---
+main.jack:4:9: error: an array's size is an integer, not a type
+      u32[u8] a = undefined;
+          ^^
+
+=== undeclared array size
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32[size] a = undefined;
+    loop { }
+}
+---
+main.jack:4:9: error: `size` is not declared: did you mean `usize`?
+      u32[size] a = undefined;
+          ^^^^
+
+=== string without capacity
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    string() s = undefined;
+    loop { }
+}
+---
+main.jack:4:5: error: string takes a capacity in bytes, as in `string(16)`
+      string() s = undefined;
+      ^^^^^^^^
+
+=== truncate a float
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    f32 x = 1.5; u8 y = u8.truncate(x);
+    loop { }
+}
+---
+main.jack:4:37: error: truncate takes an integer, not f32
+      f32 x = 1.5; u8 y = u8.truncate(x);
+                                      ^
+
+=== text from a number
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    str s = str.from(5);
+    loop { }
+}
+---
+main.jack:4:22: error: an integer literal does not convert to str
+      str s = str.from(5);
+                       ^
+
+=== return a value from never
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    return 1;
+    loop { }
+}
+---
+main.jack:4:5: error: a function declared `never` does not return
+      return 1;
+      ^^^^^^^^^
+
+=== index a pointer
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = 1; in u32* p = &x; u32 y = p[0];
+    loop { }
+}
+---
+main.jack:4:40: error: a pointer to one u32 is not indexed: a slice is, `u32[]`
+      u32 x = 1; in u32* p = &x; u32 y = p[0];
+                                         ^
+
+=== slice a number
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    u32 x = 1; in u32[] y = x[0..1];
+    loop { }
+}
+---
+main.jack:4:29: error: u32 cannot be sliced
+      u32 x = 1; in u32[] y = x[0..1];
+                              ^
+
+=== union member without its value
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    Optional(u32) o = Optional(u32).some;
+    loop { }
+}
+---
+main.jack:4:23: error: Optional(u32).some holds a value: write `Optional(u32).some(...)`
+      Optional(u32) o = Optional(u32).some;
+                        ^^^^^^^^^^^^^^^^^^
+
+=== type that names itself
+type A = A*;
+next(u32) next(u32 x) { return x; }
+never main() { loop { } }
+---
+main.jack:1:6: error: the type of A names A itself
+  type A = A*;
+       ^
+main.jack:2:11: error: the type of next names next itself
+  next(u32) next(u32 x) { return x; }
+            ^^^^

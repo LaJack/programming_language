@@ -1,5 +1,4 @@
-// The console: bytes written wait for the UART, bytes received wait in a
-// queue that an interrupt fills. When the queue is full, they wait in the UART
+// What the console receives: bytes wait in a queue that an interrupt fills. When the queue is full, they wait in the UART
 // instead, then are lost.
 import board;
 import pl011;
@@ -50,14 +49,4 @@ public Received read() {
 // How many times the UART had no room left
 public u32 overruns() {
     return lost;
-}
-
-// A terminal needs a carriage return to go back to the start of the line
-public void write(in b8[] bytes) {
-    for (b8 byte : bytes) {
-        if (byte == 0x0A) {
-            pl011.put(board.console, 0x0D);
-        }
-        pl011.put(board.console, byte);
-    }
 }

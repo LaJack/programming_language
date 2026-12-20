@@ -18,8 +18,9 @@ usage:
                            compile the program in DIR (main.jack is the
                            root) to C; for qemu-a72, a FILE ending in .elf
                            is the linked image, with its stack checked
-  jackc run DIR [--with DIR]...
-                           build for this computer with clang, and run
+  jackc run DIR [--with DIR]... [--target host|qemu-a72]
+                           build the program and run it: on this computer,
+                           or on QEMU
 --with adds the modules and the C files of another directory, such as a
 board's";
 
@@ -171,12 +172,11 @@ fn run(args: &[String]) -> ExitCode {
         Ok(options) => options,
         Err(code) => return code,
     };
-    match jackc::build::run_host(&options.dir, options.modules, &options.c) {
-        Ok(run) => {
-            use std::io::Write;
-            let _ = std::io::stdout().write_all(&run.stdout);
-            ExitCode::from(run.status as u8)
-        }
+    if options.target != jackc::sema::ty::HOST {
+        eprintln!("running on QEMU: to stop it, press Ctrl-A, then X");
+    }
+    match jackc::build::run_here(&options.dir, options.modules, &options.c, options.target) {
+        Ok(status) => ExitCode::from(status as u8),
         Err(errors) => report(&errors),
     }
 }

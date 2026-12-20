@@ -197,7 +197,11 @@ impl<'a> Parser<'a> {
         if let Some(hint) = self.foreign_operator() {
             return self.error_here(hint);
         }
-        if self.at_line_start() && !matches!(self.tok(), Tok::Eof) {
+        // After an opening bracket or a separator, the next line is where it
+        // should be.
+        let goes_on =
+            self.pos > 0 && matches!(self.tokens[self.pos - 1].tok, Tok::P("(" | "[" | "{" | "," | ";" | "=" | "=>"));
+        if self.at_line_start() && !goes_on && !matches!(self.tok(), Tok::Eof) {
             self.missing_semicolon = what == "`;`";
             let end = self.prev_end();
             return self.error_at(
@@ -1680,6 +1684,9 @@ impl<'a> Parser<'a> {
     }
 
     fn pattern(&mut self) -> PResult<Pattern> {
+        if self.is_p("..") || self.is_p("..=") {
+            return Err(self.error_here("a range starts with a value: what is below the others goes to `else`"));
+        }
         let cp = self.checkpoint();
         if let Ok(Some(binding)) = self.binding_pattern() {
             return Ok(binding);

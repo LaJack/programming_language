@@ -11,18 +11,12 @@
 //
 // -p places the image by its program headers, as it must be here.
 import board;
-import pl011;
 import std.arch.aarch64;
 
 comptime std.layout.Memory memory = board.memory_map;
 
 void stdout_write(in b8[] bytes) {
-    for (b8 byte : bytes) {
-        if (byte == 0x0A) {
-            pl011.put(board.console, 0x0D);
-        }
-        pl011.put(board.console, byte);
-    }
+    board.write(bytes);
 }
 
 u64 ticks() {

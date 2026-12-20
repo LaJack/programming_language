@@ -1,0 +1,26 @@
+// board.jack, for the computer the program is built on: the names that the
+// other boards have, as far as they make sense without interrupts. It calls
+// the C library.
+import std.c;
+
+extern("write") stack(64) c.long write_file(c.int file, in b8* bytes, usize length);
+extern stack(64) never exit(c.int status);
+
+// Writes to the terminal
+public void write(in b8[] bytes) {
+    _ = write_file(1, bytes.pointer, bytes.length);
+}
+
+// Ends the program
+public never power_off() {
+    exit(0);
+}
+
+// The system places the program: nothing reads this map
+public comptime std.layout.Memory memory_map = std.layout.Memory {
+    regions = [],
+    code = "",
+    data = "",
+    stack = "",
+    sections = [],
+};

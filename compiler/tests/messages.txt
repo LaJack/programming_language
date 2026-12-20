@@ -1971,3 +1971,16 @@ never main() {
 main.jack:4:29: error: needs up to 10 bytes, and string(8) holds 8
       u8 x = 1; string(8) s = string(8).format(f"{x:10}");
                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== range without a start
+u8 f(i32 x) {
+    return match (x) {
+        ..18 => 1,
+        else => 2,
+    };
+}
+never main() { loop { } }
+---
+main.jack:3:9: error: a range starts with a value: what is below the others goes to `else`
+          ..18 => 1,
+          ^^

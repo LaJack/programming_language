@@ -24,6 +24,11 @@ public comptime usize gic_redistributor = 0x080A_0000;
 
 public comptime volatile pl011.Pl011* console = volatile pl011.Pl011*.from(0x0900_0000);
 
+// Writes to the console
+public void write(in b8[] bytes) {
+    pl011.write(console, bytes);
+}
+
 interrupt(1) void default_handler() {
 }
 

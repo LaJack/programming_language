@@ -27,6 +27,11 @@ public comptime usize gic_redistributor = 0x0620_0000;
 // UART1, the console, which U-Boot has configured
 public comptime volatile pl011.Pl011* console = volatile pl011.Pl011*.from(0x021C_0000);
 
+// Writes to the console
+public void write(in b8[] bytes) {
+    pl011.write(console, bytes);
+}
+
 interrupt(1) void default_handler() {
 }
 

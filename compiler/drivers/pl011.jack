@@ -47,6 +47,17 @@ public void put(comptime volatile Pl011* uart, b8 byte) {
     uart.data = Data { overrun = false, is_break = false, parity_error = false, framing_error = false, byte = byte };
 }
 
+// Writes text: a terminal needs a carriage return to go back to the start of
+// the line
+public void write(comptime volatile Pl011* uart, in b8[] bytes) {
+    for (b8 byte : bytes) {
+        if (byte == 0x0A) {
+            put(uart, 0x0D);
+        }
+        put(uart, byte);
+    }
+}
+
 // The next byte received, if there is one
 public Optional(Data) take(comptime volatile Pl011* uart) {
     if (uart.flags.rx_empty) {

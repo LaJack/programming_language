@@ -19,7 +19,7 @@ comptime board.Vectors vectors = board.Vectors {
 };
 
 void stdout_write(in b8[] bytes) {
-    console.write(bytes);
+    board.write(bytes);
 }
 
 never panic_handler(in PanicInfo* info) {

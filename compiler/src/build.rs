@@ -220,6 +220,9 @@ pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Res
     Ok(Image { elf, stack })
 }
 
+/// QEMU's machine with a Cortex-A72 and a GICv3.
+const QEMU_MACHINE: [&str; 6] = ["-M", "virt,gic-version=3", "-cpu", "cortex-a72", "-m", "128M"];
+
 /// QEMU's UART and its debugger's console, both on standard output.
 pub const QEMU_OUTPUT: [&str; 6] = [
     "-chardev",
@@ -235,7 +238,8 @@ pub const QEMU_OUTPUT: [&str; 6] = [
 pub fn run_qemu(elf: &Path, seconds: u32) -> Result<Run, Vec<String>> {
     let run = Command::new("timeout")
         .arg(seconds.to_string())
-        .args(["qemu-system-aarch64", "-M", "virt,gic-version=3", "-cpu", "cortex-a72", "-m", "128M"])
+        .arg("qemu-system-aarch64")
+        .args(QEMU_MACHINE)
         .args(["-display", "none", "-monitor", "none"])
         .args(QEMU_OUTPUT)
         .arg("-kernel")
@@ -250,16 +254,6 @@ pub struct Run {
     pub status: i32,
 }
 
-/// Builds the program in `dir` for this computer, compiles it with clang
-/// and runs it.
-pub fn run_host(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Result<Run, Vec<String>> {
-    let mut files = sources(dir)?;
-    files.extend(extra);
-    let mut c = c_files(dir)?;
-    c.extend(extra_c.iter().cloned());
-    run_host_files(&files, &c)
-}
-
 /// The C files of a program's directory.
 pub fn c_files(dir: &Path) -> Result<Vec<PathBuf>, Vec<String>> {
     let entries = std::fs::read_dir(dir).map_err(|e| vec![format!("{}: {e}", dir.display())])?;
@@ -272,6 +266,15 @@ pub fn c_files(dir: &Path) -> Result<Vec<PathBuf>, Vec<String>> {
 /// Builds a program's files for this computer, with its C files, and runs
 /// it.
 pub fn run_host_files(files: &[SourceFile], c_files: &[PathBuf]) -> Result<Run, Vec<String>> {
+    let binary = build_host_files(files, c_files)?;
+    let run = Command::new(&binary).output().map_err(|e| vec![e.to_string()])?;
+    let _ = std::fs::remove_dir_all(binary.parent().unwrap());
+    Ok(Run { stdout: run.stdout, status: run.status.code().unwrap_or(-1) })
+}
+
+/// Builds a program's files for this computer, with its C files: the
+/// program, alone in a directory of its own.
+fn build_host_files(files: &[SourceFile], c_files: &[PathBuf]) -> Result<PathBuf, Vec<String>> {
     let c = files_to_c(files, ty::HOST)?.c;
     let work = work_dir()?;
     let source = work.join("program.c");
@@ -291,9 +294,29 @@ pub fn run_host_files(files: &[SourceFile], c_files: &[PathBuf]) -> Result<Run, 
         let message = String::from_utf8_lossy(&compiled.stderr).into_owned();
         return Err(vec![format!("clang rejected the generated C ({}):\n{message}", source.display())]);
     }
-    let run = Command::new(&binary).output().map_err(|e| vec![e.to_string()])?;
-    let _ = std::fs::remove_dir_all(&work);
-    Ok(Run { stdout: run.stdout, status: run.status.code().unwrap_or(-1) })
+    Ok(binary)
+}
+
+/// Builds the program in `dir` and runs it in this terminal: on this
+/// computer, or on QEMU. Returns its exit status.
+pub fn run_here(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf], target: Target) -> Result<i32, Vec<String>> {
+    let (mut command, work) = if target == ty::HOST {
+        let mut files = sources(dir)?;
+        files.extend(extra);
+        let mut c = c_files(dir)?;
+        c.extend(extra_c.iter().cloned());
+        let binary = build_host_files(&files, &c)?;
+        (Command::new(&binary), binary)
+    } else {
+        let image = build_a72(dir, extra, extra_c)?;
+        let mut qemu = Command::new("qemu-system-aarch64");
+        qemu.args(QEMU_MACHINE).args(["-display", "none"]).args(QEMU_OUTPUT).arg("-kernel").arg(&image.elf);
+        (qemu, image.elf)
+    };
+    let name = command.get_program().to_string_lossy().into_owned();
+    let status = command.status().map_err(|e| vec![format!("{name}: {e}")])?;
+    let _ = std::fs::remove_dir_all(work.parent().unwrap());
+    Ok(status.code().unwrap_or(-1))
 }
 
 fn unique() -> u64 {

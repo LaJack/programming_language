@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use jackc::build::{Run, build_a72, run_qemu, sources};
+use jackc::build::{QEMU_OUTPUT, Run, build_a72, run_qemu, sources};
 use jackc::sema::SourceFile;
 use jackc::stack::elf_symbol;
 
@@ -85,8 +85,9 @@ fn run_after_firmware(elf: &Path, firmware: &Path) -> Run {
     let (start, end) = (symbol("__bss_start"), symbol("__tables_end"));
     let output = Command::new("timeout")
         .args(["10", "qemu-system-aarch64", "-M", "virt,gic-version=3,secure=on,virtualization=on"])
-        .args(["-cpu", "cortex-a72", "-m", "128M", "-display", "none", "-monitor", "none", "-serial", "stdio"])
-        .args(["-semihosting", "-device", &format!("loader,file={}", elf.display())])
+        .args(["-cpu", "cortex-a72", "-m", "128M", "-display", "none", "-monitor", "none"])
+        .args(QEMU_OUTPUT)
+        .args(["-device", &format!("loader,file={}", elf.display())])
         .args(["-device", &format!("loader,addr=0x45ff0000,data={start:#x},data-len=8")])
         .args(["-device", &format!("loader,addr=0x45ff0008,data={end:#x},data-len=8")])
         .args(["-device", &format!("loader,file={},cpu-num=0", firmware.display())])
@@ -338,4 +339,28 @@ fn forbidden_accesses() {
             });
         }
     });
+}
+
+/// Without a debugger, a semihosting call says what is missing.
+#[test]
+fn semihosting_without_a_debugger() {
+    if !(available("clang") && available("ld.lld") && available("qemu-system-aarch64")) {
+        eprintln!("clang, ld.lld or QEMU is missing: semihosting is not tried");
+        return;
+    }
+    let work = Work::new("semihosting");
+    let main = "import qemu_virt; comptime std.layout.Memory memory = qemu_virt.memory_map;
+        void stdout_write(in b8[] bytes) { for (b8 byte : bytes) { qemu_virt.put(byte); } }
+        never panic_handler(in PanicInfo* info) { std.io.stdout.print(info.message); qemu_virt.qemu_power_off(); }
+        never main() { std.io.semihosting.write([0x61]); loop { } }";
+    std::fs::write(work.0.join("main.jack"), main).unwrap();
+    let image = build_a72(&work.0, library(), &[qemu_dir().join("qemu_virt.c")]).map_err(|e| e.join("\n")).unwrap();
+    let output = Command::new("timeout")
+        .args(["10", "qemu-system-aarch64", "-M", "virt,gic-version=3", "-cpu", "cortex-a72", "-m", "128M"])
+        .args(["-display", "none", "-monitor", "none", "-serial", "stdio", "-kernel"])
+        .arg(&image.elf)
+        .output()
+        .unwrap();
+    let output = String::from_utf8_lossy(&output.stdout);
+    assert!(output.starts_with("no debugger answers a semihosting call, by the code at 0x401"), "{output}");
 }

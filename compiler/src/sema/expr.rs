@@ -97,6 +97,7 @@ pub const AARCH64: &[&str] = &[
     "invalidate_data",
     "invalidate_instructions",
     "invalidate_translations",
+    "semihosting_call",
 ];
 /// Two integers of one type, then one float.
 pub const MATH: &[&str] = &[
@@ -642,6 +643,11 @@ impl Checker<'_> {
         super::Receiver { name: super::flow::render(base), writable, comptime, pointer, tracked, misaligned }
     }
 
+    /// The part of `std.c` written in Jack.
+    pub fn std_c(&self) -> Option<usize> {
+        self.modules.iter().position(|m| m.name == "std.c")
+    }
+
     /// A path in `std` as written in full: an import of one of its modules
     /// gives it a short name.
     pub fn std_path(&self, e: &Expr) -> Option<Vec<String>> {
@@ -675,7 +681,17 @@ impl Checker<'_> {
             self.stdout_use = Some((self.ctx.module, e.span));
         }
         let name = member.name.as_str();
-        // Semihosting is in the reference, and not written yet.
+        if std_path.as_ref().is_some_and(|p| *p == ["std", "io", "semihosting"]) {
+            return Val::Module(match self.modules.iter().position(|m| m.name == "std.io.semihosting") {
+                Some(i) => ModRef::Known(i),
+                None => {
+                    if ty::target() == ty::HOST {
+                        self.error(e.span, "std.io.semihosting does not exist on this target: it needs a debugger");
+                    }
+                    ModRef::Unknown
+                }
+            });
+        }
         if let Some(path) = &std_path
             && path.len() > 2
             && path[1] == "io"
@@ -757,10 +773,18 @@ impl Checker<'_> {
                 Val::Const(Ty::usize(), Const::Int(items.len() as i128))
             }
             Val::Const(ty, _) => self.value_member(Value { ty, place: Some(false) }, member, calling),
-            Val::Module(ModRef::StdC) => match ty::c_type(name) {
-                Some(t) => Val::Type(t),
-                None => Val::Unknown,
-            },
+            Val::Module(ModRef::StdC) => {
+                if let Some(t) = ty::c_type(name) {
+                    return Val::Type(t);
+                }
+                match self.std_c().and_then(|m| self.items[m].get(name)).copied() {
+                    Some(Item::Decl(id)) if self.decls[id].decl.qualifiers.public => self.val_of_item(Item::Decl(id)),
+                    _ => {
+                        self.error(member.span, format!("std.c has no declaration {name}"));
+                        Val::Unknown
+                    }
+                }
+            }
             Val::Module(ModRef::Known(m)) => match self.items[m].get(name).copied() {
                 Some(item) => {
                     if let Item::Decl(id) = item
@@ -802,8 +826,14 @@ impl Checker<'_> {
             _ => {}
         }
         let Ty::Named(id) = t else {
-            // `str.from_c` is in the reference, and not written yet.
-            if !matches!(t, Ty::Unknown | Ty::Param(_) | Ty::Type) && !(*t == Ty::Str && name == "from_c") {
+            // Ordinary Jack, in std/c.jack.
+            if *t == Ty::Str
+                && name == "from_c"
+                && let Some(Item::Decl(decl)) = self.std_c().and_then(|m| self.items[m].get(name)).copied()
+            {
+                return Val::Func { decl, instance: None, receiver: false };
+            }
+            if !matches!(t, Ty::Unknown | Ty::Param(_) | Ty::Type) {
                 let shown = self.show(t);
                 let function = if calling { "function" } else { "member" };
                 self.error(member.span, format!("{shown} has no {function} {name}"));
@@ -1269,6 +1299,7 @@ impl Checker<'_> {
                     "read_register" => &[Ty::Str],
                     "write_register" => &[Ty::Str, Ty::Bits(64)],
                     "clean_data" | "invalidate_data" => &[Ty::usize()],
+                    "semihosting_call" => &[Ty::usize(), Ty::usize()],
                     _ => &[],
                 };
                 if args.len() != params.len() {
@@ -1281,7 +1312,11 @@ impl Checker<'_> {
                 if let (Some(name), Some(Ty::Str)) = (args.first(), params.first()) {
                     self.register_name(name);
                 }
-                Val::Value(Value::of(if f == "read_register" { Ty::Bits(64) } else { Ty::Void }))
+                Val::Value(Value::of(match f {
+                    "read_register" => Ty::Bits(64),
+                    "semihosting_call" => Ty::usize(),
+                    _ => Ty::Void,
+                }))
             }
             Builtin::Format(capacity) => {
                 if let Some(arg) = one(self, "format") {

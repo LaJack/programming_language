@@ -197,13 +197,25 @@ pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Res
     Ok(Image { elf, stack })
 }
 
+/// QEMU's UART and its debugger's console, both on standard output.
+pub const QEMU_OUTPUT: [&str; 6] = [
+    "-chardev",
+    "stdio,id=output,mux=on",
+    "-serial",
+    "chardev:output",
+    "-semihosting-config",
+    "enable=on,target=native,chardev=output",
+];
+
 /// Runs an image on QEMU's virt machine with a Cortex-A72, its UART on
 /// standard output, for at most `seconds`.
 pub fn run_qemu(elf: &Path, seconds: u32) -> Result<Run, Vec<String>> {
     let run = Command::new("timeout")
         .arg(seconds.to_string())
         .args(["qemu-system-aarch64", "-M", "virt,gic-version=3", "-cpu", "cortex-a72", "-m", "128M"])
-        .args(["-display", "none", "-monitor", "none", "-serial", "stdio", "-kernel"])
+        .args(["-display", "none", "-monitor", "none"])
+        .args(QEMU_OUTPUT)
+        .arg("-kernel")
         .arg(elf)
         .output()
         .map_err(|e| vec![format!("qemu-system-aarch64: {e}")])?;

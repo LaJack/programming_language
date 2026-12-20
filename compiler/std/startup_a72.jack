@@ -457,5 +457,10 @@ export("jack_unexpected") never unexpected_exception() {
         };
         panic(string(128).format(f"{what} 0x{address:x}, by the code at 0x{code:x}").text());
     }
+    // An instruction the processor does not have: a semihosting call is one
+    // when no debugger takes it
+    if (syndrome.class == 0b00_0000 && slice_at(u32, code, 1)[0] == 0xD45E_0000) {
+        panic(string(80).format(f"no debugger answers a semihosting call, by the code at 0x{code:x}").text());
+    }
     panic(string(80).format(f"unexpected exception, by the code at 0x{code:x}").text());
 }

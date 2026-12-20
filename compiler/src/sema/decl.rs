@@ -306,7 +306,8 @@ impl Checker<'_> {
             (Const::Bool(_) | Const::Str(_), _) => true,
             _ => false,
         };
-        if fits {
+        // The standard library's own are no statement of the program.
+        if fits && !self.modules[self.ctx.module].name.starts_with("std.") {
             self.evaluated.push(super::Evaluated { span, value });
         }
     }

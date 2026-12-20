@@ -1,0 +1,37 @@
+// std.io.semihosting: output through the debugger, or an emulator such as
+// QEMU (see "Standard output" in the reference). Each call stops the
+// processor until the debugger has read the text. Without a debugger, it is
+// an exception, and the program panics.
+
+import std.arch.aarch64;
+
+// The operations of Arm's semihosting: both write to the debugger's console
+comptime usize write_character = 0x03;
+comptime usize write_text = 0x04;
+
+// Bytes given to the debugger at once
+comptime usize chunk = 64;
+
+// A hook for stdout: `void stdout_write(in b8[] bytes) { std.io.semihosting.write(bytes); }`
+public void write(in b8[] bytes) {
+    // The text given ends with a zero; a zero of its own is written apart
+    mut b8[chunk + 1] text = undefined;
+    mut usize length = 0;
+    for (b8 byte : bytes) {
+        if (byte == 0x00 || length == chunk) {
+            text[length] = 0x00;
+            _ = aarch64.semihosting_call(write_text, usize.from(&text[0]));
+            length = 0;
+        }
+        if (byte == 0x00) {
+            _ = aarch64.semihosting_call(write_character, usize.from(&byte));
+        } else {
+            text[length] = byte;
+            length += 1;
+        }
+    }
+    if (length > 0) {
+        text[length] = 0x00;
+        _ = aarch64.semihosting_call(write_text, usize.from(&text[0]));
+    }
+}

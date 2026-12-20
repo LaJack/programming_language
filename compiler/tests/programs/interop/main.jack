@@ -22,7 +22,38 @@ export("jack_double") u32 double_it(u32 x) {
 
 extern stack(64) calls(double_it) u32 c_apply(u32 x);
 
+extern stack(16) usize strlen(in char* text);
+extern stack(16) Optional(in char*) c_name(u32 index);
+
+str name_of(u32 index) {
+    return match (c_name(index)) {
+        Optional(in char*).some(in char* name) => str.from_c(name),
+        Optional(in char*).none => "unknown",
+    };
+}
+
+char[4] make_mark() {
+    mut char[4] text = undefined;
+    std.c.terminate("ok", text) catch panic("too small");
+    return text;
+}
+
+// Done at compile time too
+char[4] mark = make_mark();
+
+void strings() {
+    str first = name_of(0);
+    std.io.stdout.print(f"{first} {first.length} {name_of(1).length} {name_of(2)}\n");
+    mut char[8] buffer = undefined;
+    std.c.terminate("7 chars", buffer) catch panic("too small");
+    std.io.stdout.print(f"{strlen(&buffer[0])} {str.from_c(&buffer[0])} {str.from_c(&mark[0])}\n");
+    std.c.terminate("8 chars.", buffer) catch (e) match (e) {
+        std.c.TextError.too_small => std.io.stdout.print("too small\n"),
+    };
+}
+
 never main() {
+    strings();
     c_counter += 2;
     c_notify(on_event, 3);
     std.io.stdout.print(f"{c_counter} {limits[1]} {calls} {c_apply(20)}\n");

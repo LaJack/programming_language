@@ -341,7 +341,7 @@ From `compiler/`:
   - Fixed: temporaries used as receivers were in static memory, which an
     interrupt could overwrite; labels of `for` loops; `fn u32(u32)[2]` did
     not parse; a loop over a literal rejected its elements.
-- Not supported yet: `std.io.semihosting`, software floating
+- Not supported yet: software floating
   point and other `float(E, M)`, atomic accesses of unusual types.
 - **MMU** (2026-12-19): startup maps the memory map's regions as normal
   cached memory, with code and constants read-only and data never executed,
@@ -435,6 +435,12 @@ From `compiler/`:
     valid programs such as `x == x`.
   - Examples state undeclared names on purpose, so those errors are kept apart
     (`Diagnostic::undeclared`).
-- In the reference and not written yet: `str.from_c`.
+- **C strings and semihosting** (2026-12-20): `str.from_c` and
+  `std.c.terminate` are Jack, in std/c.jack, and so is
+  `std.io.semihosting.write`, on one new primitive,
+  `std.arch.aarch64.semihosting_call`. It exists on the A72 only.
+  - The reference passed `&buffer` to `terminate`: it takes a slice, which an
+    array becomes by itself, so that it is an ordinary function.
+  - It gives the debugger 64 bytes at a time: each call stops the processor.
 - Next: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

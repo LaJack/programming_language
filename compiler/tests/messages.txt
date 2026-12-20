@@ -1767,3 +1767,71 @@ main.jack:1:6: error: the type of A names A itself
 main.jack:2:11: error: the type of next names next itself
   next(u32) next(u32 x) { return x; }
             ^^^^
+
+=== pointer to an array for a slice
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    mut b8[2] a = [0x01, 0x02]; uart.send(&a);
+    loop { }
+}
+---
+main.jack:4:43: error: expected in b8[], found b8[2]*: an array becomes a slice by itself, without `&`
+      mut b8[2] a = [0x01, 0x02]; uart.send(&a);
+                                            ^^
+
+=== unknown name in std.c
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    mut char[4] b = undefined; std.c.terminat("a", b);
+    loop { }
+}
+---
+main.jack:4:38: error: std.c has no declaration terminat
+      mut char[4] b = undefined; std.c.terminat("a", b);
+                                       ^^^^^^^^
+
+=== semihosting on the host
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    std.io.semihosting.write([0x01]);
+    loop { }
+}
+---
+main.jack:4:5: error: std.io.semihosting does not exist on this target: it needs a debugger
+      std.io.semihosting.write([0x01]);
+      ^^^^^^^^^^^^^^^^^^
+
+=== text from a str
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    str s = str.from_c("a");
+    loop { }
+}
+---
+main.jack:4:24: error: expected in char*, found str
+      str s = str.from_c("a");
+                         ^^^
+
+=== address for text from C
+import uart;
+void stdout_write(in b8[] b) { uart.send(b); }
+never main() {
+    str s = ""; str t = match (s.length) { 0 => "a", else => str.from_c(5), };
+    loop { }
+}
+---
+main.jack:4:73: error: an integer is not a pointer
+      str s = ""; str t = match (s.length) { 0 => "a", else => str.from_c(5), };
+                                                                          ^
+
+=== unknown module of std
+import std.foo;
+never main() { loop { } }
+---
+main.jack:1:1: error: there is no module `std.foo`
+  import std.foo;
+  ^^^^^^^^^^^^^^^

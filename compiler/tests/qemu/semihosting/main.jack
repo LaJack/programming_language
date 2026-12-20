@@ -1,0 +1,20 @@
+// Output through the debugger, which QEMU stands in for: longer than what it
+// is given at once, and with a zero in it.
+import qemu_virt;
+import std.io.semihosting;
+
+comptime std.layout.Memory memory = qemu_virt.memory_map;
+
+void stdout_write(in b8[] bytes) {
+    semihosting.write(bytes);
+}
+
+never main() {
+    std.io.stdout.print(f"semihosting {42}\n");
+    b8[200] dashes = [0x2D; 200];
+    semihosting.write(dashes);
+    semihosting.write([0x0A, 0x61, 0x00, 0x62, 0x0A]);
+    semihosting.write(dashes[0..64]);
+    semihosting.write([0x0A]);
+    qemu_virt.qemu_power_off();
+}

@@ -309,6 +309,9 @@ impl Checker<'_> {
             Val::Const(ty, value) => Ok(Tv::new(value, ty)),
             Val::Func { decl, instance, receiver: false } => Ok(Tv::new(Const::Function(decl, instance), Ty::Unknown)),
             Val::Module(ModRef::Known(m)) => Ok(Tv::new(Const::Module(m), Ty::Unknown)),
+            Val::Module(ModRef::StdC) => {
+                self.std_c().map_or(Err(Stop::Unknown), |m| Ok(Tv::new(Const::Module(m), Ty::Unknown)))
+            }
             _ => Err(Stop::Unknown),
         }
     }

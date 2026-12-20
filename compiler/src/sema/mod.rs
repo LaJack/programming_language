@@ -49,10 +49,15 @@ const STD_MODULES: &[(&str, &str)] = &[
     ("std.layout", include_str!("../../std/layout.jack")),
     ("std.math", include_str!("../../std/math.jack")),
     ("std.collections", include_str!("../../std/collections.jack")),
+    ("std.c", include_str!("../../std/c.jack")),
 ];
 
-/// The startup of a Cortex-A72, only in programs built for it.
-const STARTUP_A72: (&str, &str) = ("std.startup", include_str!("../../std/startup_a72.jack"));
+/// What only programs for a Cortex-A72 have: its startup, and the output
+/// through a debugger.
+const A72_MODULES: &[(&str, &str)] = &[
+    ("std.startup", include_str!("../../std/startup_a72.jack")),
+    ("std.io.semihosting", include_str!("../../std/semihosting_aarch64.jack")),
+];
 
 /// The root: `main`, or the first module of the program.
 fn root_of(all: &[ModuleInput]) -> usize {
@@ -104,10 +109,10 @@ pub fn build_program(
     ty::set_target(target);
     // The standard library comes first, and its files are read like the
     // program's.
-    let startup = (platform == cgen::Platform::BareMetal).then_some(&STARTUP_A72);
+    let target_modules = if platform == cgen::Platform::BareMetal { A72_MODULES } else { &[] };
     let files: Vec<(&str, String, &str)> = STD_MODULES
         .iter()
-        .chain(startup)
+        .chain(target_modules)
         .map(|(name, text)| (*name, format!("{}.jack", name.replace('.', "/")), *text))
         .chain(files.iter().map(|f| (f.name.as_str(), f.path.clone(), f.text.as_str())))
         .collect();
@@ -561,6 +566,22 @@ impl<'d> Checker<'d> {
             let full: Vec<&str> = path.iter().map(|p| p.name.as_str()).collect();
             self.diags.push(Diagnostic::undeclared(decl.span, format!("there is no module `{}`", full.join("."))));
         }
+        // Those the compiler provides have no module.
+        if let DeclKind::Import { path, .. } = &decl.kind
+            && path[0].name == "std"
+            && path.len() > 1
+            && self.find_module(path) == ModRef::Unknown
+        {
+            let full: Vec<&str> = path.iter().map(|p| p.name.as_str()).collect();
+            let full = full.join(".");
+            if full == "std.io.semihosting" {
+                if ty::target() == ty::HOST {
+                    self.error(decl.span, "std.io.semihosting does not exist on this target: it needs a debugger");
+                }
+            } else if !matches!(&*path[1].name, "arch" | "atomic" | "io" | "reflect" | "target") {
+                self.diags.push(Diagnostic::undeclared(decl.span, format!("there is no module `{full}`")));
+            }
+        }
         if module > 0 && ty::is_language_name(&name.name) {
             self.error(name.span, format!("`{}` is provided by the language", name.name));
         }
@@ -646,8 +667,8 @@ impl<'d> Checker<'d> {
         let name: Vec<&str> = path.iter().map(|p| p.name.as_str()).collect();
         let name = name.join(".");
         match self.modules.iter().position(|m| m.name == name) {
-            Some(i) if i > 0 => ModRef::Known(i),
             _ if name == "std.c" => ModRef::StdC,
+            Some(i) if i > 0 => ModRef::Known(i),
             _ => ModRef::Unknown,
         }
     }

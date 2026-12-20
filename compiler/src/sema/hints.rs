@@ -178,6 +178,9 @@ impl Checker<'_> {
             }
             (Ty::Str, Ty::Char) => "a character is in single quotes, as in `'a'`".into(),
             (Ty::Char, Ty::Str) => "text is in double quotes, as in `\"a\"`".into(),
+            (Ty::Pointer(p), Ty::Slice(s)) if matches!(&p.to, Ty::Array(of, _) if super::resolve::same(of, &s.to)) => {
+                "an array becomes a slice by itself, without `&`".into()
+            }
             (a, Ty::Pointer(p)) if super::resolve::same(a, &p.to) => "its address is taken with `&`".into(),
             (Ty::Pointer(p), b) if super::resolve::same(&p.to, b) => "`*` reads what a pointer points to".into(),
             (a, b) if optional(self, b) && !optional(self, a) => format!("write `{shown}.some(...)`"),

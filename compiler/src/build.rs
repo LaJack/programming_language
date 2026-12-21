@@ -96,7 +96,7 @@ fn generate(
 }
 
 /// Two directories of a build cannot have a module of the same name.
-fn distinct(files: &[SourceFile]) -> Result<(), Vec<String>> {
+pub fn distinct(files: &[SourceFile]) -> Result<(), Vec<String>> {
     for (i, file) in files.iter().enumerate() {
         if let Some(other) = files[..i].iter().find(|other| other.name == file.name) {
             return Err(vec![format!("{}: module {} is also {}", file.path, file.name, other.path)]);

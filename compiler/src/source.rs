@@ -51,6 +51,15 @@ impl Source {
         offset - self.line_starts[line - 1] + 1
     }
 
+    /// A byte offset as editors count: the line and the UTF-16 unit in it, from
+    /// 0.
+    pub fn position(&self, offset: usize) -> (usize, usize) {
+        let offset = offset.min(self.text.len());
+        let line = self.line_of(offset);
+        let before = &self.text.as_bytes()[self.line_start(line)..offset];
+        (line - 1, String::from_utf8_lossy(before).encode_utf16().count())
+    }
+
     /// The lines a span covers, 1-based and inclusive.
     pub fn lines_of(&self, span: Span) -> (usize, usize) {
         let last = if span.end > span.start { span.end - 1 } else { span.start };

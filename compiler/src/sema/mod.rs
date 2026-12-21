@@ -89,6 +89,8 @@ pub struct BuildOutput {
     pub c: Option<String>,
     pub linker_script: Option<String>,
     pub errors: Vec<String>,
+    /// The same errors, for an editor.
+    pub located: Vec<Located>,
     /// For the stack analysis: what the program declares, and the functions
     /// whose stack size its assertions read, by C name.
     pub stack_facts: cgen::StackFacts,
@@ -163,6 +165,7 @@ pub fn build_program(
     diags.sort_by_key(|d| d.span.start);
     diags.dedup_by(|b, a| a.span == b.span && a.message == b.message);
     let mut sources: Vec<Option<Source>> = files.iter().map(|_| None).collect();
+    let mut located = Vec::new();
     let errors = diags
         .iter()
         .map(|d| {
@@ -172,10 +175,43 @@ pub fn build_program(
                 sources[index].get_or_insert_with(|| Source::new(files[index].1.clone(), files[index].2.to_string()));
             let local = |at: usize| at.saturating_sub(start).min(source.text.len());
             let span = Span::new(local(d.span.start), local(d.span.end));
-            Diagnostic::error(span, d.message.clone()).render(source)
+            let diag = Diagnostic::error(span, d.message.clone());
+            located.push(Located::new(source, &diag));
+            diag.render(source)
         })
         .collect();
-    BuildOutput { c, linker_script, errors, stack_facts, measured }
+    BuildOutput { c, linker_script, errors, located, stack_facts, measured }
+}
+
+/// An error with its place as editors count: lines and UTF-16 units from 0.
+#[derive(Clone, Debug)]
+pub struct Located {
+    pub path: String,
+    pub start: (usize, usize),
+    pub end: (usize, usize),
+    pub message: String,
+}
+
+impl Located {
+    pub fn new(source: &Source, diag: &Diagnostic) -> Located {
+        Located {
+            path: source.name.clone(),
+            start: source.position(diag.span.start),
+            end: source.position(diag.span.end.max(diag.span.start)),
+            message: diag.message.clone(),
+        }
+    }
+
+    /// An error about a whole file, shown at its start.
+    pub fn start(path: &std::path::Path, message: String) -> Located {
+        Located { path: path.display().to_string(), start: (0, 0), end: (0, 1), message }
+    }
+}
+
+/// The errors of a program, checked for a target.
+pub fn located_errors(files: &[SourceFile], target: ty::Target) -> Vec<Located> {
+    let platform = if target == ty::HOST { cgen::Platform::Host } else { cgen::Platform::BareMetal };
+    build_program(files, target, platform, &HashMap::new(), false).located
 }
 
 /// Checks a program. The root module is `main` when there is one, the first

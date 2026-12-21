@@ -5,6 +5,7 @@ use std::process::ExitCode;
 
 use jackc::examples;
 use jackc::parser::{Mode, parse};
+use jackc::project::Flags;
 use jackc::source::Source;
 
 const USAGE: &str = "\
@@ -21,13 +22,16 @@ usage:
   jackc run DIR [--with DIR]... [--target host|qemu-a72]
                            build the program and run it: on this computer,
                            or on QEMU
+  jackc lsp                serve an editor, on standard input and output
 --with adds the modules and the C files of another directory, such as a
-board's";
+board's, or one file. Without --with and --target, they are those of the
+nearest jack.flags, in DIR or above: one option a line, with paths relative
+to that file";
 
 /// What follows the program's directory on the command line.
 struct Options {
     dir: PathBuf,
-    /// The modules and the C files of the directories `--with` gives.
+    /// The modules and the C files that `--with` adds.
     modules: Vec<jackc::sema::SourceFile>,
     c: Vec<PathBuf>,
     output: Option<String>,
@@ -36,13 +40,9 @@ struct Options {
 
 impl Options {
     fn read(args: &[String]) -> Result<Options, ExitCode> {
-        let mut options = Options {
-            dir: PathBuf::from(&args[0]),
-            modules: Vec::new(),
-            c: Vec::new(),
-            output: None,
-            target: jackc::sema::ty::HOST,
-        };
+        let dir = PathBuf::from(&args[0]);
+        let mut flags = Flags::default();
+        let (mut output, mut given) = (None, false);
         let wrong = |message: String| {
             eprintln!("{message}\n{USAGE}");
             ExitCode::from(2)
@@ -50,20 +50,29 @@ impl Options {
         for pair in args[1..].chunks(2) {
             let [option, value] = pair else { return Err(wrong(format!("{} takes a value", pair[0]))) };
             match option.as_str() {
-                "-o" => options.output = Some(value.clone()),
+                "-o" => output = Some(value.clone()),
                 "--target" => {
-                    options.target = jackc::build::target(value)
+                    given = true;
+                    flags.target = jackc::build::target(value)
                         .ok_or_else(|| wrong(format!("unknown target {value}: host or qemu-a72")))?
                 }
                 "--with" => {
-                    let dir = Path::new(value);
-                    options.modules.extend(jackc::build::modules(dir).map_err(|e| report(&e))?);
-                    options.c.extend(jackc::build::c_files(dir).map_err(|e| report(&e))?);
+                    given = true;
+                    flags.with.push(PathBuf::from(value));
                 }
                 _ => return Err(wrong(format!("unknown option {option}"))),
             }
         }
-        Ok(options)
+        if !given {
+            flags = Flags::near(&dir).map_err(|e| report(&[e]))?.unwrap_or_default();
+        }
+        Ok(Options {
+            modules: flags.modules().map_err(|e| report(&e))?,
+            c: flags.c_files().map_err(|e| report(&e))?,
+            target: flags.target,
+            dir,
+            output,
+        })
     }
 }
 
@@ -74,6 +83,7 @@ fn main() -> ExitCode {
         Some("examples") => run_examples(args.get(1).map(PathBuf::from)),
         Some("build") if args.len() > 1 => build(&args[1..]),
         Some("run") if args.len() > 1 => run(&args[1..]),
+        Some("lsp") if args.len() == 1 => ExitCode::from(jackc::lsp::serve(std::io::stdin(), std::io::stdout()) as u8),
         _ => {
             eprintln!("{USAGE}");
             ExitCode::from(2)

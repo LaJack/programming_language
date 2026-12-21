@@ -1,0 +1,3 @@
+--with qemu_virt.jack
+--with qemu_virt.c
+--target qemu-a72

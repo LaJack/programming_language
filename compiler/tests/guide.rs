@@ -33,7 +33,9 @@ fn with(program: &str, others: &[&str]) -> Vec<SourceFile> {
 fn programs() {
     let mut programs: Vec<String> = std::fs::read_dir(root().join("examples/guide"))
         .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .map(|e| e.unwrap())
+        .filter(|e| e.path().is_dir())
+        .map(|e| e.file_name().into_string().unwrap())
         .collect();
     programs.sort();
     assert_eq!(programs.len(), 5);

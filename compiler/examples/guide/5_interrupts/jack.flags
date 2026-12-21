@@ -1,0 +1,4 @@
+# Interrupts need the target
+--with ../../../drivers
+--with ../../../boards/qemu_virt
+--target qemu-a72

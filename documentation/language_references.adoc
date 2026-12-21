@@ -200,8 +200,17 @@ Becomes:
 include::{ex}/comptime/type_parameters.expanded.jack[]
 ----
 
-A type parameter is checked when the specialization is built: the type must
-provide every function the specialization uses. An error names the missing
+The type of a parameter can use the comptime parameters declared before it, and
+the type of the result can use them all.
+
+[source]
+----
+include::{ex}/comptime/parameters_in_types.jack[]
+----
+
+Code that depends on a comptime parameter is checked when the specialization is
+built, with its arguments. A type must provide every function the specialization
+uses. An error names the missing
 function and the chain of specializations that needs it.
 
 [source]

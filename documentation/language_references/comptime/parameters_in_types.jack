@@ -1,0 +1,35 @@
+// The type of a parameter can use the comptime parameters before it, and the
+// type of the result can use them all
+struct Pair(comptime type T) {
+    T first;
+    T second;
+}
+
+Pair(T) swapped(comptime type T, Pair(T) pair) {
+    return Pair(T) { first = pair.second, second = pair.first };
+}
+
+bits(N) inverted(comptime usize N, bits(N) x) {
+    return ~x;
+}
+
+u32 sum(comptime usize N, u32[N] values) {
+    mut u32 total = 0;
+    for (u32 value : values) {
+        total += value;
+    }
+    return total;
+}
+
+Pair(u8) pair = swapped(u8, Pair(u8) { first = 1, second = 2 });
+b4 nibble = inverted(4, 0b0101);  // 0b1010
+u32 six = sum(3, [1, 2, 3]);
+u32 none = sum(2, [1, 2, 3]);  // error: 3 elements for an array of 2
+
+// Each specialization is checked with its arguments
+b65 wide = inverted(65, 0x0);  // error: a bits width is from 1 to 64
+
+// The comptime parameter comes first
+u32 last(u32[N] values, comptime usize N) {  // error: N is declared after this
+    return values[N - 1];
+}

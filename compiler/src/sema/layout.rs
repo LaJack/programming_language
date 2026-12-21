@@ -403,6 +403,24 @@ impl Checker<'_> {
             if self.types[id].elided {
                 return Some(TypeLayout { layout: word, fields: Vec::new() });
             }
+            for field in &fields {
+                let mut inner = &field.ty;
+                while let Ty::Array(of, _) = inner {
+                    inner = of;
+                }
+                let Ty::Named(f) = *inner else { continue };
+                if self.types[f].kind != TypeKind::Struct {
+                    continue;
+                }
+                let shown = self.show(inner);
+                if self.declares_order(f) {
+                    let message = format!("{shown} declares a byte order: in {type_name} it is bits of one word");
+                    errors.push((field.span, message));
+                } else if self.types[f].backing.is_none() {
+                    let message = format!("{shown} is not backed: only a backed structure can be bits of {type_name}");
+                    errors.push((field.span, message));
+                }
+            }
             let mut offsets = Vec::new();
             let mut position = 0;
             for l in &layouts {

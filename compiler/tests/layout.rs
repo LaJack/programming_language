@@ -117,6 +117,15 @@ fn byte_order() {
     let own = "I has fields of several bytes: it declares its own byte order";
     rejects("struct I { u16 a; } byte_order(big) struct W { I i; }", own);
     rejects("struct I : b16 { u16 a; } byte_order(big) struct W { I[2] i; }", own);
+    ints("byte_order(big) struct W { u8[6] mac; b16; Optional(u8*) next; } comptime usize n = @W.size;");
+
+    // A register is one word.
+    let word = "struct R : b32 { I i; b16 rest; }";
+    let ordered = "I declares a byte order: in R it is bits of one word";
+    rejects(&format!("byte_order(big) struct I : b16 {{ b8 a; b8 b; }} {word}"), ordered);
+    rejects(&format!("byte_order(big) struct I {{ b8 a; b8 b; }} {word}"), ordered);
+    rejects(&format!("struct I {{ b8 a; b8 b; }} {word}"), "I is not backed: only a backed structure can be bits of R");
+    ints(&format!("struct I : b16 {{ b8 a; b8 b; }} {word} comptime usize n = @R.size;"));
     rejects("byte_order(big) struct W { string(8) text; }", "string(8) has no byte order");
     ints(
         "struct I { u8 a; } byte_order(big) struct J { u16 a; } byte_order(big) struct W { J j; I i; u8 b; } comptime usize n = @W.size;",

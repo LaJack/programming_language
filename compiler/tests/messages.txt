@@ -2198,3 +2198,21 @@ never main() { loop { } }
 main.jack:1:21: error: a comptime pointer takes no mode: its type is T*, or in T* to only read
   void clear(comptime inout u32* counter) { *counter = 0; }
                       ^^^^^^^^^^
+
+=== a structure with a byte order in a register
+byte_order(big) struct Flags : b16 { b4 kind; b12 mask; }
+struct Status : b32 { Flags flags; b16; }
+never main() { loop { } }
+---
+main.jack:2:23: error: Flags declares a byte order: in Status it is bits of one word
+  struct Status : b32 { Flags flags; b16; }
+                        ^^^^^^^^^^^^
+
+=== a structure that is not backed in a register
+struct Flags { b8 kind; b8 mask; }
+struct Status : b32 { Flags flags; b16; }
+never main() { loop { } }
+---
+main.jack:2:23: error: Flags is not backed: only a backed structure can be bits of Status
+  struct Status : b32 { Flags flags; b16; }
+                        ^^^^^^^^^^^^

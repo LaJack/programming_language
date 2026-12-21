@@ -1931,7 +1931,8 @@ impl Checker<'_> {
         if let Some(sub) = &place.sub {
             let c = sub.container;
             let container = raw_load(place, &ptr, c);
-            return Ok(format!("(({ct})jack_bits({container}, {c}, {}, {}))", sub.start, sub.width));
+            let raw = format!("jack_bits({container}, {c}, {}, {})", sub.start, sub.width);
+            return Ok(self.value_of_bits(&place.ty, &ct, &raw));
         }
         if self.is_blob(&place.ty) {
             let size = self.layout(&place.ty).map_or(1, |l| l.size);
@@ -1949,6 +1950,19 @@ impl Checker<'_> {
         let size = self.layout(&place.ty).map_or(8, |l| l.size);
         let raw = raw_load(place, &ptr, size);
         Ok(match &place.ty {
+            Ty::Slice(_) | Ty::Str => {
+                format!(
+                    "({{ jack_slice jack_t; jack_copy(&jack_t, 1, {ptr}, {}, sizeof jack_t); jack_t; }})",
+                    place.align
+                )
+            }
+            ty => self.value_of_bits(ty, &ct, &raw),
+        })
+    }
+
+    /// A value from its bits, the low ones of an integer.
+    fn value_of_bits(&self, ty: &Ty, ct: &str, raw: &str) -> String {
+        match ty {
             Ty::Bool => format!("((uint8_t)({raw} != 0))"),
             Ty::Int { signed: true, bits } => format!("(({ct})(uint{bits}_t){raw})"),
             ty if soft_format(ty).is_some() => format!("(({ct}){raw})"),
@@ -1958,14 +1972,21 @@ impl Checker<'_> {
             Ty::Pointer(_) => format!("((uint8_t *)(uintptr_t){raw})"),
             Ty::Function(_) => format!("(({ct})(uintptr_t){raw})"),
             Ty::Named(id) if self.optional_pointer(*id) => format!("((uint8_t *)(uintptr_t){raw})"),
-            Ty::Slice(_) | Ty::Str => {
-                format!(
-                    "({{ jack_slice jack_t; jack_copy(&jack_t, 1, {ptr}, {}, sizeof jack_t); jack_t; }})",
-                    place.align
-                )
-            }
             _ => format!("(({ct}){raw})"),
-        })
+        }
+    }
+
+    /// The bits of a value, the reverse of `value_of_bits`.
+    fn bits_of_value(&self, ty: &Ty, value: &str) -> String {
+        match ty {
+            Ty::Pointer(_) | Ty::Function(_) => format!("(uint64_t)(uintptr_t)({value})"),
+            ty if soft_format(ty).is_some() => format!("(uint64_t)({value})"),
+            Ty::Float { exponent: 5, .. } => format!("jack_f16_bits({value})"),
+            Ty::Named(id) if self.optional_pointer(*id) => format!("(uint64_t)(uintptr_t)({value})"),
+            Ty::Float { exponent: 8, .. } => format!("jack_f32_bits({value})"),
+            Ty::Float { .. } => format!("jack_f64_bits({value})"),
+            _ => format!("(uint64_t)({value})"),
+        }
     }
 
     /// Writes a place: a store of exactly its width and byte order; bits
@@ -1991,8 +2012,9 @@ impl Checker<'_> {
         if let Some(sub) = &place.sub {
             let c = sub.container;
             let (ld, st) = (raw_load(place, &ptr, c), raw_store(place, &ptr, c, "jack_c"));
+            let bits = self.bits_of_value(&place.ty, value);
             return Ok(format!(
-                "{{ uint64_t jack_c = {ld}; jack_c = jack_set_bits(jack_c, {c}, {}, {}, (uint64_t)({value})); {st} }}",
+                "{{ uint64_t jack_c = {ld}; jack_c = jack_set_bits(jack_c, {c}, {}, {}, {bits}); {st} }}",
                 sub.start, sub.width
             ));
         }
@@ -2011,21 +2033,13 @@ impl Checker<'_> {
             ));
         }
         let size = self.layout(&place.ty).map_or(8, |l| l.size);
-        let bits = match &place.ty {
-            Ty::Slice(_) | Ty::Str => {
-                return Ok(format!(
-                    "{{ jack_slice jack_t = {value}; jack_copy({ptr}, {}, &jack_t, 1, sizeof jack_t); }}",
-                    place.align
-                ));
-            }
-            Ty::Pointer(_) | Ty::Function(_) => format!("(uint64_t)(uintptr_t)({value})"),
-            ty if soft_format(ty).is_some() => format!("(uint64_t)({value})"),
-            Ty::Float { exponent: 5, .. } => format!("jack_f16_bits({value})"),
-            Ty::Named(id) if self.optional_pointer(*id) => format!("(uint64_t)(uintptr_t)({value})"),
-            Ty::Float { exponent: 8, .. } => format!("jack_f32_bits({value})"),
-            Ty::Float { .. } => format!("jack_f64_bits({value})"),
-            _ => format!("(uint64_t)({value})"),
-        };
+        if matches!(place.ty, Ty::Slice(_) | Ty::Str) {
+            return Ok(format!(
+                "{{ jack_slice jack_t = {value}; jack_copy({ptr}, {}, &jack_t, 1, sizeof jack_t); }}",
+                place.align
+            ));
+        }
+        let bits = self.bits_of_value(&place.ty, value);
         Ok(raw_store(place, &ptr, size, &bits))
     }
 

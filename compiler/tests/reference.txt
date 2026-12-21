@@ -67,7 +67,7 @@ void unlock() { }
 void process(u8 item) { }
 === control_flow/comptime_if.jack
 shared u32 ticks = 0;
-s std.target.Arch.riscv => std.arch.riscv.wait_for_interrupt(), ==> std.target.Arch.aarch64 => std.arch.wait_for_interrupt(),
+s std.target.Arch.riscv => std.arch.riscv.delay_cycles(10), ==> std.target.Arch.aarch64 => std.arch.no_operation(),
 === control_flow/conditionals.jack
 void flush() { }
 +++
@@ -100,6 +100,9 @@ mut Color color = Color.green;
 Record read_record() { return Record { kind = 1, timestamp = 7 }; }
 +++
 Record record_first = read_record();
+=== data_types/byte_order.jack
+- Status
+- Route
 === data_types/backed_enums.jack
 b2 read_speed_bits() { return 0b10; }
 b2 read_mode_bits() { return 0b11; }

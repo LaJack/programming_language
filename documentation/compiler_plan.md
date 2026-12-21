@@ -582,6 +582,10 @@ From `compiler/`:
   - Now accepted: `fn void(u8) f = table[i];` and `{ratio:08.3}`. Now refused:
     `out` and `inout` on a comptime pointer. A width counts the `0x` of bits.
   - tests/programs/byte_order compares compile time and the program.
+  - Second pass, the same day: a structure inside a backed one must be backed,
+    and declares no byte order. A float in a backed structure was converted as
+    a number, not kept as its bits: `Gen` reads and writes every value through
+    `value_of_bits` and `bits_of_value` now.
 - **Known gaps**:
   - Targets: Cortex-M, which the reference's program layout is written for, and
     RISC-V.

@@ -36,6 +36,25 @@ byte_order(big) struct Wire {
     u16[2][2] grid;
 }
 
+struct Pack : b16 {
+    b4 kind;
+    b12 mask;
+}
+
+// Values of every kind as bits of a word
+struct Register : b64 {
+    f32 ratio;
+    f16 half;
+    i8 delta;
+    b4 rest;
+    b1[4] marks;
+}
+
+struct Nested : b32 {
+    Pack pack;
+    i16 offset;
+}
+
 struct Marks {
     u8 before;
     bool[16] on;
@@ -93,6 +112,25 @@ u16 compute(u16 seed) {
     return sum + grid[1][0] + tail.crc + wire.many[0] + u16.from(flags.code);
 }
 
+Register register_of(f32 ratio) {
+    mut Register value = Register { ratio = ratio, half = -0.5, delta = -3, rest = 0x0, marks = [0b1, 0b0, 0b0, 0b1] };
+    value.ratio = value.ratio * 2.0;
+    value.delta -= 1;
+    return value;
+}
+
+Nested nested_of(i16 offset) {
+    mut Nested nested = Nested { pack = Pack { kind = 0xa, mask = 0x123 }, offset = offset };
+    Pack pack = nested.pack;
+    nested.pack.mask = 0x456;
+    nested.offset = nested.offset * 2;
+    nested.pack.kind = ~pack.kind;
+    return nested;
+}
+
+comptime b64 register_bits = b64.from(register_of(0.75));
+comptime b32 nested_bits = b32.from(nested_of(-3));
+
 Marks mark(usize step) {
     mut Marks marks = Marks { before = 1, on = [false; 16], levels = [0b00; 8], wide = [0b0; 72], after = 2 };
     for (usize i : 0..16) {
@@ -148,5 +186,13 @@ never main() {
     Wire wire = Wire.from(wire_bytes);
     u16[3] many = wire.many;
     std.io.stdout.print(f"{total(many)} {many[0]} {wire.tail.crc} {wire.flags.code} {wire.grid[1][1]}\n");
+    mut f32 ratio = 0.75;
+    ratio += 0.0;
+    Register register = register_of(ratio);
+    std.io.stdout.print(f"{register.ratio} {register.half} {register.delta} {b64.from(register)} {b64.from(register) == register_bits}\n");
+    mut i16 offset = -3;
+    offset += 0;
+    Nested nested = nested_of(offset);
+    std.io.stdout.print(f"{nested.offset} {nested.pack.mask} {b32.from(nested)} {b32.from(nested) == nested_bits}\n");
     host.exit(0);
 }

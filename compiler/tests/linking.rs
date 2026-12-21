@@ -239,3 +239,42 @@ fn regions_that_are_too_small() {
     let error = build(&work, &format!("{} {program}", map(20, 128)), &[]).unwrap_err();
     assert!(error.contains("flash: ") && error.contains("\nram: "), "{error}");
 }
+
+/// The stack that an `extern` declares, against the code of the object: its
+/// frames are in the file that `-fstack-usage` writes beside it.
+#[test]
+fn stack_of_objects() {
+    if !(available("clang") && available("ld.lld") && available("ar")) {
+        eprintln!("clang, ld.lld or ar is missing: nothing is linked");
+        return;
+    }
+    let work = Work::new("stack");
+    let c = "static __attribute__((noinline)) int leaf(int x) { volatile int a[100]; a[x] = x; return a[x & 3]; } \
+             int one(int x) { return leaf(x) + 1; }";
+    let two = "extern int one(int); __attribute__((section(\".text.two\"))) int two(int x) { return one(x) + one(x + 1); } \
+               int back(int (*f)(int), int x) { return f(x) + 1; }";
+    let build = |code: &str, with: &[&Path]| build(&work, &format!("{MAP} {code}"), with);
+    let program = |one: u32, two: u32| {
+        format!(
+            "extern stack({one}) i32 one(i32 x); extern stack({two}) i32 two(i32 x); \
+             never main() {{ std.io.stdout.print(f\"{{one(1)}} {{two(2)}}\"); loop {{ }} }}"
+        )
+    };
+    // Without the file, the declaration is trusted.
+    let (first, second) = (work.object("first", c, false, &[]), work.object("second", two, false, &[]));
+    assert_eq!(build(&program(16, 16), &[&first, &second]).err(), None);
+
+    let usage = ["-fstack-usage"];
+    let (first, second) = (work.object("first", c, false, &usage), work.object("second", two, false, &usage));
+    assert_eq!(build(&program(1024, 2048), &[&first, &second]).err(), None);
+    let error = build(&program(64, 2048), &[&first, &second]).unwrap_err();
+    assert!(error.starts_with("one declares stack(64), and takes 4"), "{error}");
+    // Through a call to the other object, in a library.
+    let library = work.library("libboth.a", &[&first, &second]);
+    let error = build(&program(1024, 64), &[&library]).unwrap_err();
+    assert!(error.starts_with("two declares stack(64), and takes 10"), "{error}");
+    // What a pointer calls is what the declaration says.
+    let back = "extern stack(64) calls(more) i32 back(fn i32(i32) f, i32 x); i32 more(i32 x) { return x + 1; } \
+                never main() { std.io.stdout.print(f\"{back(more, 2)}\"); loop { } }";
+    assert_eq!(build(back, &[&library]).err(), None);
+}

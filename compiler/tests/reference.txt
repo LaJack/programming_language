@@ -1,0 +1,385 @@
+What the reference's examples use without declaring it, for tests/reference.rs:
+declarations added to each, modules after `--- name`, and after `+++` the first
+statements of its main. `- name` leaves a declaration out, because an error in it
+is its point; `s OLD ==> NEW` completes what the example leaves open with `...`;
+`cut FIRST ... LAST` leaves lines out.
+
+=== arithmetic/conversions.jack
+i32 read_delta() { return -1; }
+=== arithmetic/division.jack
+u32 sum(in u32[] values) { return values[0]; }
+=== arithmetic/equality.jack
+struct Position { i16 x; i16 y; }
+union Command { void reset; u16 set_speed; Position move; }
+=== arithmetic/operators.jack
+b8 read_status() { return 0x01; }
+=== arithmetic/overflow.jack
++++
+u16 now = 5;
+u16 start = 65_530;
+=== c_interop/call_graph.jack
+struct UartHandle { u32 state; }
+mut UartHandle huart1 = UartHandle { state = 0 };
+=== c_interop/export.jack
+struct UartHandle { u32 state; }
+void receive(inout UartHandle* handle) { handle.state = 1; }
+export void on_event() { }
+export u8 read_level() { return 1; }
+export void parse(Optional(in b8*) data, usize length) { }
+export void store(u8 value) { }
+export("vendor_fill") void fill() { }
+=== c_interop/extern.jack
+struct GpioRegs { b32 moder; }
+struct GpioInit { u32 pin; }
+=== c_interop/keeps.jack
+struct UartHandle { u32 state; }
+mut UartHandle huart1 = UartHandle { state = 0 };
+=== c_interop/received_values.jack
+struct UartHandle { u32 state; }
+mut UartHandle huart = UartHandle { state = 0 };
+u8[4] data_bytes = [1, 2, 3, 4];
+in u8[] data = data_bytes[..];
+comptime u16 size = 4;
+=== c_interop/strings.jack
+=== c_interop/types.jack
+Word read_word() { return Word { raw = [0x00; 4] }; }
+=== comptime/c_callbacks.jack
+struct UartHandle { u32 state; }
+mut UartHandle huart1 = UartHandle { state = 0 };
+=== concurrency/atomics.jack
+enum State : u8 { idle = 0, busy = 1 }
+=== concurrency/critical.jack
+struct Reading { u32 time; i16 value; b8[2]; }
+Reading sample() { return Reading { time = 1, value = 2 }; }
+void reset_counters() { }
+enum PinMode : b2 { input = 0b00, output = 0b01, alternate = 0b10, analog = 0b11 }
+struct Moder : b32 { PinMode[16] pins; }
+struct Gpio { Moder moder; }
+=== concurrency/shared.jack
+- count
+- button_handler
+s latest = sample(); ==> latest = Reading { time = 1, value = 2 };
+=== concurrency/unmaskable.jack
+struct Reading { u32 time; i16 value; b8[2]; }
+Reading sample() { return Reading { time = 1, value = 2 }; }
+=== control_flow/break_continue.jack
+void lock() { }
+void unlock() { }
+void process(u8 item) { }
+=== control_flow/comptime_if.jack
+shared u32 ticks = 0;
+s std.target.Arch.riscv => std.arch.riscv.wait_for_interrupt(), ==> std.target.Arch.aarch64 => std.arch.wait_for_interrupt(),
+=== control_flow/conditionals.jack
+void flush() { }
++++
+mut u32 count = 1;
+mut u32 battery = 3500;
+=== control_flow/evaluation_order.jack
+usize next_index() { return 1; }
+u32 read_sensor() { return 2; }
+u32 first() { return 3; }
+u32 second() { return 4; }
+void log(u32 a, u32 b) { }
+bool check_a() { return true; }
+bool check_b() { return false; }
+=== control_flow/loops.jack
+struct Packet { u8 kind; }
+bool uart_busy() { return false; }
+void poll_sensors() { }
++++
+mut usize count = 3;
+=== control_flow/match.jack
+enum Color { red, green, blue }
++++
+mut u32 length = 5;
+mut i32 degrees = -3;
+mut u32 code = 7;
+mut b2 raw_mode = 0b10;
+mut char c = 'k';
+mut Color color = Color.green;
+=== data_types/alignment.jack
+Record read_record() { return Record { kind = 1, timestamp = 7 }; }
++++
+Record record_first = read_record();
+=== data_types/backed_enums.jack
+b2 read_speed_bits() { return 0b10; }
+b2 read_mode_bits() { return 0b11; }
+=== data_types/backed_structs.jack
++++
+mut b8 raw_speeds = 0x02;
+=== data_types/bool.jack
+bool poll_device() { return true; }
+=== data_types/declarations.jack
+struct Position { i16 x; i16 y; }
+struct Frame { b8[64] data; }
+Frame read_frame() { return Frame { data = [0x00; 64] }; }
+void process(Frame frame) { }
+void process_in_place(in Frame* frame) { }
+=== data_types/formatted_strings.jack
+str read_name() { return "uart"; }
+=== data_types/optional.jack
+void start_transfer(inout u8* p, usize length) { }
+=== data_types/slices.jack
+mut b8[8] c_buffer_data = [0x00; 8];
++++
+b8* c_buffer = &c_buffer_data[0];
+usize c_length = 8;
+=== data_types/struct_literals.jack
+enum PinMode : b2 { input = 0b00, output = 0b01, alternate = 0b10, analog = 0b11 }
+--- collections.vector
+=== data_types/struct_update.jack
+struct Position { i16 x; i16 y; }
+enum PinMode : b2 { input = 0b00, output = 0b01, alternate = 0b10, analog = 0b11 }
+struct Moder : b32 { PinMode[16] pins; public comptime Moder reset = Moder.from(0x0C00_0000); }
+struct Gpio { Moder moder; }
+comptime volatile Gpio* gpioa = volatile Gpio*.from(0x4800_0000);
++++
+Position origin = Position { x = 1, y = 2 };
+mut usize pin = 6;
+=== data_types/type_aliases.jack
+struct Sample { u32 time; }
+struct Arena { u32 used; }
+struct DynamicArray(comptime type T, comptime type Allocator) {
+    Allocator* allocator;
+    public DynamicArray init(inout Allocator* allocator) { return DynamicArray { allocator = allocator }; }
+}
+mut Arena arena = Arena { used = 0 };
+=== data_types/unions.jack
+Position read_target() { return Position { x = 3, y = 4 }; }
+void reset_all() { }
+void motor_speed(u16 speed) { }
+void go_to(i16 x, i16 y) { }
+=== errors/defer.jack
+void flash_unlock() { }
+void flash_lock() { }
+usize allocate_slot() fails StorageError { return 1; }
+void free_slot(usize slot) { }
+void flash_write(usize slot, in u8[] record) fails StorageError { if (slot == 9) { fail StorageError.write_failed; } }
+=== errors/error_sets.jack
+mut bool timed_out = false;
+mut u16 raw = 7;
+void acquire_bus() fails BusError { if (timed_out) { fail BusError.busy; } }
+=== errors/handling.jack
+void log_error(SensorError e) { }
+=== errors/inferred.jack
+void acquire_bus() fails BusError { fail BusError.busy; }
+u16 read_sensor() fails SensorError { fail SensorError.nack; }
+=== errors/out_parameters.jack
+mut bool timed_out = false;
+mut u16 raw = 7;
+=== errors/panic.jack
+void log_to_flash(str message, str file, u32 line) { }
+never system_reset() { loop { } }
+u8[16] table = [1; 16];
+=== functions/never.jack
+void save_state() { }
+=== functions/results.jack
+shared u32 ticks = 0;
+void flush() { }
+=== functions/value_calls.jack
+import std.collections;
+s = Vector(u8, 64) ==> = collections.Vector(u8, 64)
+enum Direction { north, south, Direction opposite(Direction d) { return if (d == Direction.north) Direction.south else Direction.north; } }
+=== grammar/keywords.jack
+errors ReadError { timeout }
+u16 read() fails ReadError { fail ReadError.timeout; }
+u8[4] values = [1, 2, 3, 4];
+=== grammar/literals.jack
++++
+u32 count = 3;
+=== grammar/precedence.jack
+errors SensorError { nack }
+struct Sensor { u16 level; u16 read(in Sensor* self) fails SensorError { return self.level; } }
+struct Sensors { Sensor main; in Sensor* primary(in Sensors* self) { return &self.main; } }
+Sensors sensors = Sensors { main = Sensor { level = 9 } };
+u16 read_sensor() fails SensorError { fail SensorError.nack; }
+void log_error(SensorError e) { }
++++
+mut b8 status = 0x01;
+mut u32 x = 5;
+mut bool a = true;
+mut bool b = false;
+mut bool c = true;
+=== grammar/qualifiers.jack
+struct Gpio { b32 moder; }
+struct UartHandle { u32 state; }
+u8[8] frame = [0; 8];
+u8[8] buffer_a = [0; 8];
+void rx_done(Optional(inout UartHandle*) h) { }
+extern stack(32) calls(rx_done) void run_callbacks();
++++
+mut u8[4] bytes = [1, 2, 3, 4];
+=== grammar/statements.jack
+shared u32 ticks = 0;
+void flush() { }
+void alarm() { }
+void warn() { }
+void idle() { }
+bool busy() { return false; }
++++
+mut u32 counter = 1;
+mut u32 a = 2;
+mut u32 b = 3;
+mut bool ready = true;
+mut u32 level = 2;
+comptime usize rows = 2;
+comptime usize cols = 2;
+u8[4] grid = [1, 1, 0, 1];
+=== layout/startup.jack
+struct WatchdogKey : b32 { b16; u16 value; }
+struct Watchdog { WatchdogKey key; }
+=== memory/escape_calls.jack
+struct Arena { u8* start; public Arena init(inout u8[] pool) { return Arena { start = &pool[0] }; } }
+mut u8[64] pool_memory = [0; 64];
+- make
+s     ... ==> 
+s public Samples init(inout Arena* arena) { panic("left out"); } ==> public Samples init(inout Arena* arena) { return Samples { arena = arena }; }
+=== memory/immutable_globals.jack
+u8[256] make_crc_table() { return [7; 256]; }
+void dma_send(in u8[256]* table, usize length) { }
+=== memory/initialization.jack
+import std.collections;
+void read_sensor(out u32* into) { *into = 4; }
+s Vector(u8, 64) ==> Buffered
+padded struct Buffered { u8[64] items; usize length; }
+=== memory/mutability.jack
+import std.collections;
+type Line = collections.Vector(u8, 64);
+struct Position { i16 x; i16 y; }
+void read_sensor(out u32* value) { *value = 4; }
+=== memory/no_recursion.jack
+u32 read_count() { return 1; }
+- factorial
+- is_even
+- is_odd
+- product
+- even
+=== memory/registers.jack
++++
+mut usize pin = 6;
+=== memory/std_vector.jack
+u32 now() { return 1; }
+i16 sample() { return 2; }
+void send(Reading reading) { }
+=== memory/views.jack
+void receive(out b8[] data) { data[0] = 0x45; }
+- Node
+- Link
+=== modules/globals.jack
+u8[256] make_crc_table() { return [7; 256]; }
+u32 hal_get_tick() { return 3; }
+=== modules/root.jack
+void log_to_flash(str message, str file, u32 line) { }
+never system_reset() { loop { } }
+=== c_interop/linking.jack
+s origin = 0x0800_0000 ==> origin = 0x4010_0000
+s origin = 0x2000_0000 ==> origin = 0x4100_0000
+=== comptime/duck_typing.jack
+struct Sample { u32 time; }
+mut Arena arena = Arena { used = 0 };
+mut DynamicArray(Sample, Arena) samples = DynamicArray(Sample, Arena).init(&arena);
+- samples
+s struct DynamicArray(comptime type T, comptime type Allocator) { ==> struct DynamicArray(comptime type T, comptime type Allocator) { T[4] items; Allocator* allocator; public DynamicArray init(inout Allocator* a) { return DynamicArray { items = undefined, allocator = a }; }
+s struct Arena { ==> struct Arena { u32 used;
+s     ... ==> 
+=== comptime/parameters_in_types.jack
+s Pair(u8) pair = ==> Pair(u8) swapped_pair =
+=== comptime/read_only_tables.jack
+s     ... ==>     return undefined;
+=== comptime/runtime_functions.jack
+s     ... ==>     return 1;
+=== comptime/runtime_propagation.jack
+s     ... ==>     return 1;
+=== control_flow/shadowing.jack
+--- drivers.uart
+public u32 speed = 9600;
+=== data_types/arrays.jack
+s     ... ==>     return [1; 256];
+=== data_types/backed_unions.jack
+- Broken
+- Misaligned
+=== data_types/struct_layout.jack
+- Half
+- Broken
+- Wide
+=== errors/assert.jack
+s mut u32 count = 0; ==> mut u32 calls = 0;
+s &count ==> &calls
+=== errors/match.jack
+cut u16 other = ... is not covered
+=== layout/entry.jack
+s     ... ==>     loop { }
+void poll() { }
+--- board
+public void init() { }
+=== layout/memory.jack
+s origin = 0x0800_0000 ==> origin = 0x4010_0000
+s origin = 0x2000_0000 ==> origin = 0x4100_0000
+=== layout/stdout.jack
+mut u32 count = 0;
+struct Console { u32 sent; void send(inout Console* self, in b8[] bytes) { for (b8 byte : bytes) { qemu_virt.put(byte); } self.sent += 1; } }
+mut Console console = Console { sent = 0 };
+s std.io.semihosting ==> std.io.semihosting
+=== memory/allocators.jack
+struct Sample { u32 time; }
+Sample take_sample() { return Sample { time = 1 }; }
+--- alloc
+public errors AllocError { out_of_memory }
+public struct Arena {
+    b8[] memory;
+    usize used;
+    public Arena init(inout b8[] memory) { return Arena { memory = memory, used = 0 }; }
+    public void reset(inout Arena* self) { self.used = 0; }
+    public b8* take(inout Arena* self, usize size) fails AllocError {
+        if (self.used + size > self.memory.length) { fail AllocError.out_of_memory; }
+        usize at = self.used;
+        self.used += size;
+        return &self.memory[at];
+    }
+}
+public struct DynamicArray(comptime type T, comptime type Allocator) {
+    Allocator* allocator;
+    usize count;
+    public DynamicArray init(inout Allocator* allocator) { return DynamicArray { allocator = allocator, count = 0 }; }
+    public void push(inout DynamicArray* self, T item) fails AllocError {
+        _ = try self.allocator.take(@T.size);
+        self.count += 1;
+    }
+}
+=== memory/escape.jack
+- broken
+- window
+=== modules/imports.jack
+s "hello") catch ...; ==> "hello") catch (e) { loop { } };
+s motion.read() catch ...; ==> motion.read() catch (e) { loop { } };
+--- drivers.uart
+public errors UartError { timeout }
+public void send(str text) fails UartError { if (text.length == 0) { fail UartError.timeout; } }
+public void send_bytes(in b8[] bytes) { }
+--- drivers.imu
+public errors ImuError { nack }
+public struct Reading { i16 x; }
+public Reading read() fails ImuError { fail ImuError.nack; }
+=== modules/private_fields.jack
+s = ...; ==> = undefined;
+=== modules/visibility.jack
+s     ... ==> 
+s catch ...; ==> catch (e) { return; };
+s void wait_ready() fails { ==> void wait_ready() fails UartError { fail UartError.timeout;
+=== memory/pointers.jack
+usize read_address() { return 0x4100_0000; }
+=== control_flow/conditional_declarations.jack
+s comptime if (@build.options.board.equals("nucleo_f401")) { ==> struct Gpio { b32 moder; } comptime if (@build.options.board.equals("nucleo_f401")) {
+s std.target.Arch.riscv ==> std.target.Arch.aarch64
+s     ... ==> 
+=== data_types/strings.jack
+s in u8[] bytes ==> in u8[] same_bytes
+s str.from(bytes) ==> str.from(same_bytes)
+s u8[] wrong ==> u8[] wrong
+=== functions/type_namespace.jack
+cut struct Timer { ... // The language's own
+s     ... ==> 
+s public Buffer init() { panic("left out"); } ==> u8 used; public Buffer init() { return Buffer { used = 0 }; }
+s     public Celsius from_fahrenheit(Fahrenheit f) { ==>     public Celsius from_fahrenheit(Fahrenheit f) { return Celsius { degrees = (f.degrees - 32.0) / 1.8 };
+struct Fahrenheit { f32 degrees; }
+struct Uart { u32 speed; Uart open(u32 speed) { return Uart { speed = speed }; } void close(in Uart* self) { } }

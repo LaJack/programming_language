@@ -397,3 +397,20 @@ fn conditions_do_not_read_registers() {
     ok(&with("assert(count.low()); assert(count.n < 4 && *p == 3);"));
     ok(&with("b8 data = uart.data; assert(data == 0x00);"));
 }
+
+/// Entries that name elements of an array.
+#[test]
+fn elements_in_a_literal() {
+    let with = |code: &str| {
+        format!(
+            "struct R : b8 {{ b2[4] pins; }} struct S {{ u8 a; u8[2][3] grid; }} R r = R {{ pins = [0b00; 4] }}; mut usize i = 1; {code}"
+        )
+    };
+    ok(&with("R x = R { ..r, pins[0] = 0b01, pins[1] = 0b10 }; R y = R { ..r, pins[i] = 0b01, pins[3] = 0b10 };"));
+    ok(&with("S s = S { a = 1, grid = [[0; 2]; 3] }; S t = S { ..s, grid[0][1] = 5, grid[2][0] = 6 };"));
+    rejects(&with("R x = R { ..r, pins[0] = 0b01, pins[0] = 0b10 };"), "pins[0] is given twice");
+    rejects(&with("R x = R { ..r, pins = [0b00; 4], pins[0] = 0b10 };"), "pins[0] is given twice");
+    rejects(&with("R x = R { ..r, pins[4] = 0b01 };"), "index 4 is out of bounds for an array of 4");
+    rejects(&with("R x = R { pins[0] = 0b01 };"), "without `..base`, the other elements of pins have no value");
+    rejects(&with("S s = S { a = 1, a = 2, grid = [[0; 2]; 3] };"), "a is given twice");
+}

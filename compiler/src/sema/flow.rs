@@ -127,6 +127,11 @@ impl Flow {
     }
 }
 
+/// The field or the element that an entry of a literal gives.
+pub fn render_entry(entry: &ast::Entry) -> String {
+    entry.indices.iter().fold(entry.field.name.clone(), |text, index| format!("{text}[{}]", render(index)))
+}
+
 /// An expression as messages show it.
 pub fn render(e: &Expr) -> String {
     match &e.kind {

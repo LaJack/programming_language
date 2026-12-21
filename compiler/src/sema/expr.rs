@@ -2022,6 +2022,7 @@ impl Checker<'_> {
         }
         let mut last = None;
         let mut given = Vec::new();
+        let mut places = Vec::new();
         for entry in entries {
             let Some(position) = members.iter().position(|m| m.name.as_deref() == Some(entry.field.name.as_str()))
             else {
@@ -2030,24 +2031,46 @@ impl Checker<'_> {
                 self.value_of(&entry.value, None);
                 continue;
             };
+            let name = &entry.field.name;
             if let Some((previous, previous_name)) = &last
-                && position <= *previous
+                && position < *previous
             {
                 self.error(
                     entry.field.span,
-                    format!("{} comes before {previous_name}: fields are given in their order", entry.field.name),
+                    format!("{name} comes before {previous_name}: fields are given in their order"),
                 );
             }
-            last = Some((position, entry.field.name.clone()));
+            last = Some((position, name.clone()));
             given.push(position);
             let mut field_ty = members[position].ty.clone();
+            let mut place = vec![position as i128];
             for index in &entry.indices {
                 self.value_of(index, Some(&Ty::usize()));
-                field_ty = match field_ty {
-                    Ty::Array(of, _) => (*of).clone(),
+                let known = self.const_eval(index);
+                field_ty = match (field_ty, known) {
+                    (Ty::Array(_, n), Const::Int(i)) if i < 0 || i >= n as i128 => {
+                        self.error(index.span, format!("index {i} is out of bounds for an array of {n}"));
+                        Ty::Unknown
+                    }
+                    (Ty::Array(of, _), known) => {
+                        // An index known at runtime only can be any.
+                        place.push(if let Const::Int(i) = known { i } else { -1 - places.len() as i128 });
+                        (*of).clone()
+                    }
                     _ => Ty::Unknown,
                 };
             }
+            if !entry.indices.is_empty() && base.is_none() && !elided {
+                self.error(
+                    entry.field.span,
+                    format!("without `..base`, the other elements of {name} have no value: give it whole"),
+                );
+            }
+            // An element after its whole field, too.
+            if places.iter().any(|p: &Vec<i128>| place.starts_with(p) || p.starts_with(&place)) {
+                self.error(entry.field.span, format!("{} is given twice", super::flow::render_entry(entry)));
+            }
+            places.push(place);
             self.expect(&entry.value, &field_ty);
         }
         if base.is_none() && !elided {

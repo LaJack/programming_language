@@ -9,7 +9,7 @@ use crate::sema::cgen::StackFacts;
 use crate::sema::ty::{self, Build, Setup, Target};
 use crate::sema::{SourceFile, build_program};
 use crate::stack::{Bounds, Code};
-use crate::{link, link::is_object};
+use crate::{elf, link, link::is_object};
 
 pub fn target(name: &str) -> Option<Target> {
     match name {
@@ -196,9 +196,22 @@ pub fn build_image(
         tool(Command::new("clang").args(target).args(flags).arg("-o").arg(&assembly).arg(file), "clang")?;
         // A file without functions has no stack usage.
         let usage = assembly.with_extension("su");
-        code.add(&read(&assembly)?, &if usage.exists() { read(&usage)? } else { String::new() });
+        let usage = if usage.exists() { read(&usage)? } else { String::new() };
+        // The program is the first one.
+        let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        code.add(&read(&assembly)?, &usage, (i > 0).then_some(&name));
         tool(Command::new("clang").args(target).arg("-c").arg("-o").arg(&object).arg(&assembly), "clang")?;
         objects.push(object);
+    }
+    // An object's stack is known with the file that `-fstack-usage` gives.
+    for file in &given {
+        let bytes = std::fs::read(file).map_err(|e| vec![format!("{}: {e}", file.display())])?;
+        for (member, object) in elf::objects(&bytes) {
+            let object_file = member.map_or(file.clone(), |member| file.with_file_name(member));
+            if let Ok(usage) = std::fs::read_to_string(object_file.with_extension("su")) {
+                code.add_object(object, &usage, &object_file.file_name().unwrap_or_default().to_string_lossy());
+            }
+        }
     }
     let facts = &generated.stack_facts;
     let mut bounds = Bounds::new(&code, facts);

@@ -933,6 +933,26 @@ main.jack:1:36: error: the specializations of count never end
   u32 count(comptime u32 n) { return count(n + 1); }
                                      ^^^^^^^^^^^^
 
+=== format in software only
+never main() {
+    float(8, 7) x = 0.5;
+    loop { }
+}
+---
+main.jack:2:5: error: the target has no float(8, 7): only software can compute it, which the build enables with --soft-float
+      float(8, 7) x = 0.5;
+      ^^^^^^^^^^^
+
+=== format that does not exist
+never main() {
+    float(15, 112) x = 0.5;
+    loop { }
+}
+---
+main.jack:2:5: error: a float has 2 to 11 exponent bits and 1 to 52 mantissa bits
+      float(15, 112) x = 0.5;
+      ^^^^^^^^^^^^^^
+
 === uart.jack
 import std.collections;
 public enum Parity { none, even, odd }

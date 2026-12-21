@@ -17,7 +17,7 @@ use crate::token::KEYWORDS;
 pub const FLAGS: &str = "jack.flags";
 
 const EXPECTED: &str = "--with PATH, --target NAME, --option NAME=VALUE, --checked, --unchecked, --assertions, \
-                        --no-assertions, --comptime-limit N or --examples";
+                        --no-assertions, --soft-float, --no-soft-float, --comptime-limit N or --examples";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Flags {
@@ -104,6 +104,7 @@ impl Flags {
             }
             ("--checked" | "--unchecked", None) => build.checked = option == "--checked",
             ("--assertions" | "--no-assertions", None) => build.assertions = option == "--assertions",
+            ("--soft-float" | "--no-soft-float", None) => build.soft_float = option == "--soft-float",
             ("--comptime-limit", Some(text)) => {
                 // `@build.comptime_limit` is a usize, on every target.
                 let limit = text.replace('_', "").parse::<u32>().ok().filter(|n| *n > 0);
@@ -111,7 +112,7 @@ impl Flags {
                     .ok_or_else(|| format!("--comptime-limit {text}: expected a number of calls, above 0"))?
                     .into();
             }
-            ("--checked" | "--unchecked" | "--assertions" | "--no-assertions", Some(_)) => {
+            (_, Some(_)) if self.clone().set(option, None, dir, &mut Vec::new()).is_ok() => {
                 return Err(format!("{option} takes no value"));
             }
             _ => return Err(format!("expected {EXPECTED}")),

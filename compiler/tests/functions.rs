@@ -200,3 +200,11 @@ fn comptime_parameters_in_types() {
     );
     rejects("u32 f(u32[N] v, comptime usize N) { return 1; }", "N is declared after this");
 }
+
+/// C has the formats of the target only.
+#[test]
+fn formats_and_c() {
+    rejects("extern stack(8) void f(float(8, 7) x);", "C has no float(8, 7): pass its bits, as a b16");
+    rejects("extern stack(8) float(4, 3) f();", "C has no float(4, 3): pass its bits, as a b8");
+    ok("extern stack(8) f64 f(f32 x);");
+}

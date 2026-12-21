@@ -22,6 +22,7 @@ mod options;
 mod program;
 mod reflect;
 mod resolve;
+pub mod soft;
 mod stmt;
 pub mod text;
 pub mod ty;
@@ -52,6 +53,7 @@ const STD_MODULES: &[(&str, &str)] = &[
     ("std.prelude", PRELUDE),
     ("std.layout", include_str!("../../std/layout.jack")),
     ("std.math", include_str!("../../std/math.jack")),
+    ("std.soft_float", include_str!("../../std/soft_float.jack")),
     ("std.collections", include_str!("../../std/collections.jack")),
     ("std.c", include_str!("../../std/c.jack")),
 ];

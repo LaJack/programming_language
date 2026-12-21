@@ -135,7 +135,9 @@ has no value. A program can also ask whether an option exists, with
 
 A build has checks by default: an overflow, a division by zero or a false
 assertion stops the program with a message. `--unchecked` removes the checks of
-arithmetic, and `--no-assertions` removes the assertions.
+arithmetic, and `--no-assertions` removes the assertions. `--soft-float` allows
+the floating-point formats that the processor does not have, such as
+`float(8, 7)`.
 
 These options can be on the command too. They are then added to those of the
 file, and replace the ones with the same name:

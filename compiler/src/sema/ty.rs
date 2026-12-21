@@ -308,13 +308,14 @@ pub fn pointer_bytes() -> u64 {
     target().pointer_bytes
 }
 
-/// How a program is built: what `@build` describes. `soft_float` is not
-/// here: no build has it yet.
+/// How a program is built: what `@build` describes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Build {
     /// Overflow, divisions and addresses are checked in the program.
     pub checked: bool,
     pub assertions: bool,
+    /// The formats the target's instructions do not have are in software.
+    pub soft_float: bool,
     /// The calls and loop iterations of an evaluation at compile time.
     pub comptime_limit: u64,
     /// `@build.options`, by name.
@@ -323,7 +324,7 @@ pub struct Build {
 
 impl Default for Build {
     fn default() -> Build {
-        Build { checked: true, assertions: true, comptime_limit: 1_000_000, options: Vec::new() }
+        Build { checked: true, assertions: true, soft_float: false, comptime_limit: 1_000_000, options: Vec::new() }
     }
 }
 
@@ -333,7 +334,8 @@ impl Build {
     pub fn reference() -> Build {
         let board = Const::Str(b"nucleo_f401".to_vec());
         let options = vec![("board".into(), board), ("version".into(), Const::Int(1))];
-        Build { options, ..Build::default() }
+        // One of them uses a format of its own.
+        Build { options, soft_float: true, ..Build::default() }
     }
 
     pub fn option(&self, name: &str) -> Option<&Const> {
@@ -454,6 +456,20 @@ pub fn value_of_bits(bits: u64, exponent: u32, mantissa: u32) -> f64 {
     };
     let sign = (bits >> (exponent + mantissa) & 1) << 63;
     f64::from_bits(magnitude.to_bits() | sign)
+}
+
+/// Whether the target's instructions have a floating-point format. An `f16`
+/// is computed as an `f32`, then rounded: the result is the same.
+pub fn has_format(exponent: u32, mantissa: u32) -> bool {
+    matches!((exponent, mantissa), (5, 10) | (8, 23) | (11, 52))
+}
+
+/// A format that the program computes in software.
+pub fn soft_format(ty: &Ty) -> Option<(u32, u32)> {
+    match ty {
+        Ty::Float { exponent, mantissa } if !has_format(*exponent, *mantissa) => Some((*exponent, *mantissa)),
+        _ => None,
+    }
 }
 
 /// The bits of a value in a floating-point format that holds it.

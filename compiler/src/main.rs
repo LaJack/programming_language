@@ -33,6 +33,8 @@ options:
   --unchecked              no checks of overflow, division and addresses
   --no-assertions          remove the assertions; --checked and --assertions
                            undo these two
+  --soft-float             compute the formats of float(E, M) that the target
+                           does not have in software; --no-soft-float undoes it
   --comptime-limit N       the calls and loop iterations of an evaluation at
                            compile time (default: 1000000)
 The nearest jack.flags, in DIR or above, has options too: one a line, with

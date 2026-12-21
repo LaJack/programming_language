@@ -149,7 +149,7 @@ fn in_format(tv: Tv) -> Tv {
     let Ty::Float { exponent, mantissa } = tv.ty else { return tv };
     let x = match tv.value {
         // In one step: through f64, it would round twice.
-        Const::Int(n) if mantissa == 23 => Some(n as f32 as f64),
+        Const::Int(n) => Some(super::soft::from_integer(n, (exponent, mantissa))),
         _ => float(&tv.value),
     };
     let Some(x) = x else { return tv };
@@ -425,11 +425,11 @@ impl Checker<'_> {
                 Ok(Tv::new(Const::Int(value), self.literal_type(expected, true)))
             }
             ExprKind::Float(text) => {
-                let value: f64 = text.replace('_', "").parse().map_err(|_| Stop::Unknown)?;
-                let ty = match expected {
-                    Some(t @ Ty::Float { .. }) => t.clone(),
-                    _ => Ty::FloatLiteral,
+                let (ty, format) = match expected {
+                    Some(t @ Ty::Float { exponent, mantissa }) => (t.clone(), (*exponent, *mantissa)),
+                    _ => (Ty::FloatLiteral, (11, 52)),
                 };
+                let value = super::soft::from_decimal(&text.replace('_', ""), format).ok_or(Stop::Unknown)?;
                 Ok(Tv::new(Const::Float(value.to_bits()), ty))
             }
             ExprKind::Char(c) => Ok(Tv::new(Const::Int(*c as i128), Ty::Char)),
@@ -1176,11 +1176,15 @@ impl Checker<'_> {
         // A literal takes the other operand's type.
         let operand = |tv: &Tv| float(&in_format(Tv::new(tv.value.clone(), ty.clone())).value);
         let (Some(x), Some(y)) = (operand(a), operand(b)) else { return Err(Stop::Unknown) };
+        let format = match ty {
+            Ty::Float { exponent, mantissa } => (exponent, mantissa),
+            _ => (11, 52),
+        };
         let value = match op {
-            Add => x + y,
-            Sub => x - y,
-            Mul => x * y,
-            Div => x / y,
+            Add => super::soft::add(x, y, format),
+            Sub => super::soft::add(x, -y, format),
+            Mul => super::soft::mul(x, y, format),
+            Div => super::soft::div(x, y, format),
             Lt | Le | Gt | Ge => {
                 let result = match op {
                     Lt => x < y,

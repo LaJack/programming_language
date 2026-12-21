@@ -522,7 +522,22 @@ impl Checker<'_> {
                 self.error(span, "a bits width is from 1 to 64");
                 Ty::Unknown
             }
-            ("float", Some(e), Some(m)) => Ty::Float { exponent: e as u32, mantissa: m as u32 },
+            ("float", Some(e), Some(m)) if !super::soft::is_format(e, m) => {
+                self.error(span, "a float has 2 to 11 exponent bits and 1 to 52 mantissa bits");
+                Ty::Unknown
+            }
+            ("float", Some(e), Some(m)) => {
+                let (exponent, mantissa) = (e as u32, m as u32);
+                if !super::ty::has_format(exponent, mantissa) && !super::ty::build().soft_float {
+                    let message = format!(
+                        "the target has no float({e}, {m}): only software can compute it, which the build enables \
+                         with --soft-float"
+                    );
+                    self.error(span, message);
+                    return Ty::Unknown;
+                }
+                Ty::Float { exponent, mantissa }
+            }
             ("string", Some(n), _) => Ty::StringN(n),
             _ if args.contains(&Const::Unknown) => Ty::Unknown,
             _ => {

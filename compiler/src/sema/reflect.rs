@@ -84,8 +84,7 @@ impl Checker<'_> {
             Desc::Build => match name {
                 "checked" => Val::Const(Ty::Bool, Const::Bool(build().checked)),
                 "assertions" => Val::Const(Ty::Bool, Const::Bool(build().assertions)),
-                // No build has software floating point yet.
-                "soft_float" => Val::Const(Ty::Bool, Const::Bool(false)),
+                "soft_float" => Val::Const(Ty::Bool, Const::Bool(build().soft_float)),
                 "comptime_limit" => Val::Const(Ty::usize(), Const::Int(build().comptime_limit as i128)),
                 "options" => desc(Desc::Options),
                 "has_option" => Val::Const(Ty::Unknown, Const::Symbol("@build.has_option".into())),

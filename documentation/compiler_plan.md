@@ -543,9 +543,20 @@ From `compiler/`:
     available, and the largest functions and variables, by their names in
     Jack. The program is linked again with enough room to find them.
   - `src/elf.rs` reads what this needs of ELF files.
+- **Every format of floating point** (2026-12-21): with `--soft-float`,
+  `float(E, M)` for E from 2 to 11 and M from 1 to 52.
+  - `std/soft_float.jack` has the operations, on the bits of a format. The
+    generator calls them for the formats that `ty::has_format` refuses: a value
+    is then its bits, as a `bits(N)`.
+  - At compile time `sema/soft.rs` computes exactly, then rounds once. Through
+    an `f64`, formats of more than 24 bits would be rounded twice, and so would
+    a decimal literal.
+  - tests/soft_float.rs compares both, on 11 formats, `f32` and `f64` among
+    them; unit tests compare the Rust side with the processor.
+  - For a target without an FPU, `has_format` will depend on the target;
+    conversions to integers and `std.math` still go through an `f64`.
 - **Known gaps**, from the same audit:
-  - Language: `float(E, M)` other than `f16`, `f32` and `f64`.
-  - Builds: `soft_float` is always false; the stack of objects and libraries
+  - Builds: the stack of objects and libraries
     is not checked, even with clang's `.su` files beside them.
   - Targets: Cortex-M and RISC-V, for later.
 - Next, from 2027-01-04: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:

@@ -20,7 +20,7 @@ use super::eval::Mode;
 use super::expr::{Builtin, Val};
 use super::failures::Fails;
 use super::layout::align_at;
-use super::ty::{Const, Ty, TypeId};
+use super::ty::{Const, Ty, TypeId, soft_format};
 use super::{Binding, Checker, DeclId, Item, LocalKind, TypeKind, decl_name};
 use crate::ast::{
     self, ArmBody, BinaryOp, Block, CatchHandler, DeclKind, Expr, ExprKind, FormatPiece, Match, Pattern, Stmt,
@@ -813,6 +813,8 @@ impl Checker<'_> {
                 None => return unsupported(span, "an array without a known size"),
             },
             Ty::Float { exponent: 5, mantissa: 10 } => "_Float16".into(),
+            // The bits of a format computed in software.
+            Ty::Float { exponent, mantissa } => return self.ctype(g, &Ty::Bits(1 + exponent + mantissa), span),
             Ty::Function(sig) => {
                 if let Some(name) = g.function_types.get(ty) {
                     return Ok(name.clone());
@@ -1927,6 +1929,7 @@ impl Checker<'_> {
         Ok(match &place.ty {
             Ty::Bool => format!("((uint8_t)({raw} != 0))"),
             Ty::Int { signed: true, bits } => format!("(({ct})(uint{bits}_t){raw})"),
+            ty if soft_format(ty).is_some() => format!("(({ct}){raw})"),
             Ty::Float { exponent: 8, .. } => format!("jack_f32((uint32_t){raw})"),
             Ty::Float { exponent: 5, .. } => format!("jack_f16((uint16_t){raw})"),
             Ty::Float { .. } => format!("jack_f64({raw})"),
@@ -1990,6 +1993,7 @@ impl Checker<'_> {
                 ));
             }
             Ty::Pointer(_) | Ty::Function(_) => format!("(uint64_t)(uintptr_t)({value})"),
+            ty if soft_format(ty).is_some() => format!("(uint64_t)({value})"),
             Ty::Float { exponent: 5, .. } => format!("jack_f16_bits({value})"),
             Ty::Named(id) if self.optional_pointer(*id) => format!("(uint64_t)(uintptr_t)({value})"),
             Ty::Float { exponent: 8, .. } => format!("jack_f32_bits({value})"),
@@ -2408,7 +2412,13 @@ impl Checker<'_> {
                 _ => format!("(({ct}){v}ULL)"),
             },
             Const::Bool(b) => format!("((uint8_t){})", *b as u8),
-            Const::Float(bits) => format!("(({ct})jack_f64({bits}ULL))"),
+            Const::Float(bits) => match soft_format(ty) {
+                Some((exponent, mantissa)) => {
+                    let raw = super::ty::format_bits(f64::from_bits(*bits), exponent, mantissa);
+                    format!("(({ct}){raw:#x}ULL)")
+                }
+                None => format!("(({ct})jack_f64({bits}ULL))"),
+            },
             Const::Address(id, offset) => format!("({} + {offset})", self.global(g, *id, span)?),
             Const::Function(decl, instance) => self.function_pointer(g, *decl, *instance, ty, span)?,
             Const::List(items) if matches!(ty, Ty::Slice(_)) => {
@@ -2753,6 +2763,10 @@ impl Checker<'_> {
                         Ok(format!("JACK_CHECKED(sub, {ct}, 0, {v}, {w})"))
                     }
                     Ty::Int { bits, .. } => Ok(format!("(({ct})(uint{bits}_t)(0 - (uint{bits}_t)({v})))")),
+                    ty if soft_format(ty).is_some() => {
+                        let sign = ty.bit_width().unwrap_or(1) - 1;
+                        Ok(format!("(({ct})(({v}) ^ {:#x}ULL))", 1u64 << sign))
+                    }
                     _ => Ok(format!("(-({v}))")),
                 }
             }
@@ -2818,6 +2832,22 @@ impl Checker<'_> {
                     "({{ {ct} jack_x = {a}; {ct} jack_y = {b}; (uint8_t){not}{equal}(jack_x.b, jack_y.b); }})"
                 ));
             }
+            if let Some(format) = soft_format(&operand) {
+                // less(b, a) is a > b; NaN is in none but !=.
+                let (function, first, second, not) = match op {
+                    Eq => ("equal", "jack_x", "jack_y", ""),
+                    Ne => ("equal", "jack_x", "jack_y", "!"),
+                    Lt => ("less", "jack_x", "jack_y", ""),
+                    Le => ("less_or_equal", "jack_x", "jack_y", ""),
+                    Gt => ("less", "jack_y", "jack_x", ""),
+                    _ => ("less_or_equal", "jack_y", "jack_x", ""),
+                };
+                let name = self.soft_function(g, function, &[format], e.span)?;
+                // The left operand is evaluated first.
+                return Ok(format!(
+                    "({{ uint64_t jack_x = {a}; uint64_t jack_y = {b}; (uint8_t){not}{name}({first}, {second}); }})"
+                ));
+            }
             return Ok(format!("((uint8_t)(({a}) {c} ({b})))"));
         }
         self.arithmetic(g, op, &operand, &a, &b, e.span)
@@ -2875,6 +2905,19 @@ impl Checker<'_> {
                     _ => return unsupported(span, "this operator on literals"),
                 };
                 format!("(({a}) {c} ({b}))")
+            }
+            Ty::Float { .. } if soft_format(ty).is_some() => {
+                let format = soft_format(ty).unwrap_or_default();
+                let sign = 1u64 << (format.0 + format.1);
+                let (function, b) = match op {
+                    Add => ("add", b.to_string()),
+                    Sub => ("add", format!("(({b}) ^ {sign:#x}ULL)")),
+                    Mul => ("mul", b.to_string()),
+                    Div => ("div", b.to_string()),
+                    _ => return unsupported(span, "this operator on floats"),
+                };
+                let name = self.soft_function(g, function, &[format], span)?;
+                format!("({{ uint64_t jack_x = {a}; uint64_t jack_y = {b}; ({ct}){name}(jack_x, jack_y); }})")
             }
             Ty::Float { .. } | Ty::FloatLiteral => {
                 let c = match op {
@@ -3067,6 +3110,15 @@ impl Checker<'_> {
         let ct = self.ctype(g, to, span)?;
         let sct = self.ctype(g, &from, span)?;
         let x = self.gen_expr(g, arg, None)?;
+        // To an integer, an f64 has every value of the other formats.
+        let double = Ty::Float { exponent: 11, mantissa: 52 };
+        let (from, x) = match (to, soft_format(&from)) {
+            (Ty::Int { .. }, Some(_)) => {
+                let x = self.convert_float(g, &double, &from, &x, span)?;
+                (double, x)
+            }
+            _ => (from, x),
+        };
         let setup = match (to, &from) {
             (Ty::Int { .. } | Ty::Char, Ty::Int { .. } | Ty::Char) => {
                 let range = |t: &Ty| match t {
@@ -3305,11 +3357,20 @@ impl Checker<'_> {
                     let float = if from == Ty::FloatLiteral { super::ty::float_of_width(*n) } else { Some(from) };
                     let Some(float) = float else { return unsupported(e.span, "this conversion") };
                     let x = self.gen_expr(g, arg, Some(&float))?;
+                    if soft_format(&float).is_some() {
+                        return Ok(format!("(({ct})({x}))"));
+                    }
                     return Ok(format!("(({ct})jack_f{n}_bits({x}))"));
                 }
                 let x = self.gen_expr(g, arg, None)?;
                 if let (Ty::Float { .. }, Ty::Bits(n)) = (&to, &from) {
+                    if soft_format(&to).is_some() {
+                        return Ok(format!("(({ct})({x}))"));
+                    }
                     return Ok(format!("jack_f{n}({x})"));
+                }
+                if soft_format(&to).or(soft_format(&from)).is_some() {
+                    return self.convert_float(g, &to, &from, &x, e.span);
                 }
                 let _ = expected;
                 Ok(match (&to, &from) {
@@ -3485,11 +3546,60 @@ impl Checker<'_> {
         Ok((self.ctype(g, ty, span)?, self.gen_expr(g, a, Some(ty))?, self.gen_expr(g, b, Some(ty))?))
     }
 
+    /// A function of std/soft_float.jack, for these formats.
+    fn soft_function(&mut self, g: &mut Gen, name: &str, formats: &[(u32, u32)], span: Span) -> R<String> {
+        let module = self.modules.iter().position(|m| m.name == "std.soft_float");
+        let Some(Item::Decl(decl)) = module.and_then(|m| self.items[m].get(name)).copied() else {
+            return unsupported(span, "software floating point");
+        };
+        let args = ["E", "M", "F", "N"].iter().zip(formats.iter().flat_map(|(e, m)| [*e, *m]));
+        let args = args.map(|(name, bits)| (name.to_string(), Const::Int(bits as i128))).collect();
+        Ok(self.fn_name(g, FnKey { decl, instance: None, args }))
+    }
+
+    /// `T.from(x)` between floats, or from an integer, when one of the two is
+    /// in software.
+    fn convert_float(&mut self, g: &mut Gen, to: &Ty, from: &Ty, x: &str, span: Span) -> R<String> {
+        let double = Ty::Float { exponent: 11, mantissa: 52 };
+        let ct = self.ctype(g, to, span)?;
+        let format = |t: &Ty| match t {
+            Ty::Float { exponent, mantissa } => (*exponent, *mantissa),
+            _ => (11, 52),
+        };
+        if let Ty::Int { signed: true, .. } | Ty::IntLiteral = from {
+            let name = self.soft_function(g, "from_integer", &[format(to)], span)?;
+            return Ok(format!(
+                "({{ int64_t jack_i = {x}; ({ct}){name}(jack_i < 0, jack_i < 0 ? 0 - (uint64_t)jack_i : (uint64_t)jack_i); }})"
+            ));
+        }
+        if let Ty::Int { .. } = from {
+            let name = self.soft_function(g, "from_integer", &[format(to)], span)?;
+            return Ok(format!("(({ct}){name}(0, {x}))"));
+        }
+        // What the processor has goes through an f64, which is exact.
+        let raw = if soft_format(from).is_some() { x.to_string() } else { format!("jack_f64_bits((double)({x}))") };
+        let source = if soft_format(from).is_some() { format(from) } else { format(&double) };
+        if soft_format(to).is_some() {
+            let name = self.soft_function(g, "convert", &[source, format(to)], span)?;
+            return Ok(format!("(({ct}){name}({raw}))"));
+        }
+        // Rounded once, to the format wanted.
+        let name = self.soft_function(g, "convert", &[source, format(to)], span)?;
+        let bits = to.bit_width().unwrap_or(64);
+        Ok(format!("jack_f{bits}((uint{bits}_t){name}({raw}))"))
+    }
+
     fn gen_math(&mut self, g: &mut Gen, e: &Expr, f: &str, args: &[Expr], expected: Option<&Ty>) -> R<String> {
         let ty = self.ty_of(e, expected);
         if let [x] = args {
             let ct = self.ctype(g, &ty, e.span)?;
             let x = self.gen_expr(g, x, Some(&ty))?;
+            // Rounded to a whole number, a value stays one of its format.
+            if soft_format(&ty).is_some() {
+                let double = Ty::Float { exponent: 11, mantissa: 52 };
+                let x = self.convert_float(g, &double, &ty, &x, e.span)?;
+                return self.convert_float(g, &ty, &double, &format!("jack_{f}_f64({x})"), e.span);
+            }
             let width = if ct == "double" { 64 } else { 32 };
             return Ok(format!("(({ct})jack_{f}_f{width}({x}))"));
         }
@@ -3536,6 +3646,8 @@ impl Checker<'_> {
                 format!("({word})({{ {ct} jack_t = {v}; jack_ld(jack_t.b, {size}, 0, 1); }})")
             } else if matches!(of, Ty::Pointer(_) | Ty::Function(_)) || v.starts_with("((uint8_t *)") {
                 format!("({word})(uintptr_t)({v})")
+            } else if soft_format(&of).is_some() {
+                format!("({word})({v})")
             } else if let Ty::Float { exponent, .. } = of {
                 format!("({word})jack_f{}_bits({v})", if exponent == 8 { 32 } else { size * 8 })
             } else {
@@ -3631,7 +3743,11 @@ impl Checker<'_> {
             }
             _ => {
                 let (x, y) = (self.load_place(g, a, span)?, self.load_place(g, b, span)?);
-                let _ = writeln!(out, "    if ({x} != {y}) return 0;");
+                let test = match soft_format(&a.ty) {
+                    Some(format) => format!("!{}({x}, {y})", self.soft_function(g, "equal", &[format], span)?),
+                    None => format!("{x} != {y}"),
+                };
+                let _ = writeln!(out, "    if ({test}) return 0;");
             }
         }
         Ok(out)
@@ -3767,6 +3883,7 @@ impl Checker<'_> {
             Ty::Float { exponent, mantissa } => {
                 let decimals = options.decimals.map_or(-1, |d| d as i32);
                 let bits = match exponent {
+                    _ if soft_format(&ty).is_some() => format!("(uint64_t)({v})"),
                     5 => format!("jack_f16_bits({v})"),
                     8 => format!("jack_f32_bits({v})"),
                     _ => format!("jack_f64_bits({v})"),

@@ -79,10 +79,11 @@ impl Checker<'_> {
             Ty::Bool => Layout { size: 1, align: 1, bits: 1 },
             Ty::Char => Layout::bytes(1),
             Ty::Int { bits, .. } => Layout::bytes(*bits as u64 / 8),
-            Ty::Float { .. } => Layout::bytes((ty.bit_width()? as u64).div_ceil(8)),
-            Ty::Bits(n) => {
-                let size = (*n as u64).div_ceil(8);
-                Layout { size, align: natural_alignment(size), bits: *n as u64 }
+            // A float of an odd width is like as many bits.
+            Ty::Float { .. } | Ty::Bits(_) => {
+                let bits = ty.bit_width()? as u64;
+                let size = bits.div_ceil(8);
+                Layout { size, align: natural_alignment(size), bits }
             }
             Ty::Pointer(_) | Ty::Function(_) => Layout::bytes(pointer_bytes()),
             // A pointer and a length.

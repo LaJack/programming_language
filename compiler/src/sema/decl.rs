@@ -207,6 +207,14 @@ impl Checker<'_> {
                 }
             }
         }
+        if external || export {
+            let mut types: Vec<_> = params.iter().zip(&info.params).map(|(p, i)| (p.ty.span, i.ty.clone())).collect();
+            types.push((name.span, info.returns.clone()));
+            for (span, t) in types.into_iter().filter(|(_, t)| super::ty::soft_format(t).is_some()) {
+                let (shown, bits) = (self.show(&t), t.bit_width().unwrap_or(0));
+                self.error(span, format!("C has no {shown}: pass its bits, as a b{bits}"));
+            }
+        }
         if export && fails.is_some() {
             self.error(name.span, "C cannot receive an error");
         }

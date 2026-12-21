@@ -449,7 +449,9 @@ include::{ex}/data_types/bool_in_struct.jack[]
 === Floating-point numbers
 
 `float(E, M)` is a built-in floating-point type with a sign bit, `E` exponent
-bits and `M` mantissa bits, with `E` and `M` comptime `usize`. `f16`, `f32`
+bits and `M` mantissa bits, with `E` and `M` comptime `usize`: `E` from 2 to 11
+and `M` from 1 to 52, so that `f64` holds the values of every format. Like
+`bits(N)`, a format takes exactly its bits inside a structure. `f16`, `f32`
 and `f64` are aliases for the IEEE 754 formats `float(5, 10)`,
 `float(8, 23)` and `float(11, 52)`.
 
@@ -459,7 +461,9 @@ formats it supports. Any other format is a compile error, unless the build
 enables software floating point: the standard library implements every
 `float(E, M)` in Jack, and the compiler uses it where the hardware falls short.
 On a target without a floating-point unit, that is tens of cycles per operation
-and several kilobytes of code, so the program asks for it.
+and several kilobytes of code, so the program asks for it. The results are the
+same as an instruction would give. A format that the target does not have is
+not one of C's types either: its bits cross to C.
 
 [source]
 ----

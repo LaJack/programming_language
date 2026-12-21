@@ -5,4 +5,8 @@ f32 b = a;  // ok: f32 is an alias for float(8, 23)
 f16 half = 0.5;                  // float(5, 10)
 f32 single = 0.5;                // float(8, 23)
 f64 double = 3.141592653589793;  // float(11, 52)
-float(8, 7) brain = 0.5;         // bfloat16
+float(8, 7) brain = 0.5;         // bfloat16: few targets have it, so the build enables it
+
+// A format that no processor has works the same way
+comptime float(4, 3) small = 0.3;  // 0.3125, the nearest of its values
+comptime b8 pattern = b8.from(small);  // 0b0010_1010

@@ -41,11 +41,15 @@ void reset(Packet* packet) {  // error: a pointer parameter needs in, out or ino
     ...
 }
 
-// A comptime pointer parameter takes no mode: like a comptime pointer
+// A comptime pointer parameter takes no out nor inout: like a comptime pointer
 // constant, it is an address known at compile time, and its type says what
 // the function may do through it
 void clear(comptime volatile u32* register) {
     *register = 0;
+}
+
+void set(comptime inout u32* counter) {  // error: a comptime pointer takes no mode: its type is T*, or in T* to only read
+    *counter = 1;
 }
 
 // Slice parameters too: in makes the elements read-only

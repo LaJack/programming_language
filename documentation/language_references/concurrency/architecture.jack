@@ -1,0 +1,39 @@
+// main.jack
+shared bool pressed = false;
+
+interrupt(1) void button_handler() {
+    pressed = true;
+}
+
+// Barriers and waiting are library functions provided by the compiler. An
+// interrupt that comes between the test and the wait still ends the wait
+void wait_for_button() {
+    loop {
+        critical {
+            if (pressed) {
+                pressed = false;
+                return;
+            }
+            std.arch.wait_for_interrupt();
+        }
+    }
+}
+
+// Before telling a device to read a buffer, its data has to be in memory
+void before_transfer() {
+    std.arch.data_synchronization_barrier();
+}
+
+// A module of std.arch exists on its own target only
+comptime if (@target.arch == std.target.Arch.aarch64) {
+    b64 time() {
+        return std.arch.aarch64.read_register("cntpct_el0");
+    }
+}
+
+never main() {
+    loop {
+        wait_for_button();
+        before_transfer();
+    }
+}

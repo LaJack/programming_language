@@ -25,7 +25,7 @@ interrupt(1) void sample_handler() {
 never main() {
     mut Readings batch = Readings.init();
     usize waiting = readings.length();  // error: sample_handler can write readings during this read
-    in Reading[] view = undefined;
+    mut in Reading[] view = undefined;
     loop {
         critical {
             batch = readings;  // a copy of the whole vector

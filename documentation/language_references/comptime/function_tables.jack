@@ -15,6 +15,13 @@ void run(usize command, u8 times) {
     actions[command](times);  // calls blink or beep
 }
 
+// An immutable variable keeps an element: it is still blink or beep
+void run_twice(usize command, u8 times) {
+    fn void(u8) action = actions[command];
+    action(times);
+    action(times);
+}
+
 // A function type says what the function can fail with. One that cannot fail
 // goes in the same table
 errors CommandError { usage, denied }
@@ -44,5 +51,19 @@ void execute(str name, str arguments) fails CommandError {
         }
     }
 }
+
+// Which functions a parameter can hold is not followed
+void start(Command command) {
+    try command.run("");  // error: which functions command.run can be is not known: call it from a comptime table, as in `table[i](...)`, or take it as a comptime parameter
+}
+
+// A function that fails with errors of several sets has no function type
+errors PortError { closed }
+
+void send(str arguments) fails CommandError, PortError {
+    ...
+}
+
+comptime fn void(str) fails CommandError sender = send;  // error: send can fail with PortError.closed
 
 comptime fn void(str) quiet = erase;  // error: erase can fail, with CommandError

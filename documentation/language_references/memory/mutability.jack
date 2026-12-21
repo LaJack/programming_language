@@ -37,6 +37,12 @@ result = 3;  // error: result is already assigned
 u32 reading = undefined;
 read_sensor(&reading);  // ok: the out parameter assigns it
 
+// In a loop that can run again, the assignment would happen again
+u32 last = undefined;
+for (u32 i : 0..count) {
+    last = i;  // error: the loop can assign last again: declare it mut
+}
+
 // An immutable structure can be assigned one field at a time, each field once
 Position start = undefined;
 start.x = 0;

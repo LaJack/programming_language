@@ -1,4 +1,14 @@
 // main.jack
+struct Reading {
+    u32 time;
+    i16 value;
+    b8[2];
+
+    void clear(inout Reading* reading) {
+        *reading = Reading { time = 0, value = 0 };
+    }
+}
+
 shared u32 ticks = 0;
 shared Reading latest = undefined;
 
@@ -14,6 +24,12 @@ never main() {
     critical {
         ticks += 1;
         r = latest;
+    }
+
+    // A call on a value borrows shared data. & gives a shared pointer instead
+    critical {
+        latest.clear();
+        Reading.clear(&latest);  // error: expected inout Reading*, found shared Reading*: shared data is passed as a shared pointer
     }
 
     // Critical sections nest: an inner one restores the outer state

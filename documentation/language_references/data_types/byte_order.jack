@@ -14,3 +14,17 @@ UdpHeader header = UdpHeader.from(received);
 // On a little-endian target, reading a field swaps its bytes: the cost is
 // declared on the structure
 u16 port = header.destination;
+
+// A pointer to such a field would not know its byte order
+in u16* pointer = &header.length;  // error: header.length is stored in the byte order UdpHeader declares, so it has no address: copy it to a variable first
+
+// A structure keeps its own byte order inside another one, so it declares it
+struct Address {
+    u16 network;
+    u16 host;
+}
+
+byte_order(big) struct Route {
+    Address from;  // error: Address has fields of several bytes: it declares its own byte order
+    UdpHeader udp;
+}

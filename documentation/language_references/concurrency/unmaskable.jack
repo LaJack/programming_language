@@ -17,9 +17,3 @@ never main() {
 
     loop { }
 }
-
-// Barriers and waiting are library functions provided by the compiler
-void sleep() {
-    std.arch.data_memory_barrier();
-    std.arch.wait_for_interrupt();
-}

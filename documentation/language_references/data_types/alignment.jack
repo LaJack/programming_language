@@ -39,6 +39,15 @@ in u32* unaligned = &record.timestamp;  // error: record.timestamp is aligned to
 u32 timestamp = record.timestamp;       // ok: a copy
 in u32* aligned = &timestamp;
 
+// Nor to a field smaller than a byte
+struct Status {
+    b4 level;
+    b1 ready;
+    b3;
+}
+Status status = Status { level = 0b0101, ready = 0b1 };
+in b4* level = &status.level;  // error: status.level is bits inside a byte, so it has no address: copy it to a variable first
+
 // align(N) raises the alignment of a type or a variable
 align(32) b8[512] dma_buffer = undefined;
 comptime usize c = @dma_buffer.type.alignment;  // 1: the type is unchanged

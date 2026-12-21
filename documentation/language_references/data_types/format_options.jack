@@ -7,9 +7,13 @@ std.io.stdout.print(f"{value:x}");   // a0
 std.io.stdout.print(f"{value:b}");   // 10100000
 std.io.stdout.print(f"{value:08}");  // 00000160
 std.io.stdout.print(f"{flags}");     // 0xa0: bits are hexadecimal by default
+std.io.stdout.print(f"{flags:x}");   // a0: the digits alone
+std.io.stdout.print(f"{flags:b}");   // 10100000
+std.io.stdout.print(f"{flags:06}");  // 0x00a0: the width counts everything written
 std.io.stdout.print(f"{true}");      // true
 std.io.stdout.print(f"{ratio}");     // 0.25: the shortest exact form
 std.io.stdout.print(f"{ratio:.3}");  // 0.250
+std.io.stdout.print(f"{-ratio:08.3}");  // -000.250
 
 // A width completes with spaces: after text, before numbers
 str name = "uart";

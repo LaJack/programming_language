@@ -80,8 +80,8 @@ A `comptime mut` variable is assigned by the compiler, in the order of the text:
 what follows the assignment uses the new value, and no code is generated. The
 assignment must run exactly once each time the declaration does, so it is an
 error in a runtime branch, loop or deferred statement, and after a `break` or a
-`continue` that may skip it. Such a variable is declared in a function: at module
-level, there is no order.
+`continue` that may skip it. Such a variable is declared in a function: at
+module level, there is no order.
 
 A comptime variable has no storage at runtime, so runtime code cannot take its
 address. Assigning it to a runtime variable copies the value into that
@@ -247,8 +247,8 @@ A comptime array of function values can be indexed at runtime. The set of
 functions the call can reach is still known at compile time, so the call graph
 stays complete. This is the shape of an interrupt vector table or a command
 dispatch table. An immutable variable that holds an element of the table, such
-as the variable of a `for` over it, can be called as well. Like any comptime array indexed at runtime, the table is placed
-in read-only memory.
+as the variable of a `for` over it, can be called as well. Like any comptime
+array indexed at runtime, the table is placed in read-only memory.
 
 [source]
 ----
@@ -314,8 +314,8 @@ Every member is a comptime value, written without parentheses:
 | On | Members
 
 | any name | `name`, a `str`
-| any type | `size`, in bytes; `alignment`, in bytes; `arguments`, the comptime arguments by parameter
-  name; `generic`, the generic type it specializes
+| any type | `size`, in bytes; `alignment`, in bytes; `arguments`, the
+  comptime arguments by parameter name; `generic`, the generic type it specializes
 | a structure | `fields`, in declaration order, each with `name`, `type`,
   `offset` (in bits from the start, in declaration order) and `width` (in bits);
   `backing`, the backing type of a backed structure
@@ -325,8 +325,8 @@ Every member is a comptime value, written without parentheses:
 | a union | `members`, each with `name` and `type` (`void` without payload);
   `tag`, the tag enum
 | a variable | `type`
-| a function | `stack_size`, in bytes, read in assertions only (see <<Stack>>); `parameters`, each with `name`, `type`,
-  `mode` (two booleans: `read` for `in` and `inout`, `write` for `out` and
+| a function | `stack_size`, in bytes, read in assertions only (see
+  <<Stack>>); `parameters`, each with `name`, `type`, `mode` (two booleans: `read` for `in` and `inout`, `write` for `out` and
   `inout`) and `is_comptime`; `returns`, the return
   type; `errors`, the errors it declares or that are inferred, each with `name`
 | an interrupt handler | `priority`, the level it declares (see
@@ -366,9 +366,10 @@ other name (see <<Reflection>>).
 
 `@target` describes the target: `arch` (a `std.target.Arch`, such as
 `std.target.Arch.arm` or `std.target.Arch.riscv`), `cpu` (a `str`, such as
-`"cortex-m4"`), `byte_order` (a `std.target.ByteOrder`, `little` or `big`), and `features`, a structure of `bool`s
-extended per architecture: `fpu`, `divide`, `atomics` and `unaligned_access`
-for every target. The pointer size is `@usize.size`.
+`"cortex-m4"`), `byte_order` (a `std.target.ByteOrder`, `little` or `big`), and
+`features`, a structure of `bool`s extended per architecture: `fpu`, `divide`,
+`atomics` and `unaligned_access` for every target. The pointer size is
+`@usize.size`.
 
 [source]
 ----
@@ -377,12 +378,13 @@ include::{ex}/comptime/target.jack[]
 
 `@build` describes how the program is built: `checked` (see <<Overflow>>),
 `assertions` (see <<Assertions>>), `soft_float` (see
-<<Floating-point numbers>>), `comptime_limit` (see <<Stack>>), and `options`. Options are the only way to pass
-values from outside the program, such as the board or a version: typed comptime
-values, `bool`, integers or `str`, defined by the build. Reading an option the
-build does not define is an error; `@build.has_option(name)` tests for one. It
-is a comptime function value, called like any function, and kept apart from
-`options` so that no option name can collide with it.
+<<Floating-point numbers>>), `comptime_limit` (see <<Stack>>), and `options`.
+Options are the only way to pass values from outside the program, such as the
+board or a version: typed comptime values, `bool`, integers or `str`, defined by
+the build. Reading an option the build does not define is an error;
+`@build.has_option(name)` tests for one. It is a comptime function value, called
+like any function, and kept apart from `options` so that no option name can
+collide with it.
 
 [source]
 ----
@@ -528,8 +530,9 @@ converts a member to its value.
 when the value matches no member, for example a reserved pattern read from
 hardware. That is the one place where raw data is checked: once a value is an
 enum, every `match` on it is safe without checks. When the members cover every
-pattern of `T`, the conversion cannot fail and needs no handling. Inside a structure, a backed enum takes the
-width of `T`, which makes register fields typed and named.
+pattern of `T`, the conversion cannot fail and needs no handling. Inside a
+structure, a backed enum takes the width of `T`, which makes register fields
+typed and named.
 
 [source]
 ----
@@ -552,12 +555,12 @@ A payload is read only through `match`: there is no direct access such as
 `c.set_speed`, which would be either a hidden check of the tag or a wrong read.
 Each arm names a member and, in parentheses, a binding that states its type,
 like a loop variable. Its type is a local's (see <<Pointers>>): the member's
-type, for a copy, or a pointer to it. `in T*` reads the payload without
-copying it, and `T*` changes it in place, which needs a `mut` union. A payload
-that is itself a pointer with a mode, such as `inout T*`, is copied as a `T*`.
-Leaving out the parentheses ignores the payload. As for errors and enums, the arms cover every member or end with
-`else`. An arm is an expression or a block; a `match` whose arms give no value
-is a statement.
+type, for a copy, or a pointer to it. `in T*` reads the payload without copying
+it, and `T*` changes it in place, which needs a `mut` union. A payload that is
+itself a pointer with a mode, such as `inout T*`, is copied as a `T*`. Leaving
+out the parentheses ignores the payload. As for errors and enums, the arms cover
+every member or end with `else`. An arm is an expression or a block; a `match`
+whose arms give no value is a statement.
 
 The tag is an enum the compiler creates, with one member per union member. The
 union is laid out like a plain structure of two fields: the tag first, then a
@@ -731,10 +734,11 @@ text and before numbers, so that columns line up, and nothing is ever cut.
 Options come in this order: the width, the decimals of a float, then the base.
 
 Integers are decimal by default, with `x` for hexadecimal and `b` for binary. A
-width that starts with `0`, such as `08`, completes a number with zeros. Bits are hexadecimal by default, since they are raw patterns. A float
-is written in the shortest form that reads back exactly, or with a fixed number
-of decimals such as `.3`. Float formatting code is large, and only linked when
-a program uses it.
+width that starts with `0`, such as `08`, completes a number with zeros. Bits
+are hexadecimal by default, since they are raw patterns. A float is written in
+the shortest form that reads back exactly, or with a fixed number of decimals
+such as `.3`. Float formatting code is large, and only linked when a program
+uses it.
 
 [source]
 ----
@@ -894,15 +898,15 @@ An operation is evaluated at compile time exactly when it appears in a
 compile-time context, or when its operands are comptime values. Compile-time
 contexts include global and `comptime` initializers, `comptime` calls and
 comptime arguments, the conditions of `comptime if` and `comptime match`, the
-sources of `comptime for`, module-level assertions, array sizes, match
-patterns, backed enum values, and the arguments of annotations such as
-`stack(N)`, `align(N)` and `interrupt(N)`. Comptime values are literals, `comptime`
+sources of `comptime for`, module-level assertions, array sizes, match patterns,
+backed enum values, and the arguments of annotations such as `stack(N)`,
+`align(N)` and `interrupt(N)`. Comptime values are literals, `comptime`
 declarations, immutable globals with an initializer (see <<Mutability>>),
 reflection, and expressions made only of them. Any other operation is runtime,
 even when an optimizer could compute it: `u8 b = a + 100`, with an immutable
-local `a = 200`, wraps or panics at runtime. So every compiler reports exactly the same errors. The same holds for
-every check this reference makes at compile time "when known", such as
-division by zero, indices and shift amounts.
+local `a = 200`, wraps or panics at runtime. So every compiler reports exactly
+the same errors. The same holds for every check this reference makes at compile
+time "when known", such as division by zero, indices and shift amounts.
 
 `+%`, `-%` and `*%` wrap by intent, for checksums, sequence counters and timer
 differences. They are never checked, so that a checked build does not panic on
@@ -953,9 +957,10 @@ include::{ex}/arithmetic/division.jack[]
 |===
 
 Both operands of a binary operator have the same type, comparisons included,
-except the amount of a shift (see below). There is no integer promotion: `u8 + u8` is a `u8`. A literal takes the type of
-the other operand, or the declared type, and must fit in it. Integer literals
-are decimal, hexadecimal or binary, with `_` separators.
+except the amount of a shift (see below). There is no integer promotion: `u8 +
+u8` is a `u8`. A literal takes the type of the other operand, or the declared
+type, and must fit in it. Integer literals are decimal, hexadecimal or binary,
+with `_` separators.
 
 Integers have no bitwise operators: masks and flags are bits, and converting
 between the two is free. Shifts on integers are arithmetic: `x << n` multiplies
@@ -1161,11 +1166,11 @@ setting.
 include::{ex}/memory/no_recursion.jack[]
 ----
 
-Every stack frame therefore has a size known at compile time, and since
-function values are known at compile time (see <<Function values>>), the
-compiler sees the whole runtime call graph, without cycles. It knows the worst-case
-stack usage of every function, and a program can read it through reflection.
-On a microcontroller without a memory protection unit, a stack overflow silently
+Every stack frame therefore has a size known at compile time, and since function
+values are known at compile time (see <<Function values>>), the compiler sees
+the whole runtime call graph, without cycles. It knows the worst-case stack
+usage of every function, and a program can read it through reflection. On a
+microcontroller without a memory protection unit, a stack overflow silently
 overwrites other memory; this lets a program rule it out at build time.
 
 The real size is known only once the code is generated. So `stack_size` is
@@ -1261,8 +1266,9 @@ flash.
 
 `T*.from(&array)` views an array as a structure in place, without a copy. The
 array has exactly `T`'s size and at least `T`'s alignment, both checked at
-compile time, and `T` accepts every bit pattern (see <<Conversions>>). Viewing a slice, whose length and address are known only at
-runtime, goes through a `.from` copy for now.
+compile time, and `T` accepts every bit pattern (see <<Conversions>>). Viewing a
+slice, whose length and address are known only at runtime, goes through a
+`.from` copy for now.
 
 [source]
 ----
@@ -1302,10 +1308,10 @@ error names the chain of calls.
 Pointers from outside the language are trusted as static memory:
 `T*.from(address)`, `Optional(T*).from(address)` and pointers received from C.
 `T[].init(p, n)` keeps the lifetime of `p`: static memory for a pointer from
-outside, the local's for a pointer to a local. Two things are not covered: invalidation by an
-allocator, such as using memory after an arena's reset, which is a library
-contract; and aliasing, which is not a memory-safety issue on one core, and
-whose races between contexts are checked by <<Concurrency>>.
+outside, the local's for a pointer to a local. Two things are not covered:
+invalidation by an allocator, such as using memory after an arena's reset, which
+is a library contract; and aliasing, which is not a memory-safety issue on one
+core, and whose races between contexts are checked by <<Concurrency>>.
 
 [source]
 ----
@@ -1350,14 +1356,14 @@ A volatile access is runtime by nature, like a call to an external function.
 include::{ex}/memory/registers.jack[]
 ----
 
-A type accepts every bit pattern when it is made only of bits, integers,
-`char`, floating-point numbers, `bool` inside a structure (one bit), backed enums that
+A type accepts every bit pattern when it is made only of bits, integers, `char`,
+floating-point numbers, `bool` inside a structure (one bit), backed enums that
 cover every pattern, and arrays and structures of those. This one definition
 serves volatile reads, values made from bytes (see <<Conversions>>) and values
 received from C (see <<C types>>). Hardware can put any pattern in a register,
-so a type read through a volatile pointer must accept every bit pattern. A reserved pattern becomes a named member. Plain enums and
-unions are encoded by the compiler, and cannot be read through a volatile
-pointer.
+so a type read through a volatile pointer must accept every bit pattern. A
+reserved pattern becomes a named member. Plain enums and unions are encoded by
+the compiler, and cannot be read through a volatile pointer.
 
 [source]
 ----
@@ -1379,12 +1385,12 @@ parameters, returns `void`, cannot declare `fails`, and is never called by the
 program.
 
 The priority is comptime. A higher priority preempts a lower one, handlers of
-equal priority never preempt each other, and the entry point is the lowest.
-The numbers are levels: the target's library maps them to the hardware, for
-example inverting them for a Cortex-M. Startup code configures the hardware
-from the declarations, through `@handler.priority`, so the hardware runs the
-priorities the compiler checks. A priority the target does not have is a
-compile error: the GIC of a Cortex-A72 has 1 to 14. Attaching a handler to its vector is specified
+equal priority never preempt each other, and the entry point is the lowest. The
+numbers are levels: the target's library maps them to the hardware, for example
+inverting them for a Cortex-M. Startup code configures the hardware from the
+declarations, through `@handler.priority`, so the hardware runs the priorities
+the compiler checks. A priority the target does not have is a compile error: the
+GIC of a Cortex-A72 has 1 to 14. Attaching a handler to its vector is specified
 with <<Vector table>>.
 
 `interrupt(unmaskable)` declares a handler that nothing can mask, such as a
@@ -1399,9 +1405,9 @@ include::{ex}/concurrency/interrupts.jack[]
 
 A `mut` global used by more than one context must be declared `shared`;
 otherwise it is an error. `shared` implies `mut`. An immutable global needs
-neither: nothing writes it. The analysis assumes that any handler can run at any time, so
-data that the entry point prepares before enabling interrupts is initialized
-in its declaration or inside a critical section.
+neither: nothing writes it. The analysis assumes that any handler can run at any
+time, so data that the entry point prepares before enabling interrupts is
+initialized in its declaration or inside a critical section.
 
 Outside a critical section, an access to shared data is allowed when no race
 is possible:
@@ -1414,13 +1420,13 @@ is possible:
   context using it can interrupt that one.
 
 Any other access, such as a read-modify-write, a `u64` on a 32-bit target or a
-structure, is an error when a context that can preempt it uses the same
-variable and one of the two writes it. A panic is not such a use: the
-operations that panic in a checked build do not make every context use what the
-panic handler uses. Calling a function on shared data, or taking a slice of it,
-is such an access, for as long as the call or the slice lasts: the slice cannot
-outlive the critical section it was made in, nor be returned or stored. Shared data does not need `volatile`,
-which stays for registers.
+structure, is an error when a context that can preempt it uses the same variable
+and one of the two writes it. A panic is not such a use: the operations that
+panic in a checked build do not make every context use what the panic handler
+uses. Calling a function on shared data, or taking a slice of it, is such an
+access, for as long as the call or the slice lasts: the slice cannot outlive the
+critical section it was made in, nor be returned or stored. Shared data does not
+need `volatile`, which stays for registers.
 
 [source]
 ----
@@ -1443,13 +1449,13 @@ include::{ex}/concurrency/critical.jack[]
 
 === Atomic operations
 
-`&` of a shared variable, or of a part of one, is a `shared T*`, a pointer qualifier like
-`volatile`, so that functions taking shared data stay checked. `std.atomic`
-provides `load`, `store`, `swap`, `add`, `sub`, `and`, `or` and
+`&` of a shared variable, or of a part of one, is a `shared T*`, a pointer
+qualifier like `volatile`, so that functions taking shared data stay checked.
+`std.atomic` provides `load`, `store`, `swap`, `add`, `sub`, `and`, `or` and
 `compare_exchange`: single accesses that the target guarantees to be atomic,
 allowed anywhere. On a target that lacks one, such as a Cortex-M0 without
-exclusive accesses, it is a compile error: the program uses `critical`
-instead, rather than a hidden fallback.
+exclusive accesses, it is a compile error: the program uses `critical` instead,
+rather than a hidden fallback.
 
 [source]
 ----
@@ -1472,11 +1478,11 @@ which exists on that target only. `std.arch.aarch64` has
 `read_register("cntpct_el0")` and `write_register("vbar_el1", value)` for the
 system registers, as `b64`, with a name known at compile time; and
 `clean_data(address)`, `invalidate_data(address)`, `invalidate_instructions()`
-and `invalidate_translations()` for the caches; and
-`semihosting_call(operation, parameter)`, which asks the debugger for one of
-Arm's semihosting operations and gives its result, all as `usize`.
-`hypervisor_call(function, a, b, c)` and `secure_monitor_call(function, a, b, c)`
-ask the firmware, for example to reset the board.
+and `invalidate_translations()` for the caches; and `semihosting_call(operation,
+parameter)`, which asks the debugger for one of Arm's semihosting operations and
+gives its result, all as `usize`. `hypervisor_call(function, a, b, c)` and
+`secure_monitor_call(function, a, b, c)` ask the firmware, for example to reset
+the board.
 
 [source]
 ----
@@ -1618,13 +1624,14 @@ include::{ex}/control_flow/conditionals.jack[]
 
 === Match
 
-`match` works on errors, enums, unions, integers, bits and `char`. An arm
-gives a value or leaves, and the arms cover every case or end with `else`.
-Patterns are values known at compile time, of the matched type. Several values
-in one arm are separated by `,`. A range `a..b` is half-open, as in slices and
-`for`; `a..` goes up to the type's maximum, and `..b` starts at its minimum. In
-patterns only, `a..=b` and `..=b` include `b`, for ranges such as `'a'..='z'`. Overlapping arms are an error,
-so the order of arms never matters. A `bool` uses `if`.
+`match` works on errors, enums, unions, integers, bits and `char`. An arm gives
+a value or leaves, and the arms cover every case or end with `else`. Patterns
+are values known at compile time, of the matched type. Several values in one arm
+are separated by `,`. A range `a..b` is half-open, as in slices and `for`; `a..`
+goes up to the type's maximum, and `..b` starts at its minimum. In patterns
+only, `a..=b` and `..=b` include `b`, for ranges such as `'a'..='z'`.
+Overlapping arms are an error, so the order of arms never matters. A `bool` uses
+`if`.
 
 [source]
 ----
@@ -1777,9 +1784,9 @@ as a C function returning a status code.
 include::{ex}/errors/error_sets.jack[]
 ----
 
-A private function may write `fails` without a set: the compiler infers the
-set from the body. A public function declares its set (see <<Visibility>>), so that a change deep inside a module cannot silently change
-its interface.
+A private function may write `fails` without a set: the compiler infers the set
+from the body. A public function declares its set (see <<Visibility>>), so that
+a change deep inside a module cannot silently change its interface.
 
 [source]
 ----
@@ -1848,8 +1855,8 @@ not assume it holds. So that removing it does not change the program, the
 condition cannot have side effects: it assigns nothing, and neither it nor the
 functions it calls, directly or not, write anything but their own local
 variables, access a volatile pointer or call an external function. A volatile
-read counts, since reading a register can clear its flags. An assertion whose condition is known at compile time is
-always checked, during compilation.
+read counts, since reading a register can clear its flags. An assertion whose
+condition is known at compile time is always checked, during compilation.
 
 [source]
 ----
@@ -1858,18 +1865,17 @@ include::{ex}/errors/assert.jack[]
 
 === Panic
 
-A failed assertion calls the program's panic handler,
-`never panic_handler(in PanicInfo* info)`. `PanicInfo` holds the `message` and
-the source `file`, both `str` constants in read-only memory, and the `line`, a
-`u32`. The standard library provides a default
-handler that halts; a program replaces it by declaring its own in its root
-module (see <<Root module>>). A build can keep only the line number, to save the flash taken by
-messages and file names.
+A failed assertion calls the program's panic handler, `never panic_handler(in
+PanicInfo* info)`. `PanicInfo` holds the `message` and the source `file`, both
+`str` constants in read-only memory, and the `line`, a `u32`. The standard
+library provides a default handler that halts; a program replaces it by
+declaring its own in its root module (see <<Root module>>). A build can keep
+only the line number, to save the flash taken by messages and file names.
 
 `panic("message")` calls the handler directly, for code that must never be
 reached. `comptime panic("message")` stops the compilation instead (see
-<<Comptime conditionals>>). The handler is part of the call graph, so its stack usage counts in
-every function that can panic.
+<<Comptime conditionals>>). The handler is part of the call graph, so its stack
+usage counts in every function that can panic.
 
 [source]
 ----
@@ -1886,10 +1892,10 @@ name and its location cannot disagree. A directory is only a namespace:
 `drivers.jack` and `drivers/uart.jack` are independent modules, and neither has
 special access to the other.
 
-A module holds declarations only: types, functions, globals, comptime
-constants, error sets and imports. The snippets of this reference put
-statements at the top level for brevity (see <<How to read this reference>>). Declarations
-come in any order, with no forward declarations.
+A module holds declarations only: types, functions, globals, comptime constants,
+error sets and imports. The snippets of this reference put statements at the top
+level for brevity (see <<How to read this reference>>). Declarations come in any
+order, with no forward declarations.
 
 [source]
 ----
@@ -2028,8 +2034,8 @@ stack pointer on RISC-V, it uses a compiler intrinsic. Startup runs:
 `early_init` runs before globals are initialized, so it may use only locals,
 registers and immutable globals, which are in read-only memory and already
 valid. It cannot call a function placed in RAM (see <<Memory map>>), which is
-not copied there yet. The compiler checks this through the call graph. Startup is part of the
-call graph like any other code, and its stack counts.
+not copied there yet. The compiler checks this through the call graph. Startup
+is part of the call graph like any other code, and its stack counts.
 
 [source]
 ----
@@ -2121,9 +2127,9 @@ There is no default: a program that uses `std.io.stdout` without declaring
 `stdout_write` is a compile error. Discarding output silently would hide why
 nothing shows, and semihosting halts a microcontroller with no debugger
 attached. `std.io.semihosting` exists on targets that a debugger can serve; on a
-Cortex-A72, writing without a debugger panics. An empty hook has no observable effect, so the compiler removes the
-calls and the formatting with them: a build without output is a `comptime if`
-in the hook.
+Cortex-A72, writing without a debugger panics. An empty hook has no observable
+effect, so the compiler removes the calls and the formatting with them: a build
+without output is a `comptime if` in the hook.
 
 `stdout_write` cannot fail, so `print` never fails and logging needs no error
 handling. The hook decides what happens when output cannot keep up: block,
@@ -2159,7 +2165,8 @@ include::{ex}/c_interop/extern.jack[]
 === C types
 
 `std.c` gives C's target-dependent types as aliases, used after `import std.c;`:
-`c.int`, `c.long`, `c.size_t` and so on. Since aliases are transparent, `c.int` is `i32` on ARM.
+`c.int`, `c.long`, `c.size_t` and so on. Since aliases are transparent, `c.int`
+is `i32` on ARM.
 
 A C structure without padding is a plain structure; one with padding is a
 `padded` structure, whose layout is C's on the supported targets (see
@@ -2294,9 +2301,9 @@ Annotations are qualifiers in front of a declaration, like `comptime`,
 
 === Standard library
 
-The surface of the first version: `Optional`, `std.collections.Vector`, `std.math`,
-`std.atomic`, `std.arch`, `std.reflect`, `std.target`, `std.layout`, `std.c`
-and `std.io`, which the examples use. Standard output is specified in
+The surface of the first version: `Optional`, `std.collections.Vector`,
+`std.math`, `std.atomic`, `std.arch`, `std.reflect`, `std.target`, `std.layout`,
+`std.c` and `std.io`, which the examples use. Standard output is specified in
 <<Standard output>>.
 
 == Later

@@ -1,0 +1,55 @@
+{
+  "name": "jack-lang",
+  "displayName": "Jack Language",
+  "description": "Jack: colours, and the compiler's errors as you type.",
+  "version": "0.2.0",
+  "publisher": "jack-lang",
+  "license": "MIT",
+  "private": true,
+  "engines": { "vscode": "^1.84.0" },
+  "categories": ["Programming Languages"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:jack"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "jack",
+        "aliases": ["Jack", "jack"],
+        "extensions": [".jack"],
+        "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "jack-flags",
+        "aliases": ["Jack flags"],
+        "filenames": ["jack.flags"],
+        "configuration": "./flags-configuration.json"
+      }
+    ],
+    "grammars": [
+      { "language": "jack", "scopeName": "source.jack", "path": "./syntaxes/jack.tmLanguage.json" }
+    ],
+    "commands": [
+      { "command": "jack.run", "title": "Run Program", "category": "Jack", "icon": "$(play)" },
+      { "command": "jack.restart", "title": "Restart Language Server", "category": "Jack" }
+    ],
+    "menus": {
+      "editor/title/run": [
+        { "command": "jack.run", "when": "editorLangId == jack", "group": "navigation" }
+      ],
+      "commandPalette": [
+        { "command": "jack.run", "when": "editorLangId == jack" }
+      ]
+    },
+    "configuration": {
+      "title": "Jack",
+      "properties": {
+        "jack.path": {
+          "type": "string",
+          "default": "jackc",
+          "scope": "machine-overridable",
+          "description": "The compiler, jackc: a name found in PATH, or a full path."
+        }
+      }
+    }
+  }
+}

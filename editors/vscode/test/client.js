@@ -1,0 +1,109 @@
+// The extension against the real compiler, with a stand-in for VS Code:
+//
+//     node editors/vscode/test/client.js [PATH OF jackc]
+
+const assert = require('assert');
+const fs = require('fs');
+const Module = require('module');
+const os = require('os');
+const path = require('path');
+
+const jackc = path.resolve(process.argv[2] || path.join(__dirname, '../../../compiler/target/debug/jackc'));
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jack-client-'));
+const file = path.join(dir, 'main.jack');
+const good = 'never main() {\n    u32 x = 1;\n    assert(x == 1);\n    loop { }\n}\n';
+const bad = good.replace('= 1;', '= true;');
+fs.writeFileSync(file, good);
+
+const handlers = {};
+const commands = {};
+const shown = new Map();
+const warnings = [];
+const tasks = [];
+const logged = [];
+let settings = jackc;
+const on = (name) => (handler) => { handlers[name] = handler; return { dispose() {} }; };
+const uri = (at) => ({ scheme: 'file', fsPath: at, toString: () => `file://${at}` });
+const document = { languageId: 'jack', version: 1, uri: uri(file), text: good, getText() { return this.text; } };
+const vscode = {
+  Position: class { constructor(line, character) { Object.assign(this, { line, character }); } },
+  Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
+  Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
+  DiagnosticSeverity: { Error: 0 },
+  Uri: { parse: (text) => uri(text.replace('file://', '')) },
+  Task: class { constructor(...parts) { this.parts = parts; } },
+  TaskScope: { Workspace: 2 },
+  TaskPanelKind: { Dedicated: 2 },
+  ProcessExecution: class { constructor(command, args) { Object.assign(this, { command, args }); } },
+  languages: {
+    createDiagnosticCollection: () => ({
+      set: (at, list) => shown.set(at.fsPath, list), clear: () => shown.clear(), dispose() {},
+    }),
+  },
+  window: {
+    activeTextEditor: { document },
+    createOutputChannel: () => ({ append: (t) => logged.push(t), appendLine: (t) => logged.push(t), dispose() {} }),
+    showWarningMessage: (text) => { warnings.push(text); },
+  },
+  workspace: {
+    workspaceFolders: [{ uri: uri(dir), name: 'test' }],
+    textDocuments: [document],
+    getConfiguration: () => ({ get: () => settings }),
+    createFileSystemWatcher: () => ({ onDidChange: on('touch'), onDidCreate: on('create'), onDidDelete: on('delete'), dispose() {} }),
+    onDidOpenTextDocument: on('open'),
+    onDidChangeTextDocument: on('change'),
+    onDidCloseTextDocument: on('close'),
+    onDidChangeConfiguration: on('settings'),
+    saveAll: async () => true,
+  },
+  commands: { registerCommand: (name, run) => { commands[name] = run; return { dispose() {} }; } },
+  tasks: { executeTask: async (task) => tasks.push(task) },
+};
+const load = Module._load;
+Module._load = (name, ...rest) => (name === 'vscode' ? vscode : load(name, ...rest));
+
+async function until(what, holds) {
+  for (let i = 0; i < 500; i += 1) {
+    if (holds()) return;
+    await new Promise((done) => { setTimeout(done, 20); });
+  }
+  throw new Error(`timeout: ${what}\n${logged.join('\n')}`);
+}
+const errors = () => shown.get(file);
+const type = (text) => {
+  document.text = text;
+  document.version += 1;
+  handlers.change({ document });
+};
+
+(async () => {
+  const context = { subscriptions: [] };
+  require('../extension.js').activate(context);
+  await until('a correct file has no error', () => errors() && errors().length === 0);
+
+  type(bad);
+  await until('an error as one types', () => errors().length === 1);
+  const [error] = errors();
+  assert.strictEqual(bad.split('\n')[error.range.start.line].slice(error.range.start.character, error.range.end.character), 'true');
+  type(good);
+  await until('the error is gone', () => errors().length === 0);
+
+  type(bad);
+  await until('the error is back', () => errors().length === 1);
+  await commands['jack.restart']();
+  await until('the error after a restart', () => errors() && errors().length === 1);
+  assert.deepStrictEqual(warnings, []);
+
+  await commands['jack.run']();
+  const execution = tasks[0].parts[4];
+  assert.deepStrictEqual([execution.command, execution.args], [jackc, ['run', dir]]);
+
+  settings = '/no/jackc';
+  handlers.settings({ affectsConfiguration: () => true });
+  await until('a missing compiler is said', () => warnings.length === 1);
+  assert(warnings[0].includes('cargo install --path compiler'));
+  context.subscriptions.forEach((each) => each.dispose());
+  fs.unlinkSync(file);
+  fs.rmdirSync(dir);
+  console.log('errors shown and cleared, restart, run, missing compiler: ok');
+})().catch((error) => { console.error(error); process.exit(1); });

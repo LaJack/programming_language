@@ -1,0 +1,207 @@
+// The client of `jackc lsp`, the compiler's language server: it sends it the
+// Jack files open in the editor, and shows the errors it answers with. No
+// dependency: the protocol is a few messages.
+
+const cp = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const vscode = require('vscode');
+
+class Client {
+  constructor() {
+    this.output = vscode.window.createOutputChannel('Jack');
+    this.diagnostics = vscode.languages.createDiagnosticCollection('jack');
+    this.stopped = false;
+    this.start();
+  }
+
+  start() {
+    const command = compiler();
+    const folders = vscode.workspace.workspaceFolders || [];
+    this.received = Buffer.alloc(0);
+    const server = cp.spawn(command, ['lsp'], { cwd: folders.length ? folders[0].uri.fsPath : undefined });
+    this.server = server;
+    server.on('error', (error) => {
+      this.server = undefined;
+      const missing = error.code === 'ENOENT';
+      const message = missing
+        ? `${command} is not found: install it with \`cargo install --path compiler\`, or set jack.path.`
+        : `${command} does not start: ${error.message}`;
+      this.output.appendLine(message);
+      vscode.window.showWarningMessage(`Jack: ${message}`);
+    });
+    server.on('exit', (code) => {
+      if (this.server !== server) return;
+      this.server = undefined;
+      this.diagnostics.clear();
+      if (!this.stopped) {
+        this.output.appendLine(`the language server stopped, with status ${code}`);
+        vscode.window.showWarningMessage('Jack: the language server stopped. "Jack: Restart Language Server" starts it again.');
+      }
+    });
+    // A server that stops closes its input.
+    server.stdin.on('error', () => {});
+    server.stdout.on('data', (data) => this.receive(data));
+    server.stderr.on('data', (data) => this.output.append(data.toString()));
+    this.send({
+      id: 1,
+      method: 'initialize',
+      params: {
+        processId: process.pid,
+        capabilities: {},
+        rootUri: folders.length ? folders[0].uri.toString() : null,
+        workspaceFolders: folders.map((folder) => ({ uri: folder.uri.toString(), name: folder.name })),
+      },
+    });
+    this.send({ method: 'initialized', params: {} });
+    vscode.workspace.textDocuments.forEach((document) => this.opened(document));
+  }
+
+  stop() {
+    this.stopped = true;
+    if (this.server) {
+      this.send({ id: 2, method: 'shutdown' });
+      this.send({ method: 'exit' });
+    }
+  }
+
+  restart() {
+    this.stop();
+    this.server = undefined;
+    this.diagnostics.clear();
+    this.stopped = false;
+    this.start();
+  }
+
+  dispose() {
+    this.stop();
+    this.diagnostics.dispose();
+    this.output.dispose();
+  }
+
+  send(message) {
+    if (!this.server || !this.server.stdin.writable) return;
+    const body = JSON.stringify({ jsonrpc: '2.0', ...message });
+    this.server.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+  }
+
+  receive(data) {
+    this.received = Buffer.concat([this.received, data]);
+    for (;;) {
+      const end = this.received.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      const length = Number(/Content-Length: *(\d+)/i.exec(this.received.subarray(0, end).toString())[1]);
+      const from = end + 4;
+      if (this.received.length < from + length) return;
+      const message = JSON.parse(this.received.subarray(from, from + length).toString());
+      this.received = this.received.subarray(from + length);
+      if (message.method === 'textDocument/publishDiagnostics') this.show(message.params);
+      if (message.method === 'window/logMessage') this.output.appendLine(message.params.message);
+    }
+  }
+
+  show({ uri, diagnostics }) {
+    const position = ({ line, character }) => new vscode.Position(line, character);
+    this.diagnostics.set(
+      vscode.Uri.parse(uri),
+      diagnostics.map(({ range, message, source }) => {
+        const shown = new vscode.Diagnostic(
+          new vscode.Range(position(range.start), position(range.end)),
+          message,
+          vscode.DiagnosticSeverity.Error,
+        );
+        shown.source = source;
+        return shown;
+      }),
+    );
+  }
+
+  opened(document) {
+    if (!isJack(document)) return;
+    const { uri, version } = document;
+    this.send({
+      method: 'textDocument/didOpen',
+      params: { textDocument: { uri: uri.toString(), languageId: 'jack', version, text: document.getText() } },
+    });
+  }
+
+  changed(document) {
+    if (!isJack(document)) return;
+    this.send({
+      method: 'textDocument/didChange',
+      params: {
+        textDocument: { uri: document.uri.toString(), version: document.version },
+        contentChanges: [{ text: document.getText() }],
+      },
+    });
+  }
+
+  closed(document) {
+    if (!isJack(document)) return;
+    this.send({ method: 'textDocument/didClose', params: { textDocument: { uri: document.uri.toString() } } });
+  }
+
+  // Files changed on disk: by git, or another program.
+  touched() {
+    this.send({ method: 'workspace/didChangeWatchedFiles', params: { changes: [] } });
+  }
+}
+
+function compiler() {
+  return vscode.workspace.getConfiguration('jack').get('path') || 'jackc';
+}
+
+function isJack(document) {
+  return document.languageId === 'jack' && document.uri.scheme === 'file';
+}
+
+// The directory of the program a file belongs to: the nearest one with a
+// main.jack, as for the compiler.
+function programOf(file) {
+  for (let dir = path.dirname(file); ; dir = path.dirname(dir)) {
+    if (fs.existsSync(path.join(dir, 'main.jack'))) return dir;
+    if (dir === path.dirname(dir)) return undefined;
+  }
+}
+
+async function run() {
+  const editor = vscode.window.activeTextEditor;
+  if (!editor || !isJack(editor.document)) return;
+  const dir = programOf(editor.document.uri.fsPath);
+  if (!dir) {
+    vscode.window.showWarningMessage('Jack: this file is in no program: no directory above it has a main.jack.');
+    return;
+  }
+  await vscode.workspace.saveAll(false);
+  const task = new vscode.Task(
+    { type: 'jack', program: dir },
+    vscode.TaskScope.Workspace,
+    `run ${path.basename(dir)}`,
+    'jack',
+    new vscode.ProcessExecution(compiler(), ['run', dir]),
+  );
+  task.presentationOptions = { clear: true, panel: vscode.TaskPanelKind.Dedicated, focus: true };
+  await vscode.tasks.executeTask(task);
+}
+
+function activate(context) {
+  const client = new Client();
+  const files = vscode.workspace.createFileSystemWatcher('**/{*.jack,jack.flags}');
+  context.subscriptions.push(
+    client,
+    files,
+    files.onDidChange(() => client.touched()),
+    files.onDidCreate(() => client.touched()),
+    files.onDidDelete(() => client.touched()),
+    vscode.workspace.onDidOpenTextDocument((document) => client.opened(document)),
+    vscode.workspace.onDidChangeTextDocument((event) => client.changed(event.document)),
+    vscode.workspace.onDidCloseTextDocument((document) => client.closed(document)),
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (event.affectsConfiguration('jack')) client.restart();
+    }),
+    vscode.commands.registerCommand('jack.restart', () => client.restart()),
+    vscode.commands.registerCommand('jack.run', run),
+  );
+}
+
+module.exports = { activate, deactivate() {} };

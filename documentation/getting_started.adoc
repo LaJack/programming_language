@@ -61,7 +61,7 @@ Run it on your computer:
 
 [source,console]
 ----
-$ jackc run examples/guide/1_hello --with boards/host
+$ jackc run examples/guide/1_hello
 Hello from Jack
 ----
 
@@ -80,6 +80,8 @@ Here is what each part does.
 `import board;`:: Makes the module `board` available under its name. `--with`
 tells the compiler where to find it: each directory of `boards/` has its own
 `board.jack`, with the same names in it. That is why the program does not change.
+The first command has no `--with`, because a file gives it: see
+<<flags,below>>.
 
 `never main()`:: The entry point. `never` is the return type of a function that
 does not return. Without an operating system there is nothing to return to, so
@@ -96,6 +98,36 @@ gives a map that suits it. On your computer, nothing reads it.
 `in b8[] bytes`:: A parameter that is only read (`in`), and is a slice (`[]`): a
 pointer and a length that travel together. `b8` is 8 bits without a meaning as a
 number; `u8` is a number.
+
+[[flags]]
+=== The options of a program: jack.flags
+
+A program is usually built the same way each time. Write its options in a file
+named `jack.flags`, one per line, in its directory or in one above it. This is
+`examples/guide/jack.flags`:
+
+----
+include::{guide}/jack.flags[]
+----
+
+The paths start from the directory of the file. The compiler uses the nearest
+`jack.flags`, unless the command itself has a `--with` or a `--target`: then it
+uses only what the command says, as in the second command above.
+
+=== In VS Code
+
+The extension in `editors/vscode` colours Jack code, underlines the compiler's
+errors as you type, and adds a button that runs the program of the open file:
+
+[source,console]
+----
+$ ../editors/vscode/package.sh
+$ code --install-extension ../editors/vscode/jack-lang.vsix
+----
+
+It uses the `jackc` that you installed, and finds the options in `jack.flags`.
+For another editor, `jackc lsp` is a language server on its standard input and
+output.
 
 == Values and types
 
@@ -129,7 +161,7 @@ never main() {
 
 [source,console]
 ----
-$ jackc run examples/guide/2_values --with boards/host
+$ jackc run examples/guide/2_values
 include::{guide}/2_values/expected.txt[]
 ----
 
@@ -203,7 +235,7 @@ never main() {
 
 [source,console]
 ----
-$ jackc run examples/guide/3_errors --with boards/host
+$ jackc run examples/guide/3_errors
 include::{guide}/3_errors/expected.txt[]
 ----
 
@@ -291,7 +323,7 @@ void report(in Log* log) {
 
 [source,console]
 ----
-$ jackc run examples/guide/4_structures --with boards/host
+$ jackc run examples/guide/4_structures
 include::{guide}/4_structures/expected.txt[]
 ----
 
@@ -380,8 +412,7 @@ Run the correct one:
 
 [source,console]
 ----
-$ jackc run examples/guide/5_interrupts --with drivers --with boards/qemu_virt \
-    --target qemu-a72
+$ jackc run examples/guide/5_interrupts
 running on QEMU: to stop it, press Ctrl-A, then X
 include::{guide}/5_interrupts/expected.txt[]
 ----
@@ -392,7 +423,7 @@ include::{guide}/5_interrupts/expected.txt[]
 
 [source,console]
 ----
-$ jackc run examples/shell --with drivers --with boards/qemu_virt --target qemu-a72
+$ jackc run examples/shell
 
 Jack shell, try help
 > help
@@ -530,8 +561,7 @@ checks that it fits. It prints the result when you build a file to load:
 
 [source,console]
 ----
-$ jackc build examples/shell --with drivers --with boards/qemu_virt \
-    --target qemu-a72 -o shell.elf
+$ jackc build examples/shell -o shell.elf
 shell.elf: the stack takes at most 3760 bytes
 ----
 
@@ -615,7 +645,7 @@ If you write the C form by habit, the compiler usually answers with the Jack one
 == Where to go next
 
 * `jackc check DIR` reports errors without building, and takes the same options
-  as `build`. It is the quickest way to try something.
+  as `build`. It is the quickest way to try something outside an editor.
 * The link:language_references.adoc[language reference] explains every feature
   through short examples. After this guide, read "Errors", "Concurrency" and
   "Program layout".

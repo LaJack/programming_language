@@ -1,0 +1,154 @@
+{
+  "name": "Jack",
+  "scopeName": "source.jack",
+  "patterns": [{ "include": "#code" }],
+  "repository": {
+    "code": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#imports" },
+        { "include": "#annotations" },
+        { "include": "#declarations" },
+        { "include": "#keywords" },
+        { "include": "#types" },
+        { "include": "#numbers" },
+        { "include": "#names" },
+        { "include": "#operators" }
+      ]
+    },
+    "comments": { "name": "comment.line.double-slash.jack", "match": "//.*$" },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.interpolated.jack",
+          "begin": "\\bf\"",
+          "end": "\"|$",
+          "patterns": [
+            { "include": "#escapes" },
+            { "name": "constant.character.escape.jack", "match": "\\{\\{|\\}\\}" },
+            {
+              "name": "meta.embedded.expression.jack",
+              "begin": "\\{",
+              "end": "(?:(:)([^}\"]*))?(\\})|(?=\"|$)",
+              "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.jack" } },
+              "endCaptures": {
+                "1": { "name": "punctuation.separator.format.jack" },
+                "2": { "name": "constant.other.format.jack" },
+                "3": { "name": "punctuation.section.embedded.end.jack" }
+              },
+              "patterns": [{ "include": "#code" }]
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.double.jack",
+          "begin": "(?:\\bc)?\"",
+          "end": "\"|$",
+          "patterns": [{ "include": "#escapes" }]
+        },
+        {
+          "name": "string.quoted.single.jack",
+          "match": "'(?:\\\\(?:x[0-9A-Fa-f]{2}|.)|[^'\\\\])'"
+        }
+      ]
+    },
+    "escapes": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.jack",
+          "match": "\\\\(?:[nrt0\\\\'\"]|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\})"
+        },
+        { "name": "invalid.illegal.escape.jack", "match": "\\\\." }
+      ]
+    },
+    "imports": {
+      "match": "\\b(import)\\s+([a-z_][\\w.]*)(?:\\s+(as)\\s+([a-z_]\\w*))?",
+      "captures": {
+        "1": { "name": "keyword.other.jack" },
+        "2": { "name": "entity.name.namespace.jack" },
+        "3": { "name": "keyword.other.jack" },
+        "4": { "name": "entity.name.namespace.jack" }
+      }
+    },
+    "annotations": {
+      "patterns": [
+        {
+          "name": "storage.modifier.annotation.jack",
+          "match": "\\b(?:align|byte_order|calls|interrupt|keeps|region|stack)(?=\\()|\\bpadded(?=\\s+(?:struct|public|private|byte_order|align)\\b)"
+        }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(struct|union|enum|errors|type)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": { "name": "storage.type.jack" },
+            "2": { "name": "entity.name.type.jack" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.jack",
+          "match": "\\b(?:break|catch|continue|critical|defer|else|errdefer|fail|for|if|loop|match|return|try|while)\\b"
+        },
+        {
+          "name": "storage.modifier.jack",
+          "match": "\\b(?:comptime|export|extern|fails|in|inout|mut|out|private|public|runtime|shared|volatile)\\b"
+        },
+        { "name": "storage.type.jack", "match": "\\b(?:enum|errors|fn|never|struct|type|union|void)\\b" },
+        { "name": "constant.language.jack", "match": "\\b(?:false|true|undefined)\\b" },
+        { "name": "keyword.other.jack", "match": "\\b(?:as|import)\\b" }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "support.type.primitive.jack",
+          "match": "(?<!\\.)\\b(?:[iu](?:8|16|32|64)|b(?:[1-9]|[1-5][0-9]|6[0-4])|f(?:16|32|64)|bool|char|str|usize)\\b"
+        },
+        {
+          "name": "support.type.primitive.jack",
+          "match": "(?<!\\.)\\b(?:bits|float|int|string|uint)(?=\\()"
+        },
+        { "name": "entity.name.type.jack", "match": "\\b[A-Z]\\w*\\b" }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.jack",
+          "match": "\\b(?:0x[0-9A-Fa-f_]+|0b[01_]+|[0-9][0-9_]*(?:\\.[0-9][0-9_]*)?(?:[eE][+-]?[0-9]+)?)\\b"
+        }
+      ]
+    },
+    "names": {
+      "patterns": [
+        { "name": "support.function.jack", "match": "(?<![.\\w])(?:assert|panic)(?=\\()" },
+        { "name": "keyword.operator.reflection.jack", "match": "@" },
+        { "name": "entity.name.function.jack", "match": "\\b[a-z_]\\w*(?=\\()" },
+        {
+          "match": "(\\.)([a-z_]\\w*)\\b(?!\\s*\\()",
+          "captures": {
+            "1": { "name": "punctuation.accessor.jack" },
+            "2": { "name": "variable.other.member.jack" }
+          }
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        { "name": "keyword.operator.range.jack", "match": "\\.\\.[.=]?" },
+        { "name": "keyword.operator.arrow.jack", "match": "=>" },
+        { "name": "keyword.operator.comparison.jack", "match": "[=!]=|[<>]=?(?![<>])" },
+        { "name": "keyword.operator.logical.jack", "match": "&&|\\|\\||!" },
+        { "name": "keyword.operator.jack", "match": "(?:[-+*]%|<<|>>|[-+*/%&|^~])=?" },
+        { "name": "keyword.operator.assignment.jack", "match": "=" }
+      ]
+    }
+  }
+}

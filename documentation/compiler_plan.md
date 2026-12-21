@@ -134,6 +134,8 @@ From `compiler/`:
   and for `qemu-a72` writes the linker script next to it (`out.ld`). With
   `-o program.elf`, it links the image and checks the stack.
 - `cargo run -- run DIR`: builds for this computer with clang and runs.
+- `node ../editors/vscode/test/grammar.js` and `client.js`: the VS Code
+  extension's tests; the second uses `target/debug/jackc`.
 - `tests/programs/*`: programs run on this computer, each with the output
   it prints (`expected.txt`) and its exit status when not 0 (`status.txt`);
   `tests/programs/host.jack` gives them C's `write` and `exit`.
@@ -469,5 +471,18 @@ From `compiler/`:
     `--target qemu-a72`, and shows the output as it comes.
   - A pattern can leave out the start of a range (`..18`), as a slice can:
     without it, "below 18" had to be `else`.
+- **VS Code** (2026-12-21): `jackc lsp` (src/lsp.rs, src/json.rs) is a language
+  server that gives the errors of the programs open in an editor, with the text
+  not saved yet. It has errors only: no completion, no going to a declaration.
+  - A `jack.flags` file (src/project.rs) holds the `--with` and `--target` of
+    the programs below it, for the editor and the command line. Its format is
+    provisional.
+  - A library's file is checked in one program that uses it; the reference's
+    examples as `jackc examples` does (`--examples`).
+  - editors/vscode: the extension, with no dependency; its README says how to
+    package it. It has the same identifier as the one for the language before
+    the reboot (0.1.0), which it replaces.
+  - tests/lsp.rs drives the server. The extension's own tests need node, and
+    `cargo test` does not run them: editors/vscode/test.
 - Next, from 2027-01-04: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

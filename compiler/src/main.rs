@@ -77,6 +77,10 @@ impl Options {
 }
 
 fn main() -> ExitCode {
+    jackc::with_stack(command)
+}
+
+fn command() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("check") if args.len() > 1 => check(&args[1..]),

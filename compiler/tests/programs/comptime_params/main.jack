@@ -1,0 +1,131 @@
+// Comptime parameters inside the types of the parameters after them
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+struct Pair(comptime type T) {
+    T first;
+    T second;
+
+    Pair init(T first, T second) {
+        return Pair { first = first, second = second };
+    }
+}
+
+padded struct Queue(comptime type T, comptime usize capacity) {
+    T[capacity] items;
+    usize length;
+
+    void fill(inout Queue* self, comptime usize count, in T[count]* values) {
+        for (usize i : 0..count) {
+            self.items[i] = (*values)[i];
+        }
+        self.length = count;
+    }
+}
+
+u32 sum(comptime usize N, u32[N] values) {
+    mut u32 total = 0;
+    for (u32 value : values) {
+        total += value;
+    }
+    return total;
+}
+
+// An expression of the parameters, and a result that depends on them
+T[N * 2] twice(comptime type T, comptime usize N, in T[N]* values) {
+    mut T[N * 2] both = [(*values)[0]; N * 2];
+    for (usize i : 0..N) {
+        both[i] = (*values)[i];
+        both[N + i] = (*values)[i];
+    }
+    return both;
+}
+
+bits(N) flip(comptime usize N, bits(N) x) {
+    return ~x;
+}
+
+uint(N) half(comptime usize N, uint(N) x) {
+    return x / 2;
+}
+
+usize capacity_of(comptime usize N, in string(N)* text) {
+    std.io.stdout.print(f"{text.text()} {*text} ");
+    return N - text.length;
+}
+
+T larger(comptime type T, in Pair(T)* pair) {
+    return if (pair.first < pair.second) pair.second else pair.first;
+}
+
+Pair(T) swapped(comptime type T, Pair(T) pair) {
+    return Pair(T) { first = pair.second, second = pair.first };
+}
+
+// Its own comptime arguments go to another generic function
+T largest_of_two(comptime type T, comptime usize N, in Pair(T)[N]* pairs) {
+    T first = larger(T, &(*pairs)[0]);
+    T last = larger(T, &(*pairs)[N - 1]);
+    return if (first < last) last else first;
+}
+
+void set_all(comptime type T, comptime usize N, inout T[N]* values, T value) {
+    for (inout T* slot : *values) {
+        *slot = value;
+    }
+}
+
+u32 first_of(comptime usize N, in Queue(u32, N)* queue) {
+    return queue.items[0] + u32.truncate(N);
+}
+
+// A specialization that calls the next one
+u32 powers(comptime usize n, u32[n] base) {
+    comptime if (n == 1) {
+        return base[0];
+    } else {
+        mut u32[n - 1] rest = [0; n - 1];
+        for (usize i : 0..n - 1) {
+            rest[i] = base[i + 1];
+        }
+        return base[0] * powers(n - 1, rest);
+    }
+}
+
+never main() {
+    std.io.stdout.print(f"{sum(3, [1, 2, 3])} {sum(1, [9])} ");
+    u32[2] pair = [20, 30];
+    std.io.stdout.print(f"{sum(2, pair)} {sum(pair.length, pair)}\n");
+    comptime u32 known = sum(4, [1, 1, 1, 1]);
+    u8[known] sized = [7; known];
+    std.io.stdout.print(f"{known} {sized.length}\n");
+
+    u8[2] bytes = [3, 4];
+    u8[4] doubled = twice(u8, 2, &bytes);
+    std.io.stdout.print(f"{doubled[0]} {doubled[1]} {doubled[2]} {doubled[3]}\n");
+
+    b4 nibble = 0b0101;
+    b12 field = 0x0F0;
+    std.io.stdout.print(f"{flip(4, nibble)} {flip(12, field)} {half(8, 200)} {half(16, 1000)}\n");
+    string(16) text = string(16).format(f"hello {1}");
+    std.io.stdout.print(f"{capacity_of(16, &text)}\n");
+
+    Pair(u16) p = Pair(u16).init(500, 300);
+    Pair(u16) q = swapped(u16, p);
+    std.io.stdout.print(f"{larger(u16, &p)} {q.first} {q.second}\n");
+    Pair(i8)[2] pairs = [Pair(i8).init(-5, -3), Pair(i8).init(-9, -1)];
+    std.io.stdout.print(f"{largest_of_two(i8, 2, &pairs)}\n");
+
+    mut u32[3] slots = [0; 3];
+    set_all(u32, 3, &slots, 6);
+    std.io.stdout.print(f"{sum(3, slots)}\n");
+
+    mut Queue(u32, 5) queue = Queue(u32, 5) { items = [0; 5], length = 0 };
+    queue.fill(3, &slots);
+    std.io.stdout.print(f"{queue.length} {queue.items[2]} {first_of(5, &queue)}\n");
+    std.io.stdout.print(f"{powers(4, [2, 3, 4, 5])}\n");
+    host.exit(0);
+}

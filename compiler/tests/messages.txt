@@ -874,6 +874,65 @@ main.jack:2:22: error: no floating-point literal has 8 bits: b16, b32 and b64 ta
       b8 raw = b8.from(1.5);
                        ^^^
 
+=== comptime parameter declared too late
+u32 last(u32[N] values, comptime usize N) { return values[N - 1]; }
+never main() { _ = last([1, 2], 2); loop { } }
+---
+main.jack:1:14: error: N is declared after this: put it before the parameters whose type uses it
+  u32 last(u32[N] values, comptime usize N) { return values[N - 1]; }
+               ^
+
+=== type out of range for an argument
+bits(N) same(comptime usize N, bits(N) x) { return x; }
+never main() { _ = same(65, 0x0); loop { } }
+---
+main.jack:2:20: error: a bits width is from 1 to 64, needed by same(65)
+  never main() { _ = same(65, 0x0); loop { } }
+                     ^^^^^^^^^^^^^
+
+=== wrong size for a comptime argument
+u32 first(comptime usize N, u32[N] values) { return values[0]; }
+never main() {
+    u32[2] pair = [1, 2];
+    _ = first(3, pair);
+    loop { }
+}
+---
+main.jack:4:18: error: expected u32[3], found u32[2]
+      _ = first(3, pair);
+                   ^^^^
+
+=== wrong type for a comptime argument
+struct Pair(comptime type T) { T a; T b; }
+T first(comptime type T, in Pair(T)* pair) { return pair.a; }
+never main() {
+    Pair(u16) pair = Pair(u16) { a = 1, b = 2 };
+    _ = first(u8, &pair);
+    loop { }
+}
+---
+main.jack:5:19: error: expected in Pair(u8)*, found in Pair(u16)*
+      _ = first(u8, &pair);
+                    ^^^^^
+
+=== body wrong for one value
+void fill(comptime usize N) {
+    u8[N] bytes = [1, 2];
+}
+never main() { fill(2); fill(3); loop { } }
+---
+main.jack:4:25: error: 2 elements for an array of 3, needed by fill(3)
+  never main() { fill(2); fill(3); loop { } }
+                          ^^^^^^^
+
+=== specializations that never end
+u32 count(comptime u32 n) { return count(n + 1); }
+never main() { _ = count(0); loop { } }
+---
+main.jack:1:36: error: the specializations of count never end
+  u32 count(comptime u32 n) { return count(n + 1); }
+                                     ^^^^^^^^^^^^
+
 === uart.jack
 import std.collections;
 public enum Parity { none, even, odd }

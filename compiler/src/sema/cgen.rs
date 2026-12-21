@@ -80,13 +80,12 @@ pub struct StackFacts {
 }
 
 /// One function to emit: a declaration, the specialization of the type
-/// that names it, and the values of its comptime parameters.
+/// that names it, and the arguments of its comptime parameters.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct FnKey {
     pub decl: DeclId,
     pub instance: Option<TypeId>,
-    pub bound: Vec<(String, Ty)>,
-    pub values: Vec<(String, Const)>,
+    pub args: Vec<(String, Const)>,
 }
 
 /// Where a value lives.
@@ -267,7 +266,7 @@ impl Checker<'_> {
         let Some(Item::Decl(main)) = self.items[root].get("main").copied() else {
             return None;
         };
-        let entry = self.fn_name(&mut g, FnKey { decl: main, instance: None, bound: Vec::new(), values: Vec::new() });
+        let entry = self.fn_name(&mut g, FnKey { decl: main, instance: None, args: Vec::new() });
         let panic = self.gen_panic(&mut g);
         if platform == Platform::BareMetal
             && let Err(u) = self.gen_interrupts(&mut g)
@@ -276,15 +275,14 @@ impl Checker<'_> {
         }
         let mut before_memory = String::new();
         if let Some(Item::Decl(hook)) = self.items[root].get("early_init").copied() {
-            let name =
-                self.fn_name(&mut g, FnKey { decl: hook, instance: None, bound: Vec::new(), values: Vec::new() });
+            let name = self.fn_name(&mut g, FnKey { decl: hook, instance: None, args: Vec::new() });
             before_memory = format!("    {name}();\n");
         }
         // Functions C calls exist whether Jack calls them or not.
         for id in 0..self.decls.len() {
             let entry = &self.decls[id].decl;
             if entry.qualifiers.export.is_some() && matches!(entry.kind, DeclKind::Function { body: Some(_), .. }) {
-                self.fn_name(&mut g, FnKey { decl: id, instance: None, bound: Vec::new(), values: Vec::new() });
+                self.fn_name(&mut g, FnKey { decl: id, instance: None, args: Vec::new() });
             }
         }
         // Functions whose stack size an assertion reads exist on their own.
@@ -293,7 +291,7 @@ impl Checker<'_> {
                 g.unsupported.push(Unsupported { span, what: "@f.stack_size on the host".into() });
             }
             let instance = self.decls[id].owner.map(|owner| self.instantiate(owner, Vec::new()));
-            self.fn_name(&mut g, FnKey { decl: id, instance, bound: Vec::new(), values: Vec::new() });
+            self.fn_name(&mut g, FnKey { decl: id, instance, args: Vec::new() });
         }
         let linker_script = match platform {
             Platform::Host => None,
@@ -438,7 +436,7 @@ impl Checker<'_> {
                 lines.push(("0".to_string(), 0, 0));
                 continue;
             };
-            let name = self.fn_name(g, FnKey { decl, instance: None, bound: Vec::new(), values: Vec::new() });
+            let name = self.fn_name(g, FnKey { decl, instance: None, args: Vec::new() });
             let priority = self.decls[decl].decl.qualifiers.annotations.iter().find_map(|(a, _)| match a {
                 ast::Annotation::Interrupt(p) => Some(p.clone()),
                 _ => None,
@@ -650,7 +648,7 @@ impl Checker<'_> {
             _ => None,
         };
         if let Some(handler) = hook(self, "panic_handler") {
-            let name = self.fn_name(g, FnKey { decl: handler, instance: None, bound: Vec::new(), values: Vec::new() });
+            let name = self.fn_name(g, FnKey { decl: handler, instance: None, args: Vec::new() });
             let Some(Item::Decl(info_decl)) = self.lookup_item(0, "PanicInfo") else { return String::new() };
             let info = self.instantiate(info_decl, Vec::new());
             let layout = self.type_layout(info);
@@ -668,7 +666,7 @@ impl Checker<'_> {
                 offset(2)
             );
         } else if let Some(write) = hook(self, "stdout_write") {
-            let name = self.fn_name(g, FnKey { decl: write, instance: None, bound: Vec::new(), values: Vec::new() });
+            let name = self.fn_name(g, FnKey { decl: write, instance: None, args: Vec::new() });
             let _ = write!(
                 body,
                 "    {name}({});\n    {name}((jack_slice){{(uint8_t *)message, length}});\n    {name}({});\n    \
@@ -694,9 +692,7 @@ impl Checker<'_> {
         if let Some(name) = g.names.get(&key) {
             return name.clone();
         }
-        let special = key.instance.is_some_and(|i| !self.types[i].args.is_empty())
-            || !key.bound.is_empty()
-            || !key.values.is_empty();
+        let special = key.instance.is_some_and(|i| !self.types[i].args.is_empty()) || !key.args.is_empty();
         let suffix = if special { format!("_s{}", g.names.len()) } else { String::new() };
         let name = format!("{}{suffix}", self.plain_c_name(key.decl));
         g.names.insert(key.clone(), name.clone());
@@ -858,9 +854,8 @@ impl Checker<'_> {
         let entry = self.decls[key.decl].decl.clone();
         let DeclKind::Function { params, body, .. } = &entry.kind else { return Ok(()) };
         let name = g.names[key].clone();
-        let info = self.signature(key.decl, key.instance);
-        let bound: HashMap<String, Ty> = key.bound.iter().cloned().collect();
-        let returns = super::resolve::substitute(&info.returns, &bound);
+        let info = self.signature_of(key.decl, key.instance, &key.args);
+        let returns = info.returns.clone();
         let fails = !matches!(self.fn_fails(key.decl), Fails::Cannot);
         let module = self.decls[key.decl].module;
         let ret = self.ctype(g, &returns, entry.span)?;
@@ -872,15 +867,9 @@ impl Checker<'_> {
         let mut cparams = Vec::new();
         for (param, pinfo) in params.iter().zip(&info.params) {
             let pname = &param.name.name;
-            if pinfo.type_param {
-                let t = bound.get(pname).cloned().unwrap_or(Ty::Unknown);
-                scope.insert(pname.clone(), Binding::TypeParam(t));
-                continue;
-            }
-            let ty = super::resolve::substitute(&pinfo.ty, &bound);
+            let ty = pinfo.ty.clone();
             if pinfo.comptime {
-                let value = key.values.iter().find(|(n, _)| n == pname).map_or(Const::Unknown, |(_, v)| v.clone());
-                scope.insert(pname.clone(), Binding::ConstParam(ty, value));
+                scope.insert(pname.clone(), self.param_binding(pname, &ty, pinfo.type_param, &key.args));
                 continue;
             }
             let ct = self.ctype(g, &ty, param.ty.span)?;
@@ -2313,7 +2302,7 @@ impl Checker<'_> {
         ty: &Ty,
         span: Span,
     ) -> R<String> {
-        let name = self.fn_name(g, FnKey { decl, instance, bound: Vec::new(), values: Vec::new() });
+        let name = self.fn_name(g, FnKey { decl, instance, args: Vec::new() });
         let can_fail = !matches!(self.fn_fails(decl), Fails::Cannot);
         let Ty::Function(sig) = ty else { return Ok(name) };
         if can_fail == sig.fails.is_some() {
@@ -2623,6 +2612,11 @@ impl Checker<'_> {
         }
     }
 
+    /// What an expression is, or what the pointer it is points to.
+    pub fn through_pointer(&mut self, e: &Expr) -> Expr {
+        if matches!(self.ty_of(e, None), Ty::Pointer(_)) { super::eval::deref(e) } else { e.clone() }
+    }
+
     /// Reads a name, a member or an element.
     fn gen_read(&mut self, g: &mut Gen, e: &Expr) -> R<String> {
         // Members that are not fields: lengths and slices' parts.
@@ -2639,6 +2633,11 @@ impl Checker<'_> {
                     ));
                 }
                 (Ty::Slice(_), "pointer") => return Ok(format!("(({}).ptr)", self.gen_expr(g, base, None)?)),
+                (Ty::Pointer(p), "length") if matches!(p.to, Ty::StringN(_)) => {
+                    let string = super::eval::deref(base);
+                    let length = Expr { kind: ExprKind::Member(Box::new(string), member.clone()), span: e.span };
+                    return self.gen_read(g, &length);
+                }
                 _ => {}
             }
             // A field of a value that is not stored: hold it in a temporary.
@@ -2866,11 +2865,8 @@ impl Checker<'_> {
             },
             _ => return unsupported(callee.span, "a call to a function the compiler does not know"),
         };
-        let info = self.signature(decl, instance);
-        let mut bound: HashMap<String, Ty> = HashMap::new();
-        let mut values = Vec::new();
+        let (bound, info) = self.bind_arguments(decl, instance, receiver as usize, args);
         let mut cargs = Vec::new();
-        let params: Vec<_> = if receiver { info.params.iter().skip(1).cloned().collect() } else { info.params.clone() };
         if receiver {
             let ExprKind::Member(base, _) = &callee.kind else { return unsupported(callee.span, "this receiver") };
             let first = info.params.first().map(|p| p.ty.clone()).unwrap_or(Ty::Unknown);
@@ -2893,9 +2889,17 @@ impl Checker<'_> {
             };
             cargs.push(code);
         }
-        let _ = &mut bound;
-        let _ = &mut values;
-        self.finish_call(g, e, decl, instance, &params, args, bound, values, cargs, expected)
+        for (arg, param) in args.iter().zip(info.params.iter().skip(receiver as usize)) {
+            if !param.comptime {
+                cargs.push(self.gen_expr(g, arg, Some(&param.ty))?);
+            }
+        }
+        if bound.iter().any(|(_, value)| *value == Const::Unknown) {
+            return unsupported(e.span, "a comptime argument the compiler cannot compute");
+        }
+        let name = self.fn_name(g, FnKey { decl, instance, args: bound });
+        let fails = !matches!(self.fn_fails(decl), Fails::Cannot);
+        Ok((format!("{name}({})", cargs.join(", ")), fails))
     }
 
     /// A call through a comptime table indexed at runtime. The function
@@ -2917,46 +2921,6 @@ impl Checker<'_> {
             cargs.push(self.gen_expr(g, arg, Some(ty))?);
         }
         Ok(format!("({pointer})({})", cargs.join(", ")))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn finish_call(
-        &mut self,
-        g: &mut Gen,
-        e: &Expr,
-        decl: DeclId,
-        instance: Option<TypeId>,
-        params: &[super::resolve::ParamInfo],
-        args: &[Expr],
-        mut bound: HashMap<String, Ty>,
-        mut values: Vec<(String, Const)>,
-        mut cargs: Vec<String>,
-        _expected: Option<&Ty>,
-    ) -> R<(String, bool)> {
-        for (arg, param) in args.iter().zip(params) {
-            if param.type_param {
-                match self.val_of(arg) {
-                    Val::Type(t) => {
-                        bound.insert(param.name.clone(), t);
-                    }
-                    _ => return unsupported(arg.span, "this type argument"),
-                }
-                continue;
-            }
-            let ty = super::resolve::substitute(&param.ty, &bound);
-            if param.comptime {
-                let value = self.comptime_eval(arg, Some(&ty), "");
-                values.push((param.name.clone(), value));
-                continue;
-            }
-            cargs.push(self.gen_expr(g, arg, Some(&ty))?);
-        }
-        let mut key_bound: Vec<(String, Ty)> = bound.into_iter().collect();
-        key_bound.sort_by(|a, b| a.0.cmp(&b.0));
-        let name = self.fn_name(g, FnKey { decl, instance, bound: key_bound, values });
-        let fails = !matches!(self.fn_fails(decl), Fails::Cannot);
-        let _ = e;
-        Ok((format!("{name}({})", cargs.join(", ")), fails))
     }
 
     /// Runs an expression that can fail, keeping its error code and value.
@@ -3352,9 +3316,9 @@ impl Checker<'_> {
             }
             Builtin::Format(capacity) => self.gen_format(g, e, capacity, args),
             Builtin::Text => {
-                let base = receiver(e)?;
-                let Ty::StringN(n) = self.ty_of(base, None) else { return unsupported(e.span, "this text") };
-                let place = self.string_place(g, base)?;
+                let base = self.through_pointer(receiver(e)?);
+                let Ty::StringN(n) = self.ty_of(&base, None) else { return unsupported(e.span, "this text") };
+                let place = self.string_place(g, &base)?;
                 let p = super::ty::pointer_bytes();
                 Ok(format!(
                     "({{ uint8_t *jack_s = {place}; (jack_slice){{jack_s, jack_ld(jack_s + {}, {p}, 0, {p})}}; }})",
@@ -3662,7 +3626,7 @@ impl Checker<'_> {
         let Some(Item::Decl(hook)) = self.items[root].get("stdout_write").copied() else {
             return unsupported(e.span, "printing without stdout_write");
         };
-        let write = self.fn_name(g, FnKey { decl: hook, instance: None, bound: Vec::new(), values: Vec::new() });
+        let write = self.fn_name(g, FnKey { decl: hook, instance: None, args: Vec::new() });
         let [arg] = args else { return unsupported(e.span, "print with several arguments") };
         Ok(format!("({{ {} (void)0; }})", self.gen_pieces(g, arg, &format!("{write}("))?))
     }

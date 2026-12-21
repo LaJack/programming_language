@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::expr::{MATH, Val};
-use super::resolve::{int_value, substitute};
+use super::resolve::int_value;
 use super::ty::{COMPTIME_LIMIT, Const, Ty, TypeId};
 use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
 use crate::ast::{
@@ -1311,9 +1311,7 @@ impl Checker<'_> {
                             _ => base_tv,
                         };
                         let mut values = vec![receiver];
-                        for (arg, param) in args.iter().zip(info.params.iter().skip(1)) {
-                            values.push(self.eval(arg, Some(&param.ty), mode)?);
-                        }
+                        self.eval_arguments(decl, Some(id), args, mode, &mut values)?;
                         let Some(constant) = constant else {
                             return self.call(decl, Some(id), values, e.span, mode);
                         };
@@ -1373,20 +1371,8 @@ impl Checker<'_> {
         };
         match f.value {
             Const::Function(decl, instance) => {
-                let info = self.signature(decl, instance);
                 let mut values = Vec::new();
-                let mut bound: HashMap<String, Ty> = HashMap::new();
-                for (arg, param) in args.iter().zip(&info.params) {
-                    let expected = substitute(&param.ty, &bound);
-                    let param_mode = if param.comptime { Mode::Comptime } else { mode };
-                    let value = self.eval(arg, Some(&expected), param_mode)?;
-                    if param.type_param
-                        && let Const::Type(t) = &value.value
-                    {
-                        bound.insert(param.name.clone(), t.clone());
-                    }
-                    values.push(value);
-                }
+                self.eval_arguments(decl, instance, args, mode, &mut values)?;
                 if mode == Mode::Fold {
                     return Err(Stop::Unknown);
                 }
@@ -1407,6 +1393,30 @@ impl Checker<'_> {
         }
     }
 
+    /// The arguments of a call, after the receiver in `values`.
+    fn eval_arguments(
+        &mut self,
+        decl: DeclId,
+        instance: Option<TypeId>,
+        args: &[Expr],
+        mode: Mode,
+        values: &mut Vec<Tv>,
+    ) -> R<()> {
+        let mut info = self.signature(decl, instance);
+        let mut bound = Vec::new();
+        for arg in args {
+            let Some(param) = info.params.get(values.len()).cloned() else { break };
+            let param_mode = if param.comptime { Mode::Comptime } else { mode };
+            let value = self.eval(arg, Some(&param.ty), param_mode)?;
+            if param.comptime {
+                bound.push((param.name, value.value.clone()));
+                info = self.signature_of(decl, instance, &bound);
+            }
+            values.push(value);
+        }
+        Ok(())
+    }
+
     /// Calls a function at compile time.
     fn call(&mut self, decl: DeclId, instance: Option<TypeId>, args: Vec<Tv>, span: Span, mode: Mode) -> R<Tv> {
         let entry = self.decls[decl].decl.clone();
@@ -1423,26 +1433,38 @@ impl Checker<'_> {
         if self.frames.len() > 200 {
             return Err(self.fail_error("the evaluation nests calls too deeply".into(), span));
         }
-        let info = self.signature(decl, instance);
+        // The comptime arguments first: the types of the others use them.
+        let mut info = self.signature(decl, instance);
+        let mut args = args;
+        let mut bound = Vec::new();
+        for (i, arg) in args.iter_mut().enumerate() {
+            let Some(param) = info.params.get(i).filter(|p| p.comptime).cloned() else { continue };
+            if !param.type_param {
+                let given = std::mem::replace(arg, Tv::new(Const::Unknown, Ty::Unknown));
+                *arg = self.convert_declared(given, &param.ty, span)?;
+            } else if !matches!(arg.value, Const::Type(_)) {
+                return Err(Stop::Unknown);
+            }
+            bound.push((param.name, arg.value.clone()));
+            info = self.signature_of(decl, instance, &bound);
+        }
         let mut ctx = match instance {
             Some(instance) => self.instance_ctx(instance),
             None => self.decl_ctx(decl),
         };
         let mut scope = HashMap::new();
         let mut frame = Frame { scopes: vec![HashMap::new()] };
-        let mut bound: HashMap<String, Ty> = HashMap::new();
         for ((param, pinfo), arg) in params.iter().zip(&info.params).zip(args) {
             if pinfo.type_param {
                 let Const::Type(t) = arg.value else { return Err(Stop::Unknown) };
-                bound.insert(param.name.name.clone(), t.clone());
                 scope.insert(param.name.name.clone(), Binding::TypeParam(t));
                 continue;
             }
-            let ty = substitute(&pinfo.ty, &bound);
+            let ty = pinfo.ty.clone();
             let arg = self.convert_declared(arg, &ty, span)?;
             frame.scopes[0].insert(param.name.name.clone(), Slot { ty, value: arg.value });
         }
-        let returns = substitute(&info.returns, &bound);
+        let returns = info.returns;
         ctx.scopes.push(scope);
         ctx.returns = Some(returns.clone());
         self.frames.push(frame);

@@ -399,7 +399,9 @@ pub struct Checker<'d> {
     pub module_level: bool,
     /// The specializations checked, with the errors found in each.
     #[allow(clippy::type_complexity)]
-    pub specializations: HashMap<(DeclId, Option<TypeId>, Vec<(String, Ty)>), Vec<String>>,
+    pub specializations: HashMap<(DeclId, Option<TypeId>, Vec<(String, Const)>), Vec<String>>,
+    /// How many are being checked, one inside the other.
+    pub specializing: u32,
     pub generic_errors: HashMap<DeclId, std::collections::HashSet<(Span, String)>>,
     /// Definite assignment and reachability in the current body.
     pub flow: flow::Flow,
@@ -469,6 +471,7 @@ impl<'d> Checker<'d> {
             speculative: 0,
             module_level: false,
             specializations: HashMap::new(),
+            specializing: 0,
             generic_errors: HashMap::new(),
             flow: flow::Flow::default(),
             tracked: HashMap::new(),

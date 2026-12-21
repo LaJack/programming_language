@@ -24,7 +24,7 @@ const QUIET: Duration = Duration::from_millis(150);
 /// Serves until the editor says to exit; returns the exit status.
 pub fn serve(input: impl Read + Send + 'static, output: impl Write + Send + 'static) -> i32 {
     // Checking goes deep in nested code.
-    let server = std::thread::Builder::new().stack_size(256 << 20).spawn(move || {
+    let server = std::thread::Builder::new().stack_size(crate::STACK).spawn(move || {
         let (sender, messages) = channel();
         std::thread::spawn(move || {
             let mut input = std::io::BufReader::new(input);

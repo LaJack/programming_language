@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::resolve::{int_value, same, substitute};
+use super::resolve::{int_value, same};
 use super::ty::{self, Access, Const, Signature, Ty, TypeId};
 use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
 use crate::ast::{self, BinaryOp, CatchHandler, DeclKind, Expr, ExprKind, FormatPiece, UnaryOp};
@@ -246,7 +246,7 @@ impl Checker<'_> {
 
     pub fn assignable(&self, v: &Value, to: &Ty) -> bool {
         let from = &v.ty;
-        if from.is_unknown() || to.is_unknown() || matches!(from, Ty::Never) || same(from, to) {
+        if from.is_unknown() || to.is_unknown() || matches!(from, Ty::Never) || self.can_be_same(from, to) {
             return true;
         }
         match (from, to) {
@@ -267,9 +267,11 @@ impl Checker<'_> {
                 };
                 handled && same(&without(f), &without(g))
             }
-            (Ty::Array(of, _), Ty::Slice(p)) => same(of, &p.to) && (!p.access.writes() || v.place != Some(false)),
+            (Ty::Array(of, _), Ty::Slice(p)) => {
+                self.can_be_same(of, &p.to) && (!p.access.writes() || v.place != Some(false))
+            }
             (Ty::Pointer(p), Ty::Pointer(q)) | (Ty::Slice(p), Ty::Slice(q)) => {
-                same(&p.to, &q.to)
+                self.can_be_same(&p.to, &q.to)
                     && p.volatile == q.volatile
                     && p.shared == q.shared
                     && (p.access.writes() || !q.access.writes())
@@ -1089,8 +1091,12 @@ impl Checker<'_> {
                         self.flow_assign(span, field.as_deref(), arg.span);
                         continue;
                     }
+                    // `string(N).format`, where N is still open.
+                    self.formatting = matches!(arg.kind, ExprKind::Format(_))
+                        && matches!(&callee.kind, ExprKind::Member(_, f) if f.name == "format");
                     self.check_expr(arg, None);
                 }
+                self.formatting = false;
                 Val::Unknown
             }
         }
@@ -1120,28 +1126,33 @@ impl Checker<'_> {
         }
         // Already reported: its type leads back to this call.
         let endless = self.resolving.contains(&decl);
-        let info = self.signature(decl, instance);
-        let params = if receiver { &info.params[1.min(info.params.len())..] } else { &info.params[..] };
-        if args.len() != params.len() && !endless {
-            self.error(e.span, format!("{name} takes {} arguments, found {}", params.len(), args.len()));
+        let mut info = self.signature(decl, instance);
+        let skip = receiver as usize;
+        let count = info.params.len().saturating_sub(skip);
+        if args.len() != count && !endless {
+            self.error(e.span, format!("{name} takes {count} arguments, found {}", args.len()));
         }
         if receiver && let Some(r) = self.receiver.take() {
             let first = info.params.first().map(|p| p.ty.clone());
             self.check_receiver(&name, &r, first.as_ref(), e.span);
         }
-        let mut bound: HashMap<String, Ty> = HashMap::new();
-        for (arg, param) in args.iter().zip(params) {
+        let mut bound: Vec<(String, Const)> = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            let Some(param) = info.params.get(i + skip).cloned() else { break };
             if param.type_param {
-                match self.check_expr(arg, None) {
-                    Val::Type(t) => {
-                        bound.insert(param.name.clone(), t);
+                let value = match self.check_expr(arg, None) {
+                    Val::Type(t) => Const::Type(t),
+                    Val::Unknown => Const::Unknown,
+                    _ => {
+                        self.error(arg.span, format!("{} is a type parameter: the argument is a type", param.name));
+                        Const::Unknown
                     }
-                    Val::Unknown => {}
-                    _ => self.error(arg.span, format!("{} is a type parameter: the argument is a type", param.name)),
-                }
+                };
+                bound.push((param.name, value));
+                info = self.specialized_signature(decl, instance, &bound, e.span);
                 continue;
             }
-            let ty = substitute(&param.ty, &bound);
+            let ty = param.ty.clone();
             // Passing an address to an out parameter is how an immutable
             // variable declared undefined gets its one assignment.
             let tracked = self.tracked_address(arg);
@@ -1178,14 +1189,16 @@ impl Checker<'_> {
             self.expect(arg, &ty);
             // The argument of a comptime parameter is known at compile time.
             if param.comptime {
-                self.comptime_eval(arg, Some(&ty), "");
+                let value = self.comptime_eval(arg, Some(&ty), "");
+                bound.push((param.name, value));
+                info = self.specialized_signature(decl, instance, &bound, e.span);
             }
         }
         self.check_specialization(decl, instance, &bound, e.span);
         if let Some(errs) = self.call_errors(decl) {
             self.register_failure(e.span, errs, Some(name));
         }
-        let returns = substitute(&info.returns, &bound);
+        let returns = info.returns;
         if returns == Ty::Never {
             self.flow_stop();
         }

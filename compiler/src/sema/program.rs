@@ -253,7 +253,9 @@ impl Checker<'_> {
             }
         }
         let contexts = self.contexts(&functions);
-        self.check_recursion(&contexts, &functions);
+        if !self.check_recursion(&contexts, &functions) {
+            return;
+        }
         self.check_shared_data(&contexts);
         self.check_before_main();
         self.check_held_by_c();
@@ -288,7 +290,7 @@ impl Checker<'_> {
                 continue;
             }
             let instance = entry.owner.map(|owner| self.current_specialization(owner));
-            out.push(FnKey { decl: id, instance, bound: Vec::new(), values: Vec::new() });
+            out.push(FnKey { decl: id, instance, args: Vec::new() });
         }
         out
     }
@@ -353,7 +355,7 @@ impl Checker<'_> {
                     for name in names {
                         match self.lookup_item(module, &name.name) {
                             Some(Item::Decl(id)) if matches!(self.decls[id].decl.kind, DeclKind::Function { .. }) => {
-                                let to = FnKey { decl: id, instance: None, bound: Vec::new(), values: Vec::new() };
+                                let to = FnKey { decl: id, instance: None, args: Vec::new() };
                                 summary.calls.push(Call { to, span: *span, critical: false });
                             }
                             Some(_) => self.error(name.span, format!("{} is not a function", name.name)),
@@ -368,13 +370,12 @@ impl Checker<'_> {
     }
 
     fn walk_function(&mut self, key: &FnKey, params: &[ast::Param], body: &Block) -> Summary {
-        let info = self.signature(key.decl, key.instance);
-        let bound: HashMap<String, Ty> = key.bound.iter().cloned().collect();
+        let info = self.signature_of(key.decl, key.instance, &key.args);
         let mut ctx = match key.instance {
             Some(instance) => self.instance_ctx(instance),
             None => self.decl_ctx(key.decl),
         };
-        let returns = super::resolve::substitute(&info.returns, &bound);
+        let returns = info.returns.clone();
         let mut walk = Walk {
             name: self.name_of(key.decl),
             params: params.iter().map(|p| p.name.name.clone()).collect(),
@@ -391,15 +392,10 @@ impl Checker<'_> {
         let mut scope = HashMap::new();
         for (i, (param, pinfo)) in params.iter().zip(&info.params).enumerate() {
             let name = param.name.name.clone();
-            if pinfo.type_param {
-                let t = bound.get(&name).cloned().unwrap_or(Ty::Param(name.clone().into()));
-                scope.insert(name, Binding::TypeParam(t));
-                continue;
-            }
-            let ty = super::resolve::substitute(&pinfo.ty, &bound);
+            let ty = pinfo.ty.clone();
             if pinfo.comptime {
-                let value = key.values.iter().find(|(n, _)| *n == name).map_or(Const::Unknown, |(_, v)| v.clone());
-                scope.insert(name, Binding::ConstParam(ty, value));
+                let binding = self.param_binding(&name, &ty, pinfo.type_param, &key.args);
+                scope.insert(name, binding);
                 continue;
             }
             let span = param.name.span;
@@ -1184,7 +1180,7 @@ impl Checker<'_> {
                 self.walk_expr(w, arg, None);
             }
             if let Some(Item::Decl(hook)) = self.items[self.root].get("stdout_write").copied() {
-                let to = FnKey { decl: hook, instance: None, bound: Vec::new(), values: Vec::new() };
+                let to = FnKey { decl: hook, instance: None, args: Vec::new() };
                 self.record_call(w, to, e.span);
             }
             return Vec::new();
@@ -1214,7 +1210,10 @@ impl Checker<'_> {
                 if let ExprKind::Member(base, _) = &callee.kind {
                     match builtin {
                         // A view of the string itself.
-                        Builtin::Text => return self.walk_borrow(w, base, false, e.span),
+                        Builtin::Text => {
+                            let base = self.through_pointer(base);
+                            return self.walk_borrow(w, &base, false, e.span);
+                        }
                         Builtin::Equals(_) | Builtin::CharFn(_) => {
                             self.walk_expr(w, base, None);
                             for arg in args {
@@ -1408,7 +1407,8 @@ impl Checker<'_> {
         receiver: Option<&Expr>,
         args: &[Expr],
     ) -> Origins {
-        let info = self.signature(decl, instance);
+        let skip = receiver.is_some() as usize;
+        let (bound, info) = self.quietly(|c| c.bind_arguments(decl, instance, skip, args));
         let external = self.decls[decl].decl.qualifiers.external.is_some();
         let mut given: Vec<Origins> = Vec::new();
         if let Some(base) = receiver {
@@ -1427,23 +1427,12 @@ impl Checker<'_> {
                 _ => self.walk_expr(w, base, Some(&first)),
             });
         }
-        let mut bound: HashMap<String, Ty> = HashMap::new();
-        let mut values = Vec::new();
         for (arg, param) in args.iter().zip(info.params.iter().skip(given.len())) {
-            if param.type_param {
-                if let Val::Type(t) = self.val_of(arg) {
-                    bound.insert(param.name.clone(), t);
-                }
-                given.push(Vec::new());
-                continue;
-            }
-            let ty = super::resolve::substitute(&param.ty, &bound);
             if param.comptime {
-                let value = self.quietly(|c| c.comptime_eval(arg, Some(&ty), ""));
-                values.push((param.name.clone(), value));
                 given.push(Vec::new());
                 continue;
             }
+            let ty = param.ty.clone();
             if external
                 && matches!(ty, Ty::Function(_))
                 && let Const::Function(id, _) = self.quietly(|c| c.fold(arg, Some(&ty)))
@@ -1454,9 +1443,7 @@ impl Checker<'_> {
             let origins = self.walk_expr(w, arg, Some(&ty));
             given.push(if self.holds_pointer(&ty) { origins } else { Vec::new() });
         }
-        let mut bound: Vec<(String, Ty)> = bound.into_iter().collect();
-        bound.sort_by(|a, b| a.0.cmp(&b.0));
-        let key = FnKey { decl, instance, bound, values };
+        let key = FnKey { decl, instance, args: bound };
         let name = self.shown(&key);
         self.record_call(w, key.clone(), e.span);
         let summary = self.summarize(&key);
@@ -1507,7 +1494,7 @@ impl Checker<'_> {
     // ----------------------------------------------------------- contexts
 
     fn plain(decl: DeclId) -> FnKey {
-        FnKey { decl, instance: None, bound: Vec::new(), values: Vec::new() }
+        FnKey { decl, instance: None, args: Vec::new() }
     }
 
     fn hook(&self, name: &str) -> Option<DeclId> {
@@ -1524,7 +1511,7 @@ impl Checker<'_> {
         let mut main = Context { name: "main".into(), level: Level::Priority(0), roots: Vec::new() };
         let snippet = (1..self.modules.len()).find(|&m| self.modules[m].snippet);
         if let Some(module) = snippet {
-            let key = FnKey { decl: usize::MAX, instance: None, bound: Vec::new(), values: Vec::new() };
+            let key = FnKey { decl: usize::MAX, instance: None, args: Vec::new() };
             let summary = self.walk_snippet(module);
             self.summaries.insert(key.clone(), Some(Rc::new(summary)));
             main.roots.push(key);
@@ -1597,7 +1584,8 @@ impl Checker<'_> {
     // ---------------------------------------------------------- recursion
 
     /// Runtime code has no cycle of calls: its stack would have no bound.
-    fn check_recursion(&mut self, contexts: &[Context], functions: &[FnKey]) {
+    /// False when specializations never end: the program cannot be followed.
+    fn check_recursion(&mut self, contexts: &[Context], functions: &[FnKey]) -> bool {
         let mut roots: Vec<FnKey> = contexts.iter().flat_map(|c| c.roots.clone()).collect();
         for key in functions {
             let hook = ["panic_handler", "stdout_write"].iter().any(|h| self.hook(h) == Some(key.decl));
@@ -1607,9 +1595,7 @@ impl Checker<'_> {
         }
         let mut done = HashSet::new();
         let mut reported = HashSet::new();
-        for root in roots {
-            self.find_cycles(&root, &mut Vec::new(), &mut done, &mut reported);
-        }
+        roots.iter().all(|root| self.find_cycles(root, &mut Vec::new(), &mut done, &mut reported))
     }
 
     fn find_cycles(
@@ -1618,9 +1604,9 @@ impl Checker<'_> {
         path: &mut Vec<(FnKey, Span)>,
         done: &mut HashSet<FnKey>,
         reported: &mut HashSet<DeclId>,
-    ) {
+    ) -> bool {
         if done.contains(key) {
-            return;
+            return true;
         }
         let summary = self.summarize(key);
         for call in &summary.calls {
@@ -1638,14 +1624,14 @@ impl Checker<'_> {
             } else if path.len() > 200 {
                 let name = self.shown(key);
                 self.error(call.span, format!("the specializations of {name} never end"));
-                path.pop();
-                return;
-            } else {
-                self.find_cycles(&call.to, path, done, reported);
+                return false;
+            } else if !self.find_cycles(&call.to, path, done, reported) {
+                return false;
             }
             path.pop();
         }
         done.insert(key.clone());
+        true
     }
 
     // -------------------------------------------------------- shared data

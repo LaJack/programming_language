@@ -498,9 +498,18 @@ From `compiler/`:
     overflowed the compiler's stack.
   - The condition of an `assert` cannot read a register, nor do so, write a
     global or call C through the functions it calls (`Summary::effects`).
+- **Comptime parameters in types** (2026-12-21): `u32[N] values`, `bits(N) x`,
+  `in Pair(T)* p`, and results too.
+  - `signature_of` resolves a signature with the comptime arguments in scope,
+    and `bind_arguments` finds those of a call; both replace the substitution
+    of type parameters in a type already resolved. `FnKey::args` holds them all.
+  - A body is checked for each value it is specialized by, as it was for each
+    type. Without its arguments a type that depends on them is `Unknown`, and
+    `can_be_same` accepts `Pair(T)` for `Pair(u8)`.
+  - Fixed on the way: `length` and `text()` of a `string(N)` through a
+    pointer; specializations that never end took a minute to report.
 - **Known gaps**, from the same audit:
-  - Language: comptime parameters inside the types of other parameters
-    (`u32[N] values`, `bits(N) x`, `in Pair(T)* p`); at compile time,
+  - Language: at compile time,
     `string(N).format`, `str.from`, `T[].from`, and `from` between structures
     and bytes or bits; the `tag` of a plain union; `float(E, M)` other than
     `f16`, `f32` and `f64`.

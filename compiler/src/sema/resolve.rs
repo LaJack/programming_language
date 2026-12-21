@@ -27,6 +27,10 @@ pub struct ParamInfo {
     pub type_param: bool,
 }
 
+/// The arguments of comptime parameters, by name and in order; a type is a
+/// `Const::Type`.
+pub type ComptimeArgs = [(String, Const)];
+
 /// Parses an integer literal as written: decimal, `0x` or `0b`, with `_`.
 pub fn int_value(text: &str) -> Option<i128> {
     let digits: String = text.chars().filter(|&c| c != '_').collect();
@@ -203,7 +207,7 @@ impl Checker<'_> {
         id
     }
 
-    fn show_const(&self, c: &Const, param: &str) -> String {
+    pub fn show_const(&self, c: &Const, param: &str) -> String {
         match c {
             Const::Int(n) => n.to_string(),
             Const::Bool(b) => b.to_string(),
@@ -304,7 +308,26 @@ impl Checker<'_> {
 
     /// A function's signature; for a function in a generic type's body,
     /// as seen from one specialization.
+    /// The types that depend on its own comptime parameters are left open.
     pub fn signature(&mut self, id: DeclId, instance: Option<TypeId>) -> FnInfo {
+        self.resolve_signature(id, instance, &[])
+    }
+
+    /// The signature of a specialization: with these arguments for its
+    /// first comptime parameters, by name. A parameter's type can use the
+    /// comptime parameters before it, as in
+    /// `u32 sum(comptime usize N, in u32[N]* values)`.
+    ///
+    /// Without reporting: `specialized_signature` reports at the call what
+    /// these arguments make wrong.
+    pub fn signature_of(&mut self, id: DeclId, instance: Option<TypeId>, args: &ComptimeArgs) -> FnInfo {
+        let start = self.diags.len();
+        let info = self.resolve_signature(id, instance, args);
+        self.diags.truncate(start);
+        info
+    }
+
+    pub fn resolve_signature(&mut self, id: DeclId, instance: Option<TypeId>, args: &ComptimeArgs) -> FnInfo {
         let ctx = match instance {
             Some(instance) => self.instance_ctx(instance),
             None => self.decl_ctx(id),
@@ -319,15 +342,21 @@ impl Checker<'_> {
         let info = self.in_ctx(ctx, |c| {
             c.ctx.scopes.push(HashMap::new());
             let mut infos = Vec::new();
-            for param in params {
+            for (i, param) in params.iter().enumerate() {
                 let type_param = is_type_param(param);
+                let name = &param.name.name;
                 let ty = if type_param {
-                    let t = Ty::Param(param.name.name.clone().into());
-                    c.ctx.scopes.last_mut().unwrap().insert(param.name.name.clone(), Binding::TypeParam(t));
                     Ty::Type
                 } else {
-                    c.resolve_type(&param.ty)
+                    let start = c.diags.len();
+                    let ty = c.resolve_type(&param.ty);
+                    c.declared_later(start, &params[i + 1..]);
+                    ty
                 };
+                if param.comptime {
+                    let binding = c.param_binding(name, &ty, type_param, args);
+                    c.ctx.scopes.last_mut().unwrap().insert(name.clone(), binding);
+                }
                 infos.push(ParamInfo { name: param.name.name.clone(), ty, comptime: param.comptime, type_param });
             }
             let returns = c.resolve_type(returns);
@@ -335,6 +364,107 @@ impl Checker<'_> {
         });
         self.resolving.pop();
         info
+    }
+
+    /// What a comptime parameter is in the code of a specialization; without
+    /// an argument, it stays open.
+    pub fn param_binding(&self, name: &str, ty: &Ty, type_param: bool, args: &ComptimeArgs) -> Binding {
+        let value = args.iter().find(|(n, _)| n == name).map_or(Const::Unknown, |(_, value)| value.clone());
+        match value {
+            Const::Type(t) if type_param => Binding::TypeParam(t),
+            _ if type_param => Binding::TypeParam(Ty::Param(name.into())),
+            value => Binding::ConstParam(ty.clone(), value),
+        }
+    }
+
+    /// Says why a parameter's type cannot name a comptime parameter that
+    /// comes after it.
+    fn declared_later(&mut self, start: usize, later: &[ast::Param]) {
+        for param in later.iter().filter(|p| p.comptime) {
+            let name = &param.name.name;
+            let undeclared = format!("`{name}` is not declared");
+            for diag in self.diags[start..].iter_mut().filter(|d| d.undeclared && d.message.starts_with(&undeclared)) {
+                diag.message =
+                    format!("{name} is declared after this: put it before the parameters whose type uses it");
+                diag.undeclared = false;
+            }
+        }
+    }
+
+    /// The comptime arguments of a call, and the signature they give. The
+    /// first `skip` parameters are the receiver.
+    pub fn bind_arguments(
+        &mut self,
+        id: DeclId,
+        instance: Option<TypeId>,
+        skip: usize,
+        args: &[Expr],
+    ) -> (Vec<(String, Const)>, FnInfo) {
+        let mut bound = Vec::new();
+        let mut info = self.signature(id, instance);
+        for (i, arg) in args.iter().enumerate() {
+            let Some(param) = info.params.get(i + skip).filter(|p| p.comptime).cloned() else { continue };
+            let value = match param.type_param {
+                true => match self.val_of(arg) {
+                    super::expr::Val::Type(t) => Const::Type(t),
+                    _ => Const::Unknown,
+                },
+                false => self.comptime_eval(arg, Some(&param.ty), ""),
+            };
+            bound.push((param.name, value));
+            info = self.signature_of(id, instance, &bound);
+        }
+        (bound, info)
+    }
+
+    /// Whether a type is known, in generic code: it does not depend on an
+    /// open comptime parameter.
+    pub fn is_concrete(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Unknown | Ty::Param(_) => false,
+            Ty::Pointer(p) | Ty::Slice(p) => self.is_concrete(&p.to),
+            Ty::Array(of, _) => self.is_concrete(of),
+            Ty::Function(sig) => sig.params.iter().all(|p| self.is_concrete(p)) && self.is_concrete(&sig.returns),
+            Ty::Named(id) => self.types[*id].args.iter().all(|(_, a)| self.is_known(a)),
+            _ => true,
+        }
+    }
+
+    /// Whether a comptime argument is known.
+    pub fn is_known(&self, value: &Const) -> bool {
+        match value {
+            Const::Type(t) => self.is_concrete(t),
+            Const::Unknown => false,
+            _ => true,
+        }
+    }
+
+    /// Whether two types are the same, or can be for some arguments of the
+    /// comptime parameters left open: `Pair(T)` and `Pair(u8)`.
+    pub fn can_be_same(&self, a: &Ty, b: &Ty) -> bool {
+        if same(a, b) {
+            return true;
+        }
+        match (a, b) {
+            (Ty::Named(x), Ty::Named(y)) => {
+                let (x, y) = (&self.types[*x], &self.types[*y]);
+                x.decl.is_some()
+                    && x.decl == y.decl
+                    && x.args.iter().zip(&y.args).all(|((_, x), (_, y))| match (x, y) {
+                        (Const::Unknown, _) | (_, Const::Unknown) => true,
+                        (Const::Type(x), Const::Type(y)) => self.can_be_same(x, y),
+                        _ => x == y,
+                    })
+            }
+            (Ty::Pointer(p), Ty::Pointer(q)) | (Ty::Slice(p), Ty::Slice(q)) => {
+                p.access.writes() == q.access.writes()
+                    && p.volatile == q.volatile
+                    && p.shared == q.shared
+                    && self.can_be_same(&p.to, &q.to)
+            }
+            (Ty::Array(x, n), Ty::Array(y, m)) => n == m && self.can_be_same(x, y),
+            _ => false,
+        }
     }
 
     /// Starts resolving the types a declaration names; false, after
@@ -457,16 +587,5 @@ pub fn same(a: &Ty, b: &Ty) -> bool {
                 }
         }
         _ => a == b,
-    }
-}
-
-/// Substitutes comptime type parameters in a type.
-pub fn substitute(t: &Ty, bound: &HashMap<String, Ty>) -> Ty {
-    match t {
-        Ty::Param(name) => bound.get(name.as_ref()).cloned().unwrap_or_else(|| t.clone()),
-        Ty::Pointer(p) => Ty::Pointer(Rc::new(Pointer { to: substitute(&p.to, bound), ..(**p).clone() })),
-        Ty::Slice(p) => Ty::Slice(Rc::new(Pointer { to: substitute(&p.to, bound), ..(**p).clone() })),
-        Ty::Array(of, n) => Ty::Array(Rc::new(substitute(of, bound)), *n),
-        _ => t.clone(),
     }
 }

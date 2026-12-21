@@ -6,7 +6,7 @@ use std::rc::Rc;
 use super::comptime_vars::Order;
 use super::expr::{Builtin, Val};
 use super::flow::{Flow, LoopFlow};
-use super::resolve::same;
+use super::resolve::{ComptimeArgs, same};
 use super::ty::{self, Access, Const, Ty};
 use super::{Binding, Checker, Ctx, Item, LocalKind, TypeKind};
 use crate::ast::{self, ArmBody, Block, DeclKind, Match, Pattern, Stmt, StmtKind};
@@ -644,32 +644,31 @@ impl Checker<'_> {
         &mut self,
         decl: usize,
         instance: Option<ty::TypeId>,
-        bound: &HashMap<String, Ty>,
+        args: &ComptimeArgs,
         span: crate::source::Span,
     ) {
         let generic_type = instance.is_some_and(|i| !self.types[i].args.is_empty());
-        if (bound.is_empty() && !generic_type) || self.decls[decl].decl.qualifiers.external.is_some() {
+        if (args.is_empty() && !generic_type) || self.decls[decl].decl.qualifiers.external.is_some() {
             return;
         }
-        let concrete_args = instance.is_none_or(|i| {
-            self.types[i].args.iter().all(|(_, a)| match a {
-                Const::Type(t) => is_concrete(t),
-                Const::Unknown => false,
-                _ => true,
-            })
-        });
-        if !concrete_args || !bound.values().all(is_concrete) {
+        let owner_known = instance.is_none_or(|i| self.is_concrete(&Ty::Named(i)));
+        if !owner_known || !args.iter().all(|(_, value)| self.is_known(value)) {
             return;
         }
-        let mut key: Vec<(String, Ty)> = bound.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-        key.sort_by(|a, b| a.0.cmp(&b.0));
-        let key = (decl, instance, key);
+        let key = (decl, instance, args.to_vec());
         if !self.specializations.contains_key(&key) {
+            // Each one calls another: the whole-program analysis reports
+            // those that never end.
+            if self.specializing > 60 {
+                return;
+            }
             self.specializations.insert(key.clone(), Vec::new());
             let generic = self.generic_errors(decl);
             let start = self.diags.len();
             let saved_speculative = std::mem::replace(&mut self.speculative, 0);
-            self.check_body(decl, instance, bound);
+            self.specializing += 1;
+            self.check_body(decl, instance, args);
+            self.specializing -= 1;
             self.speculative = saved_speculative;
             let found: Vec<String> = self
                 .diags
@@ -683,18 +682,48 @@ impl Checker<'_> {
         if messages.is_empty() {
             return;
         }
-        let name = crate::sema::decl_name(&self.decls[decl].decl).map(|n| n.name.clone()).unwrap_or_default();
-        let needed_by = match instance {
-            Some(i) if generic_type => format!("{}.{name}", self.types[i].name),
-            _ => {
-                let mut types: Vec<_> = key.2.iter().map(|(_, t)| self.show(t)).collect();
-                types.sort();
-                format!("{name}({})", types.join(", "))
-            }
-        };
+        let needed_by = self.show_specialization(decl, instance, args);
         for message in messages {
             self.error(span, format!("{message}, needed by {needed_by}"));
         }
+    }
+
+    /// `Vector(u8, 4).push`, or `sum(u32, 8)` with the comptime arguments.
+    fn show_specialization(&self, decl: usize, instance: Option<ty::TypeId>, args: &ComptimeArgs) -> String {
+        let name = decl_name_of(&self.decls[decl].decl);
+        let name = match instance {
+            Some(i) if !self.types[i].args.is_empty() => format!("{}.{name}", self.types[i].name),
+            _ => name,
+        };
+        if args.is_empty() {
+            return name;
+        }
+        let shown: Vec<_> = args.iter().map(|(param, value)| self.show_const(value, param)).collect();
+        format!("{name}({})", shown.join(", "))
+    }
+
+    /// The signature a call reaches. The errors these arguments cause in it,
+    /// such as a width out of range, are reported at the call.
+    pub fn specialized_signature(
+        &mut self,
+        decl: usize,
+        instance: Option<ty::TypeId>,
+        args: &ComptimeArgs,
+        span: crate::source::Span,
+    ) -> super::resolve::FnInfo {
+        let start = self.diags.len();
+        let info = self.resolve_signature(decl, instance, args);
+        let found = self.diags.split_off(start);
+        // Without the errors any argument gives, reported where they are.
+        let known = |d: &crate::diag::Diagnostic| self.diags.iter().any(|k| k.span == d.span && k.message == d.message);
+        let found: Vec<_> = found.into_iter().filter(|d| !d.undeclared && !known(d)).map(|d| d.message).collect();
+        if !found.is_empty() {
+            let needed_by = self.show_specialization(decl, instance, args);
+            for message in found {
+                self.error(span, format!("{message}, needed by {needed_by}"));
+            }
+        }
+        info
     }
 
     /// The errors the generic check of a function's body reports, which a
@@ -717,27 +746,18 @@ impl Checker<'_> {
 
     /// A function's body, with its parameters in scope.
     pub fn check_function_body(&mut self, id: usize) {
-        self.check_body(id, None, &HashMap::new());
+        self.check_body(id, None, &[]);
     }
 
     /// A function's body: generic, with its type parameters permissive, or
-    /// one specialization, with the type's arguments and the types `bound`
-    /// to the function's type parameters.
-    fn check_body(&mut self, id: usize, instance: Option<ty::TypeId>, bound: &HashMap<String, Ty>) {
+    /// one specialization, with the type's arguments and the function's own.
+    fn check_body(&mut self, id: usize, instance: Option<ty::TypeId>, args: &ComptimeArgs) {
         let decl = self.decls[id].decl.clone();
         let DeclKind::Function { params, body: Some(body), .. } = &decl.kind else { return };
-        let info = self.signature(id, instance);
+        let info = self.signature_of(id, instance, args);
         let ctx = match instance {
             Some(instance) => self.instance_ctx(instance),
             None => self.decl_ctx(id),
-        };
-        let info = super::resolve::FnInfo {
-            params: info
-                .params
-                .into_iter()
-                .map(|p| super::resolve::ParamInfo { ty: super::resolve::substitute(&p.ty, bound), ..p })
-                .collect(),
-            returns: super::resolve::substitute(&info.returns, bound),
         };
         let fails = self.fn_fails(id);
         let fn_name = decl_name_of(&decl);
@@ -749,17 +769,10 @@ impl Checker<'_> {
             c.ctx.scopes.push(HashMap::new());
             let mut outs = Vec::new();
             for (param, info) in params.iter().zip(&info.params) {
-                if info.type_param {
+                if param.comptime {
                     c.check_param_name(&param.name);
-                    let t = bound.get(&param.name.name).cloned().unwrap_or(Ty::Param(param.name.name.clone().into()));
-                    c.ctx.scopes.last_mut().unwrap().insert(param.name.name.clone(), Binding::TypeParam(t));
-                } else if param.comptime {
-                    c.check_param_name(&param.name);
-                    c.ctx
-                        .scopes
-                        .last_mut()
-                        .unwrap()
-                        .insert(param.name.name.clone(), Binding::ConstParam(info.ty.clone(), Const::Unknown));
+                    let binding = c.param_binding(&param.name.name, &info.ty, info.type_param, args);
+                    c.ctx.scopes.last_mut().unwrap().insert(param.name.name.clone(), binding);
                 } else {
                     c.declare_local(&param.name, info.ty.clone(), false, None);
                     c.set_kind(&param.name.name, LocalKind::Param);
@@ -963,16 +976,6 @@ fn pattern_text(pattern: &Pattern) -> String {
 }
 
 /// A type that names no type parameter and nothing unknown.
-fn is_concrete(t: &Ty) -> bool {
-    match t {
-        Ty::Unknown | Ty::Param(_) => false,
-        Ty::Pointer(p) | Ty::Slice(p) => is_concrete(&p.to),
-        Ty::Array(of, _) => is_concrete(of),
-        Ty::Function(sig) => sig.params.iter().all(is_concrete) && is_concrete(&sig.returns),
-        _ => true,
-    }
-}
-
 fn is_call(e: &ast::Expr) -> bool {
     match &e.kind {
         ast::ExprKind::Call(..) => true,

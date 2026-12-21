@@ -174,3 +174,29 @@ fn assertions_and_formats() {
         "the length of name has no bound",
     );
 }
+
+/// The types of the parameters after a comptime parameter can use it.
+#[test]
+fn comptime_parameters_in_types() {
+    let pair = "struct Pair(comptime type T) { T a; T b; } void bytes(in Pair(u8)* p) { }";
+    // Open, generic code accepts what some argument makes right.
+    ok(&format!("{pair} void f(comptime type T, comptime usize N, in Pair(T)[N]* p) {{ bytes(&(*p)[0]); }}"));
+    ok(&format!(
+        "{pair} void f(comptime type T, in Pair(T)* p) {{ bytes(p); }} Pair(u8) p = Pair(u8) {{ a = 1, b = 2 }}; f(u8, &p);"
+    ));
+    rejects(
+        &format!(
+            "{pair} void f(comptime type T, in Pair(T)* p) {{ bytes(p); }} Pair(u16) p = Pair(u16) {{ a = 1, b = 2 }}; f(u16, &p);"
+        ),
+        "expected in Pair(u8)*, found in Pair(u16)*, needed by f(u16)",
+    );
+    ok("u8[N] f(comptime usize N) { return [1; N]; } u8[3] a = f(3); comptime u8[2] b = f(2);");
+    rejects("u8[N] f(comptime usize N) { return [1; N]; } u8[2] b = f(3);", "expected u8[2], found u8[3]");
+    rejects("void f(comptime type T, comptime T n) { } f(u8, 300);", "300 does not fit in u8");
+    ok("string(N) f(comptime usize N, u8 x) { return string(N).format(f\"{x}\"); } string(3) a = f(3, 9);");
+    rejects(
+        "string(N) f(comptime usize N, u8 x) { return string(N).format(f\"{x}\"); } string(2) a = f(2, 9);",
+        "needed by f(2)",
+    );
+    rejects("u32 f(u32[N] v, comptime usize N) { return 1; }", "N is declared after this");
+}

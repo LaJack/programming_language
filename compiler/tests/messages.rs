@@ -12,6 +12,10 @@ fn file(name: &str, text: &str) -> SourceFile {
 
 #[test]
 fn messages() {
+    jackc::with_stack(check_messages);
+}
+
+fn check_messages() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/messages.txt");
     let text = std::fs::read_to_string(&path).unwrap();
     let mut parts = text.split("=== ");

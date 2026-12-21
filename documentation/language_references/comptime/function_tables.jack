@@ -53,7 +53,7 @@ void execute(str name, str arguments) fails CommandError {
 }
 
 // Which functions a parameter can hold is not followed
-void start(Command command) {
+void start(Command command) fails CommandError {
     try command.run("");  // error: which functions command.run can be is not known: call it from a comptime table, as in `table[i](...)`, or take it as a comptime parameter
 }
 

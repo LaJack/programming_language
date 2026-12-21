@@ -481,8 +481,9 @@ and several kilobytes of code, so the program asks for it. The results are the
 same as an instruction would give.
 
 `f32` and `f64` are C's `float` and `double` on every target, even one where
-software computes them. A format that C does not have, such as `float(8, 7)`,
-cannot be passed to C or received from it: its bits, a `b16`, can.
+software computes them. `f16` is `_Float16`, for a C compiler that has it. A
+format that C does not have, such as `float(8, 7)`, cannot be passed to C or
+received from it: its bits, a `b16`, can.
 
 [source]
 ----
@@ -753,13 +754,14 @@ Options come in this order: the width, the decimals of a float, then the base.
 
 Integers are decimal by default, with `x` for hexadecimal and `b` for binary. A
 width that starts with `0`, such as `08`, completes a number with zeros. Bits
-are hexadecimal by default, since they are raw patterns, and start with `0x`; a
-base that is stated, `x` or `b`, writes the digits alone. The width counts
-everything that is written: the sign, the `0x` and the decimals, with the zeros
-after the sign and the `0x`. A float is written in the shortest form that reads
-back exactly, or with a fixed number of decimals such as `.3`. Zeros complete it
-as well, but not an infinity or a NaN, which spaces complete. Float formatting
-code is large, and only linked when a program uses it.
+are hexadecimal by default, since they are raw patterns, and start with `0x`,
+without leading zeros: a `b8` holding 5 is `0x5`. A base that is stated, `x` or
+`b`, writes the digits alone. The width counts everything that is written: the
+sign, the `0x` and the decimals, with the zeros after the sign and the `0x`. A
+float is written in the shortest form that reads back exactly, or with a fixed
+number of decimals such as `.3`. Zeros complete it as well, but not an infinity
+or a NaN, which spaces complete. Float formatting code is large, and only linked
+when a program uses it.
 
 [source]
 ----
@@ -816,8 +818,10 @@ the field to a variable first. They are:
 
 * a field that may not be aligned, because its structure has a lower alignment
   than the field's type;
-* a field of several bytes, or an array of them, in a structure that declares
-  its byte order, on every target;
+* in a structure that declares its byte order, on every target, a value of
+  several bytes stored in that order: a number, bits, an enum or a pointer, or
+  an array of them. A field of single bytes, such as `u8[6]`, has an address,
+  and so does a structure, which has its own order;
 * a field smaller than a byte, and an array of elements smaller than a byte;
 * any field of a backed structure, which is one word.
 
@@ -834,10 +838,10 @@ any width.
 An array counts up from the lowest position: from the lowest address in a plain
 structure, and from the least significant bits in a backed structure or inside a
 byte. Elements smaller than a byte share bytes: `b1[16]` takes two, the first
-one holding elements 0 to 7. Each element fits in one byte. Fields follow the
-diagram's reading order, and arrays its numbering, so `moder.pins[5]` is pin 5,
-as in the datasheet. An index known only at runtime is a shift, and the caller
-validates it, as for any array.
+one holding elements 0 to 7. Each element must fit in one byte: a `b3[8]` is an
+error. Fields follow the diagram's reading order, and arrays its numbering, so
+`moder.pins[5]` is pin 5, as in the datasheet. An index known only at runtime is
+a shift, and the caller validates it, as for any array.
 
 Reserved fields are 0 in a value built field by field, and keep what was read
 in a value read from memory, so a read-modify-write preserves them.
@@ -857,11 +861,16 @@ target's byte order. A wire format declares its own with `byte_order(big)` or
 or an array of them, may then swap bytes: that cost is declared on the
 structure.
 
-A structure has one representation, wherever it is stored: inside another one,
-it keeps its own byte order. So in a structure that declares a byte order, a
-structure with fields of several bytes, or backed by several, declares its own
-as well. A type that cannot declare one, such as a `string(N)` or a union of
-more than one byte, cannot be a field there.
+A plain structure has one representation, wherever it is stored: inside another
+one, it keeps its own byte order. So in a structure that declares a byte order,
+a structure that holds a number, bits, an enum or a pointer of several bytes, or
+is backed by several, declares its own as well; one that only holds single
+bytes, such as a `u8[6]`, does not need to. A type of several bytes that cannot
+declare an order, such as a `string(N)`, a slice or a union, cannot be a field
+there. An `Optional(T*)` can: it is stored as an address.
+
+Inside a backed structure, there are no bytes to order: the fields are bits of
+its word. A structure there must be backed too, and declares no byte order.
 
 `.from` also copies between a plain structure and a byte array of the same
 size, failing only on enum fields, as above. Which types can be made from
@@ -1473,10 +1482,11 @@ data does not need `volatile`, which stays for registers.
 include::{ex}/concurrency/shared.jack[]
 ----
 
-A function called on a value borrows shared data for the call: inside a critical
-section, `queue.push(x)` passes `queue` as an ordinary `inout Queue*`. Writing
-`&` does not: `&queue` is a `shared Queue*` (see <<Atomic operations>>), so
-`Queue.push(&queue, x)` is an error, even there.
+A function called on a value borrows shared data for the call: where the access
+is allowed, such as in a critical section or in the highest-priority context
+that uses it, `queue.push(x)` passes `queue` as an ordinary `inout Queue*`.
+Writing `&` does not: `&queue` is a `shared Queue*` (see <<Atomic operations>>),
+so `Queue.push(&queue, x)` is an error, even there.
 
 === Critical sections
 
@@ -1546,9 +1556,10 @@ on that target only. `std.arch.aarch64` has:
 |===
 | Function | What it does
 
-| `b64 read_register(str name)` | reads a system register, such as
-  `"cntpct_el0"`; the name is known at compile time
-| `void write_register(str name, b64 value)` | writes one, such as `"vbar_el1"`
+| `b64 read_register(comptime str name)` | reads a system register, such as
+  `"cntpct_el0"`
+| `void write_register(comptime str name, b64 value)` | writes one,
+  such as `"vbar_el1"`
 | `void clean_data(usize address)` | writes the data cache's line that holds the
   address back to memory
 | `void invalidate_data(usize address)` | drops that line, so that the next read

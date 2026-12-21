@@ -28,3 +28,31 @@ byte_order(big) struct Route {
     Address from;  // error: Address has fields of several bytes: it declares its own byte order
     UdpHeader udp;
 }
+
+// Single bytes have no order: such a field has an address, and a structure of
+// them declares nothing
+struct MacAddress {
+    u8[6] bytes;
+}
+
+byte_order(big) struct EthernetHeader {
+    MacAddress destination;
+    MacAddress source;
+    u16 kind;
+}
+
+b8[14] frame = ...;
+EthernetHeader ethernet = EthernetHeader.from(frame);
+in MacAddress* sender = &ethernet.source;
+in u8[] sender_bytes = ethernet.source.bytes;
+
+// A register is one word: what is inside has no byte order of its own
+struct Status : b32 {
+    PortFlags flags;  // error: PortFlags declares a byte order: in Status it is bits of one word
+    b16;
+}
+
+byte_order(big) struct PortFlags : b16 {
+    b4 kind;
+    b12 mask;
+}

@@ -508,15 +508,25 @@ From `compiler/`:
     `can_be_same` accepts `Pair(T)` for `Pair(u8)`.
   - Fixed on the way: `length` and `text()` of a `string(N)` through a
     pointer; specializations that never end took a minute to report.
+- **Bytes and text at compile time** (2026-12-21): `string(N).format`,
+  `str.from`, `T[].from`, and `from` between structures and bytes or bits.
+  - A value goes through its bytes on the target: `encode` writes them for the
+    generator and the interpreter alike, and `sema/bytes.rs` reads them back.
+  - `sema/text.rs` formats as runtime/jack.h does; tests/formats.rs compares
+    them, on every `f16` and on samples of `f32` and `f64`.
+  - A `string(N)` is a `Const::Str` whose type is `StringN`.
+  - `T[].from` of a local gives a view of it (`Const::View`), so that later
+    changes show. Of a `mut` array, only between types that hold the same
+    number, such as `u8` and `b8`: `i8[].from` is not computed.
+  - A placeholder known at compile time is now part of the text around it in
+    the program: fewer calls, and no formatting code when all are known.
+  - The tag of a plain union is an enum named `Command.tag` (`tag_enum`).
 - **Known gaps**, from the same audit:
-  - Language: at compile time,
-    `string(N).format`, `str.from`, `T[].from`, and `from` between structures
-    and bytes or bits; the `tag` of a plain union; `float(E, M)` other than
-    `f16`, `f32` and `f64`.
+  - Language: `float(E, M)` other than `f16`, `f32` and `f64`.
   - Builds: nothing sets `@build.options`, `checked`, `assertions`,
-    `soft_float` or `comptime_limit`; `@build.has_option` does not run; C
-    objects and libraries cannot be linked; the linker's own message says that
-    a program does not fit in its region.
+    `soft_float` or `comptime_limit`; C objects and libraries cannot be
+    linked; the linker's own message says that a program does not fit in its
+    region.
   - Targets: Cortex-M and RISC-V, for later.
 - Next, from 2027-01-04: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

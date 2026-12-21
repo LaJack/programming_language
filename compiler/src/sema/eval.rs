@@ -75,7 +75,7 @@ pub struct Tv {
 }
 
 impl Tv {
-    fn new(value: Const, ty: Ty) -> Tv {
+    pub fn new(value: Const, ty: Ty) -> Tv {
         Tv { value, ty }
     }
 }
@@ -89,6 +89,8 @@ pub struct Frame {
 pub struct Slot {
     ty: Ty,
     value: Const,
+    /// Declared `mut`: what views it can see it change.
+    mutable: bool,
 }
 
 /// A global's value, with the errors its evaluation found: they belong to
@@ -586,8 +588,15 @@ impl Checker<'_> {
 
     fn bind(&mut self, name: &str, tv: Tv) {
         if let Some(scope) = self.frames.last_mut().and_then(|f| f.scopes.last_mut()) {
-            scope.insert(name.to_string(), Slot { ty: tv.ty, value: tv.value });
+            scope.insert(name.to_string(), Slot { ty: tv.ty, value: tv.value, mutable: false });
         }
+    }
+
+    /// Whether a view is of an array that no longer changes.
+    pub fn is_fixed(&self, view: &Const) -> bool {
+        let Const::View(frame, name, ..) = view else { return false };
+        let slot = self.frames.get(*frame).and_then(|f| f.scopes.iter().rev().find_map(|s| s.get(&**name)));
+        slot.is_some_and(|slot| !slot.mutable)
     }
 
     fn eval_member(&mut self, e: &Expr, base: &Expr, name: &str, mode: Mode) -> R<Tv> {
@@ -713,7 +722,7 @@ impl Checker<'_> {
     }
 
     /// The elements of an array or a slice, when they are known.
-    fn elements(&self, value: &Const) -> R<Vec<Const>> {
+    pub fn elements(&self, value: &Const) -> R<Vec<Const>> {
         match value {
             Const::List(items) => Ok((**items).clone()),
             Const::View(frame, name, path, start, length) => {
@@ -772,6 +781,7 @@ impl Checker<'_> {
             (Const::List(items), Ty::Array(of, _)) => (items.len(), (**of).clone()),
             (Const::List(items), _) => (items.len(), Ty::Unknown),
             (Const::Str(s), _) => (s.len(), Ty::Char),
+            (Const::View(.., length), Ty::Str) => (*length, Ty::Char),
             (Const::View(.., length), Ty::Slice(p)) => (*length, p.to.clone()),
             (Const::Pointer(_) | Const::Address(..), _) => return Err(self.memory_access(&b.ty, mode)),
             _ => return Err(Stop::Unknown),
@@ -1236,8 +1246,19 @@ impl Checker<'_> {
             match (&base_tv.value, name) {
                 (Const::Type(t), "from" | "truncate") => {
                     let [arg] = args else { return Err(Stop::Unknown) };
-                    let value = self.eval(arg, None, mode)?;
                     let t = t.clone();
+                    // An array becomes a slice where it is; the elements of
+                    // a literal are raw bits.
+                    let expected = match &t {
+                        Ty::Slice(p) => {
+                            let of = p.to.bit_width().map_or(p.to.clone(), Ty::Bits);
+                            Some(Ty::slice(of, super::ty::Access::In))
+                        }
+                        Ty::Str => Some(Ty::slice(Ty::Bits(8), super::ty::Access::In)),
+                        Ty::Named(_) => self.layout(&t).map(|l| Ty::Array(Rc::new(Ty::Bits(8)), l.size)),
+                        _ => None,
+                    };
+                    let value = self.eval(arg, expected.as_ref(), mode)?;
                     return if name == "from" {
                         self.convert(&t, value, e.span, mode)
                     } else {
@@ -1254,11 +1275,19 @@ impl Checker<'_> {
                         return Ok(Tv::new(Const::Member(id, i, Some(Rc::new(payload.value))), Ty::Named(id)));
                     }
                 }
-                (Const::Str(s), "equals") => {
+                (value, "equals") if base_tv.ty == Ty::Str => {
                     let [arg] = args else { return Err(Stop::Unknown) };
                     let other = self.eval(arg, Some(&Ty::Str), mode)?;
-                    let Const::Str(t) = other.value else { return Err(Stop::Unknown) };
-                    return Ok(Tv::new(Const::Bool(*s == t), Ty::Bool));
+                    let equal = self.text_of(value)? == self.text_of(&other.value)?;
+                    return Ok(Tv::new(Const::Bool(equal), Ty::Bool));
+                }
+                (Const::Str(_), "text") if matches!(base_tv.ty, Ty::StringN(_)) => {
+                    return Ok(Tv::new(base_tv.value, Ty::Str));
+                }
+                (Const::Type(Ty::StringN(capacity)), "format") => {
+                    let [arg] = args else { return Err(Stop::Unknown) };
+                    let capacity = *capacity;
+                    return self.eval_format(arg, capacity, e.span, mode);
                 }
                 (Const::List(_) | Const::View(..), "equals") => {
                     let [arg] = args else { return Err(Stop::Unknown) };
@@ -1297,7 +1326,7 @@ impl Checker<'_> {
                             Some(Ty::Pointer(p)) if !matches!(base_tv.ty, Ty::Pointer(_)) => {
                                 if !p.access.writes() && self.place(base, mode).is_err() {
                                     let ty = Ty::pointer(base_tv.ty.clone(), super::ty::Access::In);
-                                    constant = Some(Slot { ty: base_tv.ty, value: base_tv.value });
+                                    constant = Some(Slot { ty: base_tv.ty, value: base_tv.value, mutable: false });
                                     let path = Rc::new(Vec::new());
                                     Tv::new(Const::Ref(self.frames.len(), "a constant".into(), path), ty)
                                 } else {
@@ -1393,6 +1422,69 @@ impl Checker<'_> {
         }
     }
 
+    /// `string(N).format(...)`: the text of its placeholders.
+    fn eval_format(&mut self, arg: &Expr, capacity: u64, span: Span, mode: Mode) -> R<Tv> {
+        let mut text = Vec::new();
+        match &arg.kind {
+            ExprKind::Format(pieces) => {
+                for piece in pieces {
+                    match piece {
+                        ast::FormatPiece::Text(piece) => text.extend_from_slice(piece.as_bytes()),
+                        ast::FormatPiece::Placeholder { expr, options } => {
+                            text.extend(self.placeholder_text(expr, options.as_deref().unwrap_or(""), mode)?);
+                        }
+                    }
+                }
+            }
+            _ => {
+                let tv = self.eval(arg, Some(&Ty::Str), mode)?;
+                text = self.text_of(&tv.value)?;
+            }
+        }
+        if text.len() as u64 > capacity {
+            let message = format!("the text takes {} bytes, and string({capacity}) holds {capacity}", text.len());
+            return Err(self.fail_error(message, span));
+        }
+        Ok(Tv::new(Const::Str(text), Ty::StringN(capacity)))
+    }
+
+    /// The text of a placeholder, as the program would write it.
+    pub fn placeholder_text(&mut self, e: &Expr, options: &str, mode: Mode) -> R<Vec<u8>> {
+        use super::text::{float, integer, padded_number, padded_text};
+        let options = super::options::FormatOptions::parse(options).ok_or(Stop::Unknown)?;
+        let tv = self.eval(e, None, mode)?;
+        let zeros = if options.zeros { options.width as usize } else { 0 };
+        let base = options.base.map(|b| if b == 'x' { 16 } else { 2 });
+        let number = |text: String| Ok(padded_number(text, options).into_bytes());
+        match (&tv.ty, &tv.value) {
+            (Ty::Str | Ty::StringN(_) | Ty::Unknown, Const::Str(_)) | (Ty::Str, Const::View(..)) => {
+                Ok(padded_text(self.text_of(&tv.value)?, options))
+            }
+            (_, Const::Bool(b)) => Ok(padded_text(b.to_string().into_bytes(), options)),
+            (Ty::Char, Const::Int(c)) => Ok(padded_text(vec![*c as u8], options)),
+            (Ty::Bits(_), Const::Int(v)) => match base {
+                Some(base) => number(integer(*v, base, zeros)),
+                None => number(format!("0x{}", integer(*v, 16, zeros))),
+            },
+            (Ty::Int { .. } | Ty::IntLiteral | Ty::Unknown, Const::Int(v)) => {
+                number(integer(*v, base.unwrap_or(10), zeros))
+            }
+            (Ty::Float { .. } | Ty::FloatLiteral, Const::Float(bits)) => {
+                let (exponent, mantissa) = match tv.ty {
+                    Ty::Float { exponent, mantissa } => (exponent, mantissa),
+                    _ => (11, 52),
+                };
+                let bits = super::ty::format_bits(f64::from_bits(*bits), exponent, mantissa);
+                number(float(bits, exponent, mantissa, options.decimals))
+            }
+            (_, Const::Member(id, i, None)) if self.types[*id].kind == TypeKind::Enum => {
+                let name = self.members(*id)[*i].name.clone().unwrap_or_default();
+                Ok(padded_text(name.into_bytes(), options))
+            }
+            _ => Err(Stop::Unknown),
+        }
+    }
+
     /// The arguments of a call, after the receiver in `values`.
     fn eval_arguments(
         &mut self,
@@ -1462,7 +1554,7 @@ impl Checker<'_> {
             }
             let ty = pinfo.ty.clone();
             let arg = self.convert_declared(arg, &ty, span)?;
-            frame.scopes[0].insert(param.name.name.clone(), Slot { ty, value: arg.value });
+            frame.scopes[0].insert(param.name.name.clone(), Slot { ty, value: arg.value, mutable: false });
         }
         let returns = info.returns;
         ctx.scopes.push(scope);
@@ -1490,10 +1582,11 @@ impl Checker<'_> {
 
     /// `T.from(x)` at compile time: it keeps the value between numbers, the
     /// bits between bits and other types, and fails as at runtime.
-    fn convert(&mut self, to: &Ty, arg: Tv, span: Span, mode: Mode) -> R<Tv> {
+    pub fn convert(&mut self, to: &Ty, arg: Tv, span: Span, mode: Mode) -> R<Tv> {
         let result = |v: Const| Ok(Tv::new(v, to.clone()));
         match (to, &arg.ty, &arg.value) {
             (_, _, Const::Unknown | Const::Undefined) => Err(Stop::Unknown),
+            (Ty::Slice(_) | Ty::Str, _, _) => self.view_as(to, arg, span),
             (Ty::Int { .. } | Ty::Bits(_) | Ty::Char, Ty::Pointer(_), Const::Pointer(address)) => {
                 result(Const::Int(*address as i128))
             }
@@ -1574,10 +1667,8 @@ impl Checker<'_> {
                     result(Const::Int(x as i128))
                 }
             }
-            _ => {
-                let _ = mode;
-                Err(Stop::Unknown)
-            }
+            _ if self.copies_bytes(to, &arg.ty) => self.copy_bytes(to, &arg, span),
+            _ => Err(Stop::Unknown),
         }
     }
 
@@ -1676,7 +1767,7 @@ impl Checker<'_> {
     /// Runs a statement of a body being checked or generated on one of its
     /// comptime variables; returns its new value, Unknown after an error.
     pub fn run_on_local(&mut self, stmt: &Stmt, name: &str, ty: Ty, value: Const, mode: Mode) -> Const {
-        let slot = Slot { ty, value };
+        let slot = Slot { ty, value, mutable: true };
         let outer = std::mem::replace(
             &mut self.frames,
             vec![Frame { scopes: vec![HashMap::from([(name.to_string(), slot)])] }],
@@ -1715,6 +1806,9 @@ impl Checker<'_> {
                         }
                     };
                     self.bind(&name.name, Tv::new(value, declared));
+                    if let Some(slot) = self.frames.last_mut().and_then(|f| f.scopes.last_mut()?.get_mut(&name.name)) {
+                        slot.mutable = decl.qualifiers.mutable;
+                    }
                 }
                 Ok(())
             }

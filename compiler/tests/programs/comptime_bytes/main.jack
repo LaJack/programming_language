@@ -1,0 +1,175 @@
+// The same functions at compile time and in the program: text, conversions
+// that keep the bytes, and views
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+struct Word : b16 {
+    b4 version;
+    b12 flags;
+}
+
+byte_order(big) struct Header {
+    u16 source;
+    u16 length;
+    Word word;
+    i8[2] offsets;
+}
+
+enum Speed : b2 { low = 0b00, medium = 0b01, high = 0b11 }
+enum Level : i8 { below = -1, zero = 0, above = 1, far = 100 }
+
+struct Control : b32 {
+    b8;
+    u8 prescaler;
+    Speed speed;
+    b5;
+    bool enable;
+    b2[4] pins;
+}
+
+struct Sample {
+    f32 value;
+    Level level;
+    bool valid;
+    b7 rest;
+    u16 count;
+}
+
+union Command {
+    void reset;
+    u16 set_speed;
+    b8[3] raw;
+}
+
+string(24) label(u32 id, bool on) {
+    return string(24).format(f"unit {id:03} {on} {'x'}");
+}
+
+string(150) numbers(i32 a, b12 b, f32 c, f64 d) {
+    return string(150).format(f"[{a:6}] {a:x} {b} {b:b} {c} {c:.2} {d}");
+}
+
+string(48) names(Speed speed, char last) {
+    string(8) short = string(8).format(f"a{last}");
+    return string(48).format(f"{speed:7}|{short}|{short:6}|{short.length}");
+}
+
+b8[8] header_bytes(Header header) {
+    return b8[8].from(header);
+}
+
+Header header_from(b8[8] bytes) {
+    return Header.from(bytes);
+}
+
+b32 control_bits(Control control) {
+    return b32.from(control);
+}
+
+Control control_from(b32 raw) {
+    return Control.from(raw) catch Control { prescaler = 1, speed = Speed.high, enable = false, pins = [0b00; 4] };
+}
+
+b8[8] sample_bytes(Sample sample) {
+    b8[8] bytes = b8[8].from(sample);
+    return bytes;
+}
+
+i32 total(in i8[] values) {
+    mut i32 sum = 0;
+    for (i8 value : values) {
+        sum += i32.from(value);
+    }
+    return sum;
+}
+
+i32 signed_total(u8[3] values) {
+    return total(i8[].from(values));
+}
+
+// A view sees what changes after it was made
+u32 seen() {
+    mut u8[4] buffer = [1, 2, 3, 4];
+    in b8[] raw = b8[].from(buffer);
+    buffer[2] = 0x30;
+    return u32.from(u8.from(raw[2]));
+}
+
+bool spelled() {
+    mut b8[8] buffer = [0x00; 8];
+    in b8[] source = b8[].from("jack");
+    for (usize i : 0..4) {
+        buffer[i] = source[i];
+    }
+    str text = str.from(buffer[..4]);
+    return text.equals("jack") && text.length == 4 && text[1] == 'a';
+}
+
+usize letters(str text, char wanted) {
+    mut usize count = 0;
+    for (char c : text) {
+        if (c == wanted) {
+            count += 1;
+        }
+    }
+    return count;
+}
+
+// Built entirely by the compiler
+string(16) version = string(16).format(f"v{1}.{20}");
+b8[8] wire = b8[8].from(Header { source = 0x1234, length = 8, word = Word { version = 0x4, flags = 0x00F }, offsets = [-1, 2] });
+comptime Control start = Control.from(0x0008_4000);
+
+void show(str name, in b8[] bytes) {
+    std.io.stdout.print(f"{name}");
+    for (b8 byte : bytes) {
+        std.io.stdout.print(f" {byte:02x}");
+    }
+    std.io.stdout.print("\n");
+}
+
+never main() {
+    comptime string(24) l = label(7, true);
+    std.io.stdout.print(f"{l} = {label(7, true)} {l.length} {l.text().equals(label(7, true).text())}\n");
+    comptime string(150) n = numbers(-42, 0xABC, 0.1, 1.0e300);
+    std.io.stdout.print(f"{n}\n{numbers(-42, 0xABC, 0.1, 1.0e300)}\n");
+    comptime string(48) s = names(Speed.low, 'b');
+    std.io.stdout.print(f"{s}\n{names(Speed.low, 'b')}\n");
+
+    comptime Header header = Header { source = 0xCAFE, length = 300, word = Word { version = 0x6, flags = 0x123 }, offsets = [-3, 100] };
+    comptime b8[8] packed = header_bytes(header);
+    show("comptime", packed);
+    show("runtime ", header_bytes(header));
+    comptime Header back = header_from(packed);
+    Header again = header_from(packed);
+    std.io.stdout.print(f"{back.source:x} {back.length} {back.word.version} {back.word.flags} {back.offsets[0]} {back.offsets[1]}\n");
+    std.io.stdout.print(f"{again.source:x} {again.length} {again.word.version} {again.word.flags} {again.offsets[0]} {again.offsets[1]}\n");
+
+    comptime Control control = Control { prescaler = 200, speed = Speed.medium, enable = true, pins = [0b01, 0b10, 0b11, 0b00] };
+    std.io.stdout.print(f"{comptime control_bits(control)} {control_bits(control)}\n");
+    // Reserved bits stay as they were read
+    comptime b32 kept = control_bits(control_from(0xFFC8_FFFF));
+    std.io.stdout.print(f"{kept} {control_bits(control_from(0xFFC8_FFFF))}\n");
+    // 0b10 is no speed
+    comptime Control fallback = control_from(0x0000_8000);
+    std.io.stdout.print(f"{fallback.prescaler} {control_from(0x0000_8000).prescaler}\n");
+
+    comptime Sample sample = Sample { value = 1.5, level = Level.below, valid = true, rest = 0b0000001, count = 513 };
+    show("comptime", comptime sample_bytes(sample));
+    show("runtime ", sample_bytes(sample));
+    comptime Sample copy = Sample.from(sample_bytes(sample)) catch sample;
+    std.io.stdout.print(f"{copy.value} {copy.level} {copy.valid} {copy.count}\n");
+
+    std.io.stdout.print(f"{comptime signed_total([255, 254, 5])} {signed_total([255, 254, 5])}\n");
+    std.io.stdout.print(f"{comptime seen()} {seen()} {comptime spelled()} {spelled()}\n");
+    comptime str word = str.from([0x68, 0x69]);
+    std.io.stdout.print(f"{word} {word.length} {comptime letters("banana"[1..], 'a')}\n");
+    std.io.stdout.print(f"{version} {start.prescaler} {start.speed}\n");
+    show("wire    ", wire);
+
+    std.io.stdout.print(f"{@Command.tag.name} {@Command.tag.members.length} {@Command.tag.members[1].name} {@Command.tag.size}\n");
+    host.exit(0);
+}

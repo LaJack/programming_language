@@ -838,7 +838,7 @@ impl Checker<'_> {
         val
     }
 
-    fn struct_big(&self, id: TypeId) -> bool {
+    pub fn struct_big(&self, id: TypeId) -> bool {
         let Some(decl) = self.types[id].decl else { return false };
         self.decls[decl]
             .decl
@@ -2067,8 +2067,16 @@ impl Checker<'_> {
 
     fn data_of(&mut self, g: &mut Gen, value: &Const, ty: &Ty, size: u64, span: Span) -> R<Data> {
         let mut data = Data { bytes: vec![0u8; size as usize], addresses: Vec::new() };
-        self.encode(g, &mut data, 0, None, ty, value, false, span)?;
+        self.encode(&mut Some(g), &mut data, 0, None, ty, value, false, span)?;
         Ok(data)
+    }
+
+    /// The bytes of a value on the target, when none of them is an address.
+    pub fn raw_bytes(&mut self, value: &Const, ty: &Ty) -> Option<Vec<u8>> {
+        let size = self.layout(ty)?.size;
+        let mut data = Data { bytes: vec![0u8; size as usize], addresses: Vec::new() };
+        self.encode(&mut None, &mut data, 0, None, ty, value, false, Span { start: 0, end: 0 }).ok()?;
+        data.addresses.is_empty().then_some(data.bytes)
     }
 
     /// A comptime value in read-only memory, once per value; returns its
@@ -2091,7 +2099,7 @@ impl Checker<'_> {
     #[allow(clippy::too_many_arguments)]
     fn encode(
         &mut self,
-        g: &mut Gen,
+        g: &mut Option<&mut Gen>,
         data: &mut Data,
         byte: usize,
         sub: Option<(u64, u64, u64)>,
@@ -2110,7 +2118,10 @@ impl Checker<'_> {
                         let shift = if big { 8 * (n - 1 - i) } else { 8 * i };
                         word |= (buf[byte + i] as u64) << shift;
                     }
-                    let shift = 8 * container - start - width;
+                    // A field that crosses a byte is an error in the structure.
+                    let Some(shift) = (8 * container).checked_sub(start + width) else {
+                        return unsupported(span, "this field's layout");
+                    };
                     let mask = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
                     word = (word & !(mask << shift)) | ((raw & mask) << shift);
                     for i in 0..n {
@@ -2209,6 +2220,7 @@ impl Checker<'_> {
                         Ok(())
                     }
                     _ => {
+                        let Some(g) = g.as_deref_mut() else { return unsupported(span, "an error's bytes") };
                         let code = self.error_code(g, (id, *index));
                         scalar(self, code as u64, data)
                     }
@@ -2247,6 +2259,16 @@ impl Checker<'_> {
                 }
                 Ok(())
             }
+            Const::Str(text) if matches!(ty, Ty::StringN(_)) => {
+                let Ty::StringN(capacity) = *ty else { unreachable!() };
+                if text.len() as u64 > capacity {
+                    return unsupported(span, "this text, which is too long");
+                }
+                data.bytes[byte..byte + text.len()].copy_from_slice(text);
+                let (at, p) = (byte + string_length(capacity) as usize, super::ty::pointer_bytes() as usize);
+                data.bytes[at..at + p].copy_from_slice(&(text.len() as u64).to_le_bytes()[..p]);
+                Ok(())
+            }
             // A pointer the linker fills in, and for a slice its length.
             Const::Str(text) => {
                 data.addresses.push((byte, c_string(text)));
@@ -2255,11 +2277,13 @@ impl Checker<'_> {
                 Ok(())
             }
             Const::Address(id, offset) => {
+                let Some(g) = g.as_deref_mut() else { return unsupported(span, "the bytes of a pointer") };
                 let global = self.global(g, *id, span)?;
                 data.addresses.push((byte, format!("{global} + {offset}")));
                 Ok(())
             }
             Const::Function(decl, instance) => {
+                let Some(g) = g.as_deref_mut() else { return unsupported(span, "the bytes of a pointer") };
                 let name = self.function_pointer(g, *decl, *instance, ty, span)?;
                 data.addresses.push((byte, name));
                 Ok(())
@@ -2267,6 +2291,7 @@ impl Checker<'_> {
             Const::List(items) if matches!(ty, Ty::Slice(_)) => {
                 let Ty::Slice(view) = ty else { unreachable!() };
                 let array = Ty::Array(std::rc::Rc::new(view.to.clone()), items.len() as u64);
+                let Some(g) = g.as_deref_mut() else { return unsupported(span, "the bytes of a pointer") };
                 let name = self.constant(g, value, &array, span)?;
                 data.addresses.push((byte, name));
                 let p = super::ty::pointer_bytes() as usize;
@@ -2353,7 +2378,7 @@ impl Checker<'_> {
                 let array = Ty::Array(std::rc::Rc::new(view.to.clone()), items.len() as u64);
                 format!("((jack_slice){{{}, {}}})", self.constant(g, value, &array, span)?, items.len())
             }
-            Const::Str(s) => slice_literal(s),
+            Const::Str(s) if !matches!(ty, Ty::StringN(_)) => slice_literal(s),
             Const::Pointer(address) => format!("((uint8_t *)(uintptr_t){address}ULL)"),
             Const::Member(id, index, None) if self.types[*id].kind == TypeKind::Errors => {
                 self.error_code(g, (*id, *index)).to_string()
@@ -2373,7 +2398,7 @@ impl Checker<'_> {
                 }
                 None => "((uint8_t *)0)".into(),
             },
-            Const::Struct(..) | Const::List(..) | Const::Member(..) => {
+            Const::Struct(..) | Const::List(..) | Const::Member(..) | Const::Str(_) => {
                 let name = self.constant(g, value, ty, span)?;
                 let size = self.layout(ty).map_or(1, |l| l.size);
                 format!("({{ {ct} jack_t; __builtin_memcpy(&jack_t, {name}, {size}); jack_t; }})")
@@ -3589,6 +3614,10 @@ impl Checker<'_> {
     /// `string(N).format(...)`: the checker made sure that N holds it.
     fn gen_format(&mut self, g: &mut Gen, e: &Expr, capacity: u64, args: &[Expr]) -> R<String> {
         let [arg] = args else { return unsupported(e.span, "this format") };
+        // Every placeholder is known: the result is a constant.
+        if let Some(value) = self.folded(e, None) {
+            return self.const_value(g, &value, &Ty::StringN(capacity), e.span);
+        }
         let ct = self.ctype(g, &Ty::StringN(capacity), e.span)?;
         let pieces = self.gen_pieces(g, arg, "jack_append(&jack_w, ")?;
         Ok(format!(
@@ -3607,16 +3636,33 @@ impl Checker<'_> {
             return Ok(format!("{sink}{s});"));
         };
         let mut out = String::new();
+        // A placeholder known at compile time is part of the text around it.
+        let mut known = Vec::new();
+        let write = |out: &mut String, known: &mut Vec<u8>| {
+            if !known.is_empty() {
+                let _ = write!(out, "{sink}{}); ", slice_literal(known));
+                known.clear();
+            }
+        };
         for piece in pieces {
             match piece {
-                FormatPiece::Text(text) => {
-                    let _ = write!(out, "{sink}{}); ", slice_literal(text.as_bytes()));
-                }
+                FormatPiece::Text(text) => known.extend_from_slice(text.as_bytes()),
                 FormatPiece::Placeholder { expr, options } => {
-                    out.push_str(&self.format_piece(g, expr, options.as_deref(), sink)?);
+                    let options = options.as_deref().unwrap_or("");
+                    let saved = self.diags.len();
+                    let text = self.placeholder_text(expr, options, super::eval::Mode::Fold);
+                    self.diags.truncate(saved);
+                    match text {
+                        Ok(text) => known.extend_from_slice(&text),
+                        Err(_) => {
+                            write(&mut out, &mut known);
+                            out.push_str(&self.format_piece(g, expr, Some(options), sink)?);
+                        }
+                    }
                 }
             }
         }
+        write(&mut out, &mut known);
         Ok(out)
     }
 

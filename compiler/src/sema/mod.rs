@@ -6,6 +6,7 @@
 //! accepts everything. So an example that leaves `Position` undeclared still
 //! gets its other lines checked.
 
+mod bytes;
 pub mod cgen;
 mod comptime_vars;
 mod coverage;
@@ -22,6 +23,7 @@ mod program;
 mod reflect;
 mod resolve;
 mod stmt;
+pub mod text;
 pub mod ty;
 
 use std::collections::HashMap;
@@ -376,6 +378,8 @@ pub struct Checker<'d> {
     pub types: Vec<TypeInfo>,
     pub type_names: Vec<String>,
     pub instances: HashMap<(DeclId, Vec<Const>), TypeId>,
+    /// The enums the compiler creates for the tags of plain unions.
+    pub tags: HashMap<TypeId, TypeId>,
     pub global_types: HashMap<DeclId, Option<Ty>>,
     pub ctx: Ctx,
     /// Whether some module uses `std.io.stdout`, and where first.
@@ -459,6 +463,7 @@ impl<'d> Checker<'d> {
             types: Vec::new(),
             type_names: Vec::new(),
             instances: HashMap::new(),
+            tags: HashMap::new(),
             global_types: HashMap::new(),
             ctx: Ctx::default(),
             stdout_use: None,

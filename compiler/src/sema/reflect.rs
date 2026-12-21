@@ -152,6 +152,32 @@ impl Checker<'_> {
         }
     }
 
+    /// The enum the compiler creates for the tag of a plain union: its
+    /// members have the names of the union's.
+    fn tag_enum(&mut self, union: TypeId) -> TypeId {
+        if let Some(&id) = self.tags.get(&union) {
+            return id;
+        }
+        let names: Vec<_> = self.members(union).into_iter().map(|m| m.name).collect();
+        let id = self.types.len();
+        let of = &self.types[union];
+        let name = format!("{}.tag", of.name);
+        let member = |name| super::MemberInfo { name, ty: Ty::Named(id), private: false };
+        self.types.push(super::TypeInfo {
+            name: name.clone(),
+            kind: TypeKind::Enum,
+            decl: None,
+            module: of.module,
+            args: Vec::new(),
+            members: Some(names.into_iter().map(member).collect()),
+            backing: None,
+            elided: of.elided,
+        });
+        self.type_names.push(name);
+        self.tags.insert(union, id);
+        id
+    }
+
     fn describe_named_member(&mut self, id: TypeId, member: &ast::Ident) -> Val {
         let kind = self.types[id].kind;
         let type_name = self.types[id].name.clone();
@@ -225,7 +251,7 @@ impl Checker<'_> {
             // A plain union's tag is an enum the compiler creates.
             (TypeKind::Union, "tag") => match backing {
                 Some(tag) => desc(Desc::Type(tag)),
-                None => Val::Unknown,
+                None => desc(Desc::Type(Ty::Named(self.tag_enum(id)))),
             },
             (TypeKind::Errors, "errors") => {
                 let members = self.members(id);

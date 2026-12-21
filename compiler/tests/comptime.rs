@@ -38,6 +38,11 @@ fn rejects_in(text: &str, snippet: bool, needle: &str) {
     );
 }
 
+fn ok(text: &str) {
+    let (errors, _) = check(text, true);
+    assert!(errors.is_empty(), "unexpected errors in {text:?}: {errors:?}");
+}
+
 fn rejects(text: &str, needle: &str) {
     rejects_in(text, true, needle);
 }
@@ -271,5 +276,37 @@ fn vectors() {
             "{line} V make() {{ mut V v = V.init(); v.push(4) catch panic(\"\"); return v; }} comptime u32 r = make().get(1);"
         ),
         "the assertion is false",
+    );
+}
+
+/// `from` at compile time where it keeps the bytes, and text.
+#[test]
+fn bytes_and_text() {
+    ok(
+        "struct R : b16 { b4 m; b12 r; } comptime R r = R.from(0xA123); assert(r.m == 0xA); assert(b16.from(r) == 0xA123);",
+    );
+    ok(
+        "byte_order(big) struct W { u16 a; } comptime b8[2] w = b8[2].from(W { a = 258 }); assert(w[0] == 0x01); assert(W.from(w).a == 258);",
+    );
+    ok(
+        "struct F { f32 x; } comptime b8[4] b = b8[4].from(F { x = 1.0 }); assert(b[3] == 0x3F); assert(F.from(b).x == 1.0);",
+    );
+    ok("comptime str s = str.from([0x68, 0x69]); assert(s.equals(\"hi\")); assert(b8[].from(s)[1] == 0x69);");
+    ok("comptime in i8[] a = i8[].from([255, 1]); assert(a[0] == -1);");
+    ok("comptime string(8) s = string(8).format(f\"{7:03}|{0x1F:x}\"); assert(s.text().equals(\"007|1f\"));");
+    ok("union C { void a; u8 b; } assert(@C.tag.members.length == 2); assert(@C.tag.members[1].name.equals(\"b\"));");
+    // The errors the program would have.
+    rejects(
+        "enum E : b2 { a = 0b00 } struct S : b8 { E e; b6 r; } comptime S s = S.from(0xC0);",
+        "EnumError.no_member",
+    );
+    ok(
+        "enum E : b2 { a = 0b00 } struct S : b8 { E e; b6 r; } comptime S s = S.from(0x05) catch panic(\"none\"); assert(s.r == 0b000101);",
+    );
+    rejects("comptime string(4) s = string(4).format(\"hello\");", "string(4) holds 4");
+    // A structure that is wrong is reported, and its bytes are not looked at.
+    rejects(
+        "struct W { b4 a; b12 b; } comptime b8[2] w = b8[2].from(W { a = 0x1, b = 0x234 });",
+        "does not fit in one",
     );
 }

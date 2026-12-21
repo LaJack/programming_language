@@ -1728,7 +1728,8 @@ At module level, a `comptime if` or a `comptime match` declares into the
 module: its branches have no scope. This replaces C's `#if` around
 declarations, with ordinary Jack declarations and no textual inclusion. A name
 declared in one branch exists only when that branch is taken, so code that
-uses it is guarded the same way.
+uses it is guarded the same way. A condition can use the module's names, and
+those that another `comptime if` declares, as long as they do not depend on it.
 
 `comptime panic("message")` evaluates `panic` at compile time, which stops the
 compilation with the message (see <<Panic>>): the way to reject an unsupported

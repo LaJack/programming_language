@@ -19,3 +19,8 @@ u32 grow = u32.truncate(byte);      // error: truncate cannot widen, use from
 
 // Between bits and integers, from keeps the bits, at the same width
 b8 raw = b8.from(byte);
+
+// And between bits and a float
+f32 ratio = 1.0;
+b32 pattern = b32.from(ratio);  // 0x3F80_0000
+f32 same = f32.from(pattern);   // 1.0

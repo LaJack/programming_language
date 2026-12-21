@@ -47,5 +47,14 @@ start.x = 1;  // error: start.x is already assigned
 b8[64] frame = undefined;
 frame[0] = 0x7E;  // error: frame is not mut
 
-// Comptime variables follow the same rule
+// Comptime variables follow the same rule: a comptime mut variable changes as
+// the compiler goes through the code
 comptime mut usize total = 0;
+comptime for (usize size : [16, 32]) {
+    total += size;
+}
+b8[total] both = [0x00; total];  // 48 bytes
+
+if (count == 0) {
+    total = 0;  // error: this branch may not run
+}

@@ -76,6 +76,13 @@ Becomes:
 include::{ex}/comptime/variables.expanded.jack[]
 ----
 
+A `comptime mut` variable is assigned by the compiler, in the order of the text:
+what follows the assignment uses the new value, and no code is generated. The
+assignment must run exactly once each time the declaration does, so it is an
+error in a runtime branch, loop or deferred statement, and after a `break` or a
+`continue` that may skip it. Such a variable is declared in a function: at module
+level, there is no order.
+
 A comptime variable has no storage at runtime, so runtime code cannot take its
 address. Assigning it to a runtime variable copies the value into that
 variable's storage.

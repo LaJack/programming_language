@@ -19,3 +19,5 @@ string(32) tag = string(32).format(f"name = {name}");     // error: the length o
 // When every placeholder is known at compile time, the result is a constant
 comptime u32 limit = 100;
 std.io.stdout.print(f"limit = {limit}");  // same as "limit = 100"
+comptime string(16) banner = string(16).format(f"limit = {limit}");
+comptime usize length = banner.length;    // 11

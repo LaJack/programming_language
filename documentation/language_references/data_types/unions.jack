@@ -55,6 +55,10 @@ match (c) {
 comptime usize size = @Command.size;  // 6: a 2-byte tag, then Position
 comptime str kind = @Command.members[1].type.name;  // "uint(16)"
 
+// The tag's members have the names of the union's
+comptime str tag = @Command.tag.name;               // "Command.tag"
+comptime str last = @Command.tag.members[2].name;   // "move"
+
 // A union takes whole bytes: a 1-bit tag and a 2-bit payload take one byte
 union Level {
     void off;

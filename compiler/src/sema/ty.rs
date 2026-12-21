@@ -308,19 +308,78 @@ pub fn pointer_bytes() -> u64 {
     target().pointer_bytes
 }
 
-/// The reference build the examples are checked with: a checked build that
-/// keeps assertions, and the options the examples read.
-pub const REFERENCE_CHECKED: bool = true;
-pub const REFERENCE_ASSERTIONS: bool = true;
-pub const REFERENCE_SOFT_FLOAT: bool = false;
-pub const COMPTIME_LIMIT: u64 = 1_000_000;
+/// How a program is built: what `@build` describes. `soft_float` is not
+/// here: no build has it yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Build {
+    /// Overflow, divisions and addresses are checked in the program.
+    pub checked: bool,
+    pub assertions: bool,
+    /// The calls and loop iterations of an evaluation at compile time.
+    pub comptime_limit: u64,
+    /// `@build.options`, by name.
+    pub options: Vec<(String, Const)>,
+}
 
-pub fn reference_option(name: &str) -> Option<(Ty, Const)> {
-    match name {
-        "board" => Some((Ty::Str, Const::Str(b"nucleo_f401".to_vec()))),
-        "version" => Some((Ty::IntLiteral, Const::Int(1))),
-        _ => None,
+impl Default for Build {
+    fn default() -> Build {
+        Build { checked: true, assertions: true, comptime_limit: 1_000_000, options: Vec::new() }
     }
+}
+
+impl Build {
+    /// The build the reference's examples are written for, with the options
+    /// they read.
+    pub fn reference() -> Build {
+        let board = Const::Str(b"nucleo_f401".to_vec());
+        let options = vec![("board".into(), board), ("version".into(), Const::Int(1))];
+        Build { options, ..Build::default() }
+    }
+
+    pub fn option(&self, name: &str) -> Option<&Const> {
+        self.options.iter().find(|(n, _)| n == name).map(|(_, value)| value)
+    }
+
+    /// Reads an option's value: `true` or `false`, an integer, or text,
+    /// which quotes keep from being one of these.
+    pub fn read_option(text: &str) -> Const {
+        if let Some(quoted) = text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+            return Const::Str(quoted.into());
+        }
+        let (negative, digits) = text.strip_prefix('-').map_or((false, text), |rest| (true, rest));
+        let number = digits.starts_with(|c: char| c.is_ascii_digit()).then(|| super::resolve::int_value(digits));
+        match (text, number.flatten()) {
+            ("true" | "false", _) => Const::Bool(text == "true"),
+            (_, Some(n)) => Const::Int(if negative { -n } else { n }),
+            _ => Const::Str(text.into()),
+        }
+    }
+}
+
+/// What a program is built for, and how.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Setup {
+    pub target: Target,
+    pub build: Build,
+}
+
+impl From<Target> for Setup {
+    fn from(target: Target) -> Setup {
+        Setup { target, build: Build::default() }
+    }
+}
+
+thread_local! {
+    static BUILD: std::cell::RefCell<Rc<Build>> = std::cell::RefCell::new(Rc::new(Build::reference()));
+}
+
+/// The build of the program being checked.
+pub fn build() -> Rc<Build> {
+    BUILD.with(|b| b.borrow().clone())
+}
+
+pub fn set_build(build: Build) {
+    BUILD.with(|b| *b.borrow_mut() = Rc::new(build));
 }
 
 /// The built-in type a name denotes, if any: `u8`, `bits`, `usize`, `b24`...

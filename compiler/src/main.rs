@@ -5,28 +5,38 @@ use std::process::ExitCode;
 
 use jackc::examples;
 use jackc::parser::{Mode, parse};
-use jackc::project::Flags;
+use jackc::project::{Flags, takes_value};
 use jackc::source::Source;
 
 const USAGE: &str = "\
 usage:
-  jackc check DIR [--with DIR]... [--target host|qemu-a72]
+  jackc check DIR [OPTION]...
                            check the program in DIR, and report its errors
   jackc check FILE...      check the syntax of Jack modules on their own
   jackc examples [DIR]     check the reference's examples (default:
                            documentation/language_references)
-  jackc build DIR [--with DIR]... [-o FILE] [--target host|qemu-a72]
+  jackc build DIR [-o FILE] [OPTION]...
                            compile the program in DIR (main.jack is the
                            root) to C; for qemu-a72, a FILE ending in .elf
                            is the linked image, with its stack checked
-  jackc run DIR [--with DIR]... [--target host|qemu-a72]
+  jackc run DIR [OPTION]...
                            build the program and run it: on this computer,
                            or on QEMU
   jackc lsp                serve an editor, on standard input and output
---with adds the modules and the C files of another directory, such as a
-board's, or one file. Without --with and --target, they are those of the
-nearest jack.flags, in DIR or above: one option a line, with paths relative
-to that file";
+options:
+  --with PATH              add the modules and the C files of another
+                           directory, such as a board's, or one file
+  --target host|qemu-a72   what the program runs on (default: host)
+  --option NAME[=VALUE]    define @build.options.NAME: true, false, an
+                           integer or text; true without a value
+  --unchecked              no checks of overflow, division and addresses
+  --no-assertions          remove the assertions; --checked and --assertions
+                           undo these two
+  --comptime-limit N       the calls and loop iterations of an evaluation at
+                           compile time (default: 1000000)
+The nearest jack.flags, in DIR or above, has options too: one a line, with
+paths relative to that file. The command's own replace them. With --with or
+--target on the command, the file is not read at all";
 
 /// What follows the program's directory on the command line.
 struct Options {
@@ -35,41 +45,43 @@ struct Options {
     modules: Vec<jackc::sema::SourceFile>,
     c: Vec<PathBuf>,
     output: Option<String>,
-    target: jackc::sema::ty::Target,
+    setup: jackc::sema::ty::Setup,
 }
 
 impl Options {
     fn read(args: &[String]) -> Result<Options, ExitCode> {
         let dir = PathBuf::from(&args[0]);
-        let mut flags = Flags::default();
-        let (mut output, mut given) = (None, false);
+        let mut output = None;
+        let mut given: Vec<(&str, Option<&str>)> = Vec::new();
         let wrong = |message: String| {
             eprintln!("{message}\n{USAGE}");
             ExitCode::from(2)
         };
-        for pair in args[1..].chunks(2) {
-            let [option, value] = pair else { return Err(wrong(format!("{} takes a value", pair[0]))) };
-            match option.as_str() {
-                "-o" => output = Some(value.clone()),
-                "--target" => {
-                    given = true;
-                    flags.target = jackc::build::target(value)
-                        .ok_or_else(|| wrong(format!("unknown target {value}: host or qemu-a72")))?
-                }
-                "--with" => {
-                    given = true;
-                    flags.with.push(PathBuf::from(value));
-                }
-                _ => return Err(wrong(format!("unknown option {option}"))),
+        let mut rest = args[1..].iter();
+        while let Some(option) = rest.next() {
+            let mut value = || rest.next().ok_or_else(|| wrong(format!("{option} takes a value")));
+            if option == "-o" {
+                output = Some(value()?.clone());
+            } else {
+                given.push((option, if takes_value(option) { Some(value()?) } else { None }));
             }
         }
-        if !given {
-            flags = Flags::near(&dir).map_err(|e| report(&[e]))?.unwrap_or_default();
+        // They say what the program is made of: the file does not add to it.
+        let whole = given.iter().any(|(option, _)| matches!(*option, "--with" | "--target"));
+        let mut flags = match whole {
+            true => Flags::default(),
+            false => Flags::near(&dir).map_err(|e| report(&[e]))?.unwrap_or_default(),
+        };
+        let mut named = Vec::new();
+        for (option, value) in given {
+            flags.set(option, value, Path::new(""), &mut named).map_err(|e| {
+                if e.starts_with("expected") { wrong(format!("unknown option {option}")) } else { report(&[e]) }
+            })?;
         }
         Ok(Options {
             modules: flags.modules().map_err(|e| report(&e))?,
             c: flags.c_files().map_err(|e| report(&e))?,
-            target: flags.target,
+            setup: flags.setup,
             dir,
             output,
         })
@@ -112,7 +124,7 @@ fn check(files: &[String]) -> ExitCode {
             Ok(options) => options,
             Err(code) => return code,
         };
-        return match jackc::build::check(&options.dir, options.modules, options.target) {
+        return match jackc::build::check(&options.dir, options.modules, &options.setup) {
             Ok(()) => ExitCode::SUCCESS,
             Err(errors) => report(&errors),
         };
@@ -139,16 +151,16 @@ fn check(files: &[String]) -> ExitCode {
 }
 
 fn build(args: &[String]) -> ExitCode {
-    let Options { dir, modules, c, output, target } = match Options::read(args) {
+    let Options { dir, modules, c, output, setup } = match Options::read(args) {
         Ok(options) => options,
         Err(code) => return code,
     };
     if let Some(file) = output.as_ref().filter(|o| o.ends_with(".elf")) {
-        if target != jackc::sema::ty::A72 {
+        if setup.target != jackc::sema::ty::A72 {
             eprintln!("{file}: an image needs --target qemu-a72");
             return ExitCode::from(2);
         }
-        let built = jackc::build::build_a72(&dir, modules, &c)
+        let built = jackc::build::build_image(&dir, modules, &c, &setup.build)
             .and_then(|image| std::fs::copy(&image.elf, file).map(|_| image.stack).map_err(|e| vec![e.to_string()]));
         return match built {
             Ok(stack) => {
@@ -158,7 +170,7 @@ fn build(args: &[String]) -> ExitCode {
             Err(errors) => report(&errors),
         };
     }
-    match jackc::build::to_c(&dir, modules, target) {
+    match jackc::build::to_c(&dir, modules, setup) {
         Ok(generated) => {
             if generated.linker_script.is_some() {
                 eprintln!("note: the stack, and assertions on @f.stack_size, are checked with -o FILE.elf only");
@@ -186,10 +198,10 @@ fn run(args: &[String]) -> ExitCode {
         Ok(options) => options,
         Err(code) => return code,
     };
-    if options.target != jackc::sema::ty::HOST {
+    if options.setup.target != jackc::sema::ty::HOST {
         eprintln!("running on QEMU: to stop it, press Ctrl-A, then X");
     }
-    match jackc::build::run_here(&options.dir, options.modules, &options.c, options.target) {
+    match jackc::build::run_here(&options.dir, options.modules, &options.c, &options.setup) {
         Ok(status) => ExitCode::from(status as u8),
         Err(errors) => report(&errors),
     }

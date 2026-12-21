@@ -100,19 +100,20 @@ pub struct BuildOutput {
     pub measured: Vec<String>,
 }
 
-/// Builds a program for a target: checks it, then generates C. The files
+/// Builds a program for a target, in a way: checks it, then generates C. The files
 /// are concatenated, so that spans are unique; each error names its file.
 /// `stack_sizes` is empty until the code exists; a second build with them
 /// checks the assertions on `@f.stack_size`. Without `generate`, the program
 /// is only checked.
 pub fn build_program(
     files: &[SourceFile],
-    target: ty::Target,
-    platform: cgen::Platform,
+    setup: &ty::Setup,
     stack_sizes: &HashMap<String, u64>,
     generate: bool,
 ) -> BuildOutput {
-    ty::set_target(target);
+    let platform = cgen::Platform::of(setup.target);
+    ty::set_target(setup.target);
+    ty::set_build(setup.build.clone());
     // The standard library comes first, and its files are read like the
     // program's.
     let target_modules = if platform == cgen::Platform::BareMetal { A72_MODULES } else { &[] };
@@ -164,6 +165,7 @@ pub fn build_program(
         }
     }
     ty::set_target(ty::REFERENCE);
+    ty::set_build(ty::Build::reference());
     // In the order of the files, one per place.
     diags.sort_by_key(|d| d.span.start);
     diags.dedup_by(|b, a| a.span == b.span && a.message == b.message);
@@ -212,15 +214,15 @@ impl Located {
 }
 
 /// The errors of a program, checked for a target.
-pub fn located_errors(files: &[SourceFile], target: ty::Target) -> Vec<Located> {
-    let platform = if target == ty::HOST { cgen::Platform::Host } else { cgen::Platform::BareMetal };
-    build_program(files, target, platform, &HashMap::new(), false).located
+pub fn located_errors(files: &[SourceFile], setup: &ty::Setup) -> Vec<Located> {
+    build_program(files, setup, &HashMap::new(), false).located
 }
 
 /// Checks a program. The root module is `main` when there is one, the first
 /// module otherwise.
 pub fn check_program(modules: Vec<ModuleInput>, diags: &mut Vec<Diagnostic>) -> Vec<Evaluated> {
     ty::set_target(ty::REFERENCE);
+    ty::set_build(ty::Build::reference());
     let mut all = Vec::new();
     for (name, text) in STD_MODULES {
         let ast = parse(text, 0, text.len(), Mode::Module, diags);
@@ -527,78 +529,128 @@ impl<'d> Checker<'d> {
 
     // ----------------------------------------------------------- collection
 
-    /// Collects every module's top-level names, and every type's body.
+    /// Collects every module's top-level names, and every type's body. A
+    /// `comptime if` or `comptime match` declares what its taken branch
+    /// does: its condition can use the names that do not depend on it.
     fn collect(&mut self) {
+        let mut waiting = Vec::new();
         for module in 0..self.modules.len() {
             let items = std::mem::take(&mut self.modules[module].ast.items);
             let snippet = self.modules[module].snippet;
-            let mut branches = HashMap::new();
-            self.collect_items(module, &items, snippet, None, &mut branches);
+            self.collect_items(module, &items, snippet, &mut waiting);
             self.modules[module].ast.items = items;
+        }
+        // One can wait for a name that another declares.
+        let mut progress = true;
+        while progress {
+            progress = false;
+            for (module, item) in std::mem::take(&mut waiting) {
+                match self.taken_branch(module, &item) {
+                    Some(taken) => {
+                        progress = true;
+                        self.collect_items(module, taken, false, &mut waiting);
+                    }
+                    None => waiting.push((module, item)),
+                }
+            }
+        }
+        for (module, item) in waiting {
+            self.report_undecided(module, &item);
+            // For fewer errors about the names it declares.
+            if let StmtKind::ComptimeIf { then, .. } = &item.kind {
+                self.collect_items(module, &then.items, false, &mut Vec::new());
+            }
         }
     }
 
-    /// `branch` identifies the `comptime if` branch the items are in, so that
-    /// the branches of one `comptime if` may declare the same names.
-    fn collect_items(
-        &mut self,
-        module: usize,
-        items: &[Stmt],
-        snippet: bool,
-        branch: Option<(usize, usize)>,
-        branches: &mut HashMap<String, Option<(usize, usize)>>,
-    ) {
-        for (index, item) in items.iter().enumerate() {
+    fn collect_items(&mut self, module: usize, items: &[Stmt], snippet: bool, waiting: &mut Vec<(usize, Stmt)>) {
+        for item in items {
             match &item.kind {
                 StmtKind::Decl(decl) => {
                     let hoisted =
                         !snippet || !matches!(decl.kind, DeclKind::Var { .. }) || decl.qualifiers.external.is_some();
                     if hoisted {
-                        self.declare(module, decl, branch, branches);
+                        self.declare(module, decl);
                     }
                 }
-                StmtKind::ComptimeIf { then, otherwise, .. } if !snippet => {
-                    let id = item.span.start;
-                    self.collect_items(module, &then.items, snippet, Some((id, 0)), branches);
-                    let mut next = otherwise.as_deref();
-                    let mut arm = 1;
-                    while let Some(stmt) = next {
-                        match &stmt.kind {
-                            StmtKind::ComptimeIf { then, otherwise, .. } => {
-                                self.collect_items(module, &then.items, snippet, Some((id, arm)), branches);
-                                next = otherwise.as_deref();
-                            }
-                            StmtKind::Block(block) => {
-                                self.collect_items(module, &block.items, snippet, Some((id, arm)), branches);
-                                next = None;
-                            }
-                            _ => next = None,
-                        }
-                        arm += 1;
-                    }
-                }
-                StmtKind::Match(m) if m.comptime && !snippet => {
-                    let id = item.span.start;
-                    for (arm, a) in m.arms.iter().enumerate() {
-                        if let ast::ArmBody::Block(block) = &a.body {
-                            self.collect_items(module, &block.items, snippet, Some((id, arm)), branches);
-                        }
-                    }
-                }
-                _ => {
-                    let _ = index;
-                }
+                // An `else`.
+                StmtKind::Block(block) if !snippet => self.collect_items(module, &block.items, snippet, waiting),
+                StmtKind::ComptimeIf { .. } if !snippet => waiting.push((module, item.clone())),
+                StmtKind::Match(m) if m.comptime && !snippet => waiting.push((module, item.clone())),
+                _ => {}
             }
         }
     }
 
-    fn declare(
-        &mut self,
-        module: usize,
-        decl: &Decl,
-        branch: Option<(usize, usize)>,
-        branches: &mut HashMap<String, Option<(usize, usize)>>,
-    ) {
+    /// The declarations of the branch that a module's `comptime if` or
+    /// `comptime match` takes; None when its condition is not known yet.
+    fn taken_branch<'a>(&mut self, module: usize, item: &'a Stmt) -> Option<&'a [Stmt]> {
+        let errors = self.diags.len();
+        let ctx = Ctx { module, ..Ctx::default() };
+        let taken = self.in_ctx(ctx, |c| match &item.kind {
+            StmtKind::ComptimeIf { condition, then, otherwise } => {
+                match c.comptime_eval(condition, Some(&Ty::Bool), "") {
+                    Const::Bool(true) => Some(&then.items[..]),
+                    Const::Bool(false) => Some(otherwise.as_deref().map_or(&[][..], std::slice::from_ref)),
+                    _ => None,
+                }
+            }
+            StmtKind::Match(m) => c.comptime_arm(m).map(|index| match &m.arms[index].body {
+                ast::ArmBody::Block(block) => &block.items[..],
+                _ => &[],
+            }),
+            _ => None,
+        });
+        self.diags.truncate(errors);
+        self.forget_evaluations();
+        taken
+    }
+
+    /// Why a condition at module level has no value.
+    fn report_undecided(&mut self, module: usize, item: &Stmt) {
+        let errors = self.diags.len();
+        let ctx = Ctx { module, ..Ctx::default() };
+        let span = self.in_ctx(ctx, |c| match &item.kind {
+            StmtKind::ComptimeIf { condition, .. } => {
+                c.comptime_condition(condition);
+                condition.span
+            }
+            StmtKind::Match(m) => {
+                c.value_of(&m.scrutinee, None);
+                c.comptime_arm(m);
+                m.scrutinee.span
+            }
+            _ => item.span,
+        });
+        if self.diags.len() == errors {
+            self.error(span, "the compiler cannot tell which declarations this chooses");
+        }
+        self.forget_evaluations();
+    }
+
+    /// Drops what an evaluation remembers: before every name is declared, it
+    /// may not hold.
+    fn forget_evaluations(&mut self) {
+        self.types.clear();
+        self.type_names.clear();
+        self.instances.clear();
+        self.tags.clear();
+        self.global_types.clear();
+        self.global_values.clear();
+        self.layouts.clear();
+        self.specializations.clear();
+        self.generic_errors.clear();
+        self.known_functions.clear();
+        self.caught.clear();
+        self.tracked.clear();
+        self.failures.clear();
+        self.evaluated.clear();
+        self.measured.clear();
+        self.stdout_use = None;
+        self.flow = flow::Flow::default();
+    }
+
+    fn declare(&mut self, module: usize, decl: &Decl) {
         let id = self.decls.len();
         self.decls.push(DeclEntry { module, decl: decl.clone(), owner: None, snippet_body: false });
         let (name, item) = match &decl.kind {
@@ -637,17 +689,12 @@ impl<'d> Checker<'d> {
         if module > 0 && ty::is_language_name(&name.name) {
             self.error(name.span, format!("`{}` is provided by the language", name.name));
         }
-        match branches.get(&name.name) {
-            Some(previous) if previous.is_some() && branch.is_some() && previous.unwrap().0 == branch.unwrap().0 => {}
-            Some(_) => {
-                let at = self.declared_at(module, &name.name);
-                self.error(name.span, format!("`{}` is already declared in this module{at}", name.name));
-                return;
-            }
-            None => {}
+        if self.items[module].contains_key(&name.name) {
+            let at = self.declared_at(module, &name.name);
+            self.error(name.span, format!("`{}` is already declared in this module{at}", name.name));
+            return;
         }
-        branches.insert(name.name.clone(), branch);
-        self.items[module].entry(name.name.clone()).or_insert(item);
+        self.items[module].insert(name.name.clone(), item);
         self.collect_body(id);
     }
 

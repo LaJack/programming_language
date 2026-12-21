@@ -1,0 +1,62 @@
+// Declarations chosen at compile time: only the taken branch exists
+import host;
+import chip;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+// Reads what another comptime if declares, further down and in another module
+comptime if (level > 1 && chip.lanes == 4) {
+    comptime str speed = "fast";
+    struct Buffer {
+        u8[16] bytes;
+    }
+} else {
+    comptime str speed = "slow";
+    struct Buffer {
+        u8[4] bytes;
+    }
+}
+
+comptime if (@build.checked) {
+    comptime u32 level = 2;
+} else {
+    comptime u32 level = 1;
+}
+
+comptime match (level) {
+    1 => {
+        u32 scaled(u32 x) {
+            return x;
+        }
+    },
+    2 => {
+        u32 scaled(u32 x) {
+            return x * factor;
+        }
+        comptime if (@usize.size == 8) {
+            comptime u32 factor = 10;
+        } else {
+            comptime u32 factor = missing_name;
+        }
+    },
+    else => {
+        comptime panic("no such level");
+    },
+}
+
+// Not taken: it declares nothing, and its errors are not looked at
+comptime if (@build.has_option("never")) {
+    import no_such_module;
+    u32 scaled(u32 x) {
+        return no_such_name;
+    }
+    interrupt(1) void handler() {
+    }
+}
+
+never main() {
+    std.io.stdout.print(f"{speed} {@Buffer.size} {level} {scaled(7)} {chip.lanes} {chip.name()}\n");
+    host.exit(0);
+}

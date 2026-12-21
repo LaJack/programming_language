@@ -56,6 +56,12 @@ pub enum Platform {
     BareMetal,
 }
 
+impl Platform {
+    pub fn of(target: super::ty::Target) -> Platform {
+        if target == super::ty::HOST { Platform::Host } else { Platform::BareMetal }
+    }
+}
+
 /// A C function the program declares, for the stack analysis.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct External {
@@ -234,8 +240,8 @@ impl Checker<'_> {
     pub fn generate(&mut self, platform: Platform) -> Option<(String, Option<String>)> {
         let mut g = Gen {
             platform,
-            checked: super::ty::REFERENCE_CHECKED,
-            assertions: super::ty::REFERENCE_ASSERTIONS,
+            checked: super::ty::build().checked,
+            assertions: super::ty::build().assertions,
             blobs: BTreeSet::new(),
             protos: String::new(),
             functions: String::new(),

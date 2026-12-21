@@ -1,31 +1,40 @@
-//! What goes into a program besides its directory: the options of the command
-//! line, or those a `jack.flags` file keeps for the programs under it.
+//! What goes into a program besides its directory, and how it is built: the
+//! options of the command line, and those a `jack.flags` file keeps for the
+//! programs under it.
 //!
-//! `jack.flags` has one option a line, `--with PATH` or `--target NAME`, and
-//! comments after `#`. Its paths are relative to its own directory.
-//! `--examples` says that each file there is an example of the reference, on
-//! its own.
+//! `jack.flags` has one option a line, as on the command line, and comments
+//! after `#`. Its paths are relative to its own directory. `--examples` says
+//! that each file there is an example of the reference, on its own.
 
 use std::path::{Path, PathBuf};
 
 use crate::build::{c_files, modules, target};
 use crate::sema::SourceFile;
-use crate::sema::ty::{self, Target};
+use crate::sema::ty::{self, Build, Setup};
+use crate::token::KEYWORDS;
 
 pub const FLAGS: &str = "jack.flags";
+
+const EXPECTED: &str = "--with PATH, --target NAME, --option NAME=VALUE, --checked, --unchecked, --assertions, \
+                        --no-assertions, --comptime-limit N or --examples";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Flags {
     /// Directories, or single `.jack` and `.c` files.
     pub with: Vec<PathBuf>,
-    pub target: Target,
+    pub setup: Setup,
     pub examples: bool,
 }
 
 impl Default for Flags {
     fn default() -> Flags {
-        Flags { with: Vec::new(), target: ty::HOST, examples: false }
+        Flags { with: Vec::new(), setup: ty::HOST.into(), examples: false }
     }
+}
+
+/// Whether an option is followed by a value.
+pub fn takes_value(option: &str) -> bool {
+    matches!(option, "--with" | "--target" | "--option" | "--comptime-limit")
 }
 
 impl Flags {
@@ -44,22 +53,69 @@ impl Flags {
 
     fn parse(text: &str, dir: &Path) -> Result<Flags, String> {
         let mut flags = Flags::default();
+        let mut named = Vec::new();
         for (i, line) in text.lines().enumerate() {
-            let line = line.split('#').next().unwrap_or_default().trim();
-            let (option, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
-            let value = value.trim();
-            match option {
-                "" => {}
-                "--with" if !value.is_empty() => flags.with.push(normal(&dir.join(value))),
-                "--target" => {
-                    flags.target =
-                        target(value).ok_or_else(|| format!("{}: unknown target {value}: host or qemu-a72", i + 1))?;
-                }
-                "--examples" if value.is_empty() => flags.examples = true,
-                _ => return Err(format!("{}: expected --with PATH, --target NAME or --examples", i + 1)),
+            let line = without_comment(line).trim();
+            if line.is_empty() {
+                continue;
             }
+            let (option, value) = line.split_once(char::is_whitespace).unwrap_or((line, ""));
+            let at = |e: String| format!("{}: {e}", i + 1);
+            if option == "--examples" && value.is_empty() {
+                flags.examples = true;
+                continue;
+            }
+            let value = value.trim();
+            let value = (!value.is_empty()).then_some(value);
+            flags.set(option, value, dir, &mut named).map_err(at)?;
         }
         Ok(flags)
+    }
+
+    /// Sets one option. `named` has the build options that the same file, or
+    /// the command line, gives: each is given once, but the command line's
+    /// replace those of the file.
+    pub fn set(
+        &mut self,
+        option: &str,
+        value: Option<&str>,
+        dir: &Path,
+        named: &mut Vec<String>,
+    ) -> Result<(), String> {
+        let build = &mut self.setup.build;
+        match (option, value) {
+            ("--with", Some(path)) => self.with.push(normal(&dir.join(path))),
+            ("--target", Some(name)) => {
+                self.setup.target = target(name).ok_or_else(|| format!("unknown target {name}: host or qemu-a72"))?;
+            }
+            ("--option", Some(text)) => {
+                let (name, value) = text.split_once('=').unwrap_or((text, "true"));
+                let (name, value) = (name.trim(), value.trim());
+                if !is_name(name) {
+                    return Err(format!("--option {name}: an option's name is written like a variable's"));
+                }
+                if named.iter().any(|n| n == name) {
+                    return Err(format!("--option {name} is given twice"));
+                }
+                named.push(name.to_string());
+                build.options.retain(|(n, _)| n != name);
+                build.options.push((name.to_string(), Build::read_option(value)));
+            }
+            ("--checked" | "--unchecked", None) => build.checked = option == "--checked",
+            ("--assertions" | "--no-assertions", None) => build.assertions = option == "--assertions",
+            ("--comptime-limit", Some(text)) => {
+                // `@build.comptime_limit` is a usize, on every target.
+                let limit = text.replace('_', "").parse::<u32>().ok().filter(|n| *n > 0);
+                build.comptime_limit = limit
+                    .ok_or_else(|| format!("--comptime-limit {text}: expected a number of calls, above 0"))?
+                    .into();
+            }
+            ("--checked" | "--unchecked" | "--assertions" | "--no-assertions", Some(_)) => {
+                return Err(format!("{option} takes no value"));
+            }
+            _ => return Err(format!("expected {EXPECTED}")),
+        }
+        Ok(())
     }
 
     /// The modules that `--with` adds.
@@ -93,6 +149,25 @@ impl Flags {
     }
 }
 
+/// A line up to its comment; a `#` inside quotes is text.
+fn without_comment(line: &str) -> &str {
+    let mut quoted = false;
+    for (i, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' if !quoted => return &line[..i],
+            _ => {}
+        }
+    }
+    line
+}
+
+/// Whether `@build.options.` can be followed by this name.
+fn is_name(name: &str) -> bool {
+    let start = |c: char| c.is_ascii_alphabetic() || c == '_';
+    name.starts_with(start) && name.chars().all(|c| start(c) || c.is_ascii_digit()) && !KEYWORDS.contains(&name)
+}
+
 /// A path without `.` and `..`, as errors show it.
 fn normal(path: &Path) -> PathBuf {
     use std::path::Component;
@@ -118,14 +193,55 @@ pub fn program_of(file: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sema::ty::Const;
 
     #[test]
     fn flags() {
         let dir = Path::new("/a/b");
         let flags = Flags::parse("# a board\n--with ../boards/x\n--with y.jack # one\n\n--target qemu-a72\n", dir);
         let with = vec![PathBuf::from("/a/boards/x"), PathBuf::from("/a/b/y.jack")];
-        assert_eq!(flags, Ok(Flags { with, target: ty::A72, examples: false }));
-        assert_eq!(Flags::parse("--with\n", dir).unwrap_err(), "1: expected --with PATH, --target NAME or --examples");
+        assert_eq!(flags, Ok(Flags { with, setup: ty::A72.into(), examples: false }));
+        assert!(Flags::parse("--with\n", dir).unwrap_err().starts_with("1: expected --with PATH"));
         assert!(Flags::parse("\n--target z80", dir).unwrap_err().starts_with("2: unknown target z80"));
+    }
+    #[test]
+    fn build_options() {
+        let parse = |text: &str| Flags::parse(text, Path::new("/a")).map(|f| f.setup.build);
+        let build = parse(
+            "--option board=lx2160a\n--option version = 0x10 # sixteen\n--option trace\n--option low=-1\n\
+             --option name=\"12 # not a comment\"\n--option empty=\n--unchecked\n--no-assertions\n--comptime-limit 5_000",
+        )
+        .unwrap();
+        let text = |t: &str| Const::Str(t.into());
+        assert_eq!(build.option("board"), Some(&text("lx2160a")));
+        assert_eq!(build.option("version"), Some(&Const::Int(16)));
+        assert_eq!(build.option("trace"), Some(&Const::Bool(true)));
+        assert_eq!(build.option("low"), Some(&Const::Int(-1)));
+        assert_eq!(build.option("name"), Some(&text("12 # not a comment")));
+        assert_eq!(build.option("empty"), Some(&text("")));
+        assert_eq!((build.checked, build.assertions, build.comptime_limit), (false, false, 5000));
+        for (wrong, message) in [
+            ("--option a=1\n--option a=2", "2: --option a is given twice"),
+            ("--option 2x=1", "written like a variable's"),
+            ("--option in=1", "written like a variable's"),
+            ("--unchecked yes", "--unchecked takes no value"),
+            ("--comptime-limit 0", "expected a number of calls"),
+            ("--option", "expected --with PATH"),
+        ] {
+            assert!(parse(wrong).unwrap_err().contains(message), "{wrong}");
+        }
+    }
+
+    /// The command line's options replace those of the file.
+    #[test]
+    fn options_over_a_file() {
+        let mut flags = Flags::parse("--option board=a\n--option level=1\n--unchecked", Path::new("/a")).unwrap();
+        let mut named = Vec::new();
+        for (option, value) in [("--option", Some("board=b")), ("--checked", None)] {
+            flags.set(option, value, Path::new(""), &mut named).unwrap();
+        }
+        let build = flags.setup.build;
+        assert_eq!(build.options, [("level".into(), Const::Int(1)), ("board".into(), Const::Str(b"b".to_vec()))]);
+        assert!(build.checked);
     }
 }

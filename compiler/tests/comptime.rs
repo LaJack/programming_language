@@ -310,3 +310,20 @@ fn bytes_and_text() {
         "does not fit in one",
     );
 }
+
+/// At module level, a `comptime if` declares what its taken branch does.
+#[test]
+fn conditional_declarations() {
+    let program = |items: &str| format!("{items} never main() {{ loop {{ }} }}");
+    module_ok(&program(
+        "comptime if (false) { u32 a = 1; } else { u8 a = 2; } comptime if (@a.type.size == 1) { u8 b = a; }",
+    ));
+    let rejects = |items: &str, needle: &str| rejects_in(&program(items), false, needle);
+    // A name of the other branch does not exist.
+    module_ok(&program("comptime if (false) { u32 a = 1; } u8 a = 2; assert(@a.type.size == 1);"));
+    rejects("u32 a = 1; comptime if (true) { u32 a = 2; }", "`a` is already declared in this module");
+    rejects("mut u32 n = 0; comptime if (n == 0) { u32 a = 2; }", "n is not known at compile time");
+    rejects("comptime if (true) { comptime panic(\"stop\"); }", "comptime panic: stop");
+    rejects("comptime if (3) { u32 a = 2; }", "integers do not convert to bool");
+    module_ok(&program("comptime if (false) { comptime panic(\"stop\"); u32 a = true; }"));
+}

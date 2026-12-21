@@ -936,7 +936,7 @@ impl Checker<'_> {
     }
 
     /// The value of a `comptime if` condition, when it is known.
-    fn comptime_condition(&mut self, condition: &ast::Expr) -> Option<bool> {
+    pub fn comptime_condition(&mut self, condition: &ast::Expr) -> Option<bool> {
         self.expect(condition, &Ty::Bool);
         match self.comptime_eval(condition, Some(&Ty::Bool), "") {
             Const::Bool(b) => Some(b),

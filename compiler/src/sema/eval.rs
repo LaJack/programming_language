@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use super::expr::{MATH, Val};
 use super::resolve::int_value;
-use super::ty::{COMPTIME_LIMIT, Const, Ty, TypeId};
+use super::ty::{Const, Ty, TypeId, build};
 use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
 use crate::ast::{
     self, ArmBody, BinaryOp, Block, CatchHandler, DeclKind, Expr, ExprKind, Match, Pattern, Stmt, StmtKind, UnaryOp,
@@ -286,8 +286,9 @@ impl Checker<'_> {
     /// A step of an evaluation: a call or a loop iteration.
     fn step(&mut self, span: Span) -> R<()> {
         self.steps += 1;
-        if self.steps > COMPTIME_LIMIT {
-            let message = format!("the evaluation passes @build.comptime_limit, {COMPTIME_LIMIT} calls and iterations");
+        let limit = build().comptime_limit;
+        if self.steps > limit {
+            let message = format!("the evaluation passes @build.comptime_limit, {limit} calls and iterations");
             return Err(self.fail_error(message, span));
         }
         Ok(())
@@ -1410,7 +1411,7 @@ impl Checker<'_> {
             Const::Symbol(s) if &*s == "@build.has_option" => {
                 let [arg] = args else { return Err(Stop::Unknown) };
                 let Const::Str(name) = self.eval(arg, Some(&Ty::Str), mode)?.value else { return Err(Stop::Unknown) };
-                let defined = super::ty::reference_option(&String::from_utf8_lossy(&name)).is_some();
+                let defined = build().option(&String::from_utf8_lossy(&name)).is_some();
                 Ok(Tv::new(Const::Bool(defined), Ty::Bool))
             }
             Const::Type(_) => {
@@ -1923,7 +1924,7 @@ impl Checker<'_> {
                 else {
                     return Err(Stop::Unknown);
                 };
-                if high - low > COMPTIME_LIMIT as i128 {
+                if high - low > build().comptime_limit as i128 {
                     return Err(self.fail_error("the evaluation passes @build.comptime_limit".into(), span));
                 }
                 (low..high).map(|i| Tv::new(Const::Int(i), declared.clone())).collect()

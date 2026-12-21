@@ -4,10 +4,7 @@
 use std::rc::Rc;
 
 use super::expr::{Val, path_of};
-use super::ty::{
-    Access, COMPTIME_LIMIT, Const, Desc, REFERENCE_ASSERTIONS, REFERENCE_CHECKED, REFERENCE_SOFT_FLOAT, Ty, TypeId,
-    reference_option,
-};
+use super::ty::{Access, Const, Desc, Ty, TypeId, build};
 use super::{Checker, DeclId, TypeKind, decl_name, decl_params};
 use crate::ast::{self, Annotation, DeclKind, Expr, ExprKind};
 
@@ -85,18 +82,30 @@ impl Checker<'_> {
                 }
             },
             Desc::Build => match name {
-                "checked" => Val::Const(Ty::Bool, Const::Bool(REFERENCE_CHECKED)),
-                "assertions" => Val::Const(Ty::Bool, Const::Bool(REFERENCE_ASSERTIONS)),
-                "soft_float" => Val::Const(Ty::Bool, Const::Bool(REFERENCE_SOFT_FLOAT)),
-                "comptime_limit" => Val::Const(Ty::usize(), Const::Int(COMPTIME_LIMIT as i128)),
+                "checked" => Val::Const(Ty::Bool, Const::Bool(build().checked)),
+                "assertions" => Val::Const(Ty::Bool, Const::Bool(build().assertions)),
+                // No build has software floating point yet.
+                "soft_float" => Val::Const(Ty::Bool, Const::Bool(false)),
+                "comptime_limit" => Val::Const(Ty::usize(), Const::Int(build().comptime_limit as i128)),
                 "options" => desc(Desc::Options),
                 "has_option" => Val::Const(Ty::Unknown, Const::Symbol("@build.has_option".into())),
                 _ => self.no_description_member("the build", member),
             },
-            Desc::Options => match reference_option(name) {
-                Some((ty, value)) => Val::Const(ty, value),
+            Desc::Options => match build().option(name) {
+                Some(value) => {
+                    let ty = match value {
+                        Const::Bool(_) => Ty::Bool,
+                        Const::Int(_) => Ty::IntLiteral,
+                        _ => Ty::Str,
+                    };
+                    Val::Const(ty, value.clone())
+                }
                 None => {
-                    self.error(member.span, format!("the build defines no option {name}"));
+                    let build = build();
+                    let names = build.options.iter().map(|(n, _)| n.as_str());
+                    let hint = super::hints::closest(name, names)
+                        .map_or(String::new(), |close| format!(": did you mean `{close}`?"));
+                    self.error(member.span, format!("the build defines no option {name}{hint}"));
                     Val::Unknown
                 }
             },

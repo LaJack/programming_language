@@ -1,0 +1,11 @@
+comptime if (@target.arch == std.target.Arch.host) {
+    public comptime u32 lanes = 4;
+    public str name() {
+        return "host";
+    }
+} else {
+    public comptime u32 lanes = 1;
+    public str name() {
+        return "chip";
+    }
+}

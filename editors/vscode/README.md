@@ -32,6 +32,10 @@ paths relative to that file:
 --target qemu-a72
 ```
 
+It also takes the options of the build, such as `--option version=12`, which the
+program reads as `@build.options.version`, and `--unchecked`. `jackc` without
+arguments lists them.
+
 A library's file is checked in a program that uses it. Without one, only its
 syntax is checked.
 

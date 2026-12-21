@@ -1031,7 +1031,7 @@ impl Checker<'_> {
                 }
                 let value = match args.first().map(|a| self.comptime_eval(a, Some(&Ty::Str), "")) {
                     Some(Const::Str(name)) => {
-                        Const::Bool(ty::reference_option(&String::from_utf8_lossy(&name)).is_some())
+                        Const::Bool(ty::build().option(&String::from_utf8_lossy(&name)).is_some())
                     }
                     _ => Const::Unknown,
                 };

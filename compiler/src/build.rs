@@ -5,8 +5,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::sema::cgen::{Platform, StackFacts};
-use crate::sema::ty::{self, Target};
+use crate::sema::cgen::StackFacts;
+use crate::sema::ty::{self, Build, Setup, Target};
 use crate::sema::{SourceFile, build_program};
 use crate::stack::{Bounds, Code, elf_symbol};
 
@@ -65,25 +65,20 @@ pub struct Generated {
 }
 
 /// Compiles the program in `dir` to C.
-pub fn to_c(dir: &Path, extra: Vec<SourceFile>, target: Target) -> Result<Generated, Vec<String>> {
+pub fn to_c(dir: &Path, extra: Vec<SourceFile>, setup: impl Into<Setup>) -> Result<Generated, Vec<String>> {
     let mut files = sources(dir)?;
     files.extend(extra);
-    files_to_c(&files, target)
+    files_to_c(&files, setup)
 }
 
 /// Compiles a program's files to C.
-pub fn files_to_c(files: &[SourceFile], target: Target) -> Result<Generated, Vec<String>> {
-    generate(files, target, &HashMap::new())
+pub fn files_to_c(files: &[SourceFile], setup: impl Into<Setup>) -> Result<Generated, Vec<String>> {
+    generate(files, &setup.into(), &HashMap::new())
 }
 
-fn generate(
-    files: &[SourceFile],
-    target: Target,
-    stack_sizes: &HashMap<String, u64>,
-) -> Result<Generated, Vec<String>> {
-    let platform = if target == ty::HOST { Platform::Host } else { Platform::BareMetal };
+fn generate(files: &[SourceFile], setup: &Setup, stack_sizes: &HashMap<String, u64>) -> Result<Generated, Vec<String>> {
     distinct(files)?;
-    let output = build_program(files, target, platform, stack_sizes, true);
+    let output = build_program(files, setup, stack_sizes, true);
     match output.c {
         Some(c) if output.errors.is_empty() => Ok(Generated {
             c,
@@ -106,18 +101,17 @@ pub fn distinct(files: &[SourceFile]) -> Result<(), Vec<String>> {
 }
 
 /// Checks the program in `dir`, without generating anything.
-pub fn check(dir: &Path, extra: Vec<SourceFile>, target: Target) -> Result<(), Vec<String>> {
-    let platform = if target == ty::HOST { Platform::Host } else { Platform::BareMetal };
+pub fn check(dir: &Path, extra: Vec<SourceFile>, setup: &Setup) -> Result<(), Vec<String>> {
     let mut files = sources(dir)?;
     files.extend(extra);
     distinct(&files)?;
-    let errors = build_program(&files, target, platform, &HashMap::new(), false).errors;
+    let errors = build_program(&files, setup, &HashMap::new(), false).errors;
     if errors.is_empty() { Ok(()) } else { Err(errors) }
 }
 
 /// The errors of a program given as files, checked for this computer.
 pub fn errors_of(files: &[SourceFile]) -> Vec<String> {
-    build_program(files, ty::HOST, Platform::Host, &HashMap::new(), false).errors
+    build_program(files, &ty::HOST.into(), &HashMap::new(), false).errors
 }
 
 /// A fresh directory for a build's files.
@@ -148,9 +142,20 @@ pub struct Image {
 /// them with the generated linker script. The stack's worst case is computed
 /// on the code clang gives, and must fit in its region.
 pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Result<Image, Vec<String>> {
+    build_image(dir, extra, extra_c, &Build::default())
+}
+
+/// The same, built another way.
+pub fn build_image(
+    dir: &Path,
+    extra: Vec<SourceFile>,
+    extra_c: &[PathBuf],
+    build: &Build,
+) -> Result<Image, Vec<String>> {
+    let setup = Setup { target: ty::A72, build: build.clone() };
     let mut files = sources(dir)?;
     files.extend(extra);
-    let generated = files_to_c(&files, ty::A72)?;
+    let generated = generate(&files, &setup, &HashMap::new())?;
     let work = work_dir()?;
     let write = |path: &Path, text: &str| std::fs::write(path, text).map_err(|e| vec![e.to_string()]);
     let read = |path: &Path| std::fs::read_to_string(path).map_err(|e| vec![format!("{}: {e}", path.display())]);
@@ -200,7 +205,7 @@ pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Res
         for name in &generated.measured {
             sizes.insert(name.clone(), bounds.of(name).map_err(|e| vec![e])?);
         }
-        generate(&files, ty::A72, &sizes)?;
+        generate(&files, &setup, &sizes)?;
     }
     let elf = work.join("program.elf");
     tool(Command::new("ld.lld").arg("-T").arg(&script).arg("-o").arg(&elf).args(&objects), "ld.lld")?;
@@ -266,7 +271,12 @@ pub fn c_files(dir: &Path) -> Result<Vec<PathBuf>, Vec<String>> {
 /// Builds a program's files for this computer, with its C files, and runs
 /// it.
 pub fn run_host_files(files: &[SourceFile], c_files: &[PathBuf]) -> Result<Run, Vec<String>> {
-    let binary = build_host_files(files, c_files)?;
+    run_host_built(files, c_files, &Build::default())
+}
+
+/// The same, built another way.
+pub fn run_host_built(files: &[SourceFile], c_files: &[PathBuf], build: &Build) -> Result<Run, Vec<String>> {
+    let binary = build_host_files(files, c_files, build)?;
     let run = Command::new(&binary).output().map_err(|e| vec![e.to_string()])?;
     let _ = std::fs::remove_dir_all(binary.parent().unwrap());
     Ok(Run { stdout: run.stdout, status: run.status.code().unwrap_or(-1) })
@@ -274,8 +284,8 @@ pub fn run_host_files(files: &[SourceFile], c_files: &[PathBuf]) -> Result<Run, 
 
 /// Builds a program's files for this computer, with its C files: the
 /// program, alone in a directory of its own.
-fn build_host_files(files: &[SourceFile], c_files: &[PathBuf]) -> Result<PathBuf, Vec<String>> {
-    let c = files_to_c(files, ty::HOST)?.c;
+fn build_host_files(files: &[SourceFile], c_files: &[PathBuf], build: &Build) -> Result<PathBuf, Vec<String>> {
+    let c = files_to_c(files, Setup { target: ty::HOST, build: build.clone() })?.c;
     let work = work_dir()?;
     let source = work.join("program.c");
     let binary = work.join("program");
@@ -299,16 +309,16 @@ fn build_host_files(files: &[SourceFile], c_files: &[PathBuf]) -> Result<PathBuf
 
 /// Builds the program in `dir` and runs it in this terminal: on this
 /// computer, or on QEMU. Returns its exit status.
-pub fn run_here(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf], target: Target) -> Result<i32, Vec<String>> {
-    let (mut command, work) = if target == ty::HOST {
+pub fn run_here(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf], setup: &Setup) -> Result<i32, Vec<String>> {
+    let (mut command, work) = if setup.target == ty::HOST {
         let mut files = sources(dir)?;
         files.extend(extra);
         let mut c = c_files(dir)?;
         c.extend(extra_c.iter().cloned());
-        let binary = build_host_files(&files, &c)?;
+        let binary = build_host_files(&files, &c, &setup.build)?;
         (Command::new(&binary), binary)
     } else {
-        let image = build_a72(dir, extra, extra_c)?;
+        let image = build_image(dir, extra, extra_c, &setup.build)?;
         let mut qemu = Command::new("qemu-system-aarch64");
         qemu.args(QEMU_MACHINE).args(["-display", "none"]).args(QEMU_OUTPUT).arg("-kernel").arg(&image.elf);
         (qemu, image.elf)

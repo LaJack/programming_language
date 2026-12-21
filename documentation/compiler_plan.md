@@ -521,10 +521,20 @@ From `compiler/`:
   - A placeholder known at compile time is now part of the text around it in
     the program: fewer calls, and no formatting code when all are known.
   - The tag of a plain union is an enum named `Command.tag` (`tag_enum`).
+- **Build options** (2026-12-21): `--option NAME=VALUE`, `--unchecked`,
+  `--no-assertions` and `--comptime-limit N`, on the command or in jack.flags,
+  whose options the command's replace.
+  - `ty::Build` holds what `@build` describes, `ty::Setup` that and the target.
+    `Flags::set` reads an option for the file and the command alike. The
+    reference's examples have their own build, `Build::reference`.
+  - An option that is not defined was the reference's in every program.
+  - Found on the way: at module level, every branch of a `comptime if` was
+    declared, and the first one used. `Checker::collect` now declares the
+    branch that is taken, once the names its condition uses are known.
+  - tests/options.rs runs the command.
 - **Known gaps**, from the same audit:
   - Language: `float(E, M)` other than `f16`, `f32` and `f64`.
-  - Builds: nothing sets `@build.options`, `checked`, `assertions`,
-    `soft_float` or `comptime_limit`; C objects and libraries cannot be
+  - Builds: `soft_float` is always false; C objects and libraries cannot be
     linked; the linker's own message says that a program does not fit in its
     region.
   - Targets: Cortex-M and RISC-V, for later.

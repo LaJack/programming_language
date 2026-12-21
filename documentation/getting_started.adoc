@@ -114,6 +114,32 @@ The paths start from the directory of the file. The compiler uses the nearest
 `jack.flags`, unless the command itself has a `--with` or a `--target`: then it
 uses only what the command says, as in the second command above.
 
+Two more kinds of options say how the program is built. `--option NAME=VALUE`
+gives the program a value from outside, such as the version of a release. The
+program reads it as `@build.options.NAME`:
+
+----
+--option version=12
+--option name=greenhouse
+--option trace
+----
+
+Here `version` is an integer, `name` is text, and `trace` is `true`, since it
+has no value. A program can also ask whether an option exists, with
+`@build.has_option("trace")`, and choose its declarations with `comptime if`.
+
+A build has checks by default: an overflow, a division by zero or a false
+assertion stops the program with a message. `--unchecked` removes the checks of
+arithmetic, and `--no-assertions` removes the assertions.
+
+These options can be on the command too. They are then added to those of the
+file, and replace the ones with the same name:
+
+[source,console]
+----
+$ jackc run . --option version=13 --unchecked
+----
+
 === In VS Code
 
 The extension in `editors/vscode` colours Jack code, underlines the compiler's

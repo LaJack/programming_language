@@ -303,7 +303,7 @@ impl<W: Write> Server<W> {
         }
         self.programs.insert(dir.to_path_buf(), files.iter().map(|f| PathBuf::from(&f.path)).collect());
         let mut out: Errors = BTreeMap::new();
-        for mut error in located_errors(&files, flags.target) {
+        for mut error in located_errors(&files, &flags.setup) {
             // The standard library is in the compiler: no file to show.
             if !Path::new(&error.path).is_absolute() {
                 error = Located::start(&main, format!("in {}: {}", error.path, error.message));

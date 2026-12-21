@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::build::{c_files, modules, target};
+use crate::link::is_object;
 use crate::sema::SourceFile;
 use crate::sema::ty::{self, Build, Setup};
 use crate::token::KEYWORDS;
@@ -20,7 +21,7 @@ const EXPECTED: &str = "--with PATH, --target NAME, --option NAME=VALUE, --check
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Flags {
-    /// Directories, or single `.jack` and `.c` files.
+    /// Directories, or single files: Jack, C, objects and libraries.
     pub with: Vec<PathBuf>,
     pub setup: Setup,
     pub examples: bool,
@@ -128,25 +129,31 @@ impl Flags {
                 let text = std::fs::read_to_string(path).map_err(|e| vec![format!("{}: {e}", path.display())])?;
                 let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
                 files.push(SourceFile { name, path: path.display().to_string(), text });
-            } else if !path.extension().is_some_and(|e| e == "c") || !path.exists() {
-                return Err(vec![format!("{}: --with takes a directory, a .jack or a .c file", path.display())]);
+            } else if !is_c(path) || !path.exists() {
+                let what = "a directory, or a .jack, .c, .o or .a file";
+                return Err(vec![format!("{}: --with takes {what}", path.display())]);
             }
         }
         Ok(files)
     }
 
-    /// The C files that `--with` adds.
+    /// The C files that `--with` adds, with the objects and the libraries of
+    /// C code: those are listed one by one, a directory only has sources.
     pub fn c_files(&self) -> Result<Vec<PathBuf>, Vec<String>> {
         let mut files = Vec::new();
         for path in &self.with {
             if path.is_dir() {
                 files.extend(c_files(path)?);
-            } else if path.extension().is_some_and(|e| e == "c") {
+            } else if is_c(path) {
                 files.push(path.clone());
             }
         }
         Ok(files)
     }
+}
+
+fn is_c(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "c") || is_object(path)
 }
 
 /// A line up to its comment; a `#` inside quotes is text.

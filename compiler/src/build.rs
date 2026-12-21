@@ -8,7 +8,8 @@ use std::process::Command;
 use crate::sema::cgen::StackFacts;
 use crate::sema::ty::{self, Build, Setup, Target};
 use crate::sema::{SourceFile, build_program};
-use crate::stack::{Bounds, Code, elf_symbol};
+use crate::stack::{Bounds, Code};
+use crate::{link, link::is_object};
 
 pub fn target(name: &str) -> Option<Target> {
     match name {
@@ -138,7 +139,8 @@ pub struct Image {
 }
 
 /// Builds the program in `dir` for QEMU's Cortex-A72: clang compiles the
-/// generated C, the program's own C files and `extra_c`, and ld.lld links
+/// generated C, the program's own C files and those of `extra_c`, which has
+/// objects and libraries too, and ld.lld links
 /// them with the generated linker script. The stack's worst case is computed
 /// on the code clang gives, and must fit in its region.
 pub fn build_a72(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf]) -> Result<Image, Vec<String>> {
@@ -153,6 +155,8 @@ pub fn build_image(
     build: &Build,
 ) -> Result<Image, Vec<String>> {
     let setup = Setup { target: ty::A72, build: build.clone() };
+    let (given, extra_c): (Vec<_>, Vec<_>) = extra_c.iter().cloned().partition(|file| is_object(file));
+    link::check_objects(&given, ty::A72)?;
     let mut files = sources(dir)?;
     files.extend(extra);
     let generated = generate(&files, &setup, &HashMap::new())?;
@@ -181,7 +185,7 @@ pub fn build_image(
         "-S",
     ];
     let mut all_c = vec![c];
-    all_c.extend(extra_c.iter().cloned());
+    all_c.extend(extra_c);
     all_c.extend(c_files(dir)?);
     let mut objects = Vec::new();
     let mut code = Code::default();
@@ -208,20 +212,8 @@ pub fn build_image(
         generate(&files, &setup, &sizes)?;
     }
     let elf = work.join("program.elf");
-    tool(Command::new("ld.lld").arg("-T").arg(&script).arg("-o").arg(&elf).args(&objects), "ld.lld")?;
-    let image = std::fs::read(&elf).map_err(|e| vec![e.to_string()])?;
-    let (region, origin, available) = &facts.region;
-    let Some(floor) = elf_symbol(&image, "__stack_floor") else {
-        return Err(vec!["the image has no __stack_floor".into()]);
-    };
-    // What the region holds below the stack; nothing when it holds only it.
-    let used = floor.saturating_sub(*origin);
-    if used + stack > *available {
-        let needed = used + stack;
-        return Err(vec![format!(
-            "{region}: {needed} bytes needed, {available} available (code and globals {used}, stack {stack})"
-        )]);
-    }
+    objects.extend(given);
+    link::link(&script, &elf, &objects, facts, stack)?;
     Ok(Image { elf, stack })
 }
 
@@ -290,6 +282,8 @@ fn build_host_files(files: &[SourceFile], c_files: &[PathBuf], build: &Build) ->
     let source = work.join("program.c");
     let binary = work.join("program");
     std::fs::write(&source, c).map_err(|e| vec![e.to_string()])?;
+    let (objects, c_files): (Vec<_>, Vec<_>) = c_files.iter().cloned().partition(|file| is_object(file));
+    link::check_objects(&objects, ty::HOST)?;
     let compiled = Command::new("clang")
         .args(["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"])
         // The generated C says how each address is aligned: here, it is
@@ -298,10 +292,17 @@ fn build_host_files(files: &[SourceFile], c_files: &[PathBuf], build: &Build) ->
         .arg(&binary)
         .arg(&source)
         .args(c_files)
+        // After the code that uses them; one can need another before it.
+        .args(["-Wl,--start-group"])
+        .args(objects)
+        .args(["-Wl,--end-group"])
         .output()
         .map_err(|e| vec![format!("clang: {e}")])?;
     if !compiled.status.success() {
         let message = String::from_utf8_lossy(&compiled.stderr).into_owned();
+        if let Some(errors) = link::explain(&message) {
+            return Err(errors);
+        }
         return Err(vec![format!("clang rejected the generated C ({}):\n{message}", source.display())]);
     }
     Ok(binary)

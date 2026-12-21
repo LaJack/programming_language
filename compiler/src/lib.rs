@@ -6,9 +6,11 @@
 pub mod ast;
 pub mod build;
 pub mod diag;
+pub mod elf;
 pub mod examples;
 pub mod json;
 pub mod lexer;
+pub mod link;
 pub mod lsp;
 pub mod parser;
 pub mod project;

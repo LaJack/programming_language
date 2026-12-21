@@ -172,33 +172,6 @@ impl<'a> Bounds<'a> {
     }
 }
 
-/// The value of a symbol of a 64-bit little-endian ELF image.
-pub fn elf_symbol(image: &[u8], wanted: &str) -> Option<u64> {
-    let int = |at: usize, n: usize| -> Option<u64> {
-        let bytes = image.get(at..at + n)?;
-        Some(bytes.iter().rev().fold(0, |v, b| v << 8 | *b as u64))
-    };
-    let (sections, size, count) = (int(40, 8)? as usize, int(58, 2)? as usize, int(60, 2)? as usize);
-    for i in 0..count {
-        let header = sections + i * size;
-        // SHT_SYMTAB
-        if int(header + 4, 4)? != 2 {
-            continue;
-        }
-        let (offset, length) = (int(header + 24, 8)? as usize, int(header + 32, 8)? as usize);
-        let strings = sections + int(header + 40, 4)? as usize * size;
-        let strings = int(strings + 24, 8)? as usize;
-        for symbol in (offset..offset + length).step_by(24) {
-            let name = strings + int(symbol, 4)? as usize;
-            let end = name + image.get(name..)?.iter().position(|b| *b == 0)?;
-            if &image[name..end] == wanted.as_bytes() {
-                return int(symbol + 8, 8);
-            }
-        }
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

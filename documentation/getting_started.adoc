@@ -114,6 +114,11 @@ The paths start from the directory of the file. The compiler uses the nearest
 `jack.flags`, unless the command itself has a `--with` or a `--target`: then it
 uses only what the command says, as in the second command above.
 
+`--with` also takes a single file: a Jack module, a C file, or C code that is
+compiled already, as an object (`.o`) or a library (`.a`). The compiler measures
+the stack of a C file. It cannot do so for an object or a library, and trusts the
+`stack(N)` that you write on each `extern` function.
+
 Two more kinds of options say how the program is built. `--option NAME=VALUE`
 gives the program a value from outside, such as the version of a release. The
 program reads it as `@build.options.NAME`:

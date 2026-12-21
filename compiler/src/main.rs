@@ -25,7 +25,8 @@ usage:
   jackc lsp                serve an editor, on standard input and output
 options:
   --with PATH              add the modules and the C files of another
-                           directory, such as a board's, or one file
+                           directory, such as a board's, or one file: Jack,
+                           C, an object (.o) or a library (.a)
   --target host|qemu-a72   what the program runs on (default: host)
   --option NAME[=VALUE]    define @build.options.NAME: true, false, an
                            integer or text; true without a value

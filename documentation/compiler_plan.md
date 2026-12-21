@@ -532,11 +532,21 @@ From `compiler/`:
     declared, and the first one used. `Checker::collect` now declares the
     branch that is taken, once the names its condition uses are known.
   - tests/options.rs runs the command.
+- **C objects and libraries** (2026-12-21): `--with FILE.o` or `FILE.a`, for the
+  host and for QEMU, in any order (`src/link.rs`, tests/linking.rs).
+  - `stack(N)` and `calls(...)` are trusted for them. A C file of the program
+    that calls one needs its `extern` in Jack too, for its stack.
+  - Refused, with the reason: an object for another processor, a name that is
+    defined nowhere or twice, a C section that no region holds (the linker
+    placed it anywhere), constructors, which startup does not call.
+  - A region that is too small: the message has the bytes needed, those
+    available, and the largest functions and variables, by their names in
+    Jack. The program is linked again with enough room to find them.
+  - `src/elf.rs` reads what this needs of ELF files.
 - **Known gaps**, from the same audit:
   - Language: `float(E, M)` other than `f16`, `f32` and `f64`.
-  - Builds: `soft_float` is always false; C objects and libraries cannot be
-    linked; the linker's own message says that a program does not fit in its
-    region.
+  - Builds: `soft_float` is always false; the stack of objects and libraries
+    is not checked, even with clang's `.su` files beside them.
   - Targets: Cortex-M and RISC-V, for later.
 - Next, from 2027-01-04: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

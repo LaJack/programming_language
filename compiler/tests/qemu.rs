@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use jackc::build::{Image, QEMU_OUTPUT, Run, build_a72, modules, run_qemu, sources};
+use jackc::elf::Image as Elf;
 use jackc::sema::SourceFile;
-use jackc::stack::elf_symbol;
 
 /// The chip support library every program uses.
 fn library() -> Vec<SourceFile> {
@@ -88,7 +88,7 @@ fn run_after_firmware(elf: &Path, firmware: &Path) -> Run {
 
 fn after_firmware(elf: &Path, firmware: &Path) -> Command {
     let image = std::fs::read(elf).unwrap();
-    let symbol = |name: &str| elf_symbol(&image, name).unwrap();
+    let symbol = |name: &str| Elf::new(&image).unwrap().symbol(name).unwrap();
     let (start, end) = (symbol("__bss_start"), symbol("__tables_end"));
     let mut command = Command::new("timeout");
     command
@@ -158,7 +158,7 @@ fn board_programs() {
     for example in ["hello", "shell"] {
         let image = build_example(example, "lx2160ardb");
         // U-Boot enters the image at its first byte.
-        assert_eq!(elf_symbol(&std::fs::read(image.elf).unwrap(), "_start"), Some(0x9000_0000));
+        assert_eq!(Elf::new(&std::fs::read(image.elf).unwrap()).unwrap().symbol("_start"), Some(0x9000_0000));
     }
 }
 
@@ -308,7 +308,12 @@ fn stack_bounds() {
         std.layout.Region { name = \"small\", origin = 0x4030_0000, size = 4096, kind = std.layout.RegionKind.read_write } ], \
         code = \"ram\", data = \"ram\", stack = \"small\", sections = [] };";
     let error = build_error(&format!("{small} {work} {main}"), "");
-    assert!(error.starts_with("small: ") && error.contains("4096 available (code and globals 0, stack "), "{error}");
+    assert!(
+        error.starts_with("small: ")
+            && error.contains("4096 available: ")
+            && error.contains("(code and globals 0, stack "),
+        "{error}"
+    );
     // stack(N) is checked when the C file is compiled with the program.
     let deep = "void deep(void) { volatile char a[512]; for (int i = 0; i < 512; i++) a[i] = (char)i; }";
     let call = "never main() { deep(); loop { } }";

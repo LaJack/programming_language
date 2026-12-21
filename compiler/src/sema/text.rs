@@ -17,10 +17,20 @@ pub fn integer(value: i128, base: u32, zeros: usize) -> String {
     format!("{sign}{digits:0>width$}", width = zeros.saturating_sub(sign.len()))
 }
 
-/// A number, after the spaces that complete it; zeros are part of it.
+/// A number, after the spaces that complete it: none are left to add after
+/// zeros, except to an infinity or a NaN.
 pub fn padded_number(text: String, options: FormatOptions) -> String {
-    let width = if options.zeros { 0 } else { options.width as usize };
-    format!("{text:>width$}")
+    format!("{text:>width$}", width = options.width as usize)
+}
+
+/// A float completed with zeros to a width, after its sign; not `inf` nor
+/// `nan`, which have no digits.
+pub fn with_zeros(text: String, width: usize) -> String {
+    if text.len() >= width || !text.ends_with(|c: char| c.is_ascii_digit()) {
+        return text;
+    }
+    let (sign, digits) = if let Some(digits) = text.strip_prefix('-') { ("-", digits) } else { ("", &text[..]) };
+    format!("{sign}{digits:0>width$}", width = width - sign.len())
 }
 
 /// Text, with the spaces that complete it to a width in bytes.

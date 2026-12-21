@@ -1,0 +1,152 @@
+// A declared byte order covers the fields of its own structure, and whole
+// arrays of them; elements smaller than a byte share bytes in a structure.
+// Each value is computed at compile time and by the program.
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+struct Pair {
+    u8 low;
+    u8 high;
+}
+
+byte_order(big) struct Address {
+    u16[2] parts;
+}
+
+byte_order(little) struct Tail {
+    u16 crc;
+}
+
+byte_order(big) struct Flags : b16 {
+    b4 kind;
+    u8 code;
+    b4 rest;
+}
+
+byte_order(big) struct Wire {
+    u16 length;
+    u16[3] many;
+    Address address;
+    Tail tail;
+    Flags flags;
+    Pair pair;
+    u16[2][2] grid;
+}
+
+struct Marks {
+    u8 before;
+    bool[16] on;
+    b2[8] levels;
+    b1[72] wide;
+    u8 after;
+}
+
+Wire make(u16 seed) {
+    return Wire {
+        length = seed,
+        many = [seed + 1, seed + 2, seed + 3],
+        address = Address { parts = [seed + 4, seed + 5] },
+        tail = Tail { crc = seed + 6 },
+        flags = Flags { kind = 0x3, code = 0xa5, rest = 0x9 },
+        pair = Pair { low = 7, high = 8 },
+        grid = [[1, 2], [3, 4]],
+    };
+}
+
+u16 first(Address address) {
+    return address.parts[0];
+}
+
+void bump(inout Address* address) {
+    address.parts[1] += 0x0100;
+}
+
+u32 total(in u16[] values) {
+    mut u32 sum = 0;
+    for (u16 value : values) {
+        sum += u32.from(value);
+    }
+    return sum;
+}
+
+comptime b8[26] wire_bytes = b8[26].from(make(1));
+
+u16 compute(u16 seed) {
+    mut Wire wire = make(seed);
+    u16[3] copy = wire.many;
+    wire.many = [copy[2], copy[1], copy[0]];
+    Address address = wire.address;
+    bump(&wire.address);
+    mut u16 sum = first(address) + first(wire.address) + wire.address.parts[1];
+    for (u16 value : wire.many) {
+        sum = sum / 2 + value;
+    }
+    for (u16[2] row : wire.grid) {
+        sum = sum / 2 + row[0] * 8 - row[1];
+    }
+    u16[2][2] grid = wire.grid;
+    Tail tail = wire.tail;
+    Flags flags = wire.flags;
+    return sum + grid[1][0] + tail.crc + wire.many[0] + u16.from(flags.code);
+}
+
+Marks mark(usize step) {
+    mut Marks marks = Marks { before = 1, on = [false; 16], levels = [0b00; 8], wide = [0b0; 72], after = 2 };
+    for (usize i : 0..16) {
+        marks.on[i] = i % step == 0;
+    }
+    marks.levels[0] = 0b01;
+    marks.levels[5] = 0b10;
+    marks.wide[step] = 0b1;
+    marks.wide[71] = 0b1;
+    return marks;
+}
+
+comptime b8[15] mark_bytes = b8[15].from(mark(3));
+
+usize count(bool[16] on, b1[72] wide) {
+    mut usize sum = 0;
+    for (usize i, bool one : on) {
+        if (one) {
+            sum += i;
+        }
+    }
+    for (usize i, b1 one : wide) {
+        if (one == 0b1) {
+            sum += 100 * i;
+        }
+    }
+    return sum;
+}
+
+usize count_of(usize step) {
+    Marks marks = mark(step);
+    return count(marks.on, marks.wide);
+}
+
+never main() {
+    mut u16 one = 1;
+    mut usize three = 3;
+    one += 0;
+    three += 0;
+    b8[26] bytes = b8[26].from(make(one));
+    for (b8 byte : bytes) {
+        std.io.stdout.print(f"{byte:x} ");
+    }
+    std.io.stdout.print(f"{bytes == wire_bytes}\n");
+    b8[15] marked = b8[15].from(mark(three));
+    for (b8 byte : marked) {
+        std.io.stdout.print(f"{byte:02x} ");
+    }
+    std.io.stdout.print(f"{marked == mark_bytes}\n");
+    comptime u16 expected = compute(1);
+    comptime usize counted = count_of(3);
+    std.io.stdout.print(f"{compute(one)} {expected} {count_of(three)} {counted}\n");
+    Wire wire = Wire.from(wire_bytes);
+    u16[3] many = wire.many;
+    std.io.stdout.print(f"{total(many)} {many[0]} {wire.tail.crc} {wire.flags.code} {wire.grid[1][1]}\n");
+    host.exit(0);
+}

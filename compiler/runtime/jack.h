@@ -77,6 +77,13 @@ static inline JACK_UNUSED uint64_t jack_swap(uint64_t v, unsigned n) {
     return __builtin_bswap64(v) >> (64 - 8 * n);
 }
 
+/* The elements of an array, each of n bytes, in the other byte order. */
+static inline JACK_UNUSED void jack_swap_each(uint8_t *p, uintptr_t count, unsigned n) {
+    for (uintptr_t i = 0; i < count; i++) {
+        jack_st(p + i * n, n, 1, 1, jack_ld(p + i * n, n, 0, 1));
+    }
+}
+
 /* Bits `start` to `start + width` of a container of `n` bytes, counted
  * from its most significant bit. */
 static inline JACK_UNUSED uint64_t jack_bits(uint64_t container, unsigned n, unsigned start, unsigned width) {
@@ -253,14 +260,26 @@ static inline JACK_UNUSED uintptr_t jack_fmt_i(uint8_t *buf, int64_t v, unsigned
     return jack_fmt_u(buf, (uint64_t)v, base, width);
 }
 
-/* Adds text at the end of a buffer that is large enough: the compiler
- * checked it. */
+/* Completes a float with zeros to a width, after its sign; not "inf" nor
+ * "nan", which have no digits. A bare-metal target has no memmove, which the
+ * compiler could make of the loop. */
+__attribute__((no_builtin("memmove"))) static JACK_UNUSED uintptr_t jack_zeros(uint8_t *buf, uintptr_t length, uintptr_t width) {
+    uint8_t last = buf[length - 1];
+    if (length >= width || last < '0' || last > '9') return length;
+    uintptr_t sign = buf[0] == '-', more = width - length;
+    for (uintptr_t i = length; i > sign; i--) buf[i - 1 + more] = buf[i - 1];
+    __builtin_memset(buf + sign, '0', more);
+    return width;
+}
+
 /* The spaces that complete a text to a width, of 64 at most. */
 static inline JACK_UNUSED jack_slice jack_padding(uintptr_t length, uintptr_t width) {
     static const char spaces[] = "                                                                ";
     return (jack_slice){(uint8_t *)spaces, length < width ? width - length : 0};
 }
 
+/* Adds text at the end of a buffer that is large enough: the compiler
+ * checked it. */
 static inline JACK_UNUSED void jack_append(jack_slice *buffer, jack_slice text) {
     __builtin_memcpy(buffer->ptr + buffer->len, text.ptr, text.len);
     buffer->len += text.len;

@@ -1722,8 +1722,8 @@ impl Checker<'_> {
     fn gen_slice(&mut self, g: &mut Gen, e: &Expr, array: &Ty, slice: &Ty) -> R<String> {
         let (Ty::Array(_, n), Ty::Slice(view)) = (array, slice) else { return unsupported(e.span, "this slice") };
         let ptr = match self.gen_place(g, e) {
-            Ok(place) if place.align >= self.align_of(array) => self.address(&place, e.span)?,
-            // An array that is not aligned is only read here: from a copy.
+            Ok(place) if self.has_address(&place) => self.address(&place, e.span)?,
+            // An array without an address is only read here: from a copy.
             _ => match self.folded(e, Some(array)) {
                 Some(v @ Const::List(_)) if !view.access.writes() => self.constant(g, &v, array, e.span)?,
                 _ => {
@@ -1760,7 +1760,9 @@ impl Checker<'_> {
         let Some(&(offset, width)) = layout.fields.get(index) else { return unsupported(span, "this field's layout") };
         let ty = members[index].ty.clone();
         let Base::Mem(ptr) = &container.base else { return unsupported(span, "a field of a scalar") };
-        let big = self.struct_big(id) || container.big;
+        // A structure keeps its own order inside another one; inside a word,
+        // the bits are the word's.
+        let big = self.struct_big(id) || (container.sub.is_some() && container.big);
         if let Some(word) = self.types[id].backing.clone() {
             let bytes = self.layout(&word).map_or(1, |l| l.size);
             let start = match &container.sub {
@@ -1780,7 +1782,7 @@ impl Checker<'_> {
         if container.sub.is_some() {
             return unsupported(span, "a plain structure inside a backed one");
         }
-        if offset % 8 == 0 && width % 8 == 0 {
+        if offset % 8 == 0 && width % 8 == 0 && !self.packs_elements(&ty) {
             return Ok(Place {
                 align: align_at(container.align, offset / 8),
                 base: Base::Mem(format!("({ptr} + {})", offset / 8)),
@@ -1807,6 +1809,22 @@ impl Checker<'_> {
             // Inside a byte or a word, an array counts up from the least
             // significant bits.
             let ew = sub.width / n.max(1);
+            // Several bytes of elements smaller than one: byte after byte.
+            if sub.container == 1 && sub.width > 8 {
+                let bit = format!("((uintptr_t)({i}) * {ew})");
+                let (start, width) = match ew {
+                    0..8 => (format!("({} - {bit} % 8)", 8 - ew), ew),
+                    _ => ("0".into(), ew),
+                };
+                return Ok(Place {
+                    align: 1,
+                    base: Base::Mem(format!("({ptr} + {bit} / 8)")),
+                    ty: of.clone(),
+                    sub: Some(Sub { container: 1, start, width }),
+                    volatile: array.volatile,
+                    big: false,
+                });
+            }
             let start = format!("({} + {} - ((uintptr_t)({i}) + 1) * {ew})", sub.start, sub.width);
             return Ok(Place {
                 align: array.align,
@@ -1917,12 +1935,16 @@ impl Checker<'_> {
         }
         if self.is_blob(&place.ty) {
             let size = self.layout(&place.ty).map_or(1, |l| l.size);
+            let swap = self.swap_elements(place);
             if whole_access(place, size) {
                 return Ok(format!(
-                    "({{ {ct} jack_t; jack_st(jack_t.b, {size}, 0, 1, jack_vld({ptr}, {size})); jack_t; }})"
+                    "({{ {ct} jack_t; jack_st(jack_t.b, {size}, 0, 1, jack_vld({ptr}, {size})); {swap}jack_t; }})"
                 ));
             }
-            return Ok(format!("({{ {ct} jack_t; jack_copy(&jack_t, 1, {ptr}, {}, {size}); jack_t; }})", place.align));
+            return Ok(format!(
+                "({{ {ct} jack_t; jack_copy(&jack_t, 1, {ptr}, {}, {size}); {swap}jack_t; }})",
+                place.align
+            ));
         }
         let size = self.layout(&place.ty).map_or(8, |l| l.size);
         let raw = raw_load(place, &ptr, size);
@@ -1977,12 +1999,16 @@ impl Checker<'_> {
         if self.is_blob(&place.ty) {
             let ct = self.ctype(g, &place.ty, span)?;
             let size = self.layout(&place.ty).map_or(1, |l| l.size);
+            let swap = self.swap_elements(place);
             if whole_access(place, size) {
                 return Ok(format!(
-                    "{{ {ct} jack_t = {value}; jack_vst({ptr}, {size}, jack_ld(jack_t.b, {size}, 0, 1)); }}"
+                    "{{ {ct} jack_t = {value}; {swap}jack_vst({ptr}, {size}, jack_ld(jack_t.b, {size}, 0, 1)); }}"
                 ));
             }
-            return Ok(format!("{{ {ct} jack_t = {value}; jack_copy({ptr}, {}, &jack_t, 1, {size}); }}", place.align));
+            return Ok(format!(
+                "{{ {ct} jack_t = {value}; {swap}jack_copy({ptr}, {}, &jack_t, 1, {size}); }}",
+                place.align
+            ));
         }
         let size = self.layout(&place.ty).map_or(8, |l| l.size);
         let bits = match &place.ty {
@@ -2003,12 +2029,29 @@ impl Checker<'_> {
         Ok(raw_store(place, &ptr, size, &bits))
     }
 
+    /// The code that puts the elements of an array in its place's byte
+    /// order, or back, once it is copied to `jack_t`.
+    fn swap_elements(&mut self, place: &Place) -> String {
+        match self.ordered_parts(&place.ty) {
+            Some((count, size)) if place.big => format!("jack_swap_each(jack_t.b, {count}, {size}); "),
+            _ => String::new(),
+        }
+    }
+
     /// Copies an array or a structure part by part, between its packed form
     /// inside a byte or a word and its own.
     fn copy_packed(&mut self, g: &mut Gen, to: &Place, from: &Place, span: Span) -> R<String> {
         let mut out = String::new();
         match to.ty.clone() {
-            Ty::Array(of, n) if n <= 64 => {
+            Ty::Array(of, n) if n > 64 => {
+                let i = g.temp("i");
+                let a = self.element_place(g, to, &of, n, &i, span)?;
+                let b = self.element_place(g, from, &of, n, &i, span)?;
+                let value = self.load_place(g, &b, span)?;
+                let store = self.store_place(g, &a, &value, span)?;
+                let _ = write!(out, "for (uintptr_t {i} = 0; {i} < {n}; {i}++) {{ {store} }} ");
+            }
+            Ty::Array(of, n) => {
                 for i in 0..n {
                     let a = self.element_place(g, to, &of, n, &i.to_string(), span)?;
                     let b = self.element_place(g, from, &of, n, &i.to_string(), span)?;
@@ -2030,6 +2073,13 @@ impl Checker<'_> {
         Ok(out)
     }
 
+    /// Whether a pointer to a place would read it right.
+    fn has_address(&mut self, place: &Place) -> bool {
+        place.sub.is_none()
+            && place.align >= self.align_of(&place.ty)
+            && !(place.big && self.ordered_parts(&place.ty).is_some())
+    }
+
     /// The address of a place, as a `uint8_t*`: what uses it trusts it to
     /// have its type's alignment, which the checker made sure of.
     fn address(&mut self, place: &Place, span: Span) -> R<String> {
@@ -2038,6 +2088,9 @@ impl Checker<'_> {
         }
         if place.align < self.align_of(&place.ty) {
             return unsupported(span, "the address of what is not aligned");
+        }
+        if place.big && self.ordered_parts(&place.ty).is_some() {
+            return unsupported(span, "the address of what has its own byte order");
         }
         Ok(match &place.base {
             Base::Scalar(name) => format!("((uint8_t *)&{name})"),
@@ -2272,7 +2325,7 @@ impl Checker<'_> {
                 let id = *id;
                 let layout = self.type_layout(id);
                 let members = self.members(id);
-                let big = self.struct_big(id) || big;
+                let big = self.struct_big(id) || (sub.is_some() && big);
                 let word = self.types[id].backing.clone().and_then(|b| self.layout(&b)).map(|l| l.size);
                 for (i, field) in fields.iter().enumerate() {
                     let Some(&(offset, width)) = layout.fields.get(i) else { continue };
@@ -2284,7 +2337,7 @@ impl Checker<'_> {
                         (Some(_), Some((c, s, _))) => {
                             self.encode(g, data, byte, Some((c, s + offset, width)), &fty, field, big, span)?
                         }
-                        (None, _) if offset % 8 == 0 && width % 8 == 0 => {
+                        (None, _) if offset % 8 == 0 && width % 8 == 0 && !self.packs_elements(&fty) => {
                             self.encode(g, data, byte + (offset / 8) as usize, None, &fty, field, big, span)?
                         }
                         (None, _) => self.encode(
@@ -2345,6 +2398,12 @@ impl Checker<'_> {
                 let es = self.layout(of).map_or(1, |l| l.size) as usize;
                 for (i, item) in items.iter().enumerate() {
                     match sub {
+                        // Elements smaller than a byte, over several bytes.
+                        Some((1, _, w)) if w > 8 => {
+                            let ew = w / (*n).max(1);
+                            let (at, part) = super::layout::packed_element(i as u64, ew);
+                            self.encode(g, data, byte + at, Some(part), of, item, false, span)?;
+                        }
                         Some((c, s, w)) => {
                             let ew = w / (*n).max(1);
                             let start = s + w - (i as u64 + 1) * ew;
@@ -3854,10 +3913,13 @@ impl Checker<'_> {
             return unsupported(expr.span, format!("the format option {text}"));
         };
         let (width, zeros) = (options.width, if options.zeros { options.width } else { 0 });
+        // The width counts the 0x of bits.
+        let after_prefix = zeros.saturating_sub(2);
         // A number goes after its padding, so that digits line up; text
         // before it.
         let number = |digits: String, room: u32| {
-            if width == 0 || options.zeros {
+            // Zeros leave nothing to complete, except an infinity or a NaN.
+            if width == 0 || options.zeros && !matches!(ty, Ty::Float { .. }) {
                 return format!("{{ uint8_t jack_d[{room}]; {sink}(jack_slice){{jack_d, {digits}}}); }} ");
             }
             format!(
@@ -3888,7 +3950,8 @@ impl Checker<'_> {
                     8 => format!("jack_f32_bits({v})"),
                     _ => format!("jack_f64_bits({v})"),
                 };
-                number(format!("jack_fmt_float(jack_d, {bits}, {exponent}, {mantissa}, {decimals})"), 440)
+                let digits = format!("jack_fmt_float(jack_d, {bits}, {exponent}, {mantissa}, {decimals})");
+                number(if zeros == 0 { digits } else { format!("jack_zeros(jack_d, {digits}, {zeros})") }, 440)
             }
             Ty::Int { signed, .. } => {
                 let f = if *signed { "jack_fmt_i(jack_d, (int64_t)" } else { "jack_fmt_u(jack_d, (uint64_t)" };
@@ -3898,7 +3961,7 @@ impl Checker<'_> {
                 Some(base) => number(format!("jack_fmt_u(jack_d, (uint64_t)({v}), {base}, {zeros})"), 72),
                 None => number(
                     format!(
-                        "(jack_d[0] = '0', jack_d[1] = 'x', 2 + jack_fmt_u(jack_d + 2, (uint64_t)({v}), 16, {zeros}))"
+                        "(jack_d[0] = '0', jack_d[1] = 'x', 2 + jack_fmt_u(jack_d + 2, (uint64_t)({v}), 16, {after_prefix}))"
                     ),
                     72,
                 ),

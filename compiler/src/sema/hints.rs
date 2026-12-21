@@ -319,7 +319,7 @@ impl Checker<'_> {
                 ("a width such as `8`, or `08` for zeros, then `x` or `b`", fits(|o| o.decimals.is_none()))
             }
             Ty::Float { .. } | Ty::FloatLiteral => {
-                ("a width such as `8`, then decimals such as `.3`", fits(|o| !o.zeros && o.base.is_none()))
+                ("a width such as `8`, or `08` for zeros, then decimals such as `.3`", fits(|o| o.base.is_none()))
             }
             Ty::Bool | Ty::Char | Ty::Str | Ty::StringN(_) => ("a width such as `8`", fits(FormatOptions::is_width)),
             Ty::Named(id) if self.types[*id].kind == TypeKind::Enum => {

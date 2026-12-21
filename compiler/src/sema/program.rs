@@ -232,7 +232,7 @@ fn chain(through: &[String]) -> String {
 
 impl Checker<'_> {
     /// Runs `f` without reporting what it finds: the checker has already.
-    fn quietly<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+    pub fn quietly<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let saved = self.diags.len();
         let result = f(self);
         self.diags.truncate(saved);

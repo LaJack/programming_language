@@ -6,7 +6,7 @@ void stdout_write(in b8[] bytes) {
     host.write_bytes(bytes);
 }
 
-struct Word : b16 {
+byte_order(big) struct Word : b16 {
     b4 version;
     b12 flags;
 }

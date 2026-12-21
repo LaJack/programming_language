@@ -113,3 +113,5 @@
 7 memory/std_vector.jack
 7 memory/no_recursion.jack
 7 functions/results.jack
+7 comptime/parameters_in_types.jack
+7 concurrency/architecture.jack

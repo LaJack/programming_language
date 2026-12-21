@@ -82,7 +82,13 @@ impl Checker<'_> {
                     let t = self.resolve_type(ty);
                     self.check_sized(&t, ty.span);
                     let comptime = decl.qualifiers.comptime;
-                    if !comptime && matches!(t, Ty::Function(_)) {
+                    // An element of a table, chosen at runtime: the functions
+                    // it can be are known.
+                    let chosen = !decl.qualifiers.mutable
+                        && init.as_ref().is_some_and(|i| {
+                            self.quietly(|c| c.fold(i, None)) == Const::Unknown && !self.candidates(i).is_empty()
+                        });
+                    if !comptime && !chosen && matches!(t, Ty::Function(_)) {
                         self.error(ty.span, "a function value must be known at compile time: declare it comptime");
                     }
                     let mut known = None;
@@ -289,11 +295,19 @@ impl Checker<'_> {
         let before = self.flow.clone();
         let label = label.map(|l| l.name.clone());
         let scope = self.ctx.scopes.len();
-        self.loops.push(LoopFlow { label, exits: Vec::new(), continue_exits: leaves.is_some(), scope });
+        self.loops.push(LoopFlow {
+            label,
+            exits: Vec::new(),
+            continue_exits: leaves.is_some(),
+            again: Vec::new(),
+            scope,
+        });
         check(self);
         self.end_jumps(scope, &[Order::Break, Order::Continue]);
         let lp = self.loops.pop().unwrap();
         let end = std::mem::take(&mut self.flow);
+        let again: Vec<&Flow> = lp.again.iter().chain([&end]).collect();
+        self.check_assigned_once(&before, &again);
         let mut paths = Vec::new();
         if leaves.is_some() {
             paths.push((before, leaves));

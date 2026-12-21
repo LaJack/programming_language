@@ -25,13 +25,15 @@ pub struct VarState {
     pub all: bool,
     /// Assigned on some path.
     pub some: bool,
+    /// Where the last assignment is, on some path.
+    pub at: Option<Span>,
     /// Without `all`: the conditions of one path that does not assign it.
     pub missing: Witness,
 }
 
 impl VarState {
     fn unassigned() -> VarState {
-        VarState { all: false, some: false, missing: Vec::new() }
+        VarState { all: false, some: false, at: None, missing: Vec::new() }
     }
 }
 
@@ -67,6 +69,8 @@ pub struct LoopFlow {
     pub exits: Vec<Flow>,
     /// `continue` leaves too, through the condition: `while` and `for`.
     pub continue_exits: bool,
+    /// The states of each `continue`: the loop can run again from them.
+    pub again: Vec<Flow>,
     /// The number of scopes around it.
     pub scope: usize,
 }
@@ -105,6 +109,7 @@ impl Flow {
             let mut merged = VarState {
                 all: state.all,
                 some: state.some,
+                at: state.at,
                 missing: if state.all { Vec::new() } else { prefix(first_condition, &state.missing) },
             };
             let mut known_everywhere = true;
@@ -118,6 +123,7 @@ impl Flow {
                 }
                 merged.all &= other.all;
                 merged.some |= other.some;
+                merged.at = merged.at.or(other.at);
             }
             if known_everywhere {
                 vars.insert(key.clone(), merged);
@@ -345,7 +351,31 @@ impl Checker<'_> {
                 }
                 return;
             }
-            self.flow.vars.insert(key, VarState { all: true, some: true, missing: Vec::new() });
+            self.flow.vars.insert(key, VarState { all: true, some: true, at: Some(at), missing: Vec::new() });
+        }
+    }
+
+    /// An immutable variable from outside a loop is not assigned on a path
+    /// that runs the loop again: the next turn would assign it once more.
+    pub fn check_assigned_once(&mut self, before: &Flow, again: &[&Flow]) {
+        if before.reach.is_none() {
+            return;
+        }
+        let mut found: Vec<(Span, String)> = Vec::new();
+        for flow in again.iter().filter(|f| f.reach.is_some()) {
+            for (key, state) in &flow.vars {
+                let (Some(tracked), Some(at)) = (self.tracked.get(&key.0), state.at) else { continue };
+                // What is not in `before` is declared inside, or a field of
+                // a structure whose type is not known.
+                let new = before.vars.get(key).is_some_and(|old| !old.some);
+                if new && state.some && !tracked.mutable && !tracked.out && !found.iter().any(|(s, _)| *s == at) {
+                    found.push((at, tracked.name.clone()));
+                }
+            }
+        }
+        found.sort_by_key(|(at, _)| at.start);
+        for (at, name) in found {
+            self.error(at, format!("the loop can assign {name} again: declare it mut"));
         }
     }
 
@@ -419,11 +449,14 @@ impl Checker<'_> {
                 .loops
                 .iter()
                 .rposition(|l| label.is_none() || l.label.as_deref() == label.map(|l| l.name.as_str()));
-            if let Some(i) = target
-                && (is_break || self.loops[i].continue_exits)
-            {
+            if let Some(i) = target {
                 let state = self.flow.clone();
-                self.loops[i].exits.push(state);
+                if !is_break {
+                    self.loops[i].again.push(state.clone());
+                }
+                if is_break || self.loops[i].continue_exits {
+                    self.loops[i].exits.push(state);
+                }
             }
         }
         let mut loops = self.loops.iter().rev();

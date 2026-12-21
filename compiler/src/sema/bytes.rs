@@ -78,6 +78,11 @@ impl Checker<'_> {
                 for i in 0..*n {
                     // An array counts up from the lowest position of a word.
                     let (at, part) = match part {
+                        // Elements smaller than a byte, over several bytes.
+                        Some((1, _, width)) if width > 8 => {
+                            let (byte, part) = super::layout::packed_element(i, width / n);
+                            (at + byte, Some(part))
+                        }
                         Some((word, start, width)) => {
                             let each = width / n;
                             (at, Some((word, start + width - (i + 1) * each, each)))
@@ -91,7 +96,7 @@ impl Checker<'_> {
             Ty::Named(id) if self.types[*id].kind == TypeKind::Struct => {
                 let id = *id;
                 let layout = self.type_layout(id);
-                let big = self.struct_big(id) || big;
+                let big = self.struct_big(id) || (part.is_some() && big);
                 let word = self.types[id].backing.clone().and_then(|b| self.layout(&b)).map(|l| l.size);
                 let mut fields = Vec::new();
                 for (i, member) in self.members(id).into_iter().enumerate() {
@@ -99,7 +104,9 @@ impl Checker<'_> {
                     let (at, part) = match (word, part) {
                         (Some(word), None) => (at, Some((word, offset, width))),
                         (Some(_), Some((word, start, _))) => (at, Some((word, start + offset, width))),
-                        (None, _) if offset % 8 == 0 && width % 8 == 0 => (at + offset as usize / 8, None),
+                        (None, _) if offset % 8 == 0 && width % 8 == 0 && !self.packs_elements(&member.ty) => {
+                            (at + offset as usize / 8, None)
+                        }
                         (None, _) => (at + offset as usize / 8, Some((1, offset % 8, width))),
                     };
                     fields.push(self.value_from(bytes, at, part, &member.ty, big, span)?);

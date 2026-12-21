@@ -42,6 +42,11 @@ never main() {
     for (usize i : 0..2) {
         std.io.stdout.print(f"{names[i]} {apply(i, 7)} {commands[i].name} {commands[i].run(9)} {commands[i].key}\n");
     }
+    for (usize i : 0..2) {
+        fn u32(u32) chosen = operations[i];
+        fn u32(u32) same = chosen;
+        std.io.stdout.print(f"{chosen(6)} {same(5)}\n");
+    }
     *to_counter += 1;
     std.io.stdout.print(f"{counter} {*third} {all_primes.length} {all_primes[3]} {names[2].length}\n");
     host.exit(0);

@@ -347,8 +347,8 @@ pub struct Receiver {
     pub pointer: bool,
     /// A tracked local, for definite assignment.
     pub tracked: Option<Span>,
-    /// Why its address cannot be taken, if it is not aligned.
-    pub misaligned: Option<String>,
+    /// Why its address cannot be taken, if it cannot.
+    pub no_address: Option<String>,
 }
 
 /// The context a piece of code is checked in.

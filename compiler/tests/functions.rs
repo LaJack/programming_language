@@ -85,6 +85,20 @@ fn mutability() {
     ok("mut u32 x = 1; x = 2; x += 1;");
     rejects("u32 x = undefined; x = 1; x = 2;", "x is already assigned");
     rejects("bool c = true; u32 x = undefined; if (c) { x = 1; } x = 2;", "x is already assigned");
+    rejects("void f(comptime inout u32* p) { }", "a comptime pointer takes no mode");
+    ok("void f(comptime in u32* p) { u32 x = *p; }");
+    let again = "the loop can assign x again: declare it mut";
+    rejects("u32 x = undefined; loop { x = 1; }", again);
+    rejects("u32 x = undefined; for (u32 i : 0..3) { x = i; }", again);
+    rejects("u32 x = undefined; for (u32 i : 0..3) { if (i == 1) { x = i; continue; } }", again);
+    rejects(
+        "void set(out u32* p) { *p = 1; } mut u32 n = 0; u32 x = undefined; while (n < 3) { n += 1; set(&x); }",
+        again,
+    );
+    ok("u32 x = undefined; loop { x = 1; break; }");
+    ok("loop { u32 x = undefined; x = 1; }");
+    ok("mut u32 x = undefined; loop { x = 1; }");
+    ok("mut u32 n = 0; u32 x = undefined; loop { n += 1; if (n == 3) { x = n; break; } }");
     rejects("void f(u32 v) { v = 1; }", "a parameter is immutable");
     rejects("u8[2] a = [1, 2]; for (u8 v : a) { v = 3; }", "v is a loop variable");
     rejects("b8[4] raw = undefined; raw[0] = 0x01;", "raw is not mut");

@@ -2164,3 +2164,37 @@ never main() { loop { } }
 main.jack:4:9: error: 5..10 is already covered
           5.. => 2,
           ^
+
+=== the address of a field in a declared byte order
+byte_order(big) struct Header { u16 port; u16 length; }
+void bump(inout u16* value) { *value += 1; }
+never main() { mut Header h = Header { port = 1, length = 2 }; bump(&h.length); loop { } }
+---
+main.jack:3:69: error: h.length is stored in the byte order Header declares, so it has no address: copy it to a variable first
+  never main() { mut Header h = Header { port = 1, length = 2 }; bump(&h.length); loop { } }
+                                                                      ^^^^^^^^^
+
+=== a structure without a byte order in one that declares it
+struct Address { u16 host; }
+byte_order(big) struct Header { Address from; }
+never main() { loop { } }
+---
+main.jack:2:33: error: Address has fields of several bytes: it declares its own byte order
+  byte_order(big) struct Header { Address from; }
+                                  ^^^^^^^^^^^^^
+
+=== an immutable variable assigned in a loop
+u32 read() { return 1; }
+never main() { u32 last = undefined; loop { last = read(); } }
+---
+main.jack:2:45: error: the loop can assign last again: declare it mut
+  never main() { u32 last = undefined; loop { last = read(); } }
+                                              ^^^^
+
+=== a mode on a comptime pointer
+void clear(comptime inout u32* counter) { *counter = 0; }
+never main() { loop { } }
+---
+main.jack:1:21: error: a comptime pointer takes no mode: its type is T*, or in T* to only read
+  void clear(comptime inout u32* counter) { *counter = 0; }
+                      ^^^^^^^^^^

@@ -218,7 +218,7 @@ impl Checker<'_> {
     pub fn check_viewed(&mut self, e: &Expr, v: &Value) {
         if matches!(v.ty, Ty::Array(..))
             && v.place.is_some()
-            && let Some(message) = self.misaligned(e)
+            && let Some(message) = self.no_address(e)
         {
             self.error(e.span, message);
         }
@@ -660,8 +660,8 @@ impl Checker<'_> {
             _ => (false, v.place),
         };
         let comptime = matches!(&base.kind, ExprKind::Name(n) if self.is_comptime_name(n));
-        let misaligned = if pointer { None } else { self.misaligned(base) };
-        super::Receiver { name: super::flow::render(base), writable, comptime, pointer, tracked, misaligned }
+        let no_address = if pointer { None } else { self.no_address(base) };
+        super::Receiver { name: super::flow::render(base), writable, comptime, pointer, tracked, no_address }
     }
 
     /// The part of `std.c` written in Jack.
@@ -1162,7 +1162,7 @@ impl Checker<'_> {
                 self.no_read += 1;
                 let target = self.value_of(inner, Some(&p.to));
                 self.no_read -= 1;
-                if let Some(message) = self.misaligned(inner) {
+                if let Some(message) = self.no_address(inner) {
                     self.error(arg.span, message);
                 }
                 self.coerce(&Value::of(target.ty), &p.to, arg.span);
@@ -1225,7 +1225,7 @@ impl Checker<'_> {
         match first {
             Some(Ty::Pointer(q)) => {
                 let mode = mode_name(q.access);
-                if let Some(message) = &r.misaligned {
+                if let Some(message) = &r.no_address {
                     self.error(span, message.clone());
                 }
                 if q.access.writes() && !r.pointer {
@@ -1635,7 +1635,6 @@ impl Checker<'_> {
             // What cannot be read is reported already.
             let parsed = super::options::FormatOptions::parse(options).unwrap_or_default();
             let width = parsed.width as u64;
-            let zeros = if parsed.zeros { width } else { 0 };
             let bound = match (self.quiet_value_type(expr), value) {
                 (Ty::Int { .. } | Ty::IntLiteral, Const::Int(v)) if options.is_empty() => v.to_string().len() as u64,
                 (Ty::Int { signed, bits }, _) => {
@@ -1649,7 +1648,7 @@ impl Checker<'_> {
                 (Ty::Bits(n), _) => match parsed.base {
                     Some('x') => (n as u64).div_ceil(4),
                     Some(_) => n as u64,
-                    None => 2 + (n as u64).div_ceil(4).max(zeros),
+                    None => 2 + (n as u64).div_ceil(4),
                 },
                 // The shortest form has at most 17 digits; with a number of
                 // decimals, every digit of the integer part.
@@ -2182,7 +2181,7 @@ impl Checker<'_> {
                 self.no_read += 1;
                 let v = self.value_of(inner, None);
                 self.no_read -= 1;
-                if let Some(message) = self.misaligned(inner) {
+                if let Some(message) = self.no_address(inner) {
                     self.error(e.span, message);
                 }
                 let access = if v.place == Some(false) { Access::In } else { Access::ReadWrite };

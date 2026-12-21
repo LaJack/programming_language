@@ -73,6 +73,15 @@ pub struct StructNotes {
     pub align: Option<u64>,
 }
 
+/// An element of an array that packs elements of `each` bits over several
+/// bytes: its byte, then its place there, as the bytes of a word, the first
+/// bit counted from the most significant one, and a width.
+pub fn packed_element(i: u64, each: u64) -> (usize, (u64, u64, u64)) {
+    let bit = i * each;
+    let start = if each < 8 { 8 - each - bit % 8 } else { 0 };
+    (bit as usize / 8, (1, start, each))
+}
+
 impl Checker<'_> {
     pub fn layout(&mut self, ty: &Ty) -> Option<Layout> {
         Some(match ty {
@@ -140,9 +149,117 @@ impl Checker<'_> {
         }
     }
 
-    /// Why no pointer to a place can be made: it would be trusted to have
-    /// its type's alignment (see "Structures").
-    pub fn misaligned(&mut self, e: &Expr) -> Option<String> {
+    /// An array whose elements are smaller than a byte: inside a structure,
+    /// they share bytes.
+    pub fn packs_elements(&mut self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Array(of, _) => self.packs_elements(of) || self.layout(of).is_some_and(|l| l.bits % 8 != 0),
+            _ => false,
+        }
+    }
+
+    /// Whether elements that share bytes each stay inside one.
+    fn elements_fit(&mut self, ty: &Ty) -> bool {
+        let Some(l) = self.layout(ty) else { return true };
+        match ty {
+            Ty::Array(of, _) if l.bits > 8 => {
+                let each = self.layout(of).map_or(8, |l| l.bits);
+                (each.is_multiple_of(8) || 8 % each.max(1) == 0) && self.elements_fit(of)
+            }
+            _ => true,
+        }
+    }
+
+    /// What a byte order changes in a value: how many parts of how many
+    /// bytes. None for what a single byte holds, and for what has an order
+    /// of its own, such as a structure.
+    pub fn ordered_parts(&mut self, ty: &Ty) -> Option<(u64, u64)> {
+        match ty {
+            Ty::Array(of, n) => self.ordered_parts(of).map(|(count, size)| (n * count, size)),
+            Ty::Slice(_) | Ty::Str | Ty::StringN(_) | Ty::Unknown | Ty::Param(_) => None,
+            Ty::Named(id)
+                if matches!(self.types[*id].kind, TypeKind::Struct | TypeKind::Union | TypeKind::Opaque)
+                    && !self.optional_pointer(*id) =>
+            {
+                None
+            }
+            _ => self.layout(ty).filter(|l| l.size > 1).map(|l| (1, l.size)),
+        }
+    }
+
+    /// Whether the structure declares its byte order.
+    pub fn declares_order(&self, id: TypeId) -> bool {
+        self.types[id].decl.is_some_and(|d| {
+            let annotations = &self.decls[d].decl.qualifiers.annotations;
+            annotations.iter().any(|(a, _)| matches!(a, Annotation::ByteOrder(_)))
+        })
+    }
+
+    /// Whether a value has parts of several bytes in the target's order
+    /// that no declaration mentions.
+    fn undeclared_order(&mut self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Array(of, _) => self.undeclared_order(of),
+            Ty::Slice(_) | Ty::Str | Ty::StringN(_) => true,
+            Ty::Named(id) if self.optional_pointer(*id) => false,
+            Ty::Named(id) if self.types[*id].kind == TypeKind::Struct && self.declares_order(*id) => false,
+            Ty::Named(id) => match self.types[*id].kind {
+                TypeKind::Struct if self.types[*id].backing.is_some() => self.layout(ty).is_some_and(|l| l.size > 1),
+                TypeKind::Struct => {
+                    let types: Vec<Ty> = self.members(*id).into_iter().map(|m| m.ty).collect();
+                    types.iter().any(|t| self.ordered_parts(t).is_some() || self.undeclared_order(t))
+                }
+                // The tag, or a payload.
+                TypeKind::Union => self.layout(ty).is_some_and(|l| l.size > 1),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Why no pointer to a place can be made, whatever its alignment: it is
+    /// bits, or it is stored in an order that its type does not say.
+    fn unaddressable(&mut self, e: &Expr) -> Option<String> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.unaddressable(inner),
+            ExprKind::Index(base, _) if matches!(self.ty_of(base, None), Ty::Array(..)) => self.unaddressable(base),
+            ExprKind::Member(base, member) if self.global_named(e).is_none() => {
+                let (inside, ty) = match self.ty_of(base, None) {
+                    Ty::Pointer(p) => (None, p.to.clone()),
+                    ty => (self.unaddressable(base), ty),
+                };
+                let Ty::Named(id) = ty else { return None };
+                if inside.is_some() || self.types[id].kind != TypeKind::Struct {
+                    return inside;
+                }
+                let members = self.members(id);
+                let i = members.iter().position(|m| m.name.as_deref() == Some(&member.name))?;
+                let field = members[i].ty.clone();
+                if let Some(word) = self.types[id].backing.clone() {
+                    return Some(format!("is bits of a {}", self.show(&word)));
+                }
+                let bits = self.type_layout(id).fields.get(i).is_some_and(|(at, width)| at % 8 != 0 || width % 8 != 0);
+                if bits || self.packs_elements(&field) {
+                    return Some("is bits inside a byte".into());
+                }
+                if self.declares_order(id) && self.ordered_parts(&field).is_some() {
+                    return Some(format!("is stored in the byte order {} declares", self.types[id].name));
+                }
+                None
+            }
+            _ => None,
+        }
+    }
+
+    /// Why no pointer to a place can be made: what uses it would read it
+    /// wrong, or trust it to have its type's alignment (see "Structures").
+    pub fn no_address(&mut self, e: &Expr) -> Option<String> {
+        if let Some(reason) = self.unaddressable(e) {
+            return Some(format!(
+                "{} {reason}, so it has no address: copy it to a variable first",
+                super::flow::render(e)
+            ));
+        }
         let ty = self.ty_of(e, None);
         let needed = self.align_of(&ty);
         if needed == 1 {
@@ -326,6 +443,8 @@ impl Checker<'_> {
                 errors.push((field.span, format!("{name} is not whole bytes and does not fit in one")));
             } else if !in_one_byte(position) && !position.is_multiple_of(8) {
                 errors.push((field.span, format!("{name} starts in the middle of a byte")));
+            } else if whole && !self.elements_fit(&field.ty) {
+                errors.push((field.span, format!("the elements of {name} do not fit whole in bytes")));
             } else if whole && position.is_multiple_of(8) {
                 let required = notes.align.map_or(field_align, |a| a.min(field_align));
                 if !(position / 8).is_multiple_of(required) {
@@ -342,6 +461,25 @@ impl Checker<'_> {
             }
             offsets.push((position, width));
             position += width;
+        }
+        if self.declares_order(id) {
+            for field in &fields {
+                if self.undeclared_order(&field.ty) {
+                    let shown = self.show(&field.ty);
+                    let mut inner = &field.ty;
+                    while let Ty::Array(of, _) = inner {
+                        inner = of;
+                    }
+                    let message = match inner {
+                        Ty::Named(f) if self.types[*f].kind == TypeKind::Struct => {
+                            let inner = self.show(inner);
+                            format!("{inner} has fields of several bytes: it declares its own byte order")
+                        }
+                        _ => format!("{shown} has no byte order: it cannot be in a structure that declares one"),
+                    };
+                    errors.push((field.span, message));
+                }
+            }
         }
         if !position.is_multiple_of(8) {
             if notes.padded {

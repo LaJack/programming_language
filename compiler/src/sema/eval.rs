@@ -1455,7 +1455,7 @@ impl Checker<'_> {
 
     /// The text of a placeholder, as the program would write it.
     pub fn placeholder_text(&mut self, e: &Expr, options: &str, mode: Mode) -> R<Vec<u8>> {
-        use super::text::{float, integer, padded_number, padded_text};
+        use super::text::{float, integer, padded_number, padded_text, with_zeros};
         let options = super::options::FormatOptions::parse(options).ok_or(Stop::Unknown)?;
         let tv = self.eval(e, None, mode)?;
         let zeros = if options.zeros { options.width as usize } else { 0 };
@@ -1469,7 +1469,8 @@ impl Checker<'_> {
             (Ty::Char, Const::Int(c)) => Ok(padded_text(vec![*c as u8], options)),
             (Ty::Bits(_), Const::Int(v)) => match base {
                 Some(base) => number(integer(*v, base, zeros)),
-                None => number(format!("0x{}", integer(*v, 16, zeros))),
+                // The width counts the 0x.
+                None => number(format!("0x{}", integer(*v, 16, zeros.saturating_sub(2)))),
             },
             (Ty::Int { .. } | Ty::IntLiteral | Ty::Unknown, Const::Int(v)) => {
                 number(integer(*v, base.unwrap_or(10), zeros))
@@ -1480,7 +1481,7 @@ impl Checker<'_> {
                     _ => (11, 52),
                 };
                 let bits = super::ty::format_bits(f64::from_bits(*bits), exponent, mantissa);
-                number(float(bits, exponent, mantissa, options.decimals))
+                number(with_zeros(float(bits, exponent, mantissa, options.decimals), zeros))
             }
             (_, Const::Member(id, i, None)) if self.types[*id].kind == TypeKind::Enum => {
                 let name = self.members(*id)[*i].name.clone().unwrap_or_default();

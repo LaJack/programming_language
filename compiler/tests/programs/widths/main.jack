@@ -18,6 +18,7 @@ never main() {
     mut b12 none = 0x000;
     mut f64 half = 0.5;
     mut f32 minus = -2.25;
+    mut f32 big_float = 1e30;
     mut str name = "uart";
     mut str empty = "";
     str long = "a name longer than its column";
@@ -91,6 +92,11 @@ never main() {
     std.io.stdout.print(f"[{half:.1}]\n");
     std.io.stdout.print(f"[{half:2.3}]\n");
     std.io.stdout.print(f"[{half:64.2}]\n");
+    std.io.stdout.print(f"[{half:08.3}]\n");
+    std.io.stdout.print(f"[{minus:08.3}] [{minus:08}] [{minus:03}]\n");
+    std.io.stdout.print(f"[{big_float:08}] [{big_float * big_float:08}] [{-big_float * big_float:08.1}]\n");
+    std.io.stdout.print(f"[{-2.25:08.3}] [{0.5:06}]\n");
+    std.io.stdout.print(f"[{string(45).format(f"{minus:012.3}").text()}]\n");
     std.io.stdout.print(f"[{minus:8}]\n");
     std.io.stdout.print(f"[{minus:8.3}]\n");
     std.io.stdout.print(f"[{minus:.1}]\n");

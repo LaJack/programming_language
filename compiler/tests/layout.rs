@@ -91,6 +91,55 @@ fn padded_structures() {
 }
 
 #[test]
+fn byte_order() {
+    let wire =
+        "byte_order(big) struct W { u16 a; u8 b; u8 c; u16[2] d; } void read(in u16* p) { } void see(in u16[] s) { }
+                mut W w = W { a = 1, b = 2, c = 3, d = [4, 5] };";
+    let no = "is stored in the byte order W declares, so it has no address: copy it to a variable first";
+    rejects(&format!("{wire} in u16* p = &w.a;"), &format!("w.a {no}"));
+    rejects(&format!("{wire} read(&w.a);"), &format!("w.a {no}"));
+    rejects(&format!("{wire} W* p = &w; read(&p.a);"), &format!("p.a {no}"));
+    rejects(&format!("{wire} read(&w.d[1]);"), &format!("w.d[1] {no}"));
+    rejects(&format!("{wire} see(w.d);"), &format!("w.d {no}"));
+    rejects(&format!("{wire} in u16[] s = w.d[0..1];"), &format!("w.d {no}"));
+    rejects(&format!("{wire} for (in u16* p : w.d) {{ }}"), &format!("w.d {no}"));
+    let (errors, _) = check(&format!(
+        "{wire} in u8* b = &w.b; in W* p = &w; for (u16 v : w.d) {{ }} u16 a = w.a; read(&a); u16[2] d = w.d; see(d);"
+    ));
+    assert!(errors.is_empty(), "{errors:?}");
+    // The target's order, declared.
+    rejects(
+        "byte_order(little) struct L { u16 a; } L l = L { a = 1 }; in u16* p = &l.a;",
+        "is stored in the byte order L",
+    );
+
+    // A structure keeps its own order in another one, so it states it.
+    let own = "I has fields of several bytes: it declares its own byte order";
+    rejects("struct I { u16 a; } byte_order(big) struct W { I i; }", own);
+    rejects("struct I : b16 { u16 a; } byte_order(big) struct W { I[2] i; }", own);
+    rejects("byte_order(big) struct W { string(8) text; }", "string(8) has no byte order");
+    ints(
+        "struct I { u8 a; } byte_order(big) struct J { u16 a; } byte_order(big) struct W { J j; I i; u8 b; } comptime usize n = @W.size;",
+    );
+}
+
+#[test]
+fn bits_have_no_address() {
+    let source = "struct P { b4 a; b4 b; b1[16] c; bool d; b7; } struct R : b16 { u8 high; b8 low; }
+                  mut P p = undefined; mut R r = R { high = 1, low = 0x02 };";
+    for (code, what) in [
+        ("in b4* x = &p.a;", "p.a is bits inside a byte"),
+        ("in bool* x = &p.d;", "p.d is bits inside a byte"),
+        ("in b1* x = &p.c[3];", "p.c[3] is bits inside a byte"),
+        ("in b1[] x = p.c;", "p.c is bits inside a byte"),
+        ("in u8* x = &r.high;", "r.high is bits of a b16"),
+    ] {
+        rejects(&format!("{source} {code}"), what);
+    }
+    rejects("struct P { b3[8] a; }", "the elements of a do not fit whole in bytes");
+}
+
+#[test]
 fn backed_structures() {
     let source = "struct R : b16 { b4 mode; b12 reload; }
                   comptime usize size = @R.size; comptime usize reload = @R.fields[1].offset;";

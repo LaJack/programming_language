@@ -557,7 +557,7 @@ From `compiler/`:
     conversions to integers and `std.math` still go through an `f64`.
 - **The whole reference is built** (2026-12-21): tests/reference.rs makes a
   program of each example, with what it does not declare in
-  tests/reference.txt, and builds it for the A72. 125 of 126 are built; the
+  tests/reference.txt, and builds it for the A72. 126 of 127 are built; the
   last one is the vector table of a Cortex-M. A new example needs an entry
   there when it uses names of its own.
   - The 16 error lines that `jackc examples` calls pending were checked by hand
@@ -567,10 +567,26 @@ From `compiler/`:
 - **The stack of compiled C** (2026-12-21): for an object or a library with the
   `.su` file of `-fstack-usage` beside it, `Image::calls` reads the calls from
   its instructions and relocations, and `stack(N)` is checked as for a C file.
+- **Review of the specification by its author** (2026-12-21): 12 remarks, each
+  reproduced, then fixed in the text, and in the compiler where it was wrong.
+  - Wrong values, silently, before: a pointer, a slice or a pointer loop on a
+    field of several bytes under `byte_order(big)`; a copy of such an array; a
+    nested structure copied, pointed to or used as a receiver, which took the
+    outer order. `Checker::no_address` now refuses such addresses, and those of
+    bits; a structure keeps its own order everywhere, and must declare it inside
+    a structure that declares one.
+  - Arrays of elements smaller than a byte over several bytes, such as `b1[16]`
+    or `bool[8]` in a plain structure, were written outside their field.
+    `layout::packed_element` places them.
+  - An immutable variable could be assigned at each turn of a loop.
+  - Now accepted: `fn void(u8) f = table[i];` and `{ratio:08.3}`. Now refused:
+    `out` and `inout` on a comptime pointer. A width counts the `0x` of bits.
+  - tests/programs/byte_order compares compile time and the program.
 - **Known gaps**:
   - Targets: Cortex-M, which the reference's program layout is written for, and
     RISC-V.
   - At compile time, a view with another sign of an array that is `mut`, such as
     `i8[].from` on a `mut u8[4]`, is not computed.
+- No other architecture before the board has run (decided 2026-12-21).
 - Next, from 2027-01-04: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

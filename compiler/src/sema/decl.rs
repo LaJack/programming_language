@@ -179,6 +179,11 @@ impl Checker<'_> {
             if top_is_reference && !has_mode && !param.comptime {
                 self.error(param.ty.span, "a pointer parameter needs in, out or inout: to read, to assign, or both");
             }
+            // `in T*` is also the type of a pointer that only reads.
+            let mode = param.ty.qualifiers.iter().any(|q| matches!(q, TypeQualifier::Out | TypeQualifier::Inout));
+            if param.comptime && top_is_reference && mode {
+                self.error(param.ty.span, "a comptime pointer takes no mode: its type is T*, or in T* to only read");
+            }
             if self.optional_out(&pinfo.ty) {
                 self.error(param.ty.span, "an optional pointer cannot be out; use inout");
             }

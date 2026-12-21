@@ -49,7 +49,6 @@ mut UartHandle huart1 = UartHandle { state = 0 };
 === concurrency/atomics.jack
 enum State : u8 { idle = 0, busy = 1 }
 === concurrency/critical.jack
-struct Reading { u32 time; i16 value; b8[2]; }
 Reading sample() { return Reading { time = 1, value = 2 }; }
 void reset_counters() { }
 enum PinMode : b2 { input = 0b00, output = 0b01, alternate = 0b10, analog = 0b11 }

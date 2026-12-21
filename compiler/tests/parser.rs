@@ -116,6 +116,10 @@ fn ranges_in_patterns() {
     assert!(matches!(m.arms[0].patterns[0], Pattern::Range { inclusive: true, high: Some(_), .. }));
     assert!(matches!(m.arms[0].patterns[1], Pattern::Range { inclusive: false, high: Some(_), .. }));
     assert!(matches!(m.arms[1].patterns[0], Pattern::Range { high: None, .. }));
+    let (_, _, _, init) = var(only("bool b = match (c) { ..0 => true, ..='z', 5 => false };"));
+    let ExprKind::Match(m) = init.unwrap().kind else { panic!() };
+    assert!(matches!(m.arms[0].patterns[0], Pattern::Range { low: None, high: Some(_), inclusive: false }));
+    assert!(matches!(m.arms[1].patterns[0], Pattern::Range { low: None, high: Some(_), inclusive: true }));
 }
 
 #[test]

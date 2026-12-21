@@ -30,7 +30,26 @@ u32 sum_to(u32 n) {
     return total;
 }
 
+str weather(i32 degrees) {
+    return match (degrees) {
+        ..0 => "freezing",
+        0..25 => "mild",
+        25.. => "hot",
+    };
+}
+
+u8 third(char c) {
+    return match (c) {
+        ..='I' => 1,
+        'J'..='S' => 2,
+        else => 3,
+    };
+}
+
+comptime str at_build = weather(-5);
+
 never main() {
+    std.io.stdout.print(f"{weather(-40)} {weather(0)} {weather(24)} {weather(25)} {at_build} {third('A')}{third('J')}{third('z')}\n");
     std.io.stdout.print(f"{describe(0)} {describe(2)} {describe(10)} {describe(200)}\n");
     std.io.stdout.print(f"{temperature(Color.red)} {temperature(Color.blue)} {Color.green}\n");
     std.io.stdout.print(f"{sum_to(10)}\n");

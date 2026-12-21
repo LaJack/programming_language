@@ -18,9 +18,9 @@ type Log = collections.Vector(Reading, 4);
 
 Level level_of(i32 degrees) {
     return match (degrees) {
+        ..18 => Level.cold,
         18..25 => Level.normal,
         25.. => Level.hot,
-        else => Level.cold,
     };
 }
 

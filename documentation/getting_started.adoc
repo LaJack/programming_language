@@ -247,9 +247,9 @@ type Log = collections.Vector(Reading, 4);
 
 Level level_of(i32 degrees) {
     return match (degrees) {
+        ..18 => Level.cold,
         18..25 => Level.normal,
         25.. => Level.hot,
-        else => Level.cold,
     };
 }
 
@@ -278,7 +278,7 @@ void report(in Log* log) {
 ----
 
 * *`match`* compares a value with several cases, and gives a value itself. Ranges
-  leave out their end: `18..25` is 18 to 24. All cases must be covered, so adding
+  leave out their end: `18..25` is 18 to 24, and `..18` is everything below. All cases must be covered, so adding
   a `Level` shows every `match` that has to change.
 * *`Optional(Reading)`* is a reading that may be absent. Jack has no null pointer:
   a pointer always points to something, and what may be missing says so in its

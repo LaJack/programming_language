@@ -467,7 +467,7 @@ From `compiler/`:
   - boards/host, and the same `board.write` and `board.power_off` everywhere:
     one program runs on the computer, on QEMU and on a board. `jackc run` takes
     `--target qemu-a72`, and shows the output as it comes.
-  - Seen: a pattern cannot leave out the start of a range (`..18`), as a slice
-    can; `else` covers it. To decide.
+  - A pattern can leave out the start of a range (`..18`), as a slice can:
+    without it, "below 18" had to be `else`.
 - Next, from 2027-01-04: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

@@ -99,7 +99,13 @@ impl Checker<'_> {
                         (v, v, e.span)
                     }
                     Pattern::Range { low: l, high: h, inclusive } => {
-                        let Const::Int(a) = self.pattern_value(l, ty)? else { return None };
+                        let a = match l {
+                            Some(l) => {
+                                let Const::Int(a) = self.pattern_value(l, ty)? else { return None };
+                                a
+                            }
+                            None => low,
+                        };
                         let b = match h {
                             Some(h) => {
                                 let Const::Int(b) = self.pattern_value(h, ty)? else { return None };
@@ -107,9 +113,10 @@ impl Checker<'_> {
                             }
                             None => high,
                         };
-                        let span = match h {
-                            Some(h) => l.span.to(h.span),
-                            None => l.span,
+                        let span = match (l, h) {
+                            (Some(l), Some(h)) => l.span.to(h.span),
+                            (Some(end), None) | (None, Some(end)) => end.span,
+                            (None, None) => return None,
                         };
                         (a, b, span)
                     }
@@ -119,7 +126,7 @@ impl Checker<'_> {
                     continue;
                 }
                 if let Some(&(c, d)) = covered.iter().find(|(c, d)| *c <= b && a <= *d) {
-                    let shown = self.interval_text(a.max(c), b.min(d), high, ty);
+                    let shown = self.interval_text(a.max(c), b.min(d), (low, high), ty);
                     self.error(span, format!("{shown} is already covered"));
                 }
                 covered.push((a, b));
@@ -138,15 +145,16 @@ impl Checker<'_> {
         }
         if next <= high {
             let end = covered_end(m, next, high, self, ty).unwrap_or(high);
-            let shown = self.interval_text(next, end, high, ty);
+            let shown = self.interval_text(next, end, (low, high), ty);
             self.error(closing, format!("{shown} is not covered: add an arm for it, or `else`"));
             return Some(false);
         }
         Some(true)
     }
 
-    /// An interval as a pattern writes it: `5`, `5..10`, `128..`.
-    fn interval_text(&self, a: i128, b: i128, high: i128, ty: &Ty) -> String {
+    /// An interval as a pattern writes it: `5`, `5..10`, `128..`, and `..0`
+    /// for a signed integer, whose lowest value says little.
+    fn interval_text(&self, a: i128, b: i128, (low, high): (i128, i128), ty: &Ty) -> String {
         let value = |v: i128| match ty {
             Ty::Char if (0x20..0x7F).contains(&v) => format!("'{}'", v as u8 as char),
             Ty::Bits(n) if *n < 8 => format!("0b{v:0width$b}", width = *n as usize),
@@ -157,6 +165,8 @@ impl Checker<'_> {
             value(a)
         } else if b == high {
             format!("{}..", value(a))
+        } else if a == low && a < 0 {
+            format!("..{}", value(b + 1))
         } else {
             format!("{}..{}", value(a), value(b + 1))
         }
@@ -220,7 +230,9 @@ fn covered_end(m: &Match, start: i128, high: i128, c: &mut Checker, ty: &Ty) -> 
                     Const::Int(v) => v,
                     _ => return None,
                 },
-                Pattern::Range { low, .. } => match c.pattern_value(low, ty)? {
+                // It starts below everything: no gap ends there.
+                Pattern::Range { low: None, .. } => continue,
+                Pattern::Range { low: Some(low), .. } => match c.pattern_value(low, ty)? {
                     Const::Int(v) => v,
                     _ => return None,
                 },

@@ -1972,15 +1972,39 @@ main.jack:4:29: error: needs up to 10 bytes, and string(8) holds 8
       u8 x = 1; string(8) s = string(8).format(f"{x:10}");
                               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
-=== range without a start
+=== range without any end
 u8 f(i32 x) {
     return match (x) {
-        ..18 => 1,
-        else => 2,
+        .. => 1,
     };
 }
 never main() { loop { } }
 ---
-main.jack:3:9: error: a range starts with a value: what is below the others goes to `else`
-          ..18 => 1,
+main.jack:3:9: error: `..` alone is every value: write `else`
+          .. => 1,
           ^^
+
+=== low values not covered
+u8 f(i32 x) {
+    return match (x) {
+        0.. => 1,
+    };
+}
+never main() { loop { } }
+---
+main.jack:4:5: error: ..0 is not covered: add an arm for it, or `else`
+      };
+      ^
+
+=== ranges that overlap from below
+u8 f(i32 x) {
+    return match (x) {
+        ..10 => 1,
+        5.. => 2,
+    };
+}
+never main() { loop { } }
+---
+main.jack:4:9: error: 5..10 is already covered
+          5.. => 2,
+          ^

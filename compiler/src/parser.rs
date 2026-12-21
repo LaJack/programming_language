@@ -1684,8 +1684,13 @@ impl<'a> Parser<'a> {
     }
 
     fn pattern(&mut self) -> PResult<Pattern> {
+        if self.is_p("..") && (self.peek_is_p(1, "=>") || self.peek_is_p(1, ",")) {
+            return Err(self.error_here("`..` alone is every value: write `else`"));
+        }
         if self.is_p("..") || self.is_p("..=") {
-            return Err(self.error_here("a range starts with a value: what is below the others goes to `else`"));
+            let inclusive = self.is_p("..=");
+            self.advance();
+            return Ok(Pattern::Range { low: None, high: Some(self.additive()?), inclusive });
         }
         let cp = self.checkpoint();
         if let Ok(Some(binding)) = self.binding_pattern() {
@@ -1695,11 +1700,11 @@ impl<'a> Parser<'a> {
         let low = self.additive()?;
         if self.eat_p("..=") {
             let high = self.additive()?;
-            return Ok(Pattern::Range { low, high: Some(high), inclusive: true });
+            return Ok(Pattern::Range { low: Some(low), high: Some(high), inclusive: true });
         }
         if self.eat_p("..") {
             let high = if self.is_p("=>") || self.is_p(",") { None } else { Some(self.additive()?) };
-            return Ok(Pattern::Range { low, high, inclusive: false });
+            return Ok(Pattern::Range { low: Some(low), high, inclusive: false });
         }
         Ok(Pattern::Value(low))
     }

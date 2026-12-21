@@ -1882,8 +1882,15 @@ impl Checker<'_> {
             }
             Pattern::Range { low, high, inclusive } => {
                 let Const::Int(v) = scrutinee.value else { return Err(Stop::Unknown) };
-                let Const::Int(l) = self.eval(low, Some(&scrutinee.ty), mode)?.value else { return Err(Stop::Unknown) };
-                let above = v >= l;
+                let above = match low {
+                    Some(low) => {
+                        let Const::Int(l) = self.eval(low, Some(&scrutinee.ty), mode)?.value else {
+                            return Err(Stop::Unknown);
+                        };
+                        v >= l
+                    }
+                    None => true,
+                };
                 let below = match high {
                     Some(high) => {
                         let Const::Int(h) = self.eval(high, Some(&scrutinee.ty), mode)?.value else {

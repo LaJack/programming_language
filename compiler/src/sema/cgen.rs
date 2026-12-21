@@ -1383,16 +1383,15 @@ impl Checker<'_> {
                 Ok((format!("{s} == {v}"), None))
             }
             Pattern::Range { low, high, inclusive } => {
-                let l = self.gen_expr(g, low, Some(ty))?;
-                let test = match high {
-                    Some(h) => {
-                        let h = self.gen_expr(g, h, Some(ty))?;
-                        let op = if *inclusive { "<=" } else { "<" };
-                        format!("{s} >= {l} && {s} {op} {h}")
-                    }
-                    None => format!("{s} >= {l}"),
-                };
-                Ok((test, None))
+                let mut tests = Vec::new();
+                if let Some(low) = low {
+                    tests.push(format!("{s} >= {}", self.gen_expr(g, low, Some(ty))?));
+                }
+                if let Some(high) = high {
+                    let op = if *inclusive { "<=" } else { "<" };
+                    tests.push(format!("{s} {op} {}", self.gen_expr(g, high, Some(ty))?));
+                }
+                Ok((tests.join(" && "), None))
             }
             Pattern::Binding { member, .. } => unsupported(member.span, "a binding on this type"),
         }

@@ -509,9 +509,8 @@ impl Checker<'_> {
                 self.expect(e, scrutinee);
             }
             Pattern::Range { low, high, .. } => {
-                self.expect(low, scrutinee);
-                if let Some(high) = high {
-                    self.expect(high, scrutinee);
+                for end in [low, high].into_iter().flatten() {
+                    self.expect(end, scrutinee);
                 }
             }
             Pattern::Binding { member, ty, name } => {
@@ -938,7 +937,8 @@ fn pattern_text(pattern: &Pattern) -> String {
         Pattern::Value(e) => render(e),
         Pattern::Range { low, high, inclusive } => {
             let op = if *inclusive { "..=" } else { ".." };
-            format!("{}{op}{}", render(low), high.as_ref().map(render).unwrap_or_default())
+            let end = |e: &Option<_>| e.as_ref().map(render).unwrap_or_default();
+            format!("{}{op}{}", end(low), end(high))
         }
         Pattern::Binding { member, .. } => render(member),
     }

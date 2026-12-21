@@ -239,8 +239,9 @@ pub struct Arm {
 #[derive(Clone, Debug)]
 pub enum Pattern {
     Value(Expr),
+    /// At least one end is given.
     Range {
-        low: Expr,
+        low: Option<Expr>,
         high: Option<Expr>,
         inclusive: bool,
     },

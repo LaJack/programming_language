@@ -1602,8 +1602,8 @@ include::{ex}/control_flow/conditionals.jack[]
 gives a value or leaves, and the arms cover every case or end with `else`.
 Patterns are values known at compile time, of the matched type. Several values
 in one arm are separated by `,`. A range `a..b` is half-open, as in slices and
-`for`, and `a..` goes up to the type's maximum. In patterns only, `a..=b`
-includes `b`, for ranges such as `'a'..='z'`. Overlapping arms are an error,
+`for`; `a..` goes up to the type's maximum, and `..b` starts at its minimum. In
+patterns only, `a..=b` and `..=b` include `b`, for ranges such as `'a'..='z'`. Overlapping arms are an error,
 so the order of arms never matters. A `bool` uses `if`.
 
 [source]
@@ -2635,6 +2635,7 @@ primary          = INTEGER | FLOAT | CHAR | STRING | C_STRING | FORMAT_STRING
 match            = "match" "(" expression ")" "{" arm { "," arm } [ "," ] "}" ;
 arm              = ( "else" | pattern { "," pattern } ) "=>" arm_body ;
 pattern          = additive [ ".." [ additive ] | "..=" additive ]
+                 | ( ".." | "..=" ) additive
                  | postfix "(" type IDENT ")" ;  (* a union member and its binding *)
 arm_body         = expression | block
                  | "fail" expression | "return" [ expression ]

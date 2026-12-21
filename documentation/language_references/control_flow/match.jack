@@ -7,6 +7,12 @@ str size = match (length) {
     64.. => "large",     // up to the type's maximum
 };
 
+str weather = match (degrees) {
+    ..0 => "freezing",   // from the type's minimum, for negative values too
+    0..25 => "mild",
+    25.. => "hot",
+};
+
 // Exhaustive or else; overlapping arms are an error, so their order never
 // matters
 str kind = match (code) {

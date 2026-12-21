@@ -555,9 +555,22 @@ From `compiler/`:
     them; unit tests compare the Rust side with the processor.
   - For a target without an FPU, `has_format` will depend on the target;
     conversions to integers and `std.math` still go through an `f64`.
-- **Known gaps**, from the same audit:
-  - Builds: the stack of objects and libraries
-    is not checked, even with clang's `.su` files beside them.
-  - Targets: Cortex-M and RISC-V, for later.
+- **The whole reference is built** (2026-12-21): tests/reference.rs makes a
+  program of each example, with what it does not declare in
+  tests/reference.txt, and builds it for the A72. 125 of 126 are built; the
+  last one is the vector table of a Cortex-M. A new example needs an entry
+  there when it uses names of its own.
+  - The 16 error lines that `jackc examples` calls pending were checked by hand
+    as whole programs, on that day: all are reported. They stay pending there
+    because their examples use names they do not declare.
+  - Found: a literal could not give two elements of one array.
+- **The stack of compiled C** (2026-12-21): for an object or a library with the
+  `.su` file of `-fstack-usage` beside it, `Image::calls` reads the calls from
+  its instructions and relocations, and `stack(N)` is checked as for a C file.
+- **Known gaps**:
+  - Targets: Cortex-M, which the reference's program layout is written for, and
+    RISC-V.
+  - At compile time, a view with another sign of an array that is `mut`, such as
+    `i8[].from` on a `mut u8[4]`, is not computed.
 - Next, from 2027-01-04: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

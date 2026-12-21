@@ -63,8 +63,12 @@ impl Code {
     /// files can have a static function of the same name: `file` tells them
     /// apart, except in the program itself, whose functions are all static.
     pub fn add(&mut self, assembly: &str, usage: &str, file: Option<&str>) {
-        let global: HashSet<&str> =
-            assembly.lines().filter_map(|l| l.trim().strip_prefix(".globl")).map(str::trim).collect();
+        // A comment can follow the name.
+        let global: HashSet<&str> = assembly
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix(".globl"))
+            .filter_map(|l| l.split_whitespace().next())
+            .collect();
         let functions: HashSet<&str> = assembly
             .lines()
             .filter_map(|l| l.trim().strip_prefix(".type"))
@@ -303,7 +307,7 @@ jack_panic_at:
     fn static_functions_of_two_files() {
         let file = |name: &str| {
             format!(
-                "\t.globl\t{name}\n\t.type\t{name},@function\n{name}:\n\tb\thelp\n.Lfunc_end0:\n\
+                "\t.globl\t{name}            // -- Begin function {name}\n\t.type\t{name},@function\n{name}:\n\tb\thelp\n.Lfunc_end0:\n\
                  \t.type\thelp,@function\nhelp:\n\tret\n.Lfunc_end1:\n"
             )
         };

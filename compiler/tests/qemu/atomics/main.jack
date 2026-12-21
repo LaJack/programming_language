@@ -60,10 +60,18 @@ never main() {
     bool claimed = std.atomic.compare_exchange(&state, State.idle, State.busy);
     bool again = std.atomic.compare_exchange(&state, State.idle, State.busy);
     std.io.stdout.print(f"{claimed} {again} {state}\n");
-    qemu_virt.virtual_timer_start(1_000_000);
     u32 before = ticks;
-    while (ticks == before) {
-        std.arch.wait_for_interrupt();
+    qemu_virt.virtual_timer_start(1_000_000);
+    // In the same section, so that an interrupt between the test and the wait
+    // is not missed
+    mut bool woken = false;
+    while (!woken) {
+        critical {
+            if (ticks == before) {
+                std.arch.wait_for_interrupt();
+            }
+            woken = ticks != before;
+        }
     }
     std.io.stdout.print(f"woke, {scale(0, 12)}\n");
     qemu_virt.qemu_power_off();

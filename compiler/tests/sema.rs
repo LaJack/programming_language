@@ -323,3 +323,77 @@ fn alignment_of_addresses() {
         "F is align(4): its fields are not aligned registers",
     );
 }
+
+/// The compiler does the assignments to a comptime mut variable, in the
+/// order of the text: each must run once.
+#[test]
+fn comptime_variables_that_change() {
+    let branch = "only code that runs once can assign it";
+    ok("comptime mut u8 a = 1; a += 1; { a = 3; } u8[a] b = [1, 2, 3];");
+    rejects("comptime mut u8 a = 1; a += 1; u8[a] b = [1, 2, 3];", "3 elements");
+    rejects("void f(bool c) { comptime mut u8 a = 1; if (c) { a = 2; } }", branch);
+    rejects("void f(bool c) { comptime mut u8 a = 1; if (c) { } else { a = 2; } }", branch);
+    rejects("void f(bool c) { comptime mut u8 a = 1; while (c) { a += 1; } }", branch);
+    rejects("void f() { comptime mut u8 a = 1; for (u8 i : 0..4) { a += 1; } }", branch);
+    rejects("void f() { comptime mut u8 a = 1; defer a = 2; }", branch);
+    rejects("void f(u8 x) { comptime mut u8 a = 1; match (x) { 1 => { a = 2; }, else => { } } }", branch);
+    rejects("void f(u8 x) { comptime mut u8 a = 1; a = x; }", "x is not known at compile time");
+    rejects("void f() { comptime mut u8 a = 255; a += 1; }", "does not fit in u8");
+    // Declared inside, it starts again each time.
+    ok("void f(bool c) { while (c) { comptime mut u8 a = 1; a += 1; u8[a] b = [1, 2]; } }");
+    // What a comptime pointer points to is not comptime.
+    ok("void f() { comptime mut volatile u32* r = volatile u32*.from(0x1000); if (*r == 1) { *r = 2; } }");
+    // At module level, nothing says when it changes.
+    let errors = program(&[("main", "comptime mut u8 a = 1; never main() { loop { } }")], false);
+    assert!(errors.iter().any(|e| e.contains("declared in a function")), "{errors:?}");
+    // A comptime branch is decided first; in a generic function it is not.
+    ok("void f() { comptime mut u8 a = 1; comptime if (a == 1) { a = 2; } u8[a] b = [1, 2]; }");
+    ok("void f(comptime u8 n) { comptime mut u8 a = 1; comptime if (n == 1) { a = 2; } a += 1; }");
+}
+
+/// A jump of an unrolled loop can skip the assignments after it.
+#[test]
+fn comptime_variables_after_a_jump() {
+    let body = |body: &str| {
+        format!(
+            "void f(bool c) {{ comptime mut u8 a = 0; comptime for (u8 x : [1, 2]) {{ {body} }} a += 1; u8[a] b = [1]; }}"
+        )
+    };
+    rejects(&body("a += 1; if (c) { break; }"), "a break before this may skip the assignment");
+    rejects(&body("if (c) { continue; } a += 1;"), "a continue before this may skip the assignment");
+    // The next copy still runs, and what follows the loop.
+    ok(&body("a = 0; if (c) { continue; }"));
+    ok(&body("if (c) { break; }"));
+    // A jump of a loop inside.
+    ok(&body("for (u8 i : 0..3) { if (c) { break; } } a = 0;"));
+}
+
+#[test]
+fn bits_of_floats() {
+    ok("comptime b32 a = b32.from(1.0); assert(a == 0x3F80_0000); assert(f32.from(a) == 1.0);");
+    ok("assert(b64.from(1.0) == 0x3FF0_0000_0000_0000); assert(b16.from(1.0) == 0x3C00);");
+    rejects("b8 a = b8.from(1.5);", "no floating-point literal has 8 bits");
+    rejects("f64 x = 1.5; b32 a = b32.from(x);", "f64 and b32 have different widths");
+}
+
+#[test]
+fn conditions_do_not_read_registers() {
+    let with = |code: &str| {
+        format!(
+            "struct Status : b8 {{ b7 rest; bool ready; }} \
+             struct Uart {{ Status status; b8 data; bool full(in volatile Uart* self) {{ return self.status.ready; }} }} \
+             struct Count {{ u32 n; bool next(inout Count* self) {{ self.n += 1; return true; }} \
+             bool low(in Count* self) {{ return self.n < 3; }} }} \
+             void f(inout volatile Uart* uart, inout Count* count, in u32* p) {{ {code} }}"
+        )
+    };
+    let register = "the condition reads a register";
+    rejects(&with("assert(!uart.status.ready);"), register);
+    rejects(&with("assert(count.n == 1 && uart.data == 0x00);"), register);
+    rejects(&with("assert((*uart).data == 0x00);"), register);
+    rejects(&with("assert(if (count.n == 1) true else uart.status.ready);"), register);
+    rejects(&with("assert(uart.full());"), register);
+    rejects(&with("assert(count.next());"), "next writes through count");
+    ok(&with("assert(count.low()); assert(count.n < 4 && *p == 3);"));
+    ok(&with("b8 data = uart.data; assert(data == 0x00);"));
+}

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::comptime_vars::Order;
 use super::expr::{Builtin, Val};
 use super::flow::{Flow, LoopFlow};
 use super::resolve::same;
@@ -17,6 +18,13 @@ impl Checker<'_> {
             self.check_stmt(item);
         }
         self.pop_scope();
+    }
+
+    /// The body of a loop that runs a number of times only the program knows.
+    fn check_runtime_block(&mut self, block: &Block) {
+        let entered = self.enter(Order::Runtime);
+        self.check_block(block);
+        self.leave(entered);
     }
 
     /// Ends the innermost scope; its names are remembered for a precise
@@ -80,19 +88,12 @@ impl Checker<'_> {
                     let mut known = None;
                     if let Some(init) = init {
                         self.expect(init, &t);
-                        let v =
-                            if comptime { self.comptime_eval(init, Some(&t), "") } else { self.fold(init, Some(&t)) };
+                        let v = if comptime { self.comptime_init(Some(init), &t) } else { self.fold(init, Some(&t)) };
                         self.record_value(decl.span, &t, &v);
                         known = Some(v);
                     }
                     let mutable = decl.qualifiers.mutable || decl.qualifiers.shared;
-                    // A comptime mut variable changes as the code runs: its
-                    // value is known at compile time, but not here.
-                    let value = match comptime {
-                        true if mutable => Some(Const::Unknown),
-                        true => Some(known.clone().unwrap_or(Const::Unknown)),
-                        false => None,
-                    };
+                    let value = comptime.then(|| known.clone().unwrap_or(Const::Unknown));
                     let align = self.align_annotation(&decl.qualifiers.annotations);
                     if let Some(init) = init
                         && !mutable
@@ -164,13 +165,16 @@ impl Checker<'_> {
                 if let Some((span, field)) = assigned {
                     self.flow_assign(span, field.as_deref(), target.span);
                 }
+                self.assign_comptime(stmt, target);
             }
             StmtKind::Discard(e) => {
                 self.value_of(e, None);
             }
             StmtKind::If { condition, then, otherwise } => {
                 self.expect(condition, &Ty::Bool);
+                let entered = self.enter(Order::Runtime);
                 self.check_branches(condition, then, otherwise.as_deref());
+                self.leave(entered);
             }
             // Only the taken branch is analyzed.
             StmtKind::ComptimeIf { condition, then, otherwise } => match self.comptime_condition(condition) {
@@ -182,7 +186,9 @@ impl Checker<'_> {
                 }
                 None => {
                     self.speculative += 1;
+                    let entered = self.enter(Order::Undecided);
                     self.check_branches(condition, then, otherwise.as_deref());
+                    self.leave(entered);
                     self.speculative -= 1;
                 }
             },
@@ -190,9 +196,9 @@ impl Checker<'_> {
                 self.expect(condition, &Ty::Bool);
                 let forever = self.fold(condition, Some(&Ty::Bool)) == Const::Bool(true);
                 let leaves = (!forever).then(|| super::flow::condition(condition, false));
-                self.check_loop(label.as_ref(), leaves, |c| c.check_block(body));
+                self.check_loop(label.as_ref(), leaves, |c| c.check_runtime_block(body));
             }
-            StmtKind::Loop { body, label } => self.check_loop(label.as_ref(), None, |c| c.check_block(body)),
+            StmtKind::Loop { body, label } => self.check_loop(label.as_ref(), None, |c| c.check_runtime_block(body)),
             StmtKind::Critical(body) | StmtKind::Block(body) => self.check_block(body),
             StmtKind::For(f) => {
                 let leaves = Some("the loop does not run".to_string());
@@ -238,7 +244,9 @@ impl Checker<'_> {
             StmtKind::Defer { body, .. } => {
                 let saved = self.flow.clone();
                 self.in_defer += 1;
+                let entered = self.enter(Order::Runtime);
                 self.check_stmt(body);
+                self.leave(entered);
                 self.in_defer -= 1;
                 self.flow = saved;
             }
@@ -280,8 +288,10 @@ impl Checker<'_> {
     fn check_loop(&mut self, label: Option<&ast::Ident>, leaves: Option<String>, check: impl FnOnce(&mut Self)) {
         let before = self.flow.clone();
         let label = label.map(|l| l.name.clone());
-        self.loops.push(LoopFlow { label, exits: Vec::new(), continue_exits: leaves.is_some() });
+        let scope = self.ctx.scopes.len();
+        self.loops.push(LoopFlow { label, exits: Vec::new(), continue_exits: leaves.is_some(), scope });
         check(self);
+        self.end_jumps(scope, &[Order::Break, Order::Continue]);
         let lp = self.loops.pop().unwrap();
         let end = std::mem::take(&mut self.flow);
         let mut paths = Vec::new();
@@ -360,7 +370,9 @@ impl Checker<'_> {
         }
         self.declare_local(&f.element.1, declared, false, None);
         self.set_kind(&f.element.1.name, LocalKind::LoopVar);
+        let entered = self.enter(if f.comptime { Order::Undecided } else { Order::Runtime });
         self.check_block(&f.body);
+        self.leave(entered);
         self.pop_scope();
     }
 
@@ -390,6 +402,7 @@ impl Checker<'_> {
         let taken = if m.comptime { self.comptime_arm(m) } else { None };
         let speculative = m.comptime && taken.is_none();
         self.speculative += speculative as u32;
+        let entered = taken.is_none().then(|| self.enter(if speculative { Order::Undecided } else { Order::Runtime }));
         let before = self.flow.clone();
         let mut paths = Vec::new();
         let mut result = expected.cloned().filter(|t| !matches!(t, Ty::IntLiteral));
@@ -453,6 +466,9 @@ impl Checker<'_> {
         let exhaustive = self.check_coverage(m, &scrutinee.ty, caught) || taken.is_some();
         if !exhaustive {
             paths.push((before, Some("no arm matches".into())));
+        }
+        if let Some(entered) = entered {
+            self.leave(entered);
         }
         self.flow = Flow::merge(paths);
         self.speculative -= speculative as u32;
@@ -612,6 +628,8 @@ impl Checker<'_> {
             }
             self.check_block(&f.body);
             self.pop_scope();
+            // The next copy runs whatever this one skipped.
+            self.end_jumps(self.ctx.scopes.len(), &[Order::Continue]);
         }
         true
     }

@@ -128,6 +128,11 @@ fn wrap(value: i128, ty: &Ty) -> Option<i128> {
     Some(if signed && low >= modulus / 2 { low - modulus } else { low })
 }
 
+/// `*pointer`, what a receiver taken by value reads through a pointer.
+pub fn deref(pointer: &Expr) -> Expr {
+    Expr { kind: ExprKind::Unary(UnaryOp::Deref, Box::new(pointer.clone())), span: pointer.span }
+}
+
 fn float(value: &Const) -> Option<f64> {
     match value {
         Const::Float(bits) => Some(f64::from_bits(*bits)),
@@ -1299,6 +1304,10 @@ impl Checker<'_> {
                                     self.address_of(base, mode)?
                                 }
                             }
+                            // By value: what the pointer points to.
+                            Some(first) if !matches!(first, Ty::Pointer(_)) && matches!(base_tv.ty, Ty::Pointer(_)) => {
+                                self.eval(&deref(base), None, mode)?
+                            }
                             _ => base_tv,
                         };
                         let mut values = vec![receiver];
@@ -1519,6 +1528,20 @@ impl Checker<'_> {
                     Err(self.prelude_error("ConversionError", "out_of_range"))
                 }
             }
+            // Between bits and a float, `from` keeps the bits.
+            (Ty::Float { exponent, mantissa }, Ty::Bits(_), Const::Int(v)) => {
+                result(Const::Float(super::ty::value_of_bits(*v as u64, *exponent, *mantissa).to_bits()))
+            }
+            (Ty::Bits(n), Ty::Float { .. } | Ty::FloatLiteral, value) => {
+                let format = match arg.ty {
+                    Ty::FloatLiteral => super::ty::float_of_width(*n).ok_or(Stop::Unknown)?,
+                    _ => arg.ty.clone(),
+                };
+                let (Some(x), Ty::Float { exponent, mantissa }) = (float(value), format) else {
+                    return Err(Stop::Unknown);
+                };
+                result(Const::Int(super::ty::format_bits(x, exponent, mantissa) as i128))
+            }
             (Ty::Float { .. }, _, Const::Int(v)) => Ok(in_format(Tv::new(Const::Int(*v), to.clone()))),
             (Ty::Float { .. }, _, Const::Float(bits)) => result(Const::Float(*bits)),
             (Ty::Int { .. }, _, Const::Float(bits)) => {
@@ -1626,6 +1649,35 @@ impl Checker<'_> {
         }
         self.pop_frame_scope();
         result
+    }
+
+    /// Runs a statement of a body being checked or generated on one of its
+    /// comptime variables; returns its new value, Unknown after an error.
+    pub fn run_on_local(&mut self, stmt: &Stmt, name: &str, ty: Ty, value: Const, mode: Mode) -> Const {
+        let slot = Slot { ty, value };
+        let outer = std::mem::replace(
+            &mut self.frames,
+            vec![Frame { scopes: vec![HashMap::from([(name.to_string(), slot)])] }],
+        );
+        self.steps = 0;
+        let result = self.exec_stmt(stmt, mode);
+        let frames = std::mem::replace(&mut self.frames, outer);
+        match result {
+            Ok(()) => frames[0].scopes[0][name].value.clone(),
+            Err(stop) => {
+                self.report_stop(stop, stmt.span, "");
+                Const::Unknown
+            }
+        }
+    }
+
+    /// The value a comptime variable starts with.
+    pub fn comptime_init(&mut self, init: Option<&Expr>, ty: &Ty) -> Const {
+        match init {
+            Some(Expr { kind: ExprKind::Undefined, .. }) => self.undefined_value(ty),
+            Some(init) => self.comptime_eval(init, Some(ty), ""),
+            None => Const::Unknown,
+        }
     }
 
     fn exec_stmt(&mut self, stmt: &Stmt, mode: Mode) -> R<()> {

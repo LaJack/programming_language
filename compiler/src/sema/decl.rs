@@ -23,6 +23,11 @@ impl Checker<'_> {
                 if decl.qualifiers.shared && decl.qualifiers.mutable {
                     self.error(decl.span, "shared already implies mut");
                 }
+                if decl.qualifiers.comptime && decl.qualifiers.mutable {
+                    let message =
+                        "a comptime mut variable is declared in a function: outside, no order says when it changes";
+                    self.error(decl.span, message);
+                }
                 let ty = self.global_type(id);
                 self.check_sized(&ty, ast_ty.span);
                 if decl.qualifiers.external.is_some()

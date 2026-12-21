@@ -7,6 +7,7 @@
 //! gets its other lines checked.
 
 pub mod cgen;
+mod comptime_vars;
 mod coverage;
 mod decl;
 pub mod eval;
@@ -359,6 +360,8 @@ pub struct Ctx {
     /// The function whose body this is, and what it says about failing.
     pub function: Option<String>,
     pub fails: failures::Fails,
+    /// What makes the current code run other than once.
+    pub order: Vec<comptime_vars::Point>,
 }
 
 pub struct Checker<'d> {

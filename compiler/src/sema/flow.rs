@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 
+use super::comptime_vars::{Order, Point};
 use super::ty::{Access, Ty};
 use super::{Binding, Checker, TypeKind};
 use crate::ast::{self, BinaryOp, Expr, ExprKind, UnaryOp};
@@ -66,6 +67,8 @@ pub struct LoopFlow {
     pub exits: Vec<Flow>,
     /// `continue` leaves too, through the condition: `while` and `for`.
     pub continue_exits: bool,
+    /// The number of scopes around it.
+    pub scope: usize,
 }
 
 fn prefix(condition: &Option<String>, witness: &Witness) -> Witness {
@@ -417,6 +420,11 @@ impl Checker<'_> {
                 let state = self.flow.clone();
                 self.loops[i].exits.push(state);
             }
+        }
+        let mut loops = self.loops.iter().rev();
+        if let Some(target) = loops.find(|l| label.is_none() || l.label.as_deref() == label.map(|l| l.name.as_str())) {
+            let order = if is_break { Order::Break } else { Order::Continue };
+            self.ctx.order.push(Point { scope: target.scope, order });
         }
         self.flow_stop();
     }

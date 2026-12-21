@@ -1019,10 +1019,7 @@ impl Checker<'_> {
                 let comptime = decl.qualifiers.comptime;
                 let mutable = decl.qualifiers.mutable || decl.qualifiers.shared;
                 if comptime {
-                    let value = match init {
-                        Some(init) => self.comptime_eval(init, Some(&t), ""),
-                        None => Const::Unknown,
-                    };
+                    let value = self.comptime_init(init.as_ref(), &t);
                     self.bind_local(name, t.clone(), mutable, Some(value.clone()), LocalKind::Local);
                     // It has no storage: each use is its value.
                     if value == Const::Unknown {
@@ -1054,7 +1051,12 @@ impl Checker<'_> {
                 let code = self.gen_expr(g, e, None)?;
                 format!("{pad}(void)({code});\n")
             }
-            StmtKind::Assign { target, op, value } => self.gen_assign(g, target, *op, value, &pad, stmt.span)?,
+            StmtKind::Assign { target, op, value } => match self.assign_comptime(stmt, target) {
+                // Done now: what follows uses the new value.
+                Some(Const::Unknown) => return unsupported(stmt.span, "an assignment the compiler cannot compute"),
+                Some(_) => String::new(),
+                None => self.gen_assign(g, target, *op, value, &pad, stmt.span)?,
+            },
             StmtKind::If { condition, then, otherwise } => {
                 let c = self.gen_expr(g, condition, Some(&Ty::Bool))?;
                 let mut out = format!("{pad}if ({c}) {{\n{}", self.gen_block(g, then, depth + 1)?);
@@ -2040,9 +2042,15 @@ impl Checker<'_> {
         if value.is_none() && !undefined {
             return unsupported(span, format!("{}, whose value the compiler cannot compute", name.name));
         }
-        let init = match value {
-            Some(value) => Some(self.data_of(g, &value, &ty, layout.size, span)?),
-            None => None,
+        // Named first: two globals can point to each other. A definition that
+        // fails takes the name back, so that another use does not trust it.
+        g.globals.insert(id, cname.clone());
+        let init = match value.map(|value| self.data_of(g, &value, &ty, layout.size, span)).transpose() {
+            Ok(init) => init,
+            Err(stop) => {
+                g.globals.remove(&id);
+                return Err(stop);
+            }
         };
         let storage = if constant { "static const" } else { "static" };
         let size = layout.size.max(1);
@@ -2065,8 +2073,6 @@ impl Checker<'_> {
                 let _ = writeln!(g.data, "static _Alignas({align}) uint8_t {cname}[{size}]{section};");
             }
         }
-        // Only now: another use must not trust a definition that failed.
-        g.globals.insert(id, cname.clone());
         Ok(format!("((uint8_t *){cname})"))
     }
 
@@ -2441,7 +2447,18 @@ impl Checker<'_> {
                 self.gen_expr(g, &member, expected)
             }
             ExprKind::Name(_) | ExprKind::Member(..) | ExprKind::Index(..) => self.gen_read(g, e),
-            ExprKind::Call(callee, args) => self.gen_call(g, e, callee, args, expected),
+            ExprKind::Call(callee, args) => {
+                let code = self.gen_call(g, e, callee, args, expected)?;
+                match expected {
+                    // A call that does not return, such as panic, where a
+                    // value is expected: C wants one of that type.
+                    Some(t) if !matches!(t, Ty::Void | Ty::Never | Ty::Unknown) && self.ty_of(e, None) == Ty::Never => {
+                        let (ct, r) = (self.ctype(g, t, e.span)?, g.temp("never"));
+                        Ok(format!("({{ {code}; {ct} {r}; __builtin_memset(&{r}, 0, sizeof {r}); {r}; }})"))
+                    }
+                    _ => Ok(code),
+                }
+            }
             ExprKind::Try(inner) => {
                 let f = self.gen_fallible(g, inner, expected)?;
                 let defers = self.gen_defers(g, 0, true, 0)?;
@@ -2870,6 +2887,8 @@ impl Checker<'_> {
                         }
                     }
                 }
+                // By value: what the pointer points to.
+                (_, Ty::Pointer(_)) => self.gen_expr(g, &super::eval::deref(base), Some(&first))?,
                 _ => self.gen_expr(g, base, Some(&first))?,
             };
             cargs.push(code);
@@ -3254,7 +3273,17 @@ impl Checker<'_> {
                     return unsupported(e.span, "a conversion that can fail outside catch");
                 }
                 let ct = self.ctype(g, &to, e.span)?;
+                // Between bits and a float, the bits stay the same.
+                if let (Ty::Bits(n), Ty::Float { .. } | Ty::FloatLiteral) = (&to, &from) {
+                    let float = if from == Ty::FloatLiteral { super::ty::float_of_width(*n) } else { Some(from) };
+                    let Some(float) = float else { return unsupported(e.span, "this conversion") };
+                    let x = self.gen_expr(g, arg, Some(&float))?;
+                    return Ok(format!("(({ct})jack_f{n}_bits({x}))"));
+                }
                 let x = self.gen_expr(g, arg, None)?;
+                if let (Ty::Float { .. }, Ty::Bits(n)) = (&to, &from) {
+                    return Ok(format!("jack_f{n}({x})"));
+                }
                 let _ = expected;
                 Ok(match (&to, &from) {
                     (Ty::Pointer(_), _) => format!("((uint8_t *)(uintptr_t)({x}))"),
@@ -3800,11 +3829,12 @@ fn emit_data(g: &mut Gen, storage: &str, align: u64, name: &str, section: &str, 
         let _ = write!(fields, "uint8_t end[{}]; ", size - at);
         values.push(format!("{{{}}}", list(&data.bytes[at..])));
     }
+    // Declared before the data: the data it points to can point back.
     let _ = writeln!(
-        g.data,
-        "{storage} struct __attribute__((packed, aligned({align}))) {{ {fields}}} {name}_data{section} = {{{}}};\n#define {name} ((uint8_t *)&{name}_data)",
-        values.join(", ")
+        g.protos,
+        "struct __attribute__((packed, aligned({align}))) {name}_type {{ {fields}}};\n{storage} struct {name}_type {name}_data{section};\n#define {name} ((uint8_t *)&{name}_data)"
     );
+    let _ = writeln!(g.data, "{storage} struct {name}_type {name}_data{section} = {{{}}};", values.join(", "));
 }
 
 /// Whether one load or store reads or writes this many bytes.

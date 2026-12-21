@@ -1,0 +1,29 @@
+// Globals that point to each other, and to themselves
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+struct Node {
+    in Node* next;
+    u32 value;
+    u32 weight;
+}
+
+Node first = Node { next = &second, value = 1, weight = 0 };
+Node second = Node { next = &third, value = 2, weight = 0 };
+mut Node third = Node { next = &first, value = 3, weight = 0 };
+Node alone = Node { next = &alone, value = 7, weight = 0 };
+
+never main() {
+    mut in Node* at = &first;
+    for (u32 i : 0..5) {
+        std.io.stdout.print(f"{at.value} ");
+        at = at.next;
+    }
+    third.value = 30;
+    third.next = &alone;
+    std.io.stdout.print(f"{second.next.value} {second.next.next.value} {alone.next.next.value}\n");
+    host.exit(0);
+}

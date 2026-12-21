@@ -104,6 +104,19 @@ pub struct Summary {
     /// which calls.
     returns: Vec<Origin>,
     stores: Vec<(Origin, Dest)>,
+    /// What a condition may not do (see "Assertions").
+    effects: Vec<Effect>,
+}
+
+/// Something that removing a call would change, besides what the function
+/// writes through its own parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Effect {
+    Writes(DeclId),
+    /// A read through a volatile pointer can clear flags.
+    Register,
+    /// `std.arch.wait_for_interrupt` and the like.
+    Instruction(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +175,21 @@ enum Level {
     /// `main` is 0.
     Priority(i128),
     Unmaskable,
+}
+
+fn effect(w: &mut Walk, effect: Effect) {
+    if w.last && !w.summary.effects.contains(&effect) {
+        w.summary.effects.push(effect);
+    }
+}
+
+/// A write through a pointer with these origins.
+fn writes_globals(w: &mut Walk, origins: &Origins) {
+    for origin in origins {
+        if let Root::Global(id) | Root::Shared(Some(id), _) = origin.root {
+            effect(w, Effect::Writes(id));
+        }
+    }
 }
 
 fn add(into: &mut Origins, from: Origins) -> bool {
@@ -461,11 +489,8 @@ impl Checker<'_> {
                 let DeclKind::Var { ty, name, init } = &decl.kind else { return };
                 let t = self.quietly(|c| c.resolve_type(ty));
                 if decl.qualifiers.comptime {
-                    let value = match init {
-                        Some(init) => self.quietly(|c| c.comptime_eval(init, Some(&t), "")),
-                        None => Const::Unknown,
-                    };
-                    self.bind_local(name, t, false, Some(value), LocalKind::Local);
+                    let value = self.quietly(|c| c.comptime_init(init.as_ref(), &t));
+                    self.bind_local(name, t, decl.qualifiers.mutable, Some(value), LocalKind::Local);
                     return;
                 }
                 let origins = init.as_ref().map(|i| self.walk_expr(w, i, Some(&t))).unwrap_or_default();
@@ -474,6 +499,7 @@ impl Checker<'_> {
             StmtKind::Expr(e) | StmtKind::Discard(e) | StmtKind::Fail(e) => {
                 self.walk_expr(w, e, None);
             }
+            StmtKind::Assign { target, .. } if self.quietly(|c| c.assign_comptime(stmt, target)).is_some() => {}
             StmtKind::Assign { target, op, value } => {
                 let ty = self.ty_of(target, None);
                 let origins = self.walk_expr(w, value, Some(&ty));
@@ -482,6 +508,9 @@ impl Checker<'_> {
                 let what = if *op != AssignOp::Assign || bits { Use::ReadWrite } else { Use::Write };
                 let aligned = self.is_aligned(target, &ty);
                 self.record(w, &base, what, &ty, aligned, target.span, stmt.span);
+                if w.last && self.reads_register(target) {
+                    effect(w, Effect::Register);
+                }
                 if self.holds_pointer(&ty) {
                     self.walk_store(w, base, origins, value.span);
                 }
@@ -542,8 +571,12 @@ impl Checker<'_> {
                 Const::List(items) => (*items).clone(),
                 _ => vec![Const::Unknown],
             };
-            for element in elements {
+            for (i, element) in elements.into_iter().enumerate() {
                 self.ctx.scopes.push(HashMap::new());
+                if let Some((ty, name)) = &f.index {
+                    let t = self.quietly(|c| c.resolve_type(ty));
+                    self.bind_local(name, t, false, Some(Const::Int(i as i128)), LocalKind::LoopVar);
+                }
                 match element {
                     Const::Type(t) => {
                         let scope = self.ctx.scopes.last_mut().unwrap();
@@ -796,6 +829,13 @@ impl Checker<'_> {
     fn record_use(&mut self, w: &mut Walk, base: &Base, what: Use, single: bool, span: Span) {
         if !w.last {
             return;
+        }
+        if matches!(what, Use::Write | Use::ReadWrite) {
+            match base {
+                Base::Global(id) => effect(w, Effect::Writes(*id)),
+                Base::Through { origins, .. } => writes_globals(w, origins),
+                _ => {}
+            }
         }
         match base {
             Base::Global(id) => {
@@ -1121,6 +1161,9 @@ impl Checker<'_> {
             }
             return Vec::new();
         };
+        if w.last && self.reads_register(e) {
+            effect(w, Effect::Register);
+        }
         let ty = self.ty_of(e, None);
         let aligned = self.is_aligned(e, &ty);
         self.record(w, &base, Use::Read, &ty, aligned, e.span, e.span);
@@ -1154,7 +1197,20 @@ impl Checker<'_> {
                 };
                 self.walk_function_call(w, e, decl, instance, base, args)
             }
+            Val::Builtin(Builtin::Assert) => {
+                let before = w.summary.calls.len();
+                for arg in args {
+                    self.walk_expr(w, arg, Some(&Ty::Bool));
+                }
+                for call in &w.summary.calls[before..] {
+                    self.check_condition_call(&call.to, e.span);
+                }
+                Vec::new()
+            }
             Val::Builtin(builtin) => {
+                if let Builtin::Arch(name) | Builtin::Aarch64(name) = builtin {
+                    effect(w, Effect::Instruction(name));
+                }
                 if let ExprKind::Member(base, _) = &callee.kind {
                     match builtin {
                         // A view of the string itself.
@@ -1186,7 +1242,7 @@ impl Checker<'_> {
                     _ => None,
                 };
                 let mut origins = Vec::new();
-                for arg in args {
+                for (i, arg) in args.iter().enumerate() {
                     // `T[].from(array)` views the array.
                     let of = match (&target, self.ty_of(arg, None)) {
                         (Some(t @ Ty::Slice(_)), Ty::Array(..)) => Some(t.clone()),
@@ -1194,6 +1250,9 @@ impl Checker<'_> {
                         _ => None,
                     };
                     let value = self.walk_expr(w, arg, of.as_ref());
+                    if i == 0 && matches!(builtin, Builtin::Atomic(f) if f != "load") {
+                        writes_globals(w, &value);
+                    }
                     add(&mut origins, value);
                 }
                 if target.is_some_and(|t| self.holds_pointer(&t)) { origins } else { Vec::new() }
@@ -1302,6 +1361,44 @@ impl Checker<'_> {
         }
     }
 
+    /// An assertion's condition calls this function: what it does, and what
+    /// the functions it calls do. The checker sees the call itself, and
+    /// what it writes through its arguments.
+    fn check_condition_call(&mut self, key: &FnKey, span: Span) {
+        let mut seen = HashSet::from([key.clone()]);
+        let mut todo = std::collections::VecDeque::from([(key.clone(), vec![self.shown(key)])]);
+        while let Some((key, path)) = todo.pop_front() {
+            let summary = self.summarize(&key);
+            let done = match summary.effects.first() {
+                Some(Effect::Writes(global)) => Some(format!("writes {}", self.name_of(*global))),
+                Some(Effect::Register) => Some("reads or writes a register".to_string()),
+                Some(Effect::Instruction(name)) => Some(format!("runs {name}")),
+                None if path.len() > 1 && self.decls[key.decl].decl.qualifiers.external.is_some() => {
+                    Some("is an external function".to_string())
+                }
+                None => None,
+            };
+            if let Some(done) = done {
+                let mut text = path[0].clone();
+                for (i, name) in path.iter().enumerate().skip(1) {
+                    text += &format!("{} {name}", if i == 1 { " calls" } else { ", which calls" });
+                }
+                let joint = if path.len() > 1 { ", which" } else { "" };
+                self.error(span, format!("{text}{joint} {done}: a condition has no side effects"));
+                return;
+            }
+            for call in &summary.calls {
+                // It stops the program: nothing runs differently after it.
+                let panics = self.hook("panic_handler") == Some(call.to.decl);
+                if !panics && seen.insert(call.to.clone()) {
+                    let mut path = path.clone();
+                    path.push(self.shown(&call.to));
+                    todo.push_back((call.to.clone(), path));
+                }
+            }
+        }
+    }
+
     fn walk_function_call(
         &mut self,
         w: &mut Walk,
@@ -1323,7 +1420,9 @@ impl Checker<'_> {
                     self.record_several(w, &Base::Through { origins, shared: true }, what, e.span);
                     vec![Origin { root: Root::Shared(None, w.critical_depth), through: Vec::new() }]
                 }
-                (_, Ty::Pointer(_)) => self.walk_expr(w, base, Some(&first)),
+                (Ty::Pointer(_), Ty::Pointer(_)) => self.walk_expr(w, base, Some(&first)),
+                // By value: what the pointer points to is read.
+                (_, Ty::Pointer(_)) => self.walk_expr(w, &super::eval::deref(base), Some(&first)),
                 (Ty::Pointer(to), _) => self.walk_borrow(w, base, to.access.writes(), e.span),
                 _ => self.walk_expr(w, base, Some(&first)),
             });
@@ -1372,6 +1471,11 @@ impl Checker<'_> {
                 })
                 .collect()
         };
+        for (origins, param) in given.iter().zip(&info.params) {
+            if writes(Some(&param.ty)) {
+                writes_globals(w, origins);
+            }
+        }
         // What an origin in the function is here, from the argument given.
         let here = |w: &Walk, root: &Root| match root {
             Root::Param(i) => given.get(*i).cloned(),

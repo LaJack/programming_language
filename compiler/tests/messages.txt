@@ -797,6 +797,83 @@ main.jack:1:23: error: f calls itself, and runtime code calls it
   u32 f(u32 x) { return f(x); }
                         ^^^^
 
+=== comptime variable assigned in a branch
+void f(bool ready) {
+    comptime mut u32 count = 0;
+    if (ready) {
+        count += 1;
+    }
+}
+never main() { f(true); loop { } }
+---
+main.jack:4:9: error: count is a comptime variable: only code that runs once can assign it, not a runtime branch, loop or defer
+          count += 1;
+          ^^^^^
+
+=== comptime variable assigned after a break
+void f(bool ready) {
+    comptime mut u32 count = 0;
+    comptime for (u8 x : [1, 2]) {
+        count += 1;
+        if (ready) {
+            break;
+        }
+    }
+}
+never main() { f(true); loop { } }
+---
+main.jack:4:9: error: count is a comptime variable: a break before this may skip the assignment
+          count += 1;
+          ^^^^^
+
+=== comptime mut at module level
+comptime mut u32 count = 0;
+never main() { count += 1; loop { } }
+---
+main.jack:1:1: error: a comptime mut variable is declared in a function: outside, no order says when it changes
+  comptime mut u32 count = 0;
+  ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+=== condition with side effects in what it calls
+mut u32 calls = 0;
+bool more() {
+    calls += 1;
+    return calls < 10;
+}
+bool ready() {
+    return more();
+}
+never main() {
+    assert(ready());
+    loop { }
+}
+---
+main.jack:10:5: error: ready calls more, which writes calls: a condition has no side effects
+      assert(ready());
+      ^^^^^^^^^^^^^^^
+
+=== condition that reads a register
+struct Uart { b8 status; b8 data; }
+comptime volatile Uart* console = volatile Uart*.from(0x0900_0000);
+never main() {
+    assert(console.status == 0x01);
+    loop { }
+}
+---
+main.jack:4:12: error: the condition reads a register: a condition has no side effects
+      assert(console.status == 0x01);
+             ^^^^^^^^^^^^^^
+
+=== bits of a literal of no such width
+never main() {
+    b8 raw = b8.from(1.5);
+    loop { }
+}
+---
+main.jack:2:22: error: no floating-point literal has 8 bits: b16, b32 and b64 take one
+      b8 raw = b8.from(1.5);
+                       ^^^
+
 === uart.jack
 import std.collections;
 public enum Parity { none, even, odd }

@@ -365,6 +365,38 @@ pub fn round_to_format(x: f64, exponent: u32, mantissa: u32) -> f64 {
     if rounded != 0.0 && float_exponent(rounded) > bias { f64::INFINITY.copysign(x) } else { rounded }
 }
 
+/// The floating-point type a literal takes where `bits` bits are expected.
+pub fn float_of_width(bits: u32) -> Option<Ty> {
+    match bits {
+        16 => Some(Ty::Float { exponent: 5, mantissa: 10 }),
+        32 => Some(Ty::Float { exponent: 8, mantissa: 23 }),
+        64 => Some(Ty::Float { exponent: 11, mantissa: 52 }),
+        _ => None,
+    }
+}
+
+/// The value these bits are in a floating-point format: the reverse of
+/// `format_bits`.
+pub fn value_of_bits(bits: u64, exponent: u32, mantissa: u32) -> f64 {
+    if (exponent, mantissa) == (11, 52) {
+        return f64::from_bits(bits);
+    }
+    let bias = (1i32 << (exponent - 1)) - 1;
+    let largest = (1u64 << exponent) - 1;
+    let field = (bits >> mantissa) & largest;
+    let fraction = bits & ((1 << mantissa) - 1);
+    let magnitude = if field == largest {
+        // A NaN keeps its payload, in the high bits.
+        f64::from_bits(0x7ff << 52 | fraction << (52 - mantissa))
+    } else {
+        // Subnormal numbers have no leading 1, and the smallest exponent.
+        let places = if field == 0 { fraction } else { fraction | 1 << mantissa };
+        places as f64 * ((field.max(1) as i32 - bias - mantissa as i32) as f64).exp2()
+    };
+    let sign = (bits >> (exponent + mantissa) & 1) << 63;
+    f64::from_bits(magnitude.to_bits() | sign)
+}
+
 /// The bits of a value in a floating-point format that holds it.
 pub fn format_bits(x: f64, exponent: u32, mantissa: u32) -> u64 {
     if (exponent, mantissa) == (11, 52) {
@@ -374,7 +406,8 @@ pub fn format_bits(x: f64, exponent: u32, mantissa: u32) -> u64 {
     let bias = (1i32 << (exponent - 1)) - 1;
     let infinity = ((1u64 << exponent) - 1) << mantissa;
     let magnitude = if x.is_nan() {
-        infinity | 1 << (mantissa - 1)
+        let payload = (x.to_bits() & ((1 << 52) - 1)) >> (52 - mantissa);
+        infinity | if payload == 0 { 1 << (mantissa - 1) } else { payload }
     } else if x.is_infinite() {
         infinity
     } else if x == 0.0 {
@@ -425,7 +458,7 @@ pub fn is_language_name(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{format_bits, round_to_format};
+    use super::{format_bits, round_to_format, value_of_bits};
 
     /// `f32` has the conversions of the host to compare with.
     #[test]
@@ -444,6 +477,9 @@ mod tests {
         for x in values.into_iter().filter(|x| !x.is_nan()) {
             assert_eq!(round_to_format(x, 8, 23).to_bits(), (x as f32 as f64).to_bits(), "{x:e}");
             assert_eq!(format_bits(x, 8, 23), (x as f32).to_bits() as u64, "{x:e}");
+            let bits = x.to_bits() as u32;
+            let (value, host) = (value_of_bits(bits as u64, 8, 23), f32::from_bits(bits));
+            assert!(value == host as f64 || host.is_nan() && value.is_nan(), "{bits:#x}");
         }
     }
 
@@ -464,6 +500,10 @@ mod tests {
         ];
         for (x, bits) in cases {
             assert_eq!(format_bits(x, 5, 10), bits, "{x:e}");
+        }
+        // Every f16, NaN with its payload, comes back from its value.
+        for bits in 0..=0xffff {
+            assert_eq!(format_bits(value_of_bits(bits, 5, 10), 5, 10), bits, "{bits:#x}");
         }
     }
 }

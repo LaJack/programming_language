@@ -1,0 +1,97 @@
+// Values the generator must keep: the bits of a float, a receiver taken by
+// value through a pointer, and panic where a value is expected
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+errors ReadError { closed }
+
+struct Point {
+    u32 x;
+    u32 y;
+
+    u32 sum(Point self) {
+        return self.x + self.y;
+    }
+
+    Point moved(Point self, u32 by) {
+        return Point { x = self.x + by, y = self.y };
+    }
+}
+
+u32 number(bool open) fails ReadError {
+    if (!open) {
+        fail ReadError.closed;
+    }
+    return 4;
+}
+
+Point point(bool open) fails ReadError {
+    if (!open) {
+        fail ReadError.closed;
+    }
+    return Point { x = 1, y = 2 };
+}
+
+str text(bool open) fails ReadError {
+    if (!open) {
+        fail ReadError.closed;
+    }
+    return "text";
+}
+
+u32 through(in Point* p) {
+    return p.sum() + p.moved(10).x;
+}
+
+void show(f32 single, f64 double, f16 half) {
+    b32 raw = b32.from(single);
+    b64 wide = b64.from(double);
+    b16 small = b16.from(half);
+    std.io.stdout.print(f"{raw} {wide} {small}\n");
+    std.io.stdout.print(f"{f32.from(raw)} {f64.from(wide)} {f32.from(f16.from(small))}\n");
+}
+
+never main() {
+    show(1.0, -2.5, 0.5);
+    // The same at compile time
+    comptime b32 one = b32.from(1.0);
+    comptime f32 back = f32.from(b32.from(-0.15625));
+    comptime b32 least = 0x0000_0001;
+    comptime f32 tiny = f32.from(least);
+    comptime b32 again = b32.from(tiny);
+    comptime b16 minus = 0xC100;
+    comptime b16 half = b16.from(f16.from(minus));
+    std.io.stdout.print(f"{one} {back} {again} {half}\n");
+    mut f32 changing = 3.5;
+    changing += 0.5;
+    std.io.stdout.print(f"{b32.from(changing)} {b32.from(4.0)}\n");
+
+    mut Point p = Point { x = 3, y = 4 };
+    in Point* q = &p;
+    p.x = 5;
+    std.io.stdout.print(f"{q.sum()} {through(&p)} {through(q)}\n");
+
+    u32 n = number(true) catch panic("closed");
+    Point r = point(true) catch panic("closed");
+    str s = text(true) catch panic("closed");
+    std.io.stdout.print(f"{n} {r.y} {s}\n");
+    mut u8 state = 1;
+    u8[2] pair = [7, 8];
+    in u8[] view = if (state == 1) pair[..] else panic("no state");
+    u32 chosen = match (state) {
+        1 => 40,
+        2 => number(false) catch panic("closed"),
+        else => panic("no state"),
+    };
+    std.io.stdout.print(f"{view[1]} {chosen}\n");
+    state = 3;
+    u32 last = match (state) {
+        1 => 40,
+        else => panic("no state"),
+    };
+    std.io.stdout.print(f"{last}\n");
+    host.exit(0);
+}

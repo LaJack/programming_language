@@ -484,5 +484,30 @@ From `compiler/`:
     the reboot (0.1.0), which it replaces.
   - tests/lsp.rs drives the server. The extension's own tests need node, and
     `cargo test` does not run them: editors/vscode/test.
+- **Audit against the specification** (2026-12-21): about 150 small programs,
+  one per rule, run on the host and on QEMU. The bugs it found are fixed:
+  - `from` between bits and floats keeps the bits, in the program and at
+    compile time (`ty::value_of_bits`); it converted the number.
+  - An assignment to a `comptime mut` variable was ignored. The compiler now
+    does it as it goes through the code, in the checker, the whole-program
+    walk and the generator alike (`sema/comptime_vars.rs`). It is an error
+    where it may not run exactly once: the specification now says so.
+  - `panic` can stand where a value is expected (`catch panic("...")`); a
+    receiver taken by value can be called through a pointer; two globals can
+    point to each other. The first two failed in clang, the last one
+    overflowed the compiler's stack.
+  - The condition of an `assert` cannot read a register, nor do so, write a
+    global or call C through the functions it calls (`Summary::effects`).
+- **Known gaps**, from the same audit:
+  - Language: comptime parameters inside the types of other parameters
+    (`u32[N] values`, `bits(N) x`, `in Pair(T)* p`); at compile time,
+    `string(N).format`, `str.from`, `T[].from`, and `from` between structures
+    and bytes or bits; the `tag` of a plain union; `float(E, M)` other than
+    `f16`, `f32` and `f64`.
+  - Builds: nothing sets `@build.options`, `checked`, `assertions`,
+    `soft_float` or `comptime_limit`; `@build.has_option` does not run; C
+    objects and libraries cannot be linked; the linker's own message says that
+    a program does not fit in its region.
+  - Targets: Cortex-M and RISC-V, for later.
 - Next, from 2027-01-04: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.

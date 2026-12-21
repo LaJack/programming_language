@@ -438,6 +438,7 @@ impl Checker<'_> {
                     self.set_kind(&binding.name, super::LocalKind::Binding);
                     self.caught.insert(binding.span, errs.clone().unwrap_or_else(super::failures::Errs::unknown));
                 }
+                let entered = self.enter(super::comptime_vars::Order::Runtime);
                 match &**handler {
                     CatchHandler::Value(fallback) => {
                         self.expect(fallback, &ty);
@@ -456,6 +457,7 @@ impl Checker<'_> {
                         self.check_match_caught(m, Some(&ty), false, errs.as_ref());
                     }
                 }
+                self.leave(entered);
                 self.pop_scope();
                 value(ty)
             }
@@ -1403,6 +1405,11 @@ impl Checker<'_> {
             let (from, to) = (self.show(from), self.show(to));
             self.error(span, format!("{from} does not convert to {to}"));
         }
+        if let (Ty::FloatLiteral, Ty::Bits(n)) = (from, to)
+            && ty::float_of_width(*n).is_none()
+        {
+            self.error(span, format!("no floating-point literal has {n} bits: b16, b32 and b64 take one"));
+        }
         if to.is_unknown() || from.is_unknown() || literal {
             return;
         }
@@ -1663,40 +1670,111 @@ impl Checker<'_> {
     /// An assertion's condition has no side effects, so that removing the
     /// assertion does not change the program (see "Assertions").
     fn check_assertion_effects(&mut self, e: &Expr) {
+        if self.reads_register(e) {
+            self.error(e.span, "the condition reads a register: a condition has no side effects");
+            return;
+        }
         match &e.kind {
             ExprKind::Call(callee, args) => {
                 let saved = self.diags.len();
                 let callee_val = self.check_expr(callee, None);
                 self.diags.truncate(saved);
-                if let Val::Func { decl, instance, receiver: false } = callee_val {
+                let receiver = match (&callee_val, &callee.kind) {
+                    (Val::Func { receiver: true, .. } | Val::Builtin(_), ExprKind::Member(base, _)) => Some(&**base),
+                    _ => None,
+                };
+                if let Val::Func { decl, instance, .. } = callee_val {
                     let name = decl_name(&self.decls[decl].decl).map(|n| n.name.clone()).unwrap_or_default();
                     if self.decls[decl].decl.qualifiers.external.is_some() {
                         self.error(e.span, format!("{name} is an external function: a condition has no side effects"));
                     }
                     let info = self.signature(decl, instance);
-                    for (arg, param) in args.iter().zip(&info.params) {
-                        if let Ty::Pointer(p) | Ty::Slice(p) = &param.ty
-                            && p.access.writes()
-                        {
-                            let target = match &arg.kind {
-                                ExprKind::Unary(UnaryOp::AddressOf, inner) => super::flow::render(inner),
-                                _ => super::flow::render(arg),
-                            };
+                    for (arg, param) in receiver.into_iter().chain(args).zip(&info.params) {
+                        let (Ty::Pointer(p) | Ty::Slice(p)) = &param.ty else { continue };
+                        let target = match &arg.kind {
+                            ExprKind::Unary(UnaryOp::AddressOf, inner) => super::flow::render(inner),
+                            _ => super::flow::render(arg),
+                        };
+                        if p.access.writes() {
                             self.error(e.span, format!("{name} writes through {target}"));
+                        } else if p.volatile {
+                            self.error(
+                                e.span,
+                                format!("the condition reads a register: {name} reads through {target}"),
+                            );
                         }
                     }
                 }
-                for arg in args {
+                match callee_val {
+                    Val::Builtin(Builtin::Atomic(name)) if name != "load" => {
+                        self.error(e.span, format!("{name} writes: a condition has no side effects"));
+                    }
+                    Val::Builtin(Builtin::Arch(name) | Builtin::Aarch64(name)) => {
+                        self.error(e.span, format!("{name} acts on the processor: a condition has no side effects"));
+                    }
+                    _ => {}
+                }
+                for arg in receiver.into_iter().chain(args) {
                     self.check_assertion_effects(arg);
                 }
             }
-            ExprKind::Unary(_, inner) | ExprKind::Paren(inner) => self.check_assertion_effects(inner),
-            ExprKind::Binary(_, l, r) => {
+            // The address of a register is not read; an index on the way is.
+            ExprKind::Unary(UnaryOp::AddressOf, inner) => {
+                let mut place = &**inner;
+                loop {
+                    match &place.kind {
+                        ExprKind::Member(base, _) | ExprKind::Paren(base) => place = base,
+                        ExprKind::Index(base, index) => {
+                            self.check_assertion_effects(index);
+                            place = base;
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            ExprKind::Unary(_, inner)
+            | ExprKind::Paren(inner)
+            | ExprKind::Member(inner, _)
+            | ExprKind::NamedMember(inner, _)
+            | ExprKind::Try(inner) => self.check_assertion_effects(inner),
+            ExprKind::Binary(_, l, r) | ExprKind::Index(l, r) => {
                 self.check_assertion_effects(l);
                 self.check_assertion_effects(r);
             }
+            ExprKind::Slice(base, low, high) => {
+                for part in [Some(base), low.as_ref(), high.as_ref()].into_iter().flatten() {
+                    self.check_assertion_effects(part);
+                }
+            }
+            ExprKind::If { condition, then, otherwise } => {
+                for part in [condition, then, otherwise] {
+                    self.check_assertion_effects(part);
+                }
+            }
+            ExprKind::Catch { expr, handler, .. } => {
+                self.check_assertion_effects(expr);
+                if let CatchHandler::Value(fallback) = &**handler {
+                    self.check_assertion_effects(fallback);
+                }
+            }
             _ => {}
         }
+    }
+
+    /// Whether evaluating a place reads a volatile one: a register.
+    pub fn reads_register(&mut self, e: &Expr) -> bool {
+        let base = match &e.kind {
+            ExprKind::Paren(inner) => return self.reads_register(inner),
+            ExprKind::Member(base, _) | ExprKind::Index(base, _) | ExprKind::Unary(UnaryOp::Deref, base) => base,
+            _ => return false,
+        };
+        let volatile = match self.ty_of(base, None) {
+            Ty::Pointer(p) => p.volatile,
+            // Its length and its pointer are not registers.
+            Ty::Slice(p) => p.volatile && matches!(e.kind, ExprKind::Index(..)),
+            _ => false,
+        };
+        volatile || !matches!(e.kind, ExprKind::Unary(..)) && self.reads_register(base)
     }
 
     /// `.from` between views of memory: a pointer made from an address or

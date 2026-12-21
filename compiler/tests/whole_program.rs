@@ -289,3 +289,39 @@ fn pointers_held() {
     rejects(&program("void f() { u32 x = 1; S s = S { p = &x }; keep(&s); }"), "x would be stored in kept, a global");
     rejects(&program("in S* f() { S s = S { p = &g }; return same(&s); }"), "the result points into s");
 }
+
+/// A condition's side effects count through the functions it calls.
+#[test]
+fn conditions_through_calls() {
+    let with = |body: &str, condition: &str| {
+        format!(
+            "struct Uart {{ b8 status; b8 data; }} \
+             comptime volatile Uart* uart = volatile Uart*.from(0x1000); \
+             mut u32 count = 0; shared u32 flags = 0; \
+             extern stack(64) u32 hal(); \
+             void add(inout u32* n) {{ *n += 1; }} \
+             {body} \
+             void f() {{ assert({condition}); }}"
+        )
+    };
+    rejects(
+        &with("bool up() { count += 1; return true; }", "up()"),
+        "up writes count: a condition has no side effects",
+    );
+    rejects(
+        &with("bool up() { add(&count); return true; } bool two() { return up(); }", "count == 0 || two()"),
+        "two calls up, which writes count",
+    );
+    rejects(&with("bool ready() { return uart.status == 0x01; }", "ready()"), "ready reads or writes a register");
+    rejects(&with("bool clear() { uart.data = 0x00; return true; }", "clear()"), "clear reads or writes a register");
+    rejects(&with("bool ask() { return hal() == 1; }", "ask()"), "ask calls hal, which is an external function");
+    rejects(&with("bool any() { return std.atomic.swap(&flags, 1) == 0; }", "any()"), "any writes flags");
+    rejects(
+        &with("bool wait() { std.arch.wait_for_interrupt(); return true; }", "wait()"),
+        "wait runs wait_for_interrupt",
+    );
+    // What changes only its own locals, reads, or stops the program.
+    ok(&with("bool own() { mut u32 n = 0; add(&n); n += count; return n < 9; }", "own()"));
+    ok(&with("bool sure(u32 n) { assert(n < 5); if (n == 4) { panic(\"four\"); } return true; }", "sure(count)"));
+    ok(&with("bool any() { return std.atomic.load(&flags) == 0; }", "any()"));
+}

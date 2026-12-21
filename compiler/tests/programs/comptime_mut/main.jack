@@ -1,0 +1,81 @@
+// comptime mut: the compiler does the assignments as it goes through the code
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+struct Header {
+    u32 checksum;
+    u16 length;
+    u8[2] kind;
+}
+
+struct Total {
+    u32 fields;
+    u32 bytes;
+}
+
+// Each call starts again
+u32 twice(u32 x) {
+    comptime mut u32 factor = 1;
+    factor += 1;
+    return x * factor;
+}
+
+// Each specialization has its own count
+usize size_of_all(comptime type T) {
+    comptime mut usize total = 0;
+    comptime for (std.reflect.Field field : @T.fields) {
+        total += field.width / 8;
+    }
+    return total;
+}
+
+never main() {
+    comptime mut u8 a = 1;
+    std.io.stdout.print(f"{a} ");
+    a = 2;
+    std.io.stdout.print(f"{a} ");
+    a *= 5;
+    std.io.stdout.print(f"{a}\n");
+
+    // A counter in a comptime loop, and a table filled by one
+    comptime mut usize count = 0;
+    comptime mut u32[4] squares = [0; 4];
+    comptime for (usize i, u32 n : [1, 2, 3, 4]) {
+        squares[i] = n * n;
+        comptime if (n % 2 == 0) {
+            count += 1;
+        }
+        std.io.stdout.print(f"{count} ");
+    }
+    std.io.stdout.print(f"{count} {squares[3]}\n");
+    for (usize i : 0..4) {
+        std.io.stdout.print(f"{squares[i]} ");
+    }
+    std.io.stdout.print("\n");
+
+    // The field of a structure, and a value a comptime condition reads
+    comptime mut Total sum = Total { fields = 0, bytes = 0 };
+    comptime for (std.reflect.Field field : @Header.fields) {
+        sum.fields += 1;
+        sum.bytes += u32.truncate(field.width) / 8;
+    }
+    comptime if (sum.fields == 3) {
+        std.io.stdout.print(f"three fields, {sum.bytes} bytes\n");
+    }
+    u8[count] sized = [9; count];
+    std.io.stdout.print(f"{sized.length} {twice(4)} {twice(5)} {size_of_all(Header)} {size_of_all(Total)}\n");
+
+    // Declared in a runtime loop: assigned once each time round
+    for (u32 i : 0..2) {
+        comptime mut u32 step = 10;
+        step += 1;
+        std.io.stdout.print(f"{i * step} ");
+    }
+    // A deferred statement runs last, with the last value
+    defer std.io.stdout.print("");
+    std.io.stdout.print("\n");
+    host.exit(0);
+}

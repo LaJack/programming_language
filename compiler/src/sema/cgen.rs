@@ -888,6 +888,14 @@ impl Checker<'_> {
             .any(|(a, _)| matches!(a, ast::Annotation::ByteOrder(o) if o.name == "big"))
     }
 
+    /// Whether a type is a word stored in big-endian order: `from` keeps the
+    /// value of the word, so it swaps its bytes.
+    pub fn word_is_big(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Named(id) if self.types[*id].kind == TypeKind::Struct
+            && self.types[*id].backing.is_some()
+            && self.struct_big(*id))
+    }
+
     // ---------------------------------------------------------- functions
 
     fn gen_function(&mut self, g: &mut Gen, key: &FnKey) -> R<()> {
@@ -3241,7 +3249,8 @@ impl Checker<'_> {
                     format!("{sct} jack_x = {x}; __builtin_memcpy(&{value}, &jack_x, sizeof {value});")
                 } else {
                     let size = self.layout(to).map_or(1, |l| l.size);
-                    format!("jack_st({value}.b, {size}, 0, 1, (uint64_t)({x}));")
+                    let big = self.word_is_big(to) as u8;
+                    format!("jack_st({value}.b, {size}, {big}, 1, (uint64_t)({x}));")
                 };
                 format!(
                     "{ct} {value}; uint16_t {error} = 0; {{ {copy} if (!({})) {error} = {code}; }}",
@@ -3499,12 +3508,16 @@ impl Checker<'_> {
                                 self.ctype(g, &from, e.span)?
                             )
                         } else if self.is_blob(&to) {
-                            format!("({{ {ct} jack_r; jack_st(jack_r.b, {size}, 0, 1, (uint64_t)({x})); jack_r; }})")
+                            let big = self.word_is_big(&to) as u8;
+                            format!(
+                                "({{ {ct} jack_r; jack_st(jack_r.b, {size}, {big}, 1, (uint64_t)({x})); jack_r; }})"
+                            )
                         } else {
                             let fsize = self.layout(&from).map_or(1, |l| l.size);
                             format!(
-                                "({{ {} jack_x = {x}; ({ct})jack_ld(jack_x.b, {fsize}, 0, 1); }})",
-                                self.ctype(g, &from, e.span)?
+                                "({{ {} jack_x = {x}; ({ct})jack_ld(jack_x.b, {fsize}, {}, 1); }})",
+                                self.ctype(g, &from, e.span)?,
+                                self.word_is_big(&from) as u8
                             )
                         }
                     }

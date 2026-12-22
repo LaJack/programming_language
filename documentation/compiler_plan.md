@@ -586,6 +586,9 @@ From `compiler/`:
     and declares no byte order. A float in a backed structure was converted as
     a number, not kept as its bits: `Gen` reads and writes every value through
     `value_of_bits` and `bits_of_value` now.
+  - Third pass (2026-12-22): `from` between a backed structure and its bits
+    keeps the value of the word, so it swaps bytes under `byte_order(big)`
+    (`Checker::word_is_big`). To and from a byte array, it copies memory.
 - **Known gaps**:
   - Targets: Cortex-M, which the reference's program layout is written for, and
     RISC-V.

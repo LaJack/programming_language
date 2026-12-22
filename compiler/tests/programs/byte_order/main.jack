@@ -36,6 +36,16 @@ byte_order(big) struct Wire {
     u16[2][2] grid;
 }
 
+enum Mode : b2 { off = 0b00, on = 0b01, fast = 0b10 }
+
+// Not every pattern of mode is a member: from can fail
+byte_order(big) struct Checked : b32 {
+    b4 kind;
+    Mode mode;
+    b10 rest;
+    u16 count;
+}
+
 struct Pack : b16 {
     b4 kind;
     b12 mask;
@@ -131,6 +141,29 @@ Nested nested_of(i16 offset) {
 comptime b64 register_bits = b64.from(register_of(0.75));
 comptime b32 nested_bits = b32.from(nested_of(-3));
 
+// from keeps the value of a word, in both directions; the bytes are in the
+// declared order
+u8 code_of(b16 word) {
+    Flags flags = Flags.from(word);
+    if (flags.kind != 0x1 || flags.rest != 0x4) {
+        return 0;
+    }
+    return flags.code;
+}
+
+b16 round_trip(b16 word) {
+    return b16.from(Flags.from(word));
+}
+
+b8[2] stored(b16 word) {
+    return b8[2].from(Flags.from(word));
+}
+
+u32 checked(b32 word) {
+    Checked value = Checked.from(word) catch Checked { kind = 0x0, mode = Mode.off, rest = 0b00_0000_0000, count = 9 };
+    return u32.from(value.count) + u32.from(b32.from(value)) % 7;
+}
+
 Marks mark(usize step) {
     mut Marks marks = Marks { before = 1, on = [false; 16], levels = [0b00; 8], wide = [0b0; 72], after = 2 };
     for (usize i : 0..16) {
@@ -194,5 +227,20 @@ never main() {
     offset += 0;
     Nested nested = nested_of(offset);
     std.io.stdout.print(f"{nested.offset} {nested.pack.mask} {b32.from(nested)} {b32.from(nested) == nested_bits}\n");
+    mut b16 word = 0x1234;
+    word |= 0x0000;
+    comptime u8 code_known = code_of(0x1234);
+    comptime b16 back_known = round_trip(0x1234);
+    comptime b8[2] stored_known = stored(0x1234);
+    b8[2] in_memory = stored(word);
+    std.io.stdout.print(f"{code_of(word):x} {code_known:x} {round_trip(word)} {back_known} {in_memory[0]} {in_memory == stored_known}\n");
+    std.io.stdout.print(f"{Flags.from(in_memory).code:x} {b16.from(Flags.from(in_memory))}\n");
+    mut b32 good = 0x1400_0102;
+    mut b32 bad = 0x1C00_0102;
+    good |= 0x0000_0000;
+    bad |= 0x0000_0000;
+    comptime u32 good_known = checked(0x1400_0102);
+    comptime u32 bad_known = checked(0x1C00_0102);
+    std.io.stdout.print(f"{checked(good)} {good_known} {checked(bad)} {bad_known}\n");
     host.exit(0);
 }

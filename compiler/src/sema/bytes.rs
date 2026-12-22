@@ -45,9 +45,14 @@ impl Checker<'_> {
 
     pub fn copy_bytes(&mut self, to: &Ty, arg: &Tv, span: Span) -> R<Tv> {
         let size = self.layout(to).ok_or(Stop::Unknown)?.size as usize;
-        let bytes = self.bytes_of(&arg.value, &arg.ty, size)?;
+        let mut bytes = self.bytes_of(&arg.value, &arg.ty, size)?;
         if bytes.len() != size {
             return Err(Stop::Unknown);
+        }
+        // Between a word and its bits, the value is kept, not the bytes.
+        let array = |t: &Ty| matches!(t, Ty::Array(..));
+        if self.word_is_big(to) && !array(&arg.ty) || self.word_is_big(&arg.ty) && !array(to) {
+            bytes.reverse();
         }
         Ok(Tv { value: self.value_from(&bytes, 0, None, to, false, span)?, ty: to.clone() })
     }

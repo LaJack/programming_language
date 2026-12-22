@@ -616,6 +616,10 @@ From `compiler/`:
     its own (`Root::Static`), so that a local stored through it is refused, also
     through calls. `Optional(T*).from` refuses a pointer. Elements of what a
     call returns are read from a temporary (`gen_base`).
+  - Third pass, the same day: a value without a name cannot be assigned, nor
+    have its address taken (`unnamed_value` in mutability.rs). Found next to it:
+    `x.@(name) = ...` and the argument of an `out` parameter did not check that
+    what they write is mutable, so an immutable global could be written.
 - **Known gaps**:
   - A global of more than 2^24 elements that are not zeros.
   - Targets: Cortex-M, which the reference's program layout is written for, and

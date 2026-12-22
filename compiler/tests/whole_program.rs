@@ -310,6 +310,18 @@ fn stores_through_held_pointers() {
     rejects(&program(&format!("{nodes} {{ u32 x = 1; last(&b, &x); }}")), "x ends with this block, and a lives longer");
 }
 
+/// An `out` parameter does not take shared data for its own.
+#[test]
+fn shared_data_assigned_by_a_call() {
+    let program = |mode: &str| {
+        format!(
+            "shared u32 s = 1; void put({mode} u32* x) {{ *x = 1; }} void f() {{ put(&s); }} never main() {{ loop {{ }} }}"
+        )
+    };
+    ok(&program("out shared"));
+    rejects(&program("out"), "expected out u32*, found shared u32*");
+}
+
 /// A pointer that may be to static memory, or to a local.
 #[test]
 fn stores_that_may_be_static() {

@@ -134,6 +134,50 @@ fn conversions_keep_access() {
     rejects(&with("b8[4]* b = b8[4]*.from(&n); u32* p = u32*.from(b);"), "b8[4] is aligned to 1, u32 needs 4");
 }
 
+/// What a call returns is a value: only what it points to can be written.
+#[test]
+fn values_are_not_assigned() {
+    let types = "struct C { u32 a; u32[3] v; C* p; void set(inout C* c) { c.a = 2; } u32 get(in C* c) { return c.a; } }
+        C mk() { ... } u32[3] ar() { return [1, 2, 3]; } C* ptr() { ... } u32[] view() { ... }
+        void inc(inout u32* x) { *x += 1; } void read(in u32* x) { } mut bool b = true;";
+    let with = |code: &str| format!("{types} {code}");
+    let value = "the result of mk is a value: it cannot be assigned";
+    for code in ["mk().a = 1;", "mk().v[1] = 4;", "mk().a += 1;", "(mk()).a = 1;", "mk() = mk();", "mk().@(\"a\") = 1;"]
+    {
+        rejects(&with(code), value);
+    }
+    rejects(&with("ar()[1] += 4;"), "the result of ar is a value");
+    rejects(&with("(if (b) mk() else mk()).a = 1;"), "a value without a name cannot be assigned");
+    for code in ["inc(&mk().a);", "read(&mk().v[0]);", "in u32* p = &ar()[1];"] {
+        rejects(&with(code), "only a variable has an address");
+    }
+    ok(&with(
+        "mk().p.a = 4; ptr().a = 3; *ptr() = mk(); (*ptr()).v[0] = 1; view()[0] = 1; inc(&ptr().a); inc(&view()[1]);",
+    ));
+    ok(&with("mk().set(); u32 x = mk().get() + mk().v[1]; u32[] s = ar();"));
+}
+
+/// Every way to write follows the same rules.
+#[test]
+fn immutable_values_stay() {
+    let types = "struct C { u32 a; u32 b; } void put(out u32* x) { *x = 1; } C g = C { a = 1, b = 2 };";
+    let with = |code: &str| format!("{types} {code}");
+    rejects(&with("C c = g; c.@(\"a\") = 3;"), "c is not mut");
+    rejects(&with("void f(in C* p) { p.@(\"a\") = 3; }"), "p is an in parameter");
+    ok(&with(
+        "C c = undefined; c.@(\"a\") = 1; put(&c.@(\"b\")); u32 x = c.@(\"a\") + c.b; mut C d = g; d.@(\"a\") = 1;",
+    ));
+    rejects(&with("C c = undefined; u32 x = c.@(\"a\");"), "c.a is not assigned");
+    for code in
+        ["C c = g; put(&c.a);", "put(&g.a);", "void f(in C* p) { put(&p.a); }", "u32[2] v = [1, 2]; put(&v[1]);"]
+    {
+        rejects(&with(code), "expected out u32*, found in u32*");
+    }
+    ok(&with(
+        "mut C c = g; put(&c.a); u32 x = undefined; put(&x); void f(out u32* x, inout C* c) { put(x); put(&c.a); }",
+    ));
+}
+
 /// A compound assignment is its operator.
 #[test]
 fn compound_assignments() {

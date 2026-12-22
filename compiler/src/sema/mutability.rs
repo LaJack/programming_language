@@ -2,10 +2,11 @@
 //! "Pointer parameters": `mut` declarations, parameters and loop
 //! variables, `in` pointers and slices, and the fields of slices.
 
+use super::expr::Val;
 use super::flow::render;
-use super::ty::Ty;
+use super::ty::{Const, Ty};
 use super::{Binding, Checker, Item, LocalKind};
-use crate::ast::{DeclKind, Expr, ExprKind, UnaryOp};
+use crate::ast::{DeclKind, Expr, ExprKind, Ident, UnaryOp};
 use crate::source::Span;
 
 /// A variable, or a field of one, whose assignment the flow analysis
@@ -62,8 +63,62 @@ impl Checker<'_> {
         }
     }
 
+    /// A place with each `x.@(name)` in it as `x.name`: the rules on what is
+    /// written look at the members.
+    pub fn with_plain_members(&mut self, e: &Expr) -> Expr {
+        let mut plain = |inner: &Expr| Box::new(self.with_plain_members(inner));
+        let kind = match &e.kind {
+            ExprKind::Paren(inner) => ExprKind::Paren(plain(inner)),
+            ExprKind::Unary(op @ (UnaryOp::Deref | UnaryOp::AddressOf), inner) => ExprKind::Unary(*op, plain(inner)),
+            ExprKind::Index(base, index) => ExprKind::Index(plain(base), index.clone()),
+            ExprKind::Member(base, member) => ExprKind::Member(plain(base), member.clone()),
+            ExprKind::NamedMember(base, name) => {
+                let base = plain(base);
+                match self.quietly(|c| c.comptime_eval(name, Some(&Ty::Str), "")) {
+                    Const::Str(text) => {
+                        let name = Ident { name: String::from_utf8_lossy(&text).into_owned(), span: name.span };
+                        ExprKind::Member(base, name)
+                    }
+                    _ => ExprKind::NamedMember(base, name.clone()),
+                }
+            }
+            _ => return e.clone(),
+        };
+        Expr { kind, span: e.span }
+    }
+
+    /// The value that a place is a part of, when no variable holds it: what a
+    /// call returns, or a literal.
+    pub fn unnamed_value<'e>(&mut self, e: &'e Expr) -> Option<&'e Expr> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.unnamed_value(inner),
+            ExprKind::Name(_) | ExprKind::Unary(UnaryOp::Deref, _) | ExprKind::Elided => None,
+            ExprKind::Member(base, _) | ExprKind::NamedMember(base, _) | ExprKind::Index(base, _) => {
+                if !matches!(self.quietly(|c| c.val_of(base)), Val::Value(_)) {
+                    return None;
+                }
+                match self.quiet_value_type(base) {
+                    Ty::Pointer(_) | Ty::Slice(_) | Ty::Str | Ty::Unknown => None,
+                    _ => self.unnamed_value(base),
+                }
+            }
+            _ => match self.quietly(|c| c.val_of(e)) {
+                Val::Value(v) if !v.ty.is_unknown() => Some(e),
+                _ => None,
+            },
+        }
+    }
+
     /// Why an expression cannot be written, if it cannot.
     fn writability(&mut self, target: &Expr) -> Result<(), String> {
+        if let Some(value) = self.unnamed_value(target) {
+            return Err(match &value.kind {
+                ExprKind::Call(callee, _) => {
+                    format!("the result of {} is a value: it cannot be assigned", render(callee))
+                }
+                _ => "a value without a name cannot be assigned".into(),
+            });
+        }
         match &target.kind {
             ExprKind::Paren(inner) => self.writability(inner),
             ExprKind::Name(name) => match self.lookup_binding(name).cloned() {

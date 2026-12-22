@@ -357,6 +357,14 @@ impl Checker<'_> {
                 self.describe(target)
             }
             ExprKind::Member(base, member) => self.check_member(e, base, member),
+            // Its fields are assigned one by one.
+            ExprKind::NamedMember(base, _)
+                if matches!(&base.kind, ExprKind::Name(n) if self.tracked_local(n).is_some())
+                    && matches!(self.with_plain_members(e).kind, ExprKind::Member(..)) =>
+            {
+                let plain = self.with_plain_members(e);
+                self.check_expr(&plain, expected)
+            }
             ExprKind::NamedMember(base, name) => {
                 self.expect(name, &Ty::Str);
                 match self.comptime_eval(name, Some(&Ty::Str), "") {
@@ -1188,8 +1196,12 @@ impl Checker<'_> {
             let ty = param.ty.clone();
             // Passing an address to an out parameter is how an immutable
             // variable declared undefined gets its one assignment.
+            // Any other must be one that can be written.
+            let plain = self.with_plain_members(arg);
+            let arg = &plain;
             let tracked = self.tracked_address(arg);
             if let (Ty::Pointer(p), ExprKind::Unary(UnaryOp::AddressOf, inner)) = (&ty, &arg.kind)
+                && let Some((span, field)) = &tracked
                 && p.access == Access::Out
             {
                 self.no_read += 1;
@@ -1199,9 +1211,7 @@ impl Checker<'_> {
                     self.error(arg.span, message);
                 }
                 self.coerce(&Value::of(target.ty), &p.to, arg.span);
-                if let Some((span, field)) = tracked {
-                    self.flow_assign(span, field.as_deref(), arg.span);
-                }
+                self.flow_assign(*span, field.as_deref(), arg.span);
                 continue;
             }
             if let (Ty::Pointer(p), Some((span, field))) = (&ty, tracked) {
@@ -2213,6 +2223,9 @@ impl Checker<'_> {
                     self.value_of(inner, None);
                     self.error(e.span, "only a variable has an address: store the value in one first");
                     return Val::Unknown;
+                }
+                if self.unnamed_value(target).is_some() {
+                    self.error(e.span, "only a variable has an address: store the value in one first");
                 }
                 // Any other use of the address of a mut local counts as
                 // assigning it; an immutable one is read through it.

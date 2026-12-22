@@ -259,6 +259,15 @@ fn repeatable(code: &str) -> bool {
     !code.contains("->")
 }
 
+/// How many elements a comptime array has.
+fn elements(array: &Const) -> u64 {
+    match array {
+        Const::List(items) => items.len() as u64,
+        Const::Filled(_, n) => *n,
+        _ => 0,
+    }
+}
+
 /// A place whose address is computed once, by the declarations returned
 /// with it, which come before what uses it.
 fn pin(g: &mut Gen, mut place: Place) -> (String, Place) {
@@ -1802,7 +1811,9 @@ impl Checker<'_> {
             Ok(place) if self.has_address(&place) => self.address(&place, e.span)?,
             // An array without an address is only read here: from a copy.
             _ => match self.folded(e, Some(array)) {
-                Some(v @ Const::List(_)) if !view.access.writes() => self.constant(g, &v, array, e.span)?,
+                Some(v @ (Const::List(_) | Const::Filled(..))) if !view.access.writes() => {
+                    self.constant(g, &v, array, e.span)?
+                }
                 _ => {
                     let value = self.gen_expr(g, e, Some(array))?;
                     self.hold(g, &value, array, e.span)?
@@ -2354,7 +2365,7 @@ impl Checker<'_> {
         };
         match value {
             Const::Undefined | Const::Unknown => Ok(()),
-            Const::Filled(element, _) => {
+            Const::Filled(element, _) if !matches!(ty, Ty::Slice(_)) => {
                 let Ty::Array(of, _) = ty else { return unsupported(span, "this array") };
                 let of = (**of).clone();
                 let size = self.layout(&of).map_or(0, |l| l.size) as usize;
@@ -2516,14 +2527,15 @@ impl Checker<'_> {
                 data.addresses.push((byte, name));
                 Ok(())
             }
-            Const::List(items) if matches!(ty, Ty::Slice(_)) => {
+            Const::List(_) | Const::Filled(..) if matches!(ty, Ty::Slice(_)) => {
+                let count = elements(value);
                 let Ty::Slice(view) = ty else { unreachable!() };
-                let array = Ty::Array(std::rc::Rc::new(view.to.clone()), items.len() as u64);
+                let array = Ty::Array(std::rc::Rc::new(view.to.clone()), count);
                 let Some(g) = g.as_deref_mut() else { return unsupported(span, "the bytes of a pointer") };
                 let name = self.constant(g, value, &array, span)?;
                 data.addresses.push((byte, name));
                 let p = super::ty::pointer_bytes() as usize;
-                data.bytes[byte + p..byte + 2 * p].copy_from_slice(&(items.len() as u64).to_le_bytes()[..p]);
+                data.bytes[byte + p..byte + 2 * p].copy_from_slice(&count.to_le_bytes()[..p]);
                 Ok(())
             }
             Const::List(items) => {
@@ -2615,10 +2627,11 @@ impl Checker<'_> {
             },
             Const::Address(id, offset) => format!("({} + {offset})", self.global(g, *id, span)?),
             Const::Function(decl, instance) => self.function_pointer(g, *decl, *instance, ty, span)?,
-            Const::List(items) if matches!(ty, Ty::Slice(_)) => {
+            Const::List(_) | Const::Filled(..) if matches!(ty, Ty::Slice(_)) => {
+                let count = elements(value);
                 let Ty::Slice(view) = ty else { unreachable!() };
-                let array = Ty::Array(std::rc::Rc::new(view.to.clone()), items.len() as u64);
-                format!("((jack_slice){{{}, {}}})", self.constant(g, value, &array, span)?, items.len())
+                let array = Ty::Array(std::rc::Rc::new(view.to.clone()), count);
+                format!("((jack_slice){{{}, {}}})", self.constant(g, value, &array, span)?, count)
             }
             Const::Str(s) if !matches!(ty, Ty::StringN(_)) => slice_literal(s),
             Const::Pointer(address) => format!("((uint8_t *)(uintptr_t){address}ULL)"),
@@ -2640,7 +2653,7 @@ impl Checker<'_> {
                 }
                 None => "((uint8_t *)0)".into(),
             },
-            Const::Struct(..) | Const::List(..) | Const::Member(..) | Const::Str(_) => {
+            Const::Struct(..) | Const::List(..) | Const::Filled(..) | Const::Member(..) | Const::Str(_) => {
                 let name = self.constant(g, value, ty, span)?;
                 let size = self.layout(ty).map_or(1, |l| l.size);
                 format!("({{ {ct} jack_t; __builtin_memcpy(&jack_t, {name}, {size}); jack_t; }})")

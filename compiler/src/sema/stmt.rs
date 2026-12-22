@@ -147,6 +147,8 @@ impl Checker<'_> {
                 }
             }
             StmtKind::Assign { target, op, value } => {
+                let plain = self.with_plain_members(target);
+                let target = &plain;
                 let (ty, assigned) = self.check_target(target, *op != ast::AssignOp::Assign);
                 self.check_register_write(target);
                 if matches!(self.val_of(target), super::expr::Val::Func { .. } | super::expr::Val::Builtin(_)) {

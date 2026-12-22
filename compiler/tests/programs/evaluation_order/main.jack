@@ -59,6 +59,8 @@ in u8[] all() {
 
 // Too large to list, and names that C would confuse.
 mut u8[20_000_000] frame = [0; 20_000_000];
+comptime u8[20_000_000] zeros = [0; 20_000_000];
+mut in u8[] part = zeros[..18_000_000];
 mut str text = "text";
 mut u32 text_data = 1;
 
@@ -197,6 +199,8 @@ never main() {
     std.io.stdout.print(f"{s.f()} {S_f(&s)}\n");
     frame[19_999_999] = 3;
     text_data += 1;
+    in u8[] most = zeros[1..];
+    std.io.stdout.print(f"{most.length} {most[calls]} {part.length} {part[calls]}\n");
     text = if (frame[5] == 0) "changed" else text;
     std.io.stdout.print(f"{frame[19_999_998]} {frame[19_999_999]} {text} {text_data}\n");
     host.exit(0);

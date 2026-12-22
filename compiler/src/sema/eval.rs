@@ -675,6 +675,7 @@ impl Checker<'_> {
                 let val = self.describe_member(&d, &member());
                 self.val_to_tv(val)
             }
+            Const::Filled(_, n) if name == "length" => Ok(Tv::new(Const::Int(n as i128), Ty::usize())),
             Const::List(items) if name == "length" => Ok(Tv::new(Const::Int(items.len() as i128), Ty::usize())),
             Const::View(.., length) if name == "length" => Ok(Tv::new(Const::Int(length as i128), Ty::usize())),
             Const::Str(s) if name == "length" => Ok(Tv::new(Const::Int(s.len() as i128), Ty::usize())),
@@ -782,6 +783,7 @@ impl Checker<'_> {
         let b = self.eval(base, Some(&view), mode)?;
         let length = match &b.value {
             Const::List(items) => items.len(),
+            Const::Filled(_, n) => *n as usize,
             Const::Str(s) => s.len(),
             Const::View(.., length) => *length,
             Const::Pointer(_) | Const::Address(..) => return Err(self.memory_access(&b.ty, mode)),
@@ -806,6 +808,10 @@ impl Checker<'_> {
         };
         let value = match b.value {
             Const::List(items) => Const::List(Rc::new(items[low..high].to_vec())),
+            Const::Filled(element, _) if (high - low) as i128 > MOST_ELEMENTS => {
+                Const::Filled(element, (high - low) as u64)
+            }
+            Const::Filled(element, _) => Const::List(Rc::new(vec![(*element).clone(); high - low])),
             Const::Str(s) => Const::Str(s[low..high].to_vec()),
             Const::View(frame, name, path, start, _) => Const::View(frame, name, path, start + low, high - low),
             _ => unreachable!(),

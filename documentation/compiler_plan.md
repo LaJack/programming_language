@@ -5,7 +5,7 @@ This file is the shared work plan for the first Jack compiler, `jackc`. Keep the
 person or agent, can pick up where the last one stopped.
 
 The specification is `documentation/language_references.adoc`, tagged
-`spec-v1-draft`. When the compiler and the spec disagree, one of them has a
+`spec-v2-draft`. When the compiler and the spec disagree, one of them has a
 bug: fix the spec in its own commit, with the reason.
 
 ## Decisions
@@ -143,7 +143,7 @@ From `compiler/`:
 
 ## Status
 
-- Specification tagged `spec-v1-draft`.
+- Specification tagged `spec-v2-draft`.
 - **Milestone 1 done** (2026-12-15): lexer and parser. Every example parses;
   the parser reports the grammar's own errors, and that only `extern` leaves
   out a function body or an initializer. A mutation check (deleting a `)` or

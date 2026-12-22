@@ -1054,8 +1054,9 @@ include::{ex}/arithmetic/equality.jack[]
 
 Every conversion is written `T.from(x)`, and none is implicit. `from` keeps the
 meaning: between numbers it keeps the value, and between bits and other types
-it keeps the bits (see <<Bits>>). On arrays, slices and structures it
-reinterprets, as specified with them.
+it keeps the bits (see <<Bits>>), as it does between a backed structure and its
+bits type (see <<Structures>>). On arrays, slices and plain structures it
+reinterprets memory, as specified with them.
 
 Making a value from raw bytes, by a `.from` copy from a byte array of the same
 size or by a view (see <<Pointers>>), needs a type that accepts every bit

@@ -38,7 +38,8 @@ TimerControl control = undefined;
 control.prescaler = 8;
 control.enable = true;   // every named field is assigned: the reserved bits are 0
 
-// .from reinterprets between a backed structure and its bits type, at no cost
+// .from converts between a backed structure and its bits type, keeping the
+// value of the word. It costs nothing here: no byte order is declared
 b32 raw = b32.from(control);
 TimerControl back = TimerControl.from(raw);
 

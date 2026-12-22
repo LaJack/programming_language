@@ -1209,7 +1209,9 @@ other functions. Comptime evaluation has no stack to bound, so a cycle that
 only comptime code reaches is allowed. An evaluation that does not end is a
 compile error once it passes `@build.comptime_limit` calls and loop
 iterations: one million by default, the same for every compiler, and a build
-setting.
+setting. An array computed at compile time has at most 16_777_216 elements;
+only a global that starts as zeros, such as a frame buffer, can be larger:
+`mut u8[33_177_600] frame = [0; 33_177_600];`, or `undefined`.
 
 [source]
 ----
@@ -1299,6 +1301,7 @@ include::{ex}/memory/allocators.jack[]
 Address 0 is never a pointer, so `T*.from(0)` is an error. An address known
 only at runtime, for example read from a DMA register or received from C, goes
 through `Optional(T*).from(address)`, which gives `none` for 0 and never fails.
+It takes an address, not a pointer: `Optional(T*).some(p)` takes one.
 The address is a multiple of `T`'s alignment: one known at compile time is
 checked there, and a checked build panics on any other.
 `usize.from(p)` gives a pointer's address.

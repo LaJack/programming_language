@@ -56,3 +56,12 @@ byte_order(big) struct PortFlags : b16 {
     b4 kind;
     b12 mask;
 }
+
+// from keeps the value of the word, whatever the byte order: the first field is
+// its most significant bits. The order only says how the word is stored
+comptime PortFlags port_flags = PortFlags.from(0x1234);
+comptime b4 port_kind = port_flags.kind;           // 0x1
+comptime b12 port_mask = port_flags.mask;          // 0x234
+comptime b16 port_word = b16.from(port_flags);     // 0x1234
+comptime b8[2] port_bytes = b8[2].from(port_flags);
+comptime b8 first_byte = port_bytes[0];            // 0x12: big-endian in memory

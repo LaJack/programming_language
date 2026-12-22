@@ -846,9 +846,12 @@ a shift, and the caller validates it, as for any array.
 Reserved fields are 0 in a value built field by field, and keep what was read
 in a value read from memory, so a read-modify-write preserves them.
 
-`.from` reinterprets between a backed structure and its bits type at no cost.
-It fails with `EnumError.no_member` only when an enum field does not cover
-every pattern of its backing type.
+`.from` converts between a backed structure and its bits type, keeping the value
+of the word: the first field is its most significant bits, on every target and
+whatever byte order the structure declares. It costs nothing, unless the
+structure declares a byte order: it may then swap bytes. It fails with
+`EnumError.no_member` only when an enum field does not cover every pattern of
+its backing type.
 
 [source]
 ----
@@ -861,13 +864,13 @@ target's byte order. A wire format declares its own with `byte_order(big)` or
 or an array of them, may then swap bytes: that cost is declared on the
 structure.
 
-A plain structure has one representation, wherever it is stored: inside another
-one, it keeps its own byte order. So in a structure that declares a byte order,
-a structure that holds a number, bits, an enum or a pointer of several bytes, or
-is backed by several, declares its own as well; one that only holds single
-bytes, such as a `u8[6]`, does not need to. A type of several bytes that cannot
-declare an order, such as a `string(N)`, a slice or a union, cannot be a field
-there. An `Optional(T*)` can: it is stored as an address.
+Stored in bytes, a structure has one representation, plain or backed: inside a
+plain structure, it keeps its own byte order. So in a structure that declares a
+byte order, a structure that holds a number, bits, an enum or a pointer of
+several bytes, or is backed by several, declares its own as well; one that only
+holds single bytes, such as a `u8[6]`, does not need to. A type of several bytes
+that cannot declare an order, such as a `string(N)`, a slice or a union, cannot
+be a field there. An `Optional(T*)` can: it is stored as an address.
 
 Inside a backed structure, there are no bytes to order: the fields are bits of
 its word. A structure there must be backed too, and declares no byte order.

@@ -1,0 +1,341 @@
+# Proposal for v3: types written in Jack
+
+Status: every decision is accepted. Nothing is implemented, or in the reference,
+yet. It builds on the specification tagged
+`spec-v2-draft`.
+
+## Goal
+
+A type is built in only if it cannot be written in Jack.
+
+| Built in | Written in Jack |
+|---|---|
+| `bits(N)`, `bool`, `char`, integers, pointers, arrays, slices | `Optional` (already), `float(E, M)` (part 5), later `str` and `string(N)` |
+
+This serves two needs:
+
+- **Users can write number types as good as the built-in ones**: fixed point,
+  complex numbers, the custom formats of an ASIC.
+- **The library documents the language.** The definition of `==` on a float says
+  what happens with NaN.
+
+Integers stay built in: an adder written with bit operations would explain
+nothing.
+
+There are five parts. Each is useful without the ones after it, except that
+literals (4) and the library `float` (5) need overloading (2).
+
+## The example
+
+A fixed-point number, 16 bits before the point and 16 after. Today:
+
+```c
+Q16 level = Q16.add(Q16.multiply(gain, sample), offset);
+```
+
+With this proposal:
+
+```c
+struct Q16 {
+    i32 raw;
+
+    public Q16 operator +(Q16 a, Q16 b) {
+        return Q16 { raw = a.raw + b.raw };
+    }
+
+    public Q16 operator *(Q16 a, Q16 b) {
+        return Q16 { raw = i32.truncate(i64.from(a.raw) * i64.from(b.raw) >> 16) };
+    }
+
+    public bool operator <(Q16 a, Q16 b) {
+        return a.raw < b.raw;
+    }
+
+    public Q16 from(i16 x) {
+        return Q16 { raw = i32.from(x) * 65_536 };
+    }
+
+    public Q16 from(str text) fails ParseError { ... }
+}
+
+Q16 gain = 0.5;
+Q16 level = gain * sample + offset;
+```
+
+## 1. Backed structures of any width
+
+Today a backed structure is a `b8`, `b16`, `b32` or `b64`. A 14-bit format inside
+a register can be a `float(5, 8)`, but not a structure with names for its parts.
+
+**Decision 1. The backing type is any `bits(N)`**, and `N` can depend on comptime
+parameters. The fields still fill it exactly, the first one in the most
+significant bits.
+
+```c
+struct Sample : b14 {
+    b1 sign;
+    b5 exponent;
+    b8 fraction;
+}
+
+struct Channels : b32 {
+    b4;
+    Sample left;
+    Sample right;
+}
+```
+
+It is stored as `bits(N)` is: whole bytes on its own, `N` bits inside a backed
+structure. In a plain structure, the usual rule applies: a field fits in a byte
+or takes whole bytes, so a `Sample` there is an error.
+
+**Decision 2. Spare bits are ignored when read, and 0 when written.** On its own,
+a `b14` takes 2 bytes, with 2 spare bits: the most significant ones of the value.
+The specification says nothing about them, and the compiler gets it wrong today:
+`b14.from(bytes)`, with `b8[2] bytes` full of ones, gives `0xffff`, which is not
+equal to `0x3fff`. The rule applies to `bits(N)`, to floats and to these
+structures, so this decision is needed even without the rest.
+
+**Decision 3. Two limits stay.** A declared `byte_order` needs a whole number of
+bytes. A register accessed directly through a volatile pointer takes 1, 2, 4 or 8
+bytes.
+
+## 2. Function overloading
+
+A type needs several `from`: a `Q16` can be made from an `i16`, and from text.
+Letting only `from` have several versions would give the language a rule that
+users' functions do not have. Such exceptions exist already:
+`std.math.add_saturate(a, b)` and `std.atomic.add(&ticks, 1)` work on several
+types without naming one, and nobody can write a function like them in Jack. So
+overloading is for every function, and those become ordinary ones.
+
+**Decision 4. Functions of one module, or of one type, can share a name**, under
+these rules:
+
+1. **Their parameters differ**, in number or in types. The type of the result
+   does not count.
+2. **No argument could fit two of them.** This is checked where they are declared,
+   with the implicit conversions: `u8[4]` and `in u8[]` cannot be told apart, nor
+   can `T*` and `in T*`, a receiver by value and one by pointer, or a parameter of
+   type `T` with `T` a comptime parameter and any other type. So adding a function
+   never changes silently which one a call uses.
+3. **A call matches exactly one.** A literal has no type of its own: it fits every
+   type it could initialize, whatever its value. If that leaves several, the call
+   is an error, which a typed literal fixes (decision 11).
+4. **Each has its own `fails`.** Supporting a new type never makes the others fail.
+5. **Where a name must mean one function, an overloaded one is an error**: `@f`,
+   `calls(f)`, `keeps`, a function value. A function type chooses:
+   `comptime fn void(u8) set_byte = set;`. Then `@set_byte` describes that
+   function, and `calls(set_byte)` names it.
+6. **A C symbol is one function**: exported functions cannot share one. A program
+   hook is not overloaded either.
+
+```c
+void set(u32 x) { ... }
+void set(u8 x) { ... }
+
+set(count);        // the type of count chooses
+set(1);            // error: set(u32) and set(u8) both fit
+set(u8.from(1));   // ok
+```
+
+Fields, members, constants and functions of a type still cannot share a name with
+each other. `from` is no longer reserved, but the conversions that the language
+provides cannot be declared again: a backed structure from its bits, a plain one
+from its bytes.
+
+**The cost.** To know which function `set(x)` calls, a reader needs the type of
+`x`. Jack always writes it, so it is nearby, and an editor can show it. Adding a
+function can make a call with a literal ambiguous: this is a compile error, never
+a change of meaning.
+
+**Decision 5. The body of a type can declare a function of another type, if one of
+its parameters is of the type being declared.** This is how `Q16` says what
+`i32.from(q)` does:
+
+```c
+struct Q16 {
+    i32 raw;
+
+    public i32 i32.from(Q16 x) {
+        return x.raw >> 16;
+    }
+}
+```
+
+A call finds it through the type of its argument, so no import can change what it
+means. If the other type declares the same one, it is an error. Declaring a
+function of another type anywhere else stays an error.
+
+**Decision 6. `comptime for`, `comptime if` and `comptime match` can declare
+functions at module level and in the body of a type.** `comptime if` and `match`
+already do at module level. `comptime for` avoids writing eight versions of a
+function by hand, and lists the accepted types above it:
+
+```c
+comptime for (type T : [u8, u16, u32, u64, i8, i16, i32, i64]) {
+    public T add_saturate(T a, T b) { ... }
+}
+```
+
+A `comptime for` can declare only functions this way: anything else would be
+declared several times under one name.
+
+### Alternatives considered
+
+- **A generic `from(comptime type S, S x)`**, with the type stated by the caller
+  or filled in by the compiler. One name stays one function. But whether it fails
+  would depend on `S`, so supporting a type could change what callers of the others
+  must handle, and its signature would not say which types it accepts.
+- **A separate `to` for conversions to other types.** Its versions would differ
+  only by their result, against rule 1. Decision 5 does the job.
+
+## 3. Operators
+
+**Decision 7. A type can declare these operators, and no others:**
+
+- `+`, `-`, `*`, `/` and unary `-`;
+- `==`, `<` and `<=`.
+
+`!=`, `>` and `>=` come from these: `a > b` is `b < a`. `<` and `<=` are separate
+because with NaN, `a <= b` is not the opposite of `b < a`. Compound assignment
+follows too: `a += b` is `a = a + b`, with the place evaluated once.
+
+The rest keep one meaning everywhere: `%`, the shifts, the bitwise and logical
+operators, `+%`, `-%` and `*%`, `=`, `[]`, `&` and unary `*`.
+
+**Decision 8. Their shape is fixed.** They are declared in the body of the type.
+Operands are of that type, passed by value. Arithmetic gives the same type, and
+comparisons give a `bool`. They cannot fail. There are no mixed operands: a
+`Q16` times an `i32` is a named function or a conversion. So each operator has
+one version on a type.
+
+**Decision 9. The syntax is `operator` before the symbol**, a new keyword. One
+operand declares the unary `-`, two the binary one. An operator is not a function
+value; a named function can wrap it.
+
+**Decision 10. A declared `==` replaces the comparison field by field**, also
+where the type is inside a structure, an array or a union. It is allowed on a type
+with private fields, which has no `==` today.
+
+Otherwise, an operator is an ordinary function. It counts for the stack bound and
+the race checks, it runs at compile time, and an overflow inside it panics in a
+checked build. Generic code accepts these types without a change: `T add(comptime
+type T, T x, T y)` works with a `Q16`.
+
+**The cost.** Today, `+` never runs code that a user wrote. After this, a reader
+has to know the type to know what `a + b` costs. This is already so for floats in
+software, and for `/` on a Cortex-M0. The limits above are there to keep it
+contained.
+
+## 4. Number literals
+
+**Decision 11. A number literal can initialize a type that declares
+`from(str)`.** The compiler calls it at compile time with the text of the literal:
+
+```c
+Q16 gain = 0.5;        // comptime Q16.from("0.5")
+Q16 twice = gain * 2;  // the literal takes the type of the other operand
+```
+
+`T.from(literal)` means the same, for built-in types too: `u8.from(1)` is the
+literal 1, as a `u8`. It is how a literal states its type, for example to choose
+between overloaded functions.
+
+If it fails, this is a compile error, as for any error that leaves compile-time
+evaluation. The same function converts text at runtime:
+`Q16.from(text) catch gain`.
+
+**Decision 12. The text is the literal as written, without its `_`**, and with
+the `-` before it if there is one. `0x10` arrives as `"0x10"`, so a type can
+refuse it.
+
+**Decision 13. Only number literals do this.** `Name n = "abc";` stays an error,
+and a number literal is not a `str`: `f(1)` never calls `f(str text)`.
+Declaring `from(str)` is enough to accept them: `Version v = 1.2;` becomes valid
+if `Version` parses text. The alternative is a mark on the function, which seems
+heavier than the problem.
+
+## 5. `float(E, M)` in the library
+
+With the four other parts, a float can be written in Jack:
+
+```c
+struct float(comptime usize E, comptime usize M) : bits(1 + E + M) {
+    b1 sign;
+    bits(E) exponent;
+    bits(M) fraction;
+
+    /// NaN is not equal to anything, itself included. Both zeros are equal.
+    public bool operator ==(float a, float b) { ... }
+    ...
+}
+```
+
+Its `from` takes each integer type, `f16`, `f32`, `f64` and `str`. The other
+formats go through `f64`, which holds all their values exactly, so nothing is
+rounded twice: `f32.from(f64.from(x))`. A `comptime if` in the body leaves out
+what a format already has.
+
+It is also the test of the other parts: a type this demanding shows what they
+miss.
+
+**Decision 14. The compiler can replace a function of the standard library by
+instructions, or by its own code, when every result is the same.** So `f32` still
+compiles to one instruction where the processor has it. The compiler can also
+convert literals and evaluate at compile time in its own way.
+
+**Decision 15. `float` moves only if nothing gets worse:**
+
+- the same results, compared as `tests/soft_float.rs` does;
+- the same machine code for `f32` and `f64` where the processor has them;
+- error messages that say `f32`, not `float(8, 23)`;
+- no noticeable increase in compile time, measured on the test programs and the
+  shell.
+
+If one of these fails, `float(E, M)` stays built in. Users keep parts 1 to 4, and
+no program changes either way: the names stay `float`, `f16`, `f32` and `f64`.
+
+What stays in the compiler in any case: `f32` and `f64` are C's `float` and
+`double`, and `f"{x}"` formats a float. Formatting a user's type is a separate
+subject, listed under "Later" in the reference.
+
+## A custom format
+
+`float(E, M)` follows IEEE 754. Hardware formats often do not: this one is
+invented, with no sign, no infinity and no NaN, and it truncates. Parts 1 to 4 are
+enough for it, and it would be wrong to use a `float(4, 10)`:
+
+```c
+struct Intensity : b14 {
+    b4 exponent;
+    b10 fraction;
+
+    public Intensity operator *(Intensity a, Intensity b) { ... }  // truncates
+    public Intensity from(f32 x) fails ConversionError { ... }     // refuses x < 0
+    public f32 f32.from(Intensity x) { ... }                       // always exact
+    public Intensity from(str text) fails ConversionError { ... }
+}
+```
+
+A real format would be a better test than this one.
+
+## Not proposed
+
+- **Mixed operands**, such as `Q16 * i32`. Overloading would allow them,
+  but which conversion happens would no longer be written.
+- **`str` and `string(N)` in the library.** They fit the principle, but nothing in
+  v3 needs them.
+
+## Order of work
+
+1. Part 1, with a register format as the test.
+2. Part 2, with `std.math` and `std.atomic` declared in Jack as the test.
+3. Parts 3 and 4, with `Q16` as the test.
+4. Part 5, which rewrites `soft_float.jack` around the structure above.
+
+Decision 2 fixes a wrong value, so it can be done now, on its own.
+
+What changes in the reference: Reflection, Bits, Structures, Floating-point
+numbers, Operators, Equality, Conversions, Functions named on a type, Comptime
+loops, The call graph through C, and the grammar (`operator` becomes a keyword).

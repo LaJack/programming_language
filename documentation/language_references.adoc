@@ -1142,6 +1142,12 @@ value cannot be assigned, and only functions with an `in` or by-value receiver
 can be called on it. Parameters and loop variables are always immutable;
 pointer parameters keep their modes for what they point to.
 
+A value without a name, such as what a call returns, cannot be assigned:
+`read_config().enable = 0x1;` is an error, since the change would be lost. It has
+no address either, so `&read_config().enable` is an error: store it in a variable
+first. What it points to can be written, and any function can be called on it,
+one with an `inout` receiver included.
+
 An immutable variable declared `undefined` is assigned exactly once on every
 path, and passing its address to an `out` parameter counts as that assignment.
 Inside a loop that can run again, the assignment would happen again: the

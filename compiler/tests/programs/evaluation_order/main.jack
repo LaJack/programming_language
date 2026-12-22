@@ -1,0 +1,165 @@
+// Everything runs once, from left to right: what C leaves open, or repeats
+// when an expression is written in several places of the generated code.
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+mut usize calls = 0;
+
+// 1, then 2, and so on.
+usize next() {
+    calls += 1;
+    return calls;
+}
+
+// How many calls there were since the last time.
+usize count() {
+    usize n = calls;
+    calls = 0;
+    return n;
+}
+
+usize show(str name, usize n) {
+    std.io.stdout.print(f"{name} ");
+    return n;
+}
+
+struct Halves {
+    b4 low;
+    b4 high;
+}
+
+struct Cells {
+    b2[2][2] cells;
+}
+
+struct Status : b8 {
+    b2[2][2] cells;
+}
+
+struct Pair {
+    u64 a;
+    u64 b;
+}
+
+union Shape {
+    u8 circle;
+    u16 square;
+    void none;
+}
+
+u8[6] data = [1, 2, 3, 4, 5, 6];
+
+in u8[] all() {
+    calls += 1;
+    return data;
+}
+
+// A method and a function whose names C would confuse.
+struct S {
+    u32 v;
+
+    u32 f(in S* s) {
+        return s.v;
+    }
+}
+
+u32 S_f(in S* s) {
+    return s.v + 1;
+}
+
+void compound() {
+    mut u32[5] v = [10, 20, 30, 40, 50];
+    v[next()] += 5;
+    v[next()] <<= next();
+    std.io.stdout.print(f"{v[1]} {v[2]} {count()}\n");
+
+    mut Halves[5] h = [Halves { low = 0x1, high = 0x2 }; 5];
+    h[next()].high = 0x7;
+    h[next()].high |= 0x9;
+    std.io.stdout.print(f"{h[1].high} {h[2].high} {h[3].high} {count()}\n");
+}
+
+void packed() {
+    b2[2][2] c = [[0b01, 0b10], [0b11, 0b00]];
+    mut Cells cells = Cells { cells = [[0b00; 2]; 2] };
+    cells.cells = c;
+    b2[2][2] d = cells.cells;
+    mut Status status = Status { cells = c };
+    status.cells[next()] = [0b10, 0b01];
+    b2[2][2] e = status.cells;
+    std.io.stdout.print(f"{d[0][0]:b} {d[0][1]:b} {d[1][0]:b} {d[1][1]:b} | {e[0][0]:b} {e[0][1]:b} {e[1][0]:b} ");
+    std.io.stdout.print(f"{status.cells[0][next() - 1]:b} {count()}\n");
+}
+
+void unions() {
+    mut Shape[6] shapes = [Shape.none; 6];
+    shapes[1] = Shape.square(7);
+    shapes[2] = Shape.square(9);
+    match (shapes[next()]) {
+        Shape.circle(u8 x) => std.io.stdout.print(f"circle {x} "),
+        Shape.square(u16 x) => std.io.stdout.print(f"square {x} "),
+        Shape.none => std.io.stdout.print("none "),
+    }
+    u16 side = match (shapes[next()]) {
+        Shape.circle(u8 x) => 1,
+        Shape.square(u16 x) => x,
+        Shape.none => 3,
+    };
+    std.io.stdout.print(f"{side} {count()}\n");
+}
+
+void shifts(u32 a, i32 b) {
+    u32 left = a << next();
+    i32 right = b >> next();
+    std.io.stdout.print(f"{left} {right} {count()}\n");
+}
+
+void slices() {
+    in u8[] a = all()[2..];
+    in u8[] b = all()[next()..];
+    std.io.stdout.print(f"{a.length} {b.length} {count()}\n");
+}
+
+void order() {
+    mut u32[2] v = [0; 2];
+    mut Pair[2] p = [Pair { a = 0, b = 0 }; 2];
+    mut str[2] names = ["", ""];
+    mut Halves[2] h = [Halves { low = 0x0, high = 0x0 }; 2];
+    v[show("place", 0)] = u32.truncate(show("value", 1));
+    p[show("place", 1)] = Pair { a = 1, b = u64.from(show("value", 2)) };
+    names[show("place", 1)] = if (show("value", 0) == 0) "yes" else "no";
+    h[show("place", 1)].low = b4.from(0x5) | if (show("value", 0) == 0) 0x2 else 0x0;
+    std.io.stdout.print(f"{v[0]} {p[1].b} {names[1]} {h[1].low}\n");
+    // The index of the place, before the value changes it.
+    mut usize i = 0;
+    v[i] = u32.truncate(change(&i));
+    std.io.stdout.print(f"{v[0]} {v[1]}\n");
+}
+
+usize change(inout usize* i) {
+    *i = 1;
+    return 7;
+}
+
+void least(u64 x) {
+    i64 low = -9_223_372_036_854_775_808;
+    i64 a = i64.from(x) catch low;
+    i64 b = i64.from(x - 1) catch low;
+    std.io.stdout.print(f"{a} {b}\n");
+}
+
+never main() {
+    compound();
+    packed();
+    unions();
+    shifts(3, -16);
+    slices();
+    order();
+    least(0x8000_0000_0000_0000);
+    S s = S { v = 4 };
+    std.io.stdout.print(f"{s.f()} {S_f(&s)}\n");
+    host.exit(0);
+}

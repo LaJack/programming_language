@@ -589,6 +589,27 @@ From `compiler/`:
   - Third pass (2026-12-22): `from` between a backed structure and its bits
     keeps the value of the word, so it swaps bytes under `byte_order(big)`
     (`Checker::word_is_big`). To and from a byte array, it copies memory.
+- **Review of the compiler's code** (2026-12-22): 10 bugs and 5 smaller ones,
+  all real, all fixed.
+  - What an expression does ran twice where the generated C, or the evaluation
+    at compile time, needed it twice: `v[next()] += 1`, writes of bits, `match`
+    on a union, shifts, `s[a..]`. The generator finds a place once, before the
+    value (`pin` in cgen.rs); the interpreter names the results of the calls in
+    a place (`with_calls_done` in eval.rs).
+  - Through a volatile or shared pointer, a `for` and a copy of a structure of
+    several registers are one access for each (`by_parts`).
+  - Floats: clang fused `a * b + c`; `-ffp-contract=off` in both builds.
+  - Names in C are joined by `$` (`j_main$S$f`), which no Jack name has.
+  - Lifetimes: a value without a name is a local of its block
+    (`walk_unnamed`); a store through a pointer held behind a parameter reaches
+    what the caller's structure points to (`Dest::Held`, which counts the
+    pointers followed).
+  - Conversions keep `in`, `volatile` and `shared` (`keep_qualifiers`), and a
+    pointer to another type is checked as a view of an array is.
+  - An array computed at compile time has at most 2^24 elements.
+  - A build's directory is removed with it (`WorkDir`), or once the program it
+    runs has started. It stays when clang rejects the generated C.
+  - tests/programs/evaluation_order and tests/generated.rs.
 - **Known gaps**:
   - Targets: Cortex-M, which the reference's program layout is written for, and
     RISC-V.

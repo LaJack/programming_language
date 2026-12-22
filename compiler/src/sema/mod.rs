@@ -398,6 +398,8 @@ pub struct Checker<'d> {
     pub frames: Vec<eval::Frame>,
     /// Calls and loop iterations of the current evaluation.
     pub steps: u64,
+    /// How many results of calls the evaluations have named.
+    pub held: u64,
     pub global_values: HashMap<DeclId, eval::GlobalValue>,
     /// Inside a branch whose comptime condition is not known: both branches
     /// are checked, and a comptime panic is not reported.
@@ -476,6 +478,7 @@ impl<'d> Checker<'d> {
             in_assertion: false,
             frames: Vec::new(),
             steps: 0,
+            held: 0,
             global_values: HashMap::new(),
             speculative: 0,
             module_level: false,

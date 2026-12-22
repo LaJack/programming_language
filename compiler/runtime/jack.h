@@ -178,8 +178,18 @@ static inline JACK_UNUSED uint64_t jack_f64_bits(double f) {
 
 /* A shift amount not smaller than the width is the caller's bug: the
  * result is 0 rather than undefined. */
-#define JACK_SHL(T, U, a, n, width) ((uintmax_t)(n) >= (width) ? (T)0 : (T)(U)((U)(a) << (n)))
-#define JACK_SHR(T, a, n, width) ((uintmax_t)(n) >= (width) ? (T)((a) < 0 ? -1 : 0) : (T)((a) >> (n)))
+#define JACK_SHL(T, U, a, n, width)                                                           \
+    ({                                                                                        \
+        T jack_a_ = (a);                                                                      \
+        uintmax_t jack_n_ = (uintmax_t)(n);                                                   \
+        jack_n_ >= (width) ? (T)0 : (T)(U)((U)jack_a_ << jack_n_);                            \
+    })
+#define JACK_SHR(T, a, n, width)                                                              \
+    ({                                                                                        \
+        T jack_a_ = (a);                                                                      \
+        uintmax_t jack_n_ = (uintmax_t)(n);                                                   \
+        jack_n_ >= (width) ? (T)(jack_a_ < 0 ? -1 : 0) : (T)(jack_a_ >> jack_n_);             \
+    })
 
 /* Rounding to a whole number, in the same type. A value too large to have a
  * fraction, an infinity or a NaN stays as it is; a zero keeps the sign of

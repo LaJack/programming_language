@@ -22,6 +22,12 @@ void integers(u64 c, i64 d, u8 a) {
     std.io.stdout.print(f"{math.add_checked(a, 55) catch 0} {math.add_checked(a, 56) catch 0}\n");
 }
 
+// The product is rounded before the sum: 0 for both.
+void separate(f32 a, f32 b, f32 c) {
+    f32 product = a * b;
+    std.io.stdout.print(f"{a * b + c} {product + c}\n");
+}
+
 never main() {
     roundings(2.5, -2.5);
     roundings(-0.4, 0.499_999_97);
@@ -34,5 +40,6 @@ never main() {
     f16 half = -1.5;
     std.io.stdout.print(f"{math.round(half)} {math.ceil(half)}\n");
     integers(0x9000_0000_0000_0000, -0x7FFF_FFFF_FFFF_FFFF, 200);
+    separate(0.1, 10.0, -1.0);
     qemu_virt.qemu_power_off();
 }

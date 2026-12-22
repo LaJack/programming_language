@@ -297,10 +297,7 @@ fn build_modules(name: &str, added: &Added, modules: Vec<SourceFile>) -> Result<
         let result = build_image(&dir, modules, &[root.join("tests/qemu/qemu_virt.c")], &Build::reference());
         let _ = std::fs::remove_dir_all(&dir);
         match result {
-            Ok(image) => {
-                let _ = std::fs::remove_dir_all(image.elf.parent().unwrap());
-                return Ok(());
-            }
+            Ok(_) => return Ok(()),
             Err(errors) => {
                 let errors = errors.join("\n").replace(&format!("{}/", dir.display()), "");
                 // The C that an example declares is nowhere: all the rest is done.

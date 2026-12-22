@@ -222,7 +222,8 @@ impl<'a> Lexer<'a> {
     fn escape(&mut self, quote_start: usize) -> Option<u8> {
         let at = self.pos - 1;
         let b = self.peek(0);
-        self.pos += 1;
+        // A backslash can be the last thing in the file.
+        self.pos = self.end.min(self.pos + 1);
         match b {
             b'n' => Some(b'\n'),
             b'r' => Some(b'\r'),

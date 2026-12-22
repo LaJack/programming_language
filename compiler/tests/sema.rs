@@ -110,6 +110,33 @@ fn conversions() {
     rejects("u8[4] s = [1, 2, 3, 4]; in u16[] w = u16[].from(s);", "u8 and u16 have different widths");
 }
 
+/// What a conversion makes from a pointer reads and writes as it does.
+#[test]
+fn conversions_keep_access() {
+    let with = |code: &str| {
+        format!("mut u32 n = 1; mut u8[4] s = [0; 4]; comptime volatile u32* reg = volatile u32*.from(0x1000); {code}")
+    };
+    ok(&with(
+        "u32* p = u32*.from(&n); b8[] b = b8[].from(s); volatile u32[] r = u32[].init(reg, 4); in b32* q = b32*.from(&n);",
+    ));
+    rejects(&with("in u32* i = &n; u32* p = u32*.from(i);"), "expected u32*, found in u32*");
+    rejects(&with("in u8[] i = s; u8[] p = u8[].from(i);"), "read-only");
+    rejects(&with("in u8* i = &s[0]; u8[] p = u8[].init(i, 4);"), "read-only");
+    rejects(&with("u8[4] i = [1; 4]; u8[] p = u8[].from(i);"), "read-only");
+    rejects(&with("u32[] p = u32[].init(reg, 4);"), "expected u32[], found volatile u32[]");
+    rejects(&with("u8* b = &s[0]; u64* p = u64*.from(b);"), "1 byte, u64 takes 8");
+    rejects(&with("b8[4]* b = b8[4]*.from(&n); u32* p = u32*.from(b);"), "b8[4] is aligned to 1, u32 needs 4");
+}
+
+/// A compound assignment is its operator.
+#[test]
+fn compound_assignments() {
+    ok("mut u32 a = 1; mut b8 b = 0x1; u32 n = 2; a <<= 3; b >>= n;");
+    rejects("mut bool b = true; b <<= 1;", "bool cannot be shifted");
+    rejects("mut f32 f = 1.0; f <<= 1;", "f32 cannot be shifted");
+    rejects("mut u32 a = 1; i32 n = 1; a <<= n;", "a shift amount is an unsigned integer, not i32");
+}
+
 #[test]
 fn arrays_and_slices() {
     rejects("i32[4] v = [1, 2, 3];", "3 elements for an array of 4");

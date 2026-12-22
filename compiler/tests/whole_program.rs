@@ -290,6 +290,55 @@ fn pointers_held() {
     rejects(&program("in S* f() { S s = S { p = &g }; return same(&s); }"), "the result points into s");
 }
 
+/// A store through a pointer held behind a parameter reaches what the
+/// caller's structure points to.
+#[test]
+fn stores_through_held_pointers() {
+    let types = "struct Deep { in u32* p; } struct H { Deep* inner; } struct Top { H* h; } u32 g = 1;
+        void set(in H* h, in u32* v) { h.inner.p = v; } void set2(in Top* t, in u32* v) { set(t.h, v); }
+        struct Node { Node* next; in u32* p; }
+        void last(in Node* n, in u32* v) { mut in Node* at = n; for (u32 i : 0..9) { at = at.next; } Node* to = at.next; to.p = v; }";
+    let start = "mut Deep deep = Deep { p = &g }; mut H h = H { inner = &deep }; Top top = Top { h = &h };";
+    let program = |code: &str| format!("{types} void f() {{ {start} {code} }} never main() {{ loop {{ }} }}");
+    ok(&program("u32 x = 1; set(&h, &x); set2(&top, &x); h.inner.p = &x;"));
+    rejects(&program("{ u32 x = 1; set(&h, &x); }"), "x ends with this block, and deep lives longer, through set");
+    rejects(&program("{ u32 x = 1; set2(&top, &x); }"), "deep lives longer, through set2, set");
+    rejects(&program("{ u32 x = 1; h.inner.p = &x; }"), "x ends with this block, and deep lives longer");
+    // Any number of pointers away.
+    let nodes = "mut Node a = Node { next = undefined, p = &g }; a.next = &a; Node b = Node { next = &a, p = &g };";
+    ok(&program(&format!("{nodes} u32 x = 1; last(&b, &x);")));
+    rejects(&program(&format!("{nodes} {{ u32 x = 1; last(&b, &x); }}")), "x ends with this block, and a lives longer");
+}
+
+/// A value without a name, such as what a call returns, lives as long as
+/// a local declared there.
+#[test]
+fn values_without_a_name() {
+    let types = "struct W { u32 v; in u32* p(in W* w) { return &w.v; } } W make(u32 v) { return W { v = v }; }
+        u32[2] pair(u32 x) { return [x, x]; } u32 sum(in u32[] s) { return s[0]; } mut str kept = \"\";";
+    let program = |code: &str| format!("{types} {code} never main() {{ loop {{ }} }}");
+    let ends = "a value without a name ends with f, and the pointer returned outlives it";
+    ok(&program(
+        "void f(u32 x) { str s = string(10).format(f\"{x}\").text(); in u32* p = make(x).p(); in u32[] t = pair(x); }",
+    ));
+    ok(&program("u32 f(u32 x) { return *make(x).p() + sum(pair(x)) + sum([x, x]) + make(x).v; }"));
+    ok(&program("in u32[] f() { return [1, 2]; }"));
+    ok(&program("void f(u32 x) { str s = if (x == 0) \"no\" else string(10).format(f\"{x}\").text(); }"));
+    rejects(&program("str f(u32 x) { return string(10).format(f\"{x}\").text(); }"), ends);
+    rejects(&program("in u32[] f(u32 x) { return pair(x); }"), ends);
+    rejects(&program("in u32[] f(u32 x) { return pair(x)[1..]; }"), ends);
+    rejects(&program("in u32[] f(u32 x) { return [x, 1]; }"), ends);
+    rejects(&program("in u32* f() { return make(1).p(); }"), "the result points into a value without a name");
+    rejects(
+        &program("void f(u32 x) { kept = string(10).format(f\"{x}\").text(); }"),
+        "a value without a name would be stored in kept, a global",
+    );
+    rejects(
+        &program("void f() { mut str last = \"\"; for (u32 i : 0..3) { last = string(10).format(f\"{i}\").text(); } }"),
+        "a value without a name ends with each iteration, and last lives longer",
+    );
+}
+
 /// A condition's side effects count through the functions it calls.
 #[test]
 fn conditions_through_calls() {

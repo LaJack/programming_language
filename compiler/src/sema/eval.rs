@@ -13,6 +13,7 @@
 //! value the compiler cannot compute, such as a call into the standard
 //! library or code an example leaves out, is unknown and causes no error.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -168,6 +169,29 @@ fn read_path(value: &Const, path: &[usize]) -> R<Const> {
         };
     }
     Ok(current.clone())
+}
+
+/// The most elements of an array computed at compile time: each takes the
+/// compiler's memory.
+const MOST_ELEMENTS: i128 = 1 << 24;
+
+/// What the names of the results that an evaluation keeps start with: no
+/// name of a program has a space.
+const HELD: &str = "the result ";
+
+/// Whether evaluating a part of a place can call a function.
+fn calls(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Paren(inner) | ExprKind::Unary(_, inner) | ExprKind::Member(inner, _) => calls(inner),
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => calls(a) || calls(b),
+        ExprKind::Slice(base, low, high) => {
+            calls(base) || low.as_deref().is_some_and(calls) || high.as_deref().is_some_and(calls)
+        }
+        ExprKind::Call(..) | ExprKind::Try(_) | ExprKind::Catch { .. } | ExprKind::If { .. } | ExprKind::Match(_) => {
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Writes the value at a path of field and element indices.
@@ -410,10 +434,13 @@ impl Checker<'_> {
         // An array that becomes a slice is used where it is.
         if matches!(expected, Some(Ty::Slice(_)))
             && matches!(e.kind, ExprKind::Name(_) | ExprKind::Member(..) | ExprKind::Index(..) | ExprKind::Paren(_))
-            && let Ok((frame, name, path, Ty::Array(of, n))) = self.place(e, mode)
         {
-            let view = Const::View(frame, name.into(), Rc::new(path), 0, n as usize);
-            return Ok(Tv::new(view, Ty::slice((*of).clone(), super::ty::Access::ReadWrite)));
+            let e = self.with_calls_done(e, mode)?;
+            if let Ok((frame, name, path, Ty::Array(of, n))) = self.place(&e, mode) {
+                let view = Const::View(frame, name.into(), Rc::new(path), 0, n as usize);
+                return Ok(Tv::new(view, Ty::slice((*of).clone(), super::ty::Access::ReadWrite)));
+            }
+            return Ok(in_format(self.eval_exact(&e, expected, mode)?));
         }
         Ok(in_format(self.eval_exact(e, expected, mode)?))
     }
@@ -496,6 +523,16 @@ impl Checker<'_> {
                 let Const::Int(n) = self.eval(count, Some(&Ty::usize()), Mode::Comptime)?.value else {
                     return Err(Stop::Unknown);
                 };
+                if n > MOST_ELEMENTS {
+                    return match mode {
+                        // The program fills it.
+                        Mode::Fold => Err(Stop::Unknown),
+                        _ => Err(self.fail_error(
+                            format!("an array of {n} elements is too large to compute: at most {MOST_ELEMENTS}"),
+                            e.span,
+                        )),
+                    };
+                }
                 let values = vec![tv.value; n.max(0) as usize];
                 Ok(Tv::new(Const::List(Rc::new(values)), Ty::Array(Rc::new(of.unwrap_or(tv.ty)), n as u64)))
             }
@@ -909,6 +946,7 @@ impl Checker<'_> {
     /// `&x`: a pointer to a local of the evaluation, or the address of a
     /// global, which the linker fills in.
     fn address_of(&mut self, inner: &Expr, mode: Mode) -> R<Tv> {
+        let inner = &*self.with_calls_done(inner, mode)?;
         if let Ok((frame, name, path, ty)) = self.place(inner, mode) {
             let pointer = Ty::pointer(ty, super::ty::Access::ReadWrite);
             return Ok(Tv::new(Const::Ref(frame, name.into(), Rc::new(path)), pointer));
@@ -954,13 +992,66 @@ impl Checker<'_> {
         }
     }
 
+    /// A place with the calls it contains done, each replaced by a name for
+    /// its result: what follows can look at the place several times.
+    fn with_calls_done<'e>(&mut self, e: &'e Expr, mode: Mode) -> R<Cow<'e, Expr>> {
+        // Without a local, a call can change nothing.
+        if self.frames.is_empty() || !calls(e) {
+            return Ok(Cow::Borrowed(e));
+        }
+        let kind = match &e.kind {
+            ExprKind::Paren(inner) => ExprKind::Paren(Box::new(self.call_done(inner, None, mode)?)),
+            ExprKind::Unary(UnaryOp::Deref, inner) => {
+                ExprKind::Unary(UnaryOp::Deref, Box::new(self.call_done(inner, None, mode)?))
+            }
+            ExprKind::Member(base, member) => {
+                ExprKind::Member(Box::new(self.call_done(base, None, mode)?), member.clone())
+            }
+            ExprKind::Index(base, index) => {
+                let base = Box::new(self.call_done(base, None, mode)?);
+                ExprKind::Index(base, Box::new(self.call_done(index, Some(&Ty::usize()), mode)?))
+            }
+            _ => return Ok(Cow::Borrowed(e)),
+        };
+        Ok(Cow::Owned(Expr { kind, span: e.span }))
+    }
+
+    /// The same, for a part of a place: its value, when it is not one.
+    fn call_done(&mut self, e: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Expr> {
+        if !calls(e) {
+            return Ok(e.clone());
+        }
+        if expected.is_none()
+            && matches!(
+                e.kind,
+                ExprKind::Paren(_) | ExprKind::Unary(UnaryOp::Deref, _) | ExprKind::Member(..) | ExprKind::Index(..)
+            )
+        {
+            return Ok(self.with_calls_done(e, mode)?.into_owned());
+        }
+        let tv = match self.eval(e, expected, mode) {
+            Ok(tv) => tv,
+            Err(Stop::Unknown) => return Ok(e.clone()),
+            Err(stop) => return Err(stop),
+        };
+        // A specialization, such as `Queue(u8, 4)`, is not a value.
+        if matches!(tv.value, Const::Type(_) | Const::Module(_) | Const::Desc(_) | Const::Symbol(_)) {
+            return Ok(e.clone());
+        }
+        self.held += 1;
+        let name = format!("{HELD}{}", self.held);
+        self.bind(&name, tv);
+        Ok(Expr { kind: ExprKind::Name(name), span: e.span })
+    }
+
     /// Where an assignable expression lives in the evaluation: its frame,
     /// the local's name, the path inside it, and its type.
     fn place(&mut self, target: &Expr, mode: Mode) -> R<(usize, String, Vec<usize>, Ty)> {
         match &target.kind {
             ExprKind::Paren(inner) => self.place(inner, mode),
             ExprKind::Name(name) => {
-                let slot = self.frame_slot(name).ok_or(Stop::Unknown)?;
+                // The result of a call is a value, not a place.
+                let slot = self.frame_slot(name).filter(|_| !name.starts_with(HELD)).ok_or(Stop::Unknown)?;
                 Ok((self.frames.len() - 1, name.clone(), Vec::new(), slot.ty))
             }
             ExprKind::Unary(UnaryOp::Deref, pointer) => self.place_of_pointer(pointer, mode),
@@ -1031,10 +1122,9 @@ impl Checker<'_> {
         }
     }
 
-    fn store(&mut self, target: &Expr, value: Const, mode: Mode) -> R<()> {
-        let (frame, name, path, _) = self.place(target, mode)?;
-        let slot = self.frames[frame].scopes.iter_mut().rev().find_map(|s| s.get_mut(&name)).ok_or(Stop::Unknown)?;
-        write_path(&mut slot.value, &path, value)
+    fn store(&mut self, frame: usize, name: &str, path: &[usize], value: Const) -> R<()> {
+        let slot = self.frames[frame].scopes.iter_mut().rev().find_map(|s| s.get_mut(name)).ok_or(Stop::Unknown)?;
+        write_path(&mut slot.value, path, value)
     }
 
     /// An integer result checked against its type: overflow is an error at
@@ -1089,6 +1179,12 @@ impl Checker<'_> {
             let n = *n;
             if matches!(op, Div | Rem) && n == 0 {
                 return Err(self.fail_error("division by zero".into(), e.span));
+            }
+            if shift && n < 0 {
+                // A signed amount is an error of its own.
+                let literal = matches!(b, Ok(Tv { ty: Ty::IntLiteral, .. }));
+                let message = format!("shift amount {n} is negative");
+                return Err(if literal { self.fail_error(message, e.span) } else { Stop::Unknown });
             }
             if shift {
                 let shifted = match &a {
@@ -1159,9 +1255,9 @@ impl Checker<'_> {
             }
             Shl if bits => mask(x << y),
             Shl => x
-                .checked_mul(1i128.checked_shl(y as u32).ok_or_else(|| too_large(self))?)
+                .checked_mul(1i128.checked_shl(y.min(128) as u32).ok_or_else(|| too_large(self))?)
                 .ok_or_else(|| too_large(self))?,
-            Shr => x >> y,
+            Shr => x >> y.min(127),
             BitAnd => x & y,
             BitOr => x | y,
             BitXor => x ^ y,
@@ -1236,6 +1332,8 @@ impl Checker<'_> {
         if let Some(f) = self.math_function(callee) {
             return if mode == Mode::Fold { Err(Stop::Unknown) } else { self.eval_math(f, args, expected, mode) };
         }
+        // A receiver is looked at several times.
+        let callee = &*self.with_calls_done(callee, mode)?;
         // Methods called on a value, and the conversions named on a type.
         if let ExprKind::Member(base, member) = &callee.kind {
             let name = member.name.as_str();
@@ -1820,7 +1918,9 @@ impl Checker<'_> {
             }
             StmtKind::Expr(e) | StmtKind::Discard(e) => self.eval(e, None, mode).map(|_| ()),
             StmtKind::Assign { target, op, value } => {
-                let (_, _, _, ty) = self.place(target, mode)?;
+                // The place comes first, and once.
+                let target = &*self.with_calls_done(target, mode)?;
+                let (frame, name, path, ty) = self.place(target, mode)?;
                 let new = match op {
                     ast::AssignOp::Assign => {
                         let tv = self.eval(value, Some(&ty), mode)?;
@@ -1835,7 +1935,7 @@ impl Checker<'_> {
                         self.eval(&e, Some(&ty), mode)?
                     }
                 };
-                self.store(target, new.value, mode)
+                self.store(frame, &name, &path, new.value)
             }
             StmtKind::If { condition, then, otherwise } | StmtKind::ComptimeIf { condition, then, otherwise } => {
                 match self.eval(condition, Some(&Ty::Bool), mode)?.value {
@@ -1893,7 +1993,7 @@ impl Checker<'_> {
     /// can be assigned one by one.
     fn undefined_value(&mut self, ty: &Ty) -> Const {
         match ty {
-            Ty::Array(of, n) => {
+            Ty::Array(of, n) if *n as i128 <= MOST_ELEMENTS => {
                 let element = self.undefined_value(of);
                 Const::List(Rc::new(vec![element; *n as usize]))
             }
@@ -2123,7 +2223,7 @@ impl Checker<'_> {
     }
 }
 
-fn compound(op: ast::AssignOp) -> BinaryOp {
+pub fn compound(op: ast::AssignOp) -> BinaryOp {
     use ast::AssignOp as A;
     match op {
         A::Add => BinaryOp::Add,

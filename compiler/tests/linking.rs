@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use jackc::build::{build_a72, run_host_files, run_qemu};
+use jackc::build::{Image, build_a72, run_host_files, run_qemu};
 use jackc::sema::SourceFile;
 
 fn available(tool: &str) -> bool {
@@ -114,7 +114,7 @@ fn qemu_c() -> PathBuf {
 }
 
 /// Builds a program for the A72 with these files.
-fn build(work: &Work, main: &str, with: &[&Path]) -> Result<PathBuf, String> {
+fn build(work: &Work, main: &str, with: &[&Path]) -> Result<Image, String> {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let dir = work.0.join(format!("program{id}"));
@@ -123,7 +123,7 @@ fn build(work: &Work, main: &str, with: &[&Path]) -> Result<PathBuf, String> {
     let library = file("qemu_virt", include_str!("qemu/qemu_virt.jack").to_string());
     let mut files = vec![qemu_c()];
     files.extend(with.iter().map(|p| p.to_path_buf()));
-    build_a72(&dir, vec![library], &files).map(|image| image.elf).map_err(|e| e.join("\n"))
+    build_a72(&dir, vec![library], &files).map_err(|e| e.join("\n"))
 }
 
 const MAP: &str = "import qemu_virt; comptime std.layout.Memory memory = qemu_virt.memory_map; \
@@ -140,14 +140,14 @@ fn on_qemu() {
     let one = work.library("libone.a", &[&work.object("helper", HELPER, false, &[])]);
     let two = work.library("libtwo.a", &[&work.object("deeper", DEEPER, false, &[])]);
     let main = format!("{MAP} {MAIN} never main() {{ work(); qemu_virt.qemu_power_off(); }}");
-    let elf = build(&work, &main, &[&hal, &two, &one]).unwrap();
-    let run = run_qemu(&elf, 10).map_err(|e| e.join("\n")).unwrap();
+    let image = build(&work, &main, &[&hal, &two, &one]).unwrap();
+    let run = run_qemu(&image.elf, 10).map_err(|e| e.join("\n")).unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout), PRINTED);
     // Code for a shared library, with debugging and unwinding tables.
     let flags = ["-fPIC", "-g", "-funwind-tables", "-fasynchronous-unwind-tables"];
     let hal = work.object("pic", HAL, false, &flags);
-    let elf = build(&work, &main, &[&hal, &one, &two]).unwrap();
-    let run = run_qemu(&elf, 10).map_err(|e| e.join("\n")).unwrap();
+    let image = build(&work, &main, &[&hal, &one, &two]).unwrap();
+    let run = run_qemu(&image.elf, 10).map_err(|e| e.join("\n")).unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout), PRINTED);
 
     // A section of its own is placed by the memory map, or refused.
@@ -160,8 +160,8 @@ fn on_qemu() {
         "= qemu_virt.memory_map",
         "= std.layout.Memory { ..qemu_virt.memory_map, sections = [std.layout.Section { name = \".ramfunc\", region = \"ram\" }] }",
     );
-    let elf = build(&work, &format!("{placed} {call}"), &[&fast]).unwrap();
-    let run = run_qemu(&elf, 10).map_err(|e| e.join("\n")).unwrap();
+    let image = build(&work, &format!("{placed} {call}"), &[&fast]).unwrap();
+    let run = run_qemu(&image.elf, 10).map_err(|e| e.join("\n")).unwrap();
     assert_eq!(String::from_utf8_lossy(&run.stdout), "8\n");
 }
 

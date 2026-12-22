@@ -121,11 +121,40 @@ fn arithmetic_is_checked_at_its_width() {
     rejects("comptime i8 a = -128; comptime i8 b = a / -1;", "128 does not fit in i8");
     rejects("comptime u32 bad = 10 % 0;", "division by zero");
     rejects("u32 x = 1; u32 y = x / 0;", "division by zero");
+    rejects("comptime usize a = 1 << 200;", "shift amount 200");
+    rejects("comptime u32 a = 1 << -1;", "shift amount -1 is negative");
+    rejects("mut u32 x = 1; x <<= 32;", "shift amount 32 is not smaller than the width 32");
+    rejects("mut u32 x = 1; x /= 0;", "division by zero");
+    rejects("comptime u8[4_000_000_000] all = [0; 4_000_000_000];", "4000000000 elements is too large to compute");
     rejects("u16 big = 1 << 16;", "shift amount 16 is not smaller than the width 16");
     rejects("u8 f(u8 x) { return x + 100; } comptime u8 v = f(200);", "300 does not fit in u8, in f");
     // A runtime operand leaves the operation to runtime.
     let (errors, _) = check("u8 a = 200; u8 b = a + 100;", true);
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// What a statement calls runs once, and a place before the value.
+#[test]
+fn places_are_evaluated_once() {
+    let next = "usize next(inout usize* n) { *n += 1; return *n; }
+        struct P { u32[4] v; u32 get(in P* p, usize i) { return p.v[i]; } } P* same(inout P* p, inout usize* n) { *n += 1; return p; }";
+    let run = |code: &str| int(&format!("{next} u32 f() {{ mut usize n = 0; {code} }} comptime u32 r = f();"));
+    assert_eq!(
+        run("mut u32[4] v = [1, 2, 3, 4]; v[next(&n)] += 10; return v[1] * 100 + v[2] + u32.from(n) * 10_000;"),
+        11203
+    );
+    assert_eq!(run("mut u32[4] v = [0; 4]; v[n] = u32.from(next(&n)); return v[0] * 10 + v[1];"), 10);
+    assert_eq!(
+        run(
+            "mut P[4] p = [P { v = [1, 2, 3, 4] }; 4]; p[next(&n)].v[next(&n)] = 7; return p[1].v[2] * 10 + u32.from(n);"
+        ),
+        72
+    );
+    assert_eq!(
+        run("mut P[4] p = [P { v = [1, 2, 3, 4] }; 4]; return p[next(&n)].get(next(&n)) * 10 + u32.from(n);"),
+        32
+    );
+    assert_eq!(run("mut P p = P { v = [1, 2, 3, 4] }; same(&p, &n).v[0] += 4; return p.v[0] * 10 + u32.from(n);"), 51);
 }
 
 #[test]

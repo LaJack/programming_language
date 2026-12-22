@@ -1,0 +1,10 @@
+25 240 3
+0x7 0xb 0x2 2
+1 10 11 0 | 1 10 10 10 2
+square 7 9 2
+6 -4 2
+4 3 3
+place value place value place value place value 1 2 yes 0x7
+7 0
+-9223372036854775808 9223372036854775807
+4 5

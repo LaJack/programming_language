@@ -66,8 +66,9 @@ enum Root {
     Local(Span),
     /// What a parameter points to.
     Param(usize),
-    /// What the pointers held where a parameter points to point to.
-    Held(usize),
+    /// What the pointers held where a parameter points to point to, after
+    /// following this many of them; `MANY` stands for more too.
+    Held(usize, u8),
     Global(DeclId),
     /// Shared data, through an ordinary pointer: a function called on it, or
     /// a slice of it. It is valid in the critical section it was made in,
@@ -75,6 +76,9 @@ enum Root {
     /// the data is behind a shared pointer.
     Shared(Option<DeclId>, usize),
 }
+
+/// How many pointers a summary follows one by one.
+const MANY: u8 = 4;
 
 /// One place a pointer may come from, through these calls.
 #[derive(Clone, Debug)]
@@ -91,6 +95,8 @@ enum Dest {
     Global(DeclId),
     /// Into what another parameter points to.
     Param(usize),
+    /// Into what the pointers held there point to, as for an origin.
+    Held(usize, u8),
     /// C keeps it after the call: the function and its parameter.
     Kept(String, String),
 }
@@ -145,6 +151,8 @@ struct Walk {
     critical: u32,
     /// The depth of the outermost critical section's scope.
     critical_depth: usize,
+    /// The depth of the scope that a value without a name lives in.
+    block: usize,
     /// The last pass, which reports and records.
     last: bool,
     changed: bool,
@@ -212,13 +220,26 @@ fn loaded(w: &Walk, origins: Origins) -> Origins {
             Root::Local(x) => {
                 add(&mut out, w.points.get(&x).cloned().unwrap_or_default());
             }
-            Root::Param(i) | Root::Held(i) => {
-                add(&mut out, vec![Origin { root: Root::Held(i), through: origin.through }]);
+            Root::Param(i) => {
+                add(&mut out, vec![Origin { root: Root::Held(i, 1), through: origin.through }]);
+            }
+            Root::Held(i, n) => {
+                add(&mut out, vec![Origin { root: Root::Held(i, MANY.min(n + 1)), through: origin.through }]);
             }
             Root::Global(_) | Root::Shared(..) => {}
         }
     }
     out
+}
+
+/// The same, following `n` pointers, or any number from `MANY`.
+fn followed(w: &Walk, origins: Origins, n: u8) -> Origins {
+    let mut all = (0..n).fold(origins, |origins, _| loaded(w, origins));
+    while n == MANY && {
+        let next = loaded(w, all.clone());
+        add(&mut all, next)
+    } {}
+    all
 }
 
 /// Whether a slice of an array can be written, as far as its use tells.
@@ -385,6 +406,7 @@ impl Checker<'_> {
             points: HashMap::new(),
             critical: 0,
             critical_depth: 0,
+            block: 1,
             last: false,
             changed: false,
             summary: Summary::default(),
@@ -413,7 +435,7 @@ impl Checker<'_> {
         if elided && !returns.is_unknown() && self.holds_pointer(&returns) {
             for (i, p) in info.params.iter().enumerate() {
                 if !p.type_param && !p.comptime && self.holds_pointer(&p.ty) {
-                    for root in [Root::Param(i), Root::Held(i)] {
+                    for root in [Root::Param(i), Root::Held(i, 1)] {
                         walk.summary.returns.push(Origin { root, through: Vec::new() });
                     }
                 }
@@ -461,9 +483,11 @@ impl Checker<'_> {
     fn walk_block(&mut self, w: &mut Walk, block: &Block, scope: Scope) {
         self.ctx.scopes.push(HashMap::new());
         w.scopes.push(scope);
+        let outer = std::mem::replace(&mut w.block, w.scopes.len());
         for stmt in &block.items {
             self.walk_stmt(w, stmt);
         }
+        w.block = outer;
         w.scopes.pop();
         self.ctx.scopes.pop();
     }
@@ -637,7 +661,10 @@ impl Checker<'_> {
                     if let Ty::Pointer(p) = &t
                         && !self.payload_is_pointer(pattern)
                     {
+                        // One without a name is kept for the match.
+                        let outer = std::mem::replace(&mut w.block, w.scopes.len());
                         origins = self.walk_borrow(w, &m.scrutinee, p.access.writes(), m.scrutinee.span);
+                        w.block = outer;
                     }
                     self.walk_local(w, name, t, origins);
                 }
@@ -684,7 +711,7 @@ impl Checker<'_> {
                     };
                     self.error(value.span, message);
                 }
-                Root::Param(_) | Root::Held(_) => {
+                Root::Param(_) | Root::Held(..) => {
                     add(&mut w.summary.returns, vec![origin]);
                 }
                 Root::Global(_) => {}
@@ -865,8 +892,31 @@ impl Checker<'_> {
             }
             Some(Base::Through { origins, .. }) => origins,
             Some(Base::Static) => Vec::new(),
-            None => self.walk_expr(w, e, None),
+            None => self.walk_unnamed(w, e, None),
         }
+    }
+
+    /// What points into a value without a name, such as what a call returns:
+    /// the compiler keeps it until the end of the block, as a local.
+    fn walk_unnamed(&mut self, w: &mut Walk, e: &Expr, expected: Option<&Ty>) -> Origins {
+        let origins = self.walk_expr(w, e, expected);
+        let ty = self.ty_of(e, expected);
+        if ty.is_unknown() || !matches!(self.val_of(e), Val::Value(_)) {
+            return origins;
+        }
+        let depth = w.block;
+        let scope = depth.checked_sub(1).and_then(|i| w.scopes.get(i)).copied().unwrap_or(Scope::Block);
+        w.locals.insert(e.span, LocalInfo { name: "a value without a name".into(), depth, scope });
+        if self.holds_pointer(&ty) {
+            w.changed |= add(w.points.entry(e.span).or_default(), origins);
+        }
+        vec![Origin { root: Root::Local(e.span), through: Vec::new() }]
+    }
+
+    /// Whether an array that becomes a slice only to be read is known: it is
+    /// in read-only memory.
+    fn is_static(&mut self, e: &Expr, array: &Ty, expected: Option<&Ty>) -> bool {
+        !writes(expected) && matches!(self.quietly(|c| c.fold(e, Some(array))), Const::List(_))
     }
 
     /// A place used through an ordinary pointer or a slice that the program
@@ -895,7 +945,7 @@ impl Checker<'_> {
             }
             Some(Base::Through { origins, .. }) => origins,
             Some(Base::Static) => Vec::new(),
-            None => self.walk_expr(w, e, None),
+            None => self.walk_unnamed(w, e, None),
         }
     }
 
@@ -911,10 +961,24 @@ impl Checker<'_> {
                     self.store_in(w, None, origins.clone(), span);
                 }
                 for dest in into {
+                    // Followed pointer by pointer, what is reached can be of
+                    // a type that holds none.
+                    let holds = match dest.root {
+                        Root::Local(variable) => w.points.contains_key(&variable),
+                        Root::Global(id) => {
+                            let ty = self.global_type(id);
+                            self.holds_pointer(&ty)
+                        }
+                        _ => true,
+                    };
+                    if !holds {
+                        continue;
+                    }
                     match dest.root {
                         Root::Local(variable) => self.store_in_local(w, variable, origins.clone(), span),
                         Root::Global(id) => self.store_in(w, Some(Dest::Global(id)), origins.clone(), span),
-                        Root::Param(j) | Root::Held(j) => self.store_in(w, Some(Dest::Param(j)), origins.clone(), span),
+                        Root::Param(j) => self.store_in(w, Some(Dest::Param(j)), origins.clone(), span),
+                        Root::Held(j, n) => self.store_in(w, Some(Dest::Held(j, n)), origins.clone(), span),
                         Root::Shared(Some(id), _) => self.store_in(w, Some(Dest::Global(id)), origins.clone(), span),
                         Root::Shared(None, _) => self.store_in(w, None, origins.clone(), span),
                     }
@@ -976,7 +1040,7 @@ impl Checker<'_> {
                         Some(Dest::Global(id)) => {
                             format!("{local} would be stored in {}, a global{through}", self.name_of(*id))
                         }
-                        Some(Dest::Param(j)) => format!(
+                        Some(Dest::Param(j) | Dest::Held(j, _)) => format!(
                             "{local} would be stored through {}, which outlives {}{through}",
                             w.params.get(*j).cloned().unwrap_or_default(),
                             w.name
@@ -987,7 +1051,7 @@ impl Checker<'_> {
                     };
                     self.error(span, message);
                 }
-                Root::Param(i) | Root::Held(i) => {
+                Root::Param(i) | Root::Held(i, _) => {
                     let Some(dest) = &dest else { continue };
                     let known = |(o, d): &(Origin, Dest)| o.root == origin.root && d == dest;
                     if *dest != Dest::Param(i) && !w.summary.stores.iter().any(known) {
@@ -1010,10 +1074,16 @@ impl Checker<'_> {
     fn walk_expr(&mut self, w: &mut Walk, e: &Expr, expected: Option<&Ty>) -> Origins {
         // An array converts to a slice of its elements.
         if matches!(expected, Some(Ty::Slice(_)))
-            && !matches!(e.kind, ExprKind::ArrayLiteral(_) | ExprKind::Repeat(..))
-            && matches!(self.ty_of(e, expected), Ty::Array(..))
+            && !matches!(e.kind, ExprKind::Undefined)
+            && let array @ Ty::Array(..) = self.ty_of(e, expected)
         {
-            return self.walk_borrow(w, e, writes(expected), e.span);
+            if self.is_static(e, &array, expected) {
+                return Vec::new();
+            }
+            return match e.kind {
+                ExprKind::ArrayLiteral(_) | ExprKind::Repeat(..) => self.walk_unnamed(w, e, Some(&array)),
+                _ => self.walk_borrow(w, e, writes(expected), e.span),
+            };
         }
         match &e.kind {
             ExprKind::Paren(inner) | ExprKind::Try(inner) => self.walk_expr(w, inner, expected),
@@ -1466,7 +1536,7 @@ impl Checker<'_> {
         // What an origin in the function is here, from the argument given.
         let here = |w: &Walk, root: &Root| match root {
             Root::Param(i) => given.get(*i).cloned(),
-            Root::Held(i) => given.get(*i).map(|origins| loaded(w, origins.clone())),
+            Root::Held(i, n) => given.get(*i).map(|origins| followed(w, origins.clone(), *n)),
             _ => None,
         };
         for (origin, dest) in &summary.stores {
@@ -1475,6 +1545,12 @@ impl Checker<'_> {
             match dest {
                 Dest::Param(j) => {
                     if let Some(into) = given.get(*j).cloned() {
+                        self.walk_store(w, Base::Through { origins: into, shared: false }, origins, e.span);
+                    }
+                }
+                Dest::Held(j, n) => {
+                    if let Some(into) = given.get(*j).cloned() {
+                        let into = followed(w, into, *n);
                         self.walk_store(w, Base::Through { origins: into, shared: false }, origins, e.span);
                     }
                 }
@@ -1559,6 +1635,7 @@ impl Checker<'_> {
             points: HashMap::new(),
             critical: 0,
             critical_depth: 0,
+            block: 1,
             last: false,
             changed: false,
             summary: Summary::default(),

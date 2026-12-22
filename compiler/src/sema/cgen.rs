@@ -239,6 +239,58 @@ fn mangle(text: &str) -> String {
     text.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect()
 }
 
+/// A module in the names of its functions and globals. Names are joined by
+/// `$`, which none of Jack's has, so that no two of them are the same in C:
+/// `a.b` is `a$$b`, and the method `S.f` of `a` is `a$S$f`.
+fn mangle_module(name: &str) -> String {
+    name.split('.').map(mangle).collect::<Vec<_>>().join("$$")
+}
+
+/// Whether C can be written several times, and moved after other code: it
+/// calls nothing, and reads nothing but names.
+fn repeatable(code: &str) -> bool {
+    let mut previous = ' ';
+    for c in code.chars() {
+        if matches!(c, '{' | '[' | '=' | '"') || (c == '(' && (previous.is_ascii_alphanumeric() || previous == '_')) {
+            return false;
+        }
+        previous = c;
+    }
+    !code.contains("->")
+}
+
+/// A place whose address is computed once, by the declarations returned
+/// with it, which come before what uses it.
+fn pin(g: &mut Gen, mut place: Place) -> (String, Place) {
+    let mut out = String::new();
+    if let Base::Mem(ptr) = &place.base
+        && !fixed(ptr)
+    {
+        let name = g.temp("at");
+        let _ = write!(out, "uint8_t *{name} = {ptr}; ");
+        place.base = Base::Mem(name);
+    }
+    if let Some(sub) = &mut place.sub
+        && !fixed(&sub.start)
+    {
+        let name = g.temp("bit");
+        let _ = write!(out, "unsigned {name} = {}; ", sub.start);
+        sub.start = name;
+    }
+    (out, place)
+}
+
+/// Whether nothing that runs can change what C gives: the address of a
+/// variable, or a number.
+fn fixed(code: &str) -> bool {
+    let whole_variable =
+        code.strip_suffix(".b").is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
+    let global = code.strip_prefix("((uint8_t *)").and_then(|n| n.strip_suffix(')'));
+    whole_variable
+        || global.is_some_and(|n| n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '$'))
+        || code.chars().all(|c| c.is_ascii_digit())
+}
+
 impl Checker<'_> {
     /// Generates the program's C, and for a bare-metal target its linker
     /// script; None after reporting what is not supported. The program
@@ -731,7 +783,7 @@ impl Checker<'_> {
             return name.clone();
         }
         let special = key.instance.is_some_and(|i| !self.types[i].args.is_empty()) || !key.args.is_empty();
-        let suffix = if special { format!("_s{}", g.names.len()) } else { String::new() };
+        let suffix = if special { format!("$${}", g.names.len()) } else { String::new() };
         let name = format!("{}{suffix}", self.plain_c_name(key.decl));
         g.names.insert(key.clone(), name.clone());
         g.queue.push(key);
@@ -747,9 +799,9 @@ impl Checker<'_> {
         if let Some(symbol) = q.external.as_ref().or(q.export.as_ref()) {
             return symbol.as_ref().map_or(base, |s| String::from_utf8_lossy(s).into_owned());
         }
-        let module = mangle(&self.modules[decl.module].name);
-        let owner = decl.owner.and_then(|o| decl_name(&self.decls[o].decl)).map(|n| format!("{}_", n.name));
-        format!("j_{module}_{}{base}", owner.unwrap_or_default())
+        let module = mangle_module(&self.modules[decl.module].name);
+        let owner = decl.owner.and_then(|o| decl_name(&self.decls[o].decl)).map(|n| format!("{}$", n.name));
+        format!("j_{module}${}{base}", owner.unwrap_or_default())
     }
 
     /// The C attribute that places a function or a global in its region.
@@ -1211,31 +1263,18 @@ impl Checker<'_> {
     ) -> R<String> {
         let place = self.gen_place(g, target)?;
         let ty = place.ty.clone();
+        // The place comes first, and once: C would not say so.
+        let (pins, place) = pin(g, place);
         let code = if op == ast::AssignOp::Assign {
             self.gen_expr(g, value, Some(&ty))?
         } else {
             let current = self.load_place(g, &place, span)?;
             let operand = self.gen_expr(g, value, Some(&ty))?;
-            let binary = match op {
-                ast::AssignOp::Add => BinaryOp::Add,
-                ast::AssignOp::Sub => BinaryOp::Sub,
-                ast::AssignOp::Mul => BinaryOp::Mul,
-                ast::AssignOp::Div => BinaryOp::Div,
-                ast::AssignOp::Rem => BinaryOp::Rem,
-                ast::AssignOp::AddWrap => BinaryOp::AddWrap,
-                ast::AssignOp::SubWrap => BinaryOp::SubWrap,
-                ast::AssignOp::MulWrap => BinaryOp::MulWrap,
-                ast::AssignOp::BitAnd => BinaryOp::BitAnd,
-                ast::AssignOp::BitOr => BinaryOp::BitOr,
-                ast::AssignOp::BitXor => BinaryOp::BitXor,
-                ast::AssignOp::Shl => BinaryOp::Shl,
-                ast::AssignOp::Shr => BinaryOp::Shr,
-                ast::AssignOp::Assign => unreachable!(),
-            };
+            let binary = super::eval::compound(op);
             self.arithmetic(g, binary, &ty, &current, &operand, span)?
         };
         let store = self.store_place(g, &place, &code, span)?;
-        Ok(format!("{pad}{store}\n"))
+        Ok(if pins.is_empty() { format!("{pad}{store}\n") } else { format!("{pad}{{ {pins}{store} }}\n") })
     }
 
     fn gen_for(&mut self, g: &mut Gen, f: &ast::For, depth: usize) -> R<String> {
@@ -1276,6 +1315,12 @@ impl Checker<'_> {
                 _ => return unsupported(f.source.span, "a loop over this source"),
             };
             let es = self.layout(&elem_ty).map_or(1, |l| l.size);
+            // Each element is read as the source says it is.
+            let volatile = match &source_ty {
+                Ty::Slice(p) => p.volatile || p.shared,
+                Ty::Array(..) => self.gen_place(g, &f.source).is_ok_and(|place| place.volatile),
+                _ => false,
+            };
             let (ptr, len) = match &source_ty {
                 Ty::Array(of, n) => {
                     let view = Ty::slice((**of).clone(), super::ty::Access::In);
@@ -1298,7 +1343,7 @@ impl Checker<'_> {
                 base: Base::Mem(at.clone()),
                 ty: elem_ty.clone(),
                 sub: None,
-                volatile: false,
+                volatile,
                 big: false,
             };
             if let Ty::Pointer(_) = declared {
@@ -1444,7 +1489,14 @@ impl Checker<'_> {
         let mut setup = String::new();
         let place = if self.is_blob(&ty) {
             let place = match self.gen_place(g, &m.scrutinee) {
-                Ok(p) => p,
+                // Each arm looks at it: it is found once.
+                Ok(p) => {
+                    let (pins, place) = pin(g, p);
+                    if !pins.is_empty() {
+                        let _ = writeln!(setup, "{pad}{pins}");
+                    }
+                    place
+                }
                 Err(_) => {
                     let ct = self.ctype(g, &ty, m.scrutinee.span)?;
                     let v = self.gen_expr(g, &m.scrutinee, None)?;
@@ -1721,7 +1773,7 @@ impl Checker<'_> {
     fn hold(&mut self, g: &mut Gen, value: &str, ty: &Ty, span: Span) -> R<String> {
         let ct = self.ctype(g, ty, span)?;
         let name = g.temp("held");
-        let _ = writeln!(g.held, "    {ct} {name};");
+        let _ = writeln!(g.held, "    JACK_UNUSED {ct} {name};");
         Ok(format!("({{ {name} = {value}; (uint8_t *)&{name}; }})"))
     }
 
@@ -1810,7 +1862,7 @@ impl Checker<'_> {
         })
     }
 
-    fn element_place(&mut self, _g: &mut Gen, array: &Place, of: &Ty, n: u64, i: &str, span: Span) -> R<Place> {
+    fn element_place(&mut self, g: &mut Gen, array: &Place, of: &Ty, n: u64, i: &str, span: Span) -> R<Place> {
         let Base::Mem(ptr) = &array.base else { return unsupported(span, "an element of a scalar") };
         let Some(l) = self.layout(of) else { return unsupported(span, "an element without a layout") };
         if let Some(sub) = &array.sub {
@@ -1819,14 +1871,22 @@ impl Checker<'_> {
             let ew = sub.width / n.max(1);
             // Several bytes of elements smaller than one: byte after byte.
             if sub.container == 1 && sub.width > 8 {
-                let bit = format!("((uintptr_t)({i}) * {ew})");
+                // The byte and the bit in it both need the index.
+                let (first, i) = if repeatable(i) {
+                    (i.to_string(), i.to_string())
+                } else {
+                    let name = g.temp("held");
+                    let _ = writeln!(g.held, "    JACK_UNUSED uintptr_t {name};");
+                    (format!("({name} = (uintptr_t)({i}))"), name)
+                };
+                let bit = |i: &str| format!("((uintptr_t)({i}) * {ew})");
                 let (start, width) = match ew {
-                    0..8 => (format!("({} - {bit} % 8)", 8 - ew), ew),
+                    0..8 => (format!("({} - {} % 8)", 8 - ew, bit(&i)), ew),
                     _ => ("0".into(), ew),
                 };
                 return Ok(Place {
                     align: 1,
-                    base: Base::Mem(format!("({ptr} + {bit} / 8)")),
+                    base: Base::Mem(format!("({ptr} + {} / 8)", bit(&first))),
                     ty: of.clone(),
                     sub: Some(Sub { container: 1, start, width }),
                     volatile: array.volatile,
@@ -1917,6 +1977,21 @@ impl Checker<'_> {
     }
 
     /// Reads a place: a load of exactly its width and byte order.
+    /// Whether a value is copied part by part: packed, or made of several
+    /// registers or shared values, each of which is one access.
+    fn by_parts(&mut self, place: &Place) -> bool {
+        let several = |ty: &Ty| match ty {
+            Ty::Array(..) => true,
+            Ty::Named(id) => self.types[*id].kind == TypeKind::Struct,
+            _ => false,
+        };
+        self.is_blob(&place.ty)
+            && (place.sub.is_some()
+                || place.volatile
+                    && several(&place.ty)
+                    && !self.layout(&place.ty).is_some_and(|l| whole_access(place, l.size)))
+    }
+
     fn load_place(&mut self, g: &mut Gen, place: &Place, span: Span) -> R<String> {
         let ptr = match &place.base {
             Base::Scalar(name) => return Ok(name.clone()),
@@ -1924,17 +1999,20 @@ impl Checker<'_> {
         };
         let ct = self.ctype(g, &place.ty, span)?;
         // On its own, a packed value takes its usual form.
-        if place.sub.is_some() && self.is_blob(&place.ty) {
+        if self.by_parts(place) {
+            // One inside another: each has its own name.
+            let p = g.temp("p");
             let whole = Place {
                 align: self.align_of(&place.ty),
-                base: Base::Mem("jack_p.b".into()),
+                base: Base::Mem(format!("{p}.b")),
                 ty: place.ty.clone(),
                 sub: None,
                 volatile: false,
                 big: false,
             };
-            let copy = self.copy_packed(g, &whole, place, span)?;
-            return Ok(format!("({{ {ct} jack_p; __builtin_memset(&jack_p, 0, sizeof jack_p); {copy}jack_p; }})"));
+            let (pins, place) = pin(g, place.clone());
+            let copy = self.copy_packed(g, &whole, &place, span)?;
+            return Ok(format!("({{ {pins}{ct} {p}; __builtin_memset(&{p}, 0, sizeof {p}); {copy}{p}; }})"));
         }
         if let Some(sub) = &place.sub {
             let c = sub.container;
@@ -2004,18 +2082,19 @@ impl Checker<'_> {
             Base::Scalar(name) => return Ok(format!("{name} = {value};")),
             Base::Mem(ptr) => ptr.clone(),
         };
-        if place.sub.is_some() && self.is_blob(&place.ty) {
+        if self.by_parts(place) {
             let ct = self.ctype(g, &place.ty, span)?;
+            let p = g.temp("p");
             let whole = Place {
                 align: self.align_of(&place.ty),
-                base: Base::Mem("jack_p.b".into()),
+                base: Base::Mem(format!("{p}.b")),
                 ty: place.ty.clone(),
                 sub: None,
                 volatile: false,
                 big: false,
             };
             let copy = self.copy_packed(g, place, &whole, span)?;
-            return Ok(format!("{{ {ct} jack_p = {value}; {copy}}}"));
+            return Ok(format!("{{ {ct} {p} = {value}; {copy}}}"));
         }
         if let Some(sub) = &place.sub {
             let c = sub.container;
@@ -2132,8 +2211,8 @@ impl Checker<'_> {
         let DeclKind::Var { name, .. } = &decl.kind else { return unsupported(span, "this global") };
         let ty = self.global_type(id);
         let Some(layout) = self.layout(&ty) else { return unsupported(span, "a global without a layout") };
-        let module = mangle(&self.modules[self.decls[id].module].name);
-        let cname = format!("g_{module}_{}", name.name);
+        let module = mangle_module(&self.modules[self.decls[id].module].name);
+        let cname = format!("g_{module}${}", name.name);
         // Defined in C: the symbol, trusted as declared.
         if let Some(symbol) = &decl.qualifiers.external {
             let symbol = symbol.as_ref().map_or(name.name.clone(), |s| String::from_utf8_lossy(s).into_owned());
@@ -2487,6 +2566,8 @@ impl Checker<'_> {
     fn const_value(&mut self, g: &mut Gen, value: &Const, ty: &Ty, span: Span) -> R<String> {
         let ct = self.ctype(g, ty, span)?;
         Ok(match value {
+            // C has no literal for the least one: it negates one that does not fit.
+            Const::Int(v) if *v == i64::MIN as i128 => format!("(({ct})({}LL - 1))", v + 1),
             Const::Int(v) => match ty {
                 Ty::Int { signed: true, bits: 64 } | Ty::IntLiteral => format!("(({ct}){v}LL)"),
                 _ if *v < 0 => format!("(({ct}){v}LL)"),
@@ -2722,20 +2803,19 @@ impl Checker<'_> {
             }
             ExprKind::Slice(base, low, high) => {
                 let bty = self.ty_of(base, None);
-                let (ptr, len, es) = match &bty {
+                // What is sliced comes first, and once.
+                let whole = g.temp("whole");
+                let (slice, len, es) = match &bty {
                     Ty::Array(of, n) => {
                         let view = Ty::slice((**of).clone(), super::ty::Access::In);
                         let s = self.gen_slice(g, base, &bty, &view)?;
-                        (format!("({s}).ptr"), n.to_string(), self.layout(of).map_or(1, |l| l.size))
+                        (s, n.to_string(), self.layout(of).map_or(1, |l| l.size))
                     }
                     Ty::Slice(p) => {
                         let s = self.gen_expr(g, base, None)?;
-                        (format!("({s}).ptr"), format!("({s}).len"), self.layout(&p.to).map_or(1, |l| l.size))
+                        (s, format!("{whole}.len"), self.layout(&p.to).map_or(1, |l| l.size))
                     }
-                    Ty::Str => {
-                        let s = self.gen_expr(g, base, None)?;
-                        (format!("({s}).ptr"), format!("({s}).len"), 1)
-                    }
+                    Ty::Str => (self.gen_expr(g, base, None)?, format!("{whole}.len"), 1),
                     _ => return unsupported(e.span, "slicing this type"),
                 };
                 let lo = match low {
@@ -2747,7 +2827,8 @@ impl Checker<'_> {
                     None => len,
                 };
                 Ok(format!(
-                    "({{ uintptr_t jack_lo = {lo}; (jack_slice){{{ptr} + jack_lo * {es}, (uintptr_t)({hi}) - jack_lo}}; }})"
+                    "({{ jack_slice {whole} = {slice}; uintptr_t jack_lo = {lo}; \
+                     (jack_slice){{{whole}.ptr + jack_lo * {es}, (uintptr_t)({hi}) - jack_lo}}; }})"
                 ))
             }
             ExprKind::Comptime(inner) => {
@@ -3209,7 +3290,8 @@ impl Checker<'_> {
                 };
                 let (low, high) = range(to);
                 format!(
-                    "{ct} {value} = 0; uint16_t {error} = 0; {{ {sct} jack_x = {x}; if ((__int128)jack_x < (__int128){low}LL || (__int128)jack_x > (__int128){high}ULL) {error} = {code}; else {value} = ({ct})jack_x; }}"
+                    "{ct} {value} = 0; uint16_t {error} = 0; {{ {sct} jack_x = {x}; if ((__int128)jack_x < (__int128)({}LL - 1) || (__int128)jack_x > (__int128){high}ULL) {error} = {code}; else {value} = ({ct})jack_x; }}",
+                    low + 1
                 )
             }
             (Ty::Named(id), _) if self.types[*id].kind == TypeKind::Enum => {

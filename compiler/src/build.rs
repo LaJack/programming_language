@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 
 use crate::sema::cgen::StackFacts;
 use crate::sema::ty::{self, Build, Setup, Target};
@@ -115,15 +115,46 @@ pub fn errors_of(files: &[SourceFile]) -> Vec<String> {
     build_program(files, &ty::HOST.into(), &HashMap::new(), false).errors
 }
 
-/// A fresh directory for a build's files.
-fn work_dir() -> Result<PathBuf, Vec<String>> {
-    let work = std::env::temp_dir().join(format!("jackc-{}-{}", std::process::id(), unique()));
-    std::fs::create_dir_all(&work).map_err(|e| vec![e.to_string()])?;
-    Ok(work)
+/// Each operation rounds, as written: clang would fuse `a * b + c`, which
+/// rounds once, where the processor can.
+const SEPARATE_FLOATS: &str = "-ffp-contract=off";
+
+/// A fresh directory for a build's files, removed with them.
+#[derive(Debug)]
+struct WorkDir(PathBuf);
+
+impl WorkDir {
+    fn new() -> Result<WorkDir, Vec<String>> {
+        let work = std::env::temp_dir().join(format!("jackc-{}-{}", std::process::id(), unique()));
+        std::fs::create_dir_all(&work).map_err(|e| vec![e.to_string()])?;
+        Ok(WorkDir(work))
+    }
+
+    fn join(&self, name: impl AsRef<Path>) -> PathBuf {
+        self.0.join(name)
+    }
+
+    /// Leaves the files for whoever reads the error, which names one.
+    fn keep(self) {
+        std::mem::forget(self);
+    }
+}
+
+impl Drop for WorkDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The error for C of the generator that clang rejects: a defect of the
+/// compiler, reported with the file.
+fn rejected(work: WorkDir, source: &Path, message: &str) -> Vec<String> {
+    work.keep();
+    vec![format!("clang rejected the generated C ({}):\n{message}", source.display())]
 }
 
 fn tool(command: &mut Command, what: &str) -> Result<(), Vec<String>> {
-    let output = command.output().map_err(|e| vec![format!("{what}: {e}")])?;
+    let output = run_tool(command, what)?;
     if !output.status.success() {
         let message = String::from_utf8_lossy(&output.stderr).into_owned();
         return Err(vec![format!("{what} failed:\n{message}")]);
@@ -131,11 +162,17 @@ fn tool(command: &mut Command, what: &str) -> Result<(), Vec<String>> {
     Ok(())
 }
 
-/// A program built for the A72.
+fn run_tool(command: &mut Command, what: &str) -> Result<Output, Vec<String>> {
+    command.output().map_err(|e| vec![format!("{what}: {e}")])
+}
+
+/// A program built for the A72. Its file goes with it.
+#[derive(Debug)]
 pub struct Image {
     pub elf: PathBuf,
     /// The worst case of its stack, in bytes.
     pub stack: u64,
+    _work: WorkDir,
 }
 
 /// Builds the program in `dir` for QEMU's Cortex-A72: clang compiles the
@@ -160,7 +197,7 @@ pub fn build_image(
     let mut files = sources(dir)?;
     files.extend(extra);
     let generated = generate(&files, &setup, &HashMap::new())?;
-    let work = work_dir()?;
+    let work = WorkDir::new()?;
     let write = |path: &Path, text: &str| std::fs::write(path, text).map_err(|e| vec![e.to_string()]);
     let read = |path: &Path| std::fs::read_to_string(path).map_err(|e| vec![format!("{}: {e}", path.display())]);
     let c = work.join("program.c");
@@ -172,6 +209,7 @@ pub fn build_image(
     // that rule, clang's vector loops go through the stack and are slower.
     let flags = [
         "-std=gnu11",
+        SEPARATE_FLOATS,
         "-O2",
         "-ffreestanding",
         "-fno-builtin",
@@ -193,11 +231,20 @@ pub fn build_image(
         // The object is assembled from the code that is measured.
         let assembly = work.join(format!("object{i}.s"));
         let object = work.join(format!("object{i}.o"));
-        tool(Command::new("clang").args(target).args(flags).arg("-o").arg(&assembly).arg(file), "clang")?;
+        let mut clang = Command::new("clang");
+        clang.args(target).args(flags).arg("-o").arg(&assembly).arg(file);
+        // The program is the first one.
+        if i > 0 {
+            tool(&mut clang, "clang")?;
+        } else {
+            let output = run_tool(&mut clang, "clang")?;
+            if !output.status.success() {
+                return Err(rejected(work, file, &String::from_utf8_lossy(&output.stderr)));
+            }
+        }
         // A file without functions has no stack usage.
         let usage = assembly.with_extension("su");
         let usage = if usage.exists() { read(&usage)? } else { String::new() };
-        // The program is the first one.
         let name = file.file_name().unwrap_or_default().to_string_lossy().into_owned();
         code.add(&read(&assembly)?, &usage, (i > 0).then_some(&name));
         tool(Command::new("clang").args(target).arg("-c").arg("-o").arg(&object).arg(&assembly), "clang")?;
@@ -227,7 +274,7 @@ pub fn build_image(
     let elf = work.join("program.elf");
     objects.extend(given);
     link::link(&script, &elf, &objects, facts, stack)?;
-    Ok(Image { elf, stack })
+    Ok(Image { elf, stack, _work: work })
 }
 
 /// QEMU's machine with a Cortex-A72 and a GICv3.
@@ -281,24 +328,27 @@ pub fn run_host_files(files: &[SourceFile], c_files: &[PathBuf]) -> Result<Run, 
 
 /// The same, built another way.
 pub fn run_host_built(files: &[SourceFile], c_files: &[PathBuf], build: &Build) -> Result<Run, Vec<String>> {
-    let binary = build_host_files(files, c_files, build)?;
+    let (binary, _work) = build_host_files(files, c_files, build)?;
     let run = Command::new(&binary).output().map_err(|e| vec![e.to_string()])?;
-    let _ = std::fs::remove_dir_all(binary.parent().unwrap());
     Ok(Run { stdout: run.stdout, status: run.status.code().unwrap_or(-1) })
 }
 
 /// Builds a program's files for this computer, with its C files: the
 /// program, alone in a directory of its own.
-fn build_host_files(files: &[SourceFile], c_files: &[PathBuf], build: &Build) -> Result<PathBuf, Vec<String>> {
+fn build_host_files(
+    files: &[SourceFile],
+    c_files: &[PathBuf],
+    build: &Build,
+) -> Result<(PathBuf, WorkDir), Vec<String>> {
     let c = files_to_c(files, Setup { target: ty::HOST, build: build.clone() })?.c;
-    let work = work_dir()?;
+    let work = WorkDir::new()?;
     let source = work.join("program.c");
     let binary = work.join("program");
     std::fs::write(&source, c).map_err(|e| vec![e.to_string()])?;
     let (objects, c_files): (Vec<_>, Vec<_>) = c_files.iter().cloned().partition(|file| is_object(file));
     link::check_objects(&objects, ty::HOST)?;
     let compiled = Command::new("clang")
-        .args(["-std=gnu11", "-O1", "-Wall", "-Wextra", "-Werror"])
+        .args(["-std=gnu11", SEPARATE_FLOATS, "-O1", "-Wall", "-Wextra", "-Werror"])
         // The generated C says how each address is aligned: here, it is
         // checked.
         .args(["-fsanitize=alignment", "-fsanitize-trap=alignment", "-o"])
@@ -316,31 +366,61 @@ fn build_host_files(files: &[SourceFile], c_files: &[PathBuf], build: &Build) ->
         if let Some(errors) = link::explain(&message) {
             return Err(errors);
         }
-        return Err(vec![format!("clang rejected the generated C ({}):\n{message}", source.display())]);
+        return Err(rejected(work, &source, &message));
     }
-    Ok(binary)
+    Ok((binary, work))
 }
 
 /// Builds the program in `dir` and runs it in this terminal: on this
 /// computer, or on QEMU. Returns its exit status.
 pub fn run_here(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf], setup: &Setup) -> Result<i32, Vec<String>> {
+    // A program that runs until it is interrupted leaves nothing behind: its
+    // files are removed once it has started.
+    let mut open = None;
     let (mut command, work) = if setup.target == ty::HOST {
         let mut files = sources(dir)?;
         files.extend(extra);
         let mut c = c_files(dir)?;
         c.extend(extra_c.iter().cloned());
-        let binary = build_host_files(&files, &c, &setup.build)?;
-        (Command::new(&binary), binary)
+        let (binary, work) = build_host_files(&files, &c, &setup.build)?;
+        (Command::new(&binary), work)
     } else {
         let image = build_image(dir, extra, extra_c, &setup.build)?;
         let mut qemu = Command::new("qemu-system-aarch64");
-        qemu.args(QEMU_MACHINE).args(["-display", "none"]).args(QEMU_OUTPUT).arg("-kernel").arg(&image.elf);
-        (qemu, image.elf)
+        qemu.args(QEMU_MACHINE)
+            .args(["-display", "none"])
+            .args(QEMU_OUTPUT)
+            .arg("-kernel")
+            .arg(open_path(&image.elf, &mut open)?);
+        (qemu, image._work)
     };
     let name = command.get_program().to_string_lossy().into_owned();
-    let status = command.status().map_err(|e| vec![format!("{name}: {e}")])?;
-    let _ = std::fs::remove_dir_all(work.parent().unwrap());
+    let failed = |e: std::io::Error| vec![format!("{name}: {e}")];
+    let mut child = command.spawn().map_err(failed)?;
+    if setup.target == ty::HOST || open.is_some() {
+        drop(work);
+        return Ok(child.wait().map_err(failed)?.code().unwrap_or(-1));
+    }
+    let status = child.wait().map_err(failed)?;
     Ok(status.code().unwrap_or(-1))
+}
+
+/// A path to a file that stays good once the file is removed, for as long
+/// as `open` holds it; elsewhere than on Linux, the file's own.
+fn open_path(file: &Path, open: &mut Option<std::fs::File>) -> Result<PathBuf, Vec<String>> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::fd::AsRawFd;
+        let handle = std::fs::File::open(file).map_err(|e| vec![format!("{}: {e}", file.display())])?;
+        let path = format!("/proc/{}/fd/{}", std::process::id(), handle.as_raw_fd());
+        *open = Some(handle);
+        Ok(path.into())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = open;
+        Ok(file.into())
+    }
 }
 
 fn unique() -> u64 {

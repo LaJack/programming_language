@@ -259,6 +259,20 @@ fn a_missing_semicolon_is_reported_on_its_own_line() {
     assert_eq!(diags[0].span.start, "u32 a = 1".len());
 }
 
+/// A file can end in the middle of anything.
+#[test]
+fn files_cut_short() {
+    let text =
+        "str a = \"\\x41\\u{41}\\\\\"; char b = '\\''; void f() { g(f\"{b:04}\\n\"); /* c */ } u32 x = 0x1.5e-3;";
+    for end in 0..text.len() {
+        for mode in [Mode::Module, Mode::Snippet] {
+            let mut diags = Vec::new();
+            parse(&text[..end], 0, end, mode, &mut diags);
+            assert!(diags.iter().all(|d| d.span.start <= d.span.end && d.span.start <= end), "{}", &text[..end]);
+        }
+    }
+}
+
 /// Whatever is missing from a program, the parser reports something and
 /// ends: each word and symbol of the examples is left out in turn.
 #[test]

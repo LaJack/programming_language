@@ -168,6 +168,36 @@ fn describable(e: &Expr) -> bool {
     }
 }
 
+/// A pointer or a slice made from another: it reads and writes as that one
+/// does, which stays volatile or shared.
+fn keep_qualifiers(target: Ty, source: &Value) -> Ty {
+    let (mut access, mut volatile, mut shared) = (None, false, false);
+    match &source.ty {
+        Ty::Pointer(q) | Ty::Slice(q) => {
+            (volatile, shared) = (q.volatile, q.shared);
+            if !q.access.writes() {
+                access = Some(Access::In);
+            }
+        }
+        Ty::Array(..) if source.place == Some(false) => access = Some(Access::In),
+        Ty::Str => access = Some(Access::In),
+        _ => {}
+    }
+    let kept = |p: &ty::Pointer| {
+        Rc::new(ty::Pointer {
+            access: access.unwrap_or(p.access),
+            volatile: volatile || p.volatile,
+            shared: shared || p.shared,
+            ..p.clone()
+        })
+    };
+    match &target {
+        Ty::Pointer(p) => Ty::Pointer(kept(p)),
+        Ty::Slice(p) => Ty::Slice(kept(p)),
+        _ => target,
+    }
+}
+
 impl Checker<'_> {
     /// The value of an expression; types, modules and the like are reported
     /// where only a value makes sense.
@@ -233,6 +263,9 @@ impl Checker<'_> {
             (Ty::IntLiteral, Ty::Bool) => "integers do not convert to bool".to_string(),
             (Ty::IntLiteral, Ty::Pointer(_)) => "an integer is not a pointer".to_string(),
             (Ty::Slice(_), Ty::Str) => format!("{} is not str", self.show(&v.ty)),
+            (Ty::Slice(q), Ty::Slice(p)) if same(&q.to, &p.to) && (q.volatile, q.shared) != (p.volatile, p.shared) => {
+                format!("expected {}, found {}", self.show(to), self.show(&v.ty))
+            }
             (Ty::Array(..) | Ty::Slice(_), Ty::Slice(p)) if p.access.writes() => {
                 format!("expected {}, found {}: it is read-only", self.show(to), self.show(&v.ty))
             }
@@ -1377,7 +1410,7 @@ impl Checker<'_> {
                 }
                 Val::Value(Value::of(Ty::Named(union)))
             }
-            Builtin::From(target) => {
+            Builtin::From(mut target) => {
                 if let Some(arg) = one(self, "from") {
                     let source = self.value_of(&arg, None);
                     if matches!(target, Ty::Slice(_)) {
@@ -1388,6 +1421,7 @@ impl Checker<'_> {
                     if let Some(errs) = self.conversion_errors(&target, &source.ty) {
                         self.register_failure(e.span, errs, None);
                     }
+                    target = keep_qualifiers(target, &source);
                 }
                 let _ = expected;
                 Val::Value(Value::of(target))
@@ -1477,9 +1511,7 @@ impl Checker<'_> {
         let v = self.value_of(pointer, None);
         self.expect(length, &Ty::usize());
         let ty = match &v.ty {
-            Ty::Pointer(p) if same(&p.to, &slice.to) => {
-                Ty::slice(p.to.clone(), if p.access.writes() { slice.access } else { Access::In })
-            }
+            Ty::Pointer(p) if same(&p.to, &slice.to) => keep_qualifiers(of.clone(), &v),
             t if t.is_unknown() => of.clone(),
             t => {
                 let (found, wanted) = (self.show(t), self.show(&slice.to));
@@ -1816,7 +1848,7 @@ impl Checker<'_> {
                     self.error(span, reason);
                 }
             }
-            (Ty::Pointer(p), Ty::Pointer(q)) if matches!(q.to, Ty::Array(..)) => {
+            (Ty::Pointer(p), Ty::Pointer(q)) if matches!(q.to, Ty::Array(..)) || !same(&p.to, &q.to) => {
                 self.check_view(&p.to, &q.to, arg, span);
             }
             _ => {
@@ -1861,9 +1893,17 @@ impl Checker<'_> {
         let (Some(t), Some(a)) = (self.layout(to), self.layout(array)) else { return };
         let shown = self.show(to);
         if a.size != t.size {
-            self.error(span, format!("{} bytes, {shown} takes {}", a.size, t.size));
+            let s = if a.size == 1 { "" } else { "s" };
+            self.error(span, format!("{} byte{s}, {shown} takes {}", a.size, t.size));
+            return;
         }
-        let ExprKind::Unary(UnaryOp::AddressOf, inner) = &arg.kind else { return };
+        let ExprKind::Unary(UnaryOp::AddressOf, inner) = &arg.kind else {
+            if a.align < t.align {
+                let array = self.show(array);
+                self.error(span, format!("{array} is aligned to {}, {shown} needs {}", a.align, t.align));
+            }
+            return;
+        };
         let align = self.variable_align(inner).unwrap_or(1).max(a.align);
         if align < t.align {
             let name = path_of(inner).map_or("the array".to_string(), |p| p.last().unwrap().to_string());
@@ -2272,15 +2312,7 @@ impl Checker<'_> {
         }
         if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
             let a = self.value_of(l, expected);
-            let b = self.value_of(r, None);
-            if !b.ty.is_unknown() && !b.ty.is_unsigned_integer() {
-                let shown = self.show(&b.ty);
-                self.error(r.span, format!("a shift amount is an unsigned integer, not {shown}"));
-            }
-            if !(a.ty.is_unknown() || a.ty.is_integer() || matches!(a.ty, Ty::Bits(_))) {
-                let shown = self.show(&a.ty);
-                self.error(e.span, format!("{shown} cannot be shifted"));
-            }
+            self.check_shift(&a.ty, r, e.span);
             // Operations on comptime values are evaluated at compile time.
             self.fold(e, Some(&a.ty));
             return value(a.ty);
@@ -2325,6 +2357,19 @@ impl Checker<'_> {
             self.fold(e, if comparison { None } else { Some(&ty) });
         }
         value(if comparison { Ty::Bool } else { ty })
+    }
+
+    /// Checks a shift of a value of type `ty`.
+    pub fn check_shift(&mut self, ty: &Ty, amount: &Expr, span: Span) {
+        let b = self.value_of(amount, None);
+        if !b.ty.is_unknown() && !b.ty.is_unsigned_integer() {
+            let shown = self.show(&b.ty);
+            self.error(amount.span, format!("a shift amount is an unsigned integer, not {shown}"));
+        }
+        if !(ty.is_unknown() || ty.is_integer() || matches!(ty, Ty::Bits(_))) {
+            let shown = self.show(ty);
+            self.error(span, format!("{shown} cannot be shifted"));
+        }
     }
 
     /// Why an operator does not apply to a type, if it does not.

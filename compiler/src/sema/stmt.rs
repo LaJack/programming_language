@@ -9,7 +9,7 @@ use super::flow::{Flow, LoopFlow};
 use super::resolve::{ComptimeArgs, same};
 use super::ty::{self, Access, Const, Ty};
 use super::{Binding, Checker, Ctx, Item, LocalKind, TypeKind};
-use crate::ast::{self, ArmBody, Block, DeclKind, Match, Pattern, Stmt, StmtKind};
+use crate::ast::{self, ArmBody, Block, DeclKind, Expr, ExprKind, Match, Pattern, Stmt, StmtKind};
 
 impl Checker<'_> {
     pub fn check_block(&mut self, block: &Block) {
@@ -158,11 +158,11 @@ impl Checker<'_> {
                         self.expect(value, &ty);
                     }
                     ast::AssignOp::Shl | ast::AssignOp::Shr => {
-                        self.value_of(value, None);
+                        self.check_shift(&ty, value, stmt.span);
                     }
                     other => {
                         self.expect(value, &ty);
-                        let binary = compound_operator(*other);
+                        let binary = super::eval::compound(*other);
                         if let Some(message) = self.operator_error(binary, &ty) {
                             self.error(stmt.span, message);
                         }
@@ -171,7 +171,12 @@ impl Checker<'_> {
                 if let Some((span, field)) = assigned {
                     self.flow_assign(span, field.as_deref(), target.span);
                 }
-                self.assign_comptime(stmt, target);
+                if self.assign_comptime(stmt, target).is_none() && *op != ast::AssignOp::Assign {
+                    // As for the operator: checked when its operand is known.
+                    let (l, r) = (Box::new(target.clone()), Box::new(value.clone()));
+                    let kind = ExprKind::Binary(super::eval::compound(*op), l, r);
+                    self.fold(&Expr { kind, span: stmt.span }, Some(&ty));
+                }
             }
             StmtKind::Discard(e) => {
                 self.value_of(e, None);
@@ -995,26 +1000,6 @@ fn is_call(e: &ast::Expr) -> bool {
         ast::ExprKind::Call(..) => true,
         ast::ExprKind::Try(inner) | ast::ExprKind::Paren(inner) | ast::ExprKind::Comptime(inner) => is_call(inner),
         _ => false,
-    }
-}
-
-fn compound_operator(op: ast::AssignOp) -> ast::BinaryOp {
-    use ast::{AssignOp as A, BinaryOp as B};
-    match op {
-        A::Add => B::Add,
-        A::Sub => B::Sub,
-        A::Mul => B::Mul,
-        A::Div => B::Div,
-        A::Rem => B::Rem,
-        A::AddWrap => B::AddWrap,
-        A::SubWrap => B::SubWrap,
-        A::MulWrap => B::MulWrap,
-        A::BitAnd => B::BitAnd,
-        A::BitOr => B::BitOr,
-        A::BitXor => B::BitXor,
-        A::Shl => B::Shl,
-        A::Shr => B::Shr,
-        A::Assign => B::Eq,
     }
 }
 

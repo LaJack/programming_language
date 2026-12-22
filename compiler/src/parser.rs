@@ -358,7 +358,8 @@ impl<'a> Parser<'a> {
 
     /// Whether a line break separates the previous token from the current one.
     fn at_line_start(&self) -> bool {
-        self.pos > 0 && self.text[self.tokens[self.pos - 1].span.end..self.span().start].contains('\n')
+        let between = |previous: usize| self.text.get(self.tokens[previous].span.end..self.span().start);
+        self.pos.checked_sub(1).and_then(between).is_some_and(|text| text.contains('\n'))
     }
 
     /// Skips to the end of the statement that failed: past a `;` or a block

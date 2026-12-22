@@ -41,6 +41,13 @@ void scopes() {
         p = &value;  // error: value ends with each iteration
     }
 
+    // What a call returns has no name: it lives as long as a local would
+    mut str last = "";
+    for (u32 i : 0..4) {
+        str text = string(10).format(f"{i}").text();  // ok, until the iteration ends
+        last = string(10).format(f"{i}").text();      // error: the string ends with each iteration
+    }
+
     // A slice built from a pointer keeps the pointer's lifetime
     u8[16] local = [0; 16];
     in u8[] view = u8[].init(&local[0], 16);

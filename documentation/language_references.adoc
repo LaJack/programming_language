@@ -1317,9 +1317,10 @@ flash.
 
 `T*.from(&array)` views an array as a structure in place, without a copy. The
 array has exactly `T`'s size and at least `T`'s alignment, both checked at
-compile time, and `T` accepts every bit pattern (see <<Conversions>>). Viewing a
-slice, whose length and address are known only at runtime, goes through a
-`.from` copy for now.
+compile time, and `T` accepts every bit pattern (see <<Conversions>>). The view
+keeps the access of the pointer it is made from: `in`, `volatile` and `shared`
+stay, as with `T[].from` and `T[].init`. Viewing a slice, whose length and
+address are known only at runtime, goes through a `.from` copy for now.
 
 [source]
 ----
@@ -1337,7 +1338,9 @@ a variable of an enclosing scope, which covers blocks and loop iterations.
 The scope check is lexical: a pointer stored in a variable may only point to
 locals declared in that variable's scope or an enclosing one. It is
 conservative: when a pointer may come from two places, the shorter-lived one
-counts.
+counts. A value without a name, such as what a call returns, lives as long as a
+local declared in the same place: until the end of the block, or of the
+iteration.
 
 A global, and anything reachable from one, holds pointers to static memory
 only: globals, fixed addresses, comptime tables in read-only memory, and

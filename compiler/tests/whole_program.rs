@@ -310,6 +310,25 @@ fn stores_through_held_pointers() {
     rejects(&program(&format!("{nodes} {{ u32 x = 1; last(&b, &x); }}")), "x ends with this block, and a lives longer");
 }
 
+/// A pointer that may be to static memory, or to a local.
+#[test]
+fn stores_that_may_be_static() {
+    let types = "struct Deep { in u32* p; } struct H { Deep* inner; in u32* n; } struct Top { H* h; } u32 zero = 0;
+        mut Deep gd = Deep { p = &zero }; mut H gh = H { inner = &gd, n = &zero }; comptime Deep* fixed = Deep*.from(0x1000);
+        void set(in Top* t, in u32* v) { t.h.inner.p = v; } H* pick(bool c, inout H* a) { if (c) { return &gh; } return a; }
+        void keep(in u32* v) { fixed.p = v; }";
+    let start = "u32 x = 1; mut Deep ld = Deep { p = &zero }; mut H lh = H { inner = &ld, n = &zero }; mut Top t = Top { h = &lh };";
+    let program = |code: &str| format!("{types} void f(bool c) {{ {start} {code} }} never main() {{ loop {{ }} }}");
+    ok(&program("t.h.inner.p = &x; set(&t, &x); lh.inner.p = &x; keep(&zero);"));
+    ok(&program("if (c) { t.h = &gh; } t.h.inner.p = &zero; set(&t, &zero);"));
+    let stored = "x would be stored in static memory";
+    rejects(&program("if (c) { t.h = &gh; } t.h.inner.p = &x;"), stored);
+    rejects(&program("if (c) { t.h = &gh; } set(&t, &x);"), "x would be stored in static memory, through set");
+    rejects(&program("pick(c, &lh).inner.p = &x;"), stored);
+    rejects(&program("mut Deep* d = &ld; if (c) { d = fixed; } d.p = &x;"), stored);
+    rejects(&program("keep(&x);"), "x would be stored in static memory, through keep");
+}
+
 /// A value without a name, such as what a call returns, lives as long as
 /// a local declared there.
 #[test]

@@ -606,11 +606,18 @@ From `compiler/`:
     pointers followed).
   - Conversions keep `in`, `volatile` and `shared` (`keep_qualifiers`), and a
     pointer to another type is checked as a view of an array is.
-  - An array computed at compile time has at most 2^24 elements.
+  - An array computed at compile time has at most 2^24 elements. A global of
+    zeros can be larger (`Const::Filled`).
   - A build's directory is removed with it (`WorkDir`), or once the program it
     runs has started. It stays when clang rejects the generated C.
   - tests/programs/evaluation_order and tests/generated.rs.
+  - Second pass, the same day: the indices of a `..base` literal were still
+    evaluated twice. A pointer that may be to static memory now has a root of
+    its own (`Root::Static`), so that a local stored through it is refused, also
+    through calls. `Optional(T*).from` refuses a pointer. Elements of what a
+    call returns are read from a temporary (`gen_base`).
 - **Known gaps**:
+  - A global of more than 2^24 elements that are not zeros.
   - Targets: Cortex-M, which the reference's program layout is written for, and
     RISC-V.
   - At compile time, a view with another sign of an array that is `mut`, such as

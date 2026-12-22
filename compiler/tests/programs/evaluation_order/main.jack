@@ -57,6 +57,11 @@ in u8[] all() {
     return data;
 }
 
+// Too large to list, and names that C would confuse.
+mut u8[20_000_000] frame = [0; 20_000_000];
+mut str text = "text";
+mut u32 text_data = 1;
+
 // A method and a function whose names C would confuse.
 struct S {
     u32 v;
@@ -117,6 +122,33 @@ void shifts(u32 a, i32 b) {
     std.io.stdout.print(f"{left} {right} {count()}\n");
 }
 
+struct Row {
+    b4[8] halves;
+    u32[3] words;
+}
+
+Row row(u32 first) {
+    calls += 1;
+    return Row { halves = [0x1; 8], words = three(first) };
+}
+
+u32[3] three(u32 first) {
+    return [first, first + 1, first + 2];
+}
+
+void literals() {
+    Row a = row(1);
+    Row b = Row { ..a, halves[next()] = 0xF, words[show("place", 1)] = u32.truncate(show("value", 9)) };
+    std.io.stdout.print(f"{b.halves[1]} {b.halves[2]} {b.halves[3]} {b.words[1]} {count()}\n");
+}
+
+// Elements of what a call returns.
+void elements() {
+    usize i = next();
+    std.io.stdout.print(f"{three(4)[1]} {three(4)[i]} {row(7).words[next() - 1]} {row(7).halves[i]} ");
+    std.io.stdout.print(f"{row(5).words[i..][0]} {[count(), 7][i]}\n");
+}
+
 void slices() {
     in u8[] a = all()[2..];
     in u8[] b = all()[next()..];
@@ -157,9 +189,15 @@ never main() {
     unions();
     shifts(3, -16);
     slices();
+    literals();
+    elements();
     order();
     least(0x8000_0000_0000_0000);
     S s = S { v = 4 };
     std.io.stdout.print(f"{s.f()} {S_f(&s)}\n");
+    frame[19_999_999] = 3;
+    text_data += 1;
+    text = if (frame[5] == 0) "changed" else text;
+    std.io.stdout.print(f"{frame[19_999_998]} {frame[19_999_999]} {text} {text_data}\n");
     host.exit(0);
 }

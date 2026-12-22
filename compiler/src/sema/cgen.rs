@@ -439,7 +439,7 @@ impl Checker<'_> {
     fn collect_stack_facts(&mut self, g: &mut Gen) {
         // A variable that holds addresses is in a structure of its own.
         let mut name = |symbol: &str, shown: String| {
-            g.stack.names.insert(format!("{symbol}_data"), shown.clone());
+            g.stack.names.insert(format!("{symbol}$data"), shown.clone());
             g.stack.names.insert(symbol.to_string(), shown);
         };
         for (id, symbol) in &g.globals {
@@ -1609,6 +1609,23 @@ impl Checker<'_> {
     // ------------------------------------------------------------- places
 
     /// Where an assignable expression lives.
+    /// The place of what an element or a field is taken from. A value that
+    /// has none, such as what a call returns, is kept in a temporary.
+    fn gen_base(&mut self, g: &mut Gen, e: &Expr) -> R<Place> {
+        let refused = match self.gen_place(g, e) {
+            Ok(place) => return Ok(place),
+            Err(refused) => refused,
+        };
+        let ty = self.ty_of(e, None);
+        let value = matches!(self.val_of(e), Val::Value(_) | Val::Const(..));
+        if !value || !self.is_blob(&ty) {
+            return Err(refused);
+        }
+        let value = self.gen_expr(g, e, None)?;
+        let held = self.hold(g, &value, &ty, e.span)?;
+        Ok(Place { align: self.align_of(&ty), base: Base::Mem(held), ty, sub: None, volatile: false, big: false })
+    }
+
     fn gen_place(&mut self, g: &mut Gen, e: &Expr) -> R<Place> {
         let ty = self.ty_of(e, None);
         match &e.kind {
@@ -1688,7 +1705,7 @@ impl Checker<'_> {
                         (place, p.to.clone(), p.volatile || p.shared)
                     }
                     _ => {
-                        let place = self.gen_place(g, base)?;
+                        let place = self.gen_base(g, base)?;
                         let v = place.volatile;
                         (place, bty.clone(), v)
                     }
@@ -1701,7 +1718,7 @@ impl Checker<'_> {
                 let i = self.gen_expr(g, index, Some(&Ty::usize()))?;
                 match &bty {
                     Ty::Array(of, n) => {
-                        let place = self.gen_place(g, base)?;
+                        let place = self.gen_base(g, base)?;
                         self.element_place(g, &place, of, *n, &i, e.span)
                     }
                     Ty::Slice(p) => {
@@ -2337,6 +2354,21 @@ impl Checker<'_> {
         };
         match value {
             Const::Undefined | Const::Unknown => Ok(()),
+            Const::Filled(element, _) => {
+                let Ty::Array(of, _) = ty else { return unsupported(span, "this array") };
+                let of = (**of).clone();
+                let size = self.layout(&of).map_or(0, |l| l.size) as usize;
+                if sub.is_some() || size == 0 {
+                    return unsupported(span, "an array this large of bits");
+                }
+                self.encode(g, data, byte, None, &of, element, big, span)?;
+                // Anything else would take a list of all its bytes in C.
+                let element = &data.bytes[byte..byte + size];
+                if element.iter().any(|b| *b != 0) || data.addresses.iter().any(|(at, _)| *at >= byte) {
+                    return unsupported(span, "an array this large of anything but zeros");
+                }
+                Ok(())
+            }
             Const::Int(_) | Const::Float(_) if matches!(ty, Ty::Float { .. }) => {
                 let Ty::Float { exponent, mantissa } = *ty else { unreachable!() };
                 let x = match value {
@@ -2540,7 +2572,7 @@ impl Checker<'_> {
         }
         // Where functions that can fail are expected: one that returns no
         // error.
-        let adapter = format!("{name}_without_error");
+        let adapter = format!("{name}$$without_error");
         if g.adapters.insert(adapter.clone()) {
             let mut params = Vec::new();
             for (i, p) in sig.params.iter().enumerate() {
@@ -2746,9 +2778,11 @@ impl Checker<'_> {
                         place = self.element_place(g, &place, &of, n, &i, index.span)?;
                     }
                     let fty = place.ty.clone();
+                    // The indices come first, and once.
+                    let (pins, place) = pin(g, place);
                     let v = self.gen_expr(g, &entry.value, Some(&fty))?;
                     let store = self.store_place(g, &place, &v, entry.value.span)?;
-                    let _ = write!(out, "{store} ");
+                    let _ = if pins.is_empty() { write!(out, "{store} ") } else { write!(out, "{{ {pins}{store} }} ") };
                 }
                 out.push_str("jack_l; })");
                 Ok(out)
@@ -4138,14 +4172,32 @@ fn receiver(e: &Expr) -> R<&Expr> {
     }
 }
 
+/// The bytes of an array in C, without its long runs of zeros: it can be
+/// very large.
+fn numbers(bytes: &[u8]) -> String {
+    let mut out = Vec::new();
+    let (mut at, mut skipped) = (0, false);
+    while at < bytes.len() {
+        let zeros = bytes[at..].iter().take_while(|b| **b == 0).count();
+        if zeros > 64 || (zeros > 0 && at + zeros == bytes.len() && at > 0) {
+            at += zeros;
+            skipped = true;
+            continue;
+        }
+        let index = if std::mem::take(&mut skipped) { format!("[{at}] = ") } else { String::new() };
+        out.push(format!("{index}{}", bytes[at]));
+        at += 1;
+    }
+    if out.is_empty() { "0".into() } else { out.join(", ") }
+}
+
 /// Defines a constant or a global from its bytes. One that holds addresses
 /// is a C structure, so that the linker can fill them in, and its name a
 /// macro for its first byte.
 fn emit_data(g: &mut Gen, storage: &str, align: u64, name: &str, section: &str, data: &Data) {
-    let list = |bytes: &[u8]| bytes.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(", ");
     let size = data.bytes.len().max(1);
     if data.addresses.is_empty() {
-        let bytes = list(&data.bytes);
+        let bytes = numbers(&data.bytes);
         let _ = writeln!(g.data, "{storage} _Alignas({align}) uint8_t {name}[{size}]{section} = {{{bytes}}};");
         return;
     }
@@ -4156,7 +4208,7 @@ fn emit_data(g: &mut Gen, storage: &str, align: u64, name: &str, section: &str, 
     for (i, (offset, address)) in addresses.iter().enumerate() {
         if *offset > at {
             let _ = write!(fields, "uint8_t b{i}[{}]; ", offset - at);
-            values.push(format!("{{{}}}", list(&data.bytes[at..*offset])));
+            values.push(format!("{{{}}}", numbers(&data.bytes[at..*offset])));
         }
         let _ = write!(fields, "const void *p{i}; ");
         values.push(address.clone());
@@ -4164,14 +4216,14 @@ fn emit_data(g: &mut Gen, storage: &str, align: u64, name: &str, section: &str, 
     }
     if size > at {
         let _ = write!(fields, "uint8_t end[{}]; ", size - at);
-        values.push(format!("{{{}}}", list(&data.bytes[at..])));
+        values.push(format!("{{{}}}", numbers(&data.bytes[at..])));
     }
     // Declared before the data: the data it points to can point back.
     let _ = writeln!(
         g.protos,
-        "struct __attribute__((packed, aligned({align}))) {name}_type {{ {fields}}};\n{storage} struct {name}_type {name}_data{section};\n#define {name} ((uint8_t *)&{name}_data)"
+        "struct __attribute__((packed, aligned({align}))) {name}$type {{ {fields}}};\n{storage} struct {name}$type {name}$data{section};\n#define {name} ((uint8_t *)&{name}$data)"
     );
-    let _ = writeln!(g.data, "{storage} struct {name}_type {name}_data{section} = {{{}}};", values.join(", "));
+    let _ = writeln!(g.data, "{storage} struct {name}$type {name}$data{section} = {{{}}};", values.join(", "));
 }
 
 /// Whether one load or store reads or writes this many bytes.

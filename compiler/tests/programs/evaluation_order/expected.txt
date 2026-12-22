@@ -4,7 +4,10 @@
 square 7 9 2
 6 -4 2
 4 3 3
+place value 0x1 0xf 0x1 9 2
+5 5 9 0x1 6 7
 place value place value place value place value 1 2 yes 0x7
 7 0
 -9223372036854775808 9223372036854775807
 4 5
+0 3 changed 2

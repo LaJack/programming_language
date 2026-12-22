@@ -125,7 +125,9 @@ fn arithmetic_is_checked_at_its_width() {
     rejects("comptime u32 a = 1 << -1;", "shift amount -1 is negative");
     rejects("mut u32 x = 1; x <<= 32;", "shift amount 32 is not smaller than the width 32");
     rejects("mut u32 x = 1; x /= 0;", "division by zero");
-    rejects("comptime u8[4_000_000_000] all = [0; 4_000_000_000];", "4000000000 elements is too large to compute");
+    let large = "is too large to compute: at most 16777216";
+    module_ok("mut u8[33_177_600] frame = [0; 33_177_600]; comptime u8 first = [0; 33_177_600][5];");
+    rejects("u32 f() { mut u8[33_177_600] a = [0; 33_177_600]; return 1; } comptime u32 x = f();", large);
     rejects("u16 big = 1 << 16;", "shift amount 16 is not smaller than the width 16");
     rejects("u8 f(u8 x) { return x + 100; } comptime u8 v = f(200);", "300 does not fit in u8, in f");
     // A runtime operand leaves the operation to runtime.

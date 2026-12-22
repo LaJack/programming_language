@@ -1421,6 +1421,13 @@ impl Checker<'_> {
                     if let Some(errs) = self.conversion_errors(&target, &source.ty) {
                         self.register_failure(e.span, errs, None);
                     }
+                    if let (Ty::Named(id), Ty::Pointer(_)) = (&target, &source.ty)
+                        && self.optional_pointer(*id)
+                    {
+                        let shown = self.show(&target);
+                        let message = format!("{shown}.from takes an address: `{shown}.some(p)` takes a pointer");
+                        self.error(arg.span, message);
+                    }
                     target = keep_qualifiers(target, &source);
                 }
                 let _ = expected;

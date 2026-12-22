@@ -120,6 +120,12 @@ fn conversions_keep_access() {
         "u32* p = u32*.from(&n); b8[] b = b8[].from(s); volatile u32[] r = u32[].init(reg, 4); in b32* q = b32*.from(&n);",
     ));
     rejects(&with("in u32* i = &n; u32* p = u32*.from(i);"), "expected u32*, found in u32*");
+    rejects(
+        &with("in u32* i = &n; Optional(u32*) o = Optional(u32*).from(i);"),
+        "Optional(u32*).from takes an address",
+    );
+    rejects(&with("in u32* i = &n; Optional(u32*) o = Optional(u32*).some(i);"), "expected u32*, found in u32*");
+    ok(&with("Optional(u32*) o = Optional(u32*).from(usize.from(&n)); Optional(u32*) p = Optional(u32*).some(&n);"));
     rejects(&with("in u8[] i = s; u8[] p = u8[].from(i);"), "read-only");
     rejects(&with("in u8* i = &s[0]; u8[] p = u8[].init(i, 4);"), "read-only");
     rejects(&with("u8[4] i = [1; 4]; u8[] p = u8[].from(i);"), "read-only");

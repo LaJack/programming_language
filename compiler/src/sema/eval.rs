@@ -175,6 +175,10 @@ fn read_path(value: &Const, path: &[usize]) -> R<Const> {
 /// compiler's memory.
 const MOST_ELEMENTS: i128 = 1 << 24;
 
+fn too_many(n: i128) -> String {
+    format!("an array of {n} elements is too large to compute: at most {MOST_ELEMENTS}")
+}
+
 /// What the names of the results that an evaluation keeps start with: no
 /// name of a program has a space.
 const HELD: &str = "the result ";
@@ -525,12 +529,13 @@ impl Checker<'_> {
                 };
                 if n > MOST_ELEMENTS {
                     return match mode {
+                        Mode::Comptime if self.frames.is_empty() => {
+                            let ty = Ty::Array(Rc::new(of.unwrap_or(tv.ty)), n as u64);
+                            Ok(Tv::new(Const::Filled(Rc::new(tv.value), n as u64), ty))
+                        }
                         // The program fills it.
                         Mode::Fold => Err(Stop::Unknown),
-                        _ => Err(self.fail_error(
-                            format!("an array of {n} elements is too large to compute: at most {MOST_ELEMENTS}"),
-                            e.span,
-                        )),
+                        _ => Err(self.fail_error(too_many(n), e.span)),
                     };
                 }
                 let values = vec![tv.value; n.max(0) as usize];
@@ -816,6 +821,7 @@ impl Checker<'_> {
         }
         let Const::Int(i) = self.eval(index, Some(&Ty::usize()), mode)?.value else { return Err(Stop::Unknown) };
         let (items_len, element) = match (&b.value, &b.ty) {
+            (Const::Filled(_, n), Ty::Array(of, _)) => (*n as usize, (**of).clone()),
             (Const::List(items), Ty::Array(of, _)) => (items.len(), (**of).clone()),
             (Const::List(items), _) => (items.len(), Ty::Unknown),
             (Const::Str(s), _) => (s.len(), Ty::Char),
@@ -830,6 +836,7 @@ impl Checker<'_> {
         }
         let value = match &b.value {
             Const::List(items) => items[i as usize].clone(),
+            Const::Filled(element, _) => (**element).clone(),
             Const::Str(s) => Const::Int(s[i as usize] as i128),
             Const::View(frame, name, path, start, _) => {
                 self.read(*frame, name, &Self::view_path(path, *start, i as usize))?
@@ -1626,6 +1633,9 @@ impl Checker<'_> {
         }
         let Some(body) = body else { return Err(Stop::Unknown) };
         self.step(span)?;
+        if let Some(n) = args.iter().find_map(|a| if let Const::Filled(_, n) = a.value { Some(n) } else { None }) {
+            return Err(self.fail_error(too_many(n as i128), span));
+        }
         if self.frames.len() > 200 {
             return Err(self.fail_error("the evaluation nests calls too deeply".into(), span));
         }

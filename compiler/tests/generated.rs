@@ -50,12 +50,13 @@ fn names_in_c() {
         (
             "main",
             "import a.b; import a_b; struct S { u32 v; u32 f(in S* s) { return s.v; } } u32 S_f(u32 x) { return x; }
-             mut u32 r = 0; never main() { S s = S { v = 1 }; r = s.f() + S_f(2) + b.g() + a_b.g(); r = b.n + a_b.n; loop { } }",
+             mut u32 r = 0; mut str t = \"a\"; mut u32 t_data = 1;
+             never main() { S s = S { v = 1 }; t = \"b\"; r = t_data + s.f() + S_f(2) + b.g() + a_b.g(); r = b.n + a_b.n; loop { } }",
         ),
         ("a.b", "public mut u32 n = 0; public u32 g() { return 1; }"),
         ("a_b", "public mut u32 n = 0; public u32 g() { return 2; }"),
     ]);
-    for name in ["j_main$S$f(", "j_main$S_f(", "j_a$$b$g(", "j_a_b$g(", "g_a$$b$n", "g_a_b$n"] {
+    for name in ["j_main$S$f(", "j_main$S_f(", "j_a$$b$g(", "j_a_b$g(", "g_a$$b$n", "g_a_b$n", "g_main$t$data "] {
         assert!(c.contains(name), "no {name} in\n{c}");
     }
 }

@@ -206,6 +206,8 @@ pub enum Const {
     Desc(Rc<Desc>),
     /// An array, or a list of descriptions such as `@Status.fields`.
     List(Rc<Vec<Const>>),
+    /// `[element; n]` of too many elements to list: only a global's value.
+    Filled(Rc<Const>, u64),
     /// A floating-point number, as the bits of an f64.
     Float(u64),
     /// A structure's fields, in declaration order, reserved ones included.

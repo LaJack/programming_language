@@ -58,8 +58,7 @@ struct Call {
     critical: bool,
 }
 
-/// What memory a pointer may point into. Static memory without a name, such
-/// as a fixed address, is the absence of any root.
+/// What memory a pointer may point into.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Root {
     /// A local, by its declaration.
@@ -75,6 +74,9 @@ enum Root {
     /// whose scope has this depth, or in the function (depth 0). None when
     /// the data is behind a shared pointer.
     Shared(Option<DeclId>, usize),
+    /// Static memory without a name, such as a fixed address. It has no root
+    /// when it holds no pointers.
+    Static,
 }
 
 /// How many pointers a summary follows one by one.
@@ -93,6 +95,8 @@ type Origins = Vec<Origin>;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Dest {
     Global(DeclId),
+    /// Into static memory without a name.
+    Static,
     /// Into what another parameter points to.
     Param(usize),
     /// Into what the pointers held there point to, as for an origin.
@@ -211,37 +215,6 @@ fn add(into: &mut Origins, from: Origins) -> bool {
     changed
 }
 
-/// What the pointers held in memory point to, from what points to that
-/// memory. A global, shared or not, holds pointers to static memory only.
-fn loaded(w: &Walk, origins: Origins) -> Origins {
-    let mut out = Vec::new();
-    for origin in origins {
-        match origin.root {
-            Root::Local(x) => {
-                add(&mut out, w.points.get(&x).cloned().unwrap_or_default());
-            }
-            Root::Param(i) => {
-                add(&mut out, vec![Origin { root: Root::Held(i, 1), through: origin.through }]);
-            }
-            Root::Held(i, n) => {
-                add(&mut out, vec![Origin { root: Root::Held(i, MANY.min(n + 1)), through: origin.through }]);
-            }
-            Root::Global(_) | Root::Shared(..) => {}
-        }
-    }
-    out
-}
-
-/// The same, following `n` pointers, or any number from `MANY`.
-fn followed(w: &Walk, origins: Origins, n: u8) -> Origins {
-    let mut all = (0..n).fold(origins, |origins, _| loaded(w, origins));
-    while n == MANY && {
-        let next = loaded(w, all.clone());
-        add(&mut all, next)
-    } {}
-    all
-}
-
 /// Whether a slice of an array can be written, as far as its use tells.
 fn writes(expected: Option<&Ty>) -> bool {
     !matches!(expected, Some(Ty::Slice(p)) if !p.access.writes())
@@ -252,6 +225,66 @@ fn chain(through: &[String]) -> String {
 }
 
 impl Checker<'_> {
+    /// What the pointers held in memory point to, from what points to that
+    /// memory. A global, shared or not, holds pointers to static memory only.
+    fn loaded(&mut self, w: &Walk, origins: Origins) -> Origins {
+        let mut out = Vec::new();
+        for Origin { root, through } in origins {
+            let root = match root {
+                Root::Local(x) => {
+                    add(&mut out, w.points.get(&x).cloned().unwrap_or_default());
+                    continue;
+                }
+                Root::Param(i) => Root::Held(i, 1),
+                Root::Held(i, n) => Root::Held(i, MANY.min(n + 1)),
+                Root::Global(id) | Root::Shared(Some(id), _) => {
+                    let ty = self.global_type(id);
+                    if !self.reaches_pointers(&ty) {
+                        continue;
+                    }
+                    Root::Static
+                }
+                Root::Shared(None, _) | Root::Static => Root::Static,
+            };
+            add(&mut out, vec![Origin { root, through }]);
+        }
+        out
+    }
+
+    /// The same, following `n` pointers, or any number from `MANY`.
+    fn followed(&mut self, w: &Walk, origins: Origins, n: u8) -> Origins {
+        let mut all = (0..n).fold(origins, |origins, _| self.loaded(w, origins));
+        while n == MANY && {
+            let next = self.loaded(w, all.clone());
+            add(&mut all, next)
+        } {}
+        all
+    }
+
+    /// What a value of this type from outside the function, but not from
+    /// its parameters, points into. It matters when it points to pointers:
+    /// one stored there must be to static memory.
+    fn static_memory(&mut self, ty: &Ty) -> Origins {
+        if self.reaches_pointers(ty) { vec![Origin { root: Root::Static, through: Vec::new() }] } else { Vec::new() }
+    }
+
+    /// Whether what a type's pointers point to can hold pointers.
+    fn reaches_pointers(&mut self, ty: &Ty) -> bool {
+        fn search(c: &mut Checker, ty: &Ty, seen: &mut HashSet<usize>) -> bool {
+            match ty {
+                Ty::Pointer(p) | Ty::Slice(p) => c.holds_pointer(&p.to),
+                Ty::Array(of, _) => search(c, of, seen),
+                Ty::Named(id) => {
+                    matches!(c.types[*id].kind, TypeKind::Struct | TypeKind::Union)
+                        && seen.insert(*id)
+                        && c.members(*id).iter().any(|m| search(c, &m.ty, seen))
+                }
+                _ => false,
+            }
+        }
+        search(self, ty, &mut HashSet::new())
+    }
+
     /// Runs `f` without reporting what it finds: the checker has already.
     pub fn quietly<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let saved = self.diags.len();
@@ -624,7 +657,7 @@ impl Checker<'_> {
                     (Ty::Slice(s), declared) => {
                         let origins = self.walk_expr(w, &f.source, None);
                         let by_pointer = matches!(declared, Ty::Pointer(p) if same(&s.to, &p.to));
-                        if by_pointer { origins } else { loaded(w, origins) }
+                        if by_pointer { origins } else { self.loaded(w, origins) }
                     }
                     _ => self.walk_expr(w, &f.source, None),
                 }
@@ -711,10 +744,9 @@ impl Checker<'_> {
                     };
                     self.error(value.span, message);
                 }
-                Root::Param(_) | Root::Held(..) => {
+                Root::Param(_) | Root::Held(..) | Root::Global(_) | Root::Static => {
                     add(&mut w.summary.returns, vec![origin]);
                 }
-                Root::Global(_) => {}
                 Root::Shared(id, _) => {
                     let what = self.shared_name(id);
                     let through = chain(&origin.through);
@@ -891,9 +923,15 @@ impl Checker<'_> {
                 one(Root::Global(id))
             }
             Some(Base::Through { origins, .. }) => origins,
-            Some(Base::Static) => Vec::new(),
+            Some(Base::Static) => self.walk_static(e),
             None => self.walk_unnamed(w, e, None),
         }
+    }
+
+    /// What points into a comptime value.
+    fn walk_static(&mut self, e: &Expr) -> Origins {
+        let to = self.ty_of(e, None);
+        self.static_memory(&Ty::pointer(to, super::ty::Access::In))
     }
 
     /// What points into a value without a name, such as what a call returns:
@@ -944,7 +982,7 @@ impl Checker<'_> {
                 vec![Origin { root: Root::Shared(None, w.critical_depth), through: Vec::new() }]
             }
             Some(Base::Through { origins, .. }) => origins,
-            Some(Base::Static) => Vec::new(),
+            Some(Base::Static) => self.walk_static(e),
             None => self.walk_unnamed(w, e, None),
         }
     }
@@ -954,11 +992,11 @@ impl Checker<'_> {
     fn walk_store(&mut self, w: &mut Walk, base: Base, origins: Origins, span: Span) {
         match base {
             Base::Local(variable) => self.store_in_local(w, variable, origins, span),
-            Base::Global(id) => self.store_in(w, Some(Dest::Global(id)), origins, span),
+            Base::Global(id) => self.store_in(w, Dest::Global(id), origins, span),
             Base::Static => {}
             Base::Through { origins: into, .. } => {
                 if into.is_empty() {
-                    self.store_in(w, None, origins.clone(), span);
+                    self.store_in(w, Dest::Static, origins.clone(), span);
                 }
                 for dest in into {
                     // Followed pointer by pointer, what is reached can be of
@@ -976,11 +1014,11 @@ impl Checker<'_> {
                     }
                     match dest.root {
                         Root::Local(variable) => self.store_in_local(w, variable, origins.clone(), span),
-                        Root::Global(id) => self.store_in(w, Some(Dest::Global(id)), origins.clone(), span),
-                        Root::Param(j) => self.store_in(w, Some(Dest::Param(j)), origins.clone(), span),
-                        Root::Held(j, n) => self.store_in(w, Some(Dest::Held(j, n)), origins.clone(), span),
-                        Root::Shared(Some(id), _) => self.store_in(w, Some(Dest::Global(id)), origins.clone(), span),
-                        Root::Shared(None, _) => self.store_in(w, None, origins.clone(), span),
+                        Root::Global(id) => self.store_in(w, Dest::Global(id), origins.clone(), span),
+                        Root::Param(j) => self.store_in(w, Dest::Param(j), origins.clone(), span),
+                        Root::Held(j, n) => self.store_in(w, Dest::Held(j, n), origins.clone(), span),
+                        Root::Shared(Some(id), _) => self.store_in(w, Dest::Global(id), origins.clone(), span),
+                        Root::Shared(None, _) | Root::Static => self.store_in(w, Dest::Static, origins.clone(), span),
                     }
                 }
             }
@@ -1024,8 +1062,8 @@ impl Checker<'_> {
     }
 
     /// Stores into memory that outlives the function: no local may be
-    /// reached from it. None is static memory without a name.
-    fn store_in(&mut self, w: &mut Walk, dest: Option<Dest>, origins: Origins, span: Span) {
+    /// reached from it.
+    fn store_in(&mut self, w: &mut Walk, dest: Dest, origins: Origins, span: Span) {
         if !w.last {
             return;
         }
@@ -1036,29 +1074,28 @@ impl Checker<'_> {
                     let through = chain(&origin.through);
                     let local = local.name.clone();
                     let message = match &dest {
-                        None => format!("{local} would be stored in static memory{through}"),
-                        Some(Dest::Global(id)) => {
+                        Dest::Static => format!("{local} would be stored in static memory{through}"),
+                        Dest::Global(id) => {
                             format!("{local} would be stored in {}, a global{through}", self.name_of(*id))
                         }
-                        Some(Dest::Param(j) | Dest::Held(j, _)) => format!(
+                        Dest::Param(j) | Dest::Held(j, _) => format!(
                             "{local} would be stored through {}, which outlives {}{through}",
                             w.params.get(*j).cloned().unwrap_or_default(),
                             w.name
                         ),
-                        Some(Dest::Kept(f, param)) => {
+                        Dest::Kept(f, param) => {
                             format!("{f} keeps {param}, and {local} ends with {}{through}", w.name)
                         }
                     };
                     self.error(span, message);
                 }
                 Root::Param(i) | Root::Held(i, _) => {
-                    let Some(dest) = &dest else { continue };
-                    let known = |(o, d): &(Origin, Dest)| o.root == origin.root && d == dest;
-                    if *dest != Dest::Param(i) && !w.summary.stores.iter().any(known) {
+                    let known = |(o, d): &(Origin, Dest)| o.root == origin.root && *d == dest;
+                    if dest != Dest::Param(i) && !w.summary.stores.iter().any(known) {
                         w.summary.stores.push((origin, dest.clone()));
                     }
                 }
-                Root::Global(_) => {}
+                Root::Global(_) | Root::Static => {}
                 Root::Shared(id, _) => {
                     let (what, through) = (self.shared_name(id), chain(&origin.through));
                     self.error(span, format!("{what} is shared: an ordinary pointer into it cannot be kept{through}"));
@@ -1199,7 +1236,11 @@ impl Checker<'_> {
                 }
                 Vec::new()
             }
-            // Evaluated at compile time, or literals: static memory.
+            // Evaluated at compile time, or literals.
+            ExprKind::Comptime(_) => {
+                let ty = self.ty_of(e, expected);
+                self.static_memory(&ty)
+            }
             _ => Vec::new(),
         }
     }
@@ -1238,9 +1279,15 @@ impl Checker<'_> {
         }
         match base {
             Base::Local(span) => w.points.get(&span).cloned().unwrap_or_default(),
-            Base::Through { origins, .. } => loaded(w, origins),
+            Base::Through { origins, .. } => {
+                let mut origins = self.loaded(w, origins);
+                if !self.reaches_pointers(&ty) {
+                    origins.retain(|o| o.root != Root::Static);
+                }
+                origins
+            }
             // A global holds pointers to static memory only.
-            Base::Global(_) | Base::Static => Vec::new(),
+            Base::Global(_) | Base::Static => self.static_memory(&ty),
         }
     }
 
@@ -1310,7 +1357,11 @@ impl Checker<'_> {
                     Builtin::UnionMember { payload, .. } => Some(payload.clone()),
                     _ => None,
                 };
-                let mut origins = Vec::new();
+                let mut origins = match (&builtin, args.first().map(|arg| self.ty_of(arg, None))) {
+                    // From an address.
+                    (Builtin::From(to), Some(from)) if !self.holds_pointer(&from) => self.static_memory(to),
+                    _ => Vec::new(),
+                };
                 for (i, arg) in args.iter().enumerate() {
                     // `T[].from(array)` views the array.
                     let of = match (&target, self.ty_of(arg, None)) {
@@ -1534,13 +1585,14 @@ impl Checker<'_> {
             }
         }
         // What an origin in the function is here, from the argument given.
-        let here = |w: &Walk, root: &Root| match root {
+        let here = |c: &mut Self, w: &Walk, root: &Root| match root {
             Root::Param(i) => given.get(*i).cloned(),
-            Root::Held(i, n) => given.get(*i).map(|origins| followed(w, origins.clone(), *n)),
+            Root::Held(i, n) => given.get(*i).map(|origins| c.followed(w, origins.clone(), *n)),
+            Root::Global(_) | Root::Static => Some(vec![Origin { root: root.clone(), through: Vec::new() }]),
             _ => None,
         };
         for (origin, dest) in &summary.stores {
-            let Some(origins) = here(w, &origin.root) else { continue };
+            let Some(origins) = here(self, w, &origin.root) else { continue };
             let origins = if external { origins } else { via(&origins, &origin.through) };
             match dest {
                 Dest::Param(j) => {
@@ -1550,17 +1602,17 @@ impl Checker<'_> {
                 }
                 Dest::Held(j, n) => {
                     if let Some(into) = given.get(*j).cloned() {
-                        let into = followed(w, into, *n);
+                        let into = self.followed(w, into, *n);
                         self.walk_store(w, Base::Through { origins: into, shared: false }, origins, e.span);
                     }
                 }
-                other => self.store_in(w, Some(other.clone()), origins, e.span),
+                other => self.store_in(w, other.clone(), origins, e.span),
             }
         }
         // A pointer received from C is trusted as static memory.
-        let mut result = Vec::new();
+        let mut result = if external { self.static_memory(&info.returns) } else { Vec::new() };
         for origin in &summary.returns {
-            if let Some(origins) = here(w, &origin.root) {
+            if let Some(origins) = here(self, w, &origin.root) {
                 add(&mut result, via(&origins, &origin.through));
             }
         }

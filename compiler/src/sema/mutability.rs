@@ -21,6 +21,17 @@ impl Checker<'_> {
         self.no_read += 1;
         let ty = self.value_of(target, None).ty;
         self.no_read -= 1;
+        // A generic body does not know which field it assigns.
+        if let ExprKind::NamedMember(base, _) = &target.kind
+            && let ExprKind::Name(name) = &base.kind
+            && let Some(span) = self.tracked_local(name)
+        {
+            if compound {
+                self.value_of(target, None);
+            }
+            self.flow_assign_some(span);
+            return (ty, None);
+        }
         if let Some(assigned) = self.tracked_target(target) {
             if compound {
                 let (span, field) = assigned.clone();
@@ -151,6 +162,12 @@ impl Checker<'_> {
                     Err(format!("{} cannot be written", member.name))
                 }
                 Ty::Array(..) if member.name == "length" => Err("length cannot be written".into()),
+                _ => self.writability(base),
+            },
+            // The name is not known: a generic body.
+            ExprKind::NamedMember(base, _) => match self.quiet_value_type(base) {
+                Ty::Pointer(p) => self.through(p.access.writes(), base),
+                Ty::Slice(_) | Ty::Str | Ty::Param(_) | Ty::Unknown => Ok(()),
                 _ => self.writability(base),
             },
             ExprKind::Index(base, _) => match self.quiet_value_type(base) {

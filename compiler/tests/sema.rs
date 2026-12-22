@@ -491,3 +491,51 @@ fn elements_in_a_literal() {
     rejects(&with("R x = R { pins[0] = 0b01 };"), "without `..base`, the other elements of pins have no value");
     rejects(&with("S s = S { a = 1, a = 2, grid = [[0; 2]; 3] };"), "a is given twice");
 }
+
+/// `t.@(f.name)` in a generic function, whose fields are not known there.
+#[test]
+fn members_named_in_a_generic_body() {
+    let with = |code: &str| format!("struct P {{ u32 a; u32 b; }} {code}");
+    let each = |body: &str| format!("comptime for (std.reflect.Field f : @T.fields) {{ {body} }}");
+    ok(&with(&format!("void go(comptime type T, in T* t) {{ {} }}", each("u32 x = t.@(f.name);"))));
+    ok(&with(&format!("void go(comptime type T, out T* t) {{ {} }}", each("t.@(f.name) = 0;"))));
+    ok(&with(&format!("void go(comptime type T, inout T* t) {{ {} }}", each("t.@(f.name) += 1;"))));
+    let fill =
+        |body: &str| format!("T go(comptime type T) {{ T t = undefined; {} return t; }} P p = go(P);", each(body));
+    ok(&with(&fill("t.@(f.name) = 0;")));
+    // The specialization sees which fields are assigned.
+    rejects(&with(&fill("t.@(\"a\") = 0;")), "t.a is already assigned, needed by go(P)");
+    rejects(&with(&fill("")), "t is not assigned");
+    rejects(
+        &with(&format!("void go(comptime type T, in T* t) {{ {} }}", each("t.@(f.name) = 0;"))),
+        "t is an in parameter",
+    );
+    // A name of the program itself is still refused.
+    let errors = snippet(&with("void go(comptime type T, in T* t, str name) { u32 x = t.@(name); }"));
+    assert_eq!(errors, ["name is not known at compile time"]);
+}
+
+/// A `comptime for` runs each copy once, in order.
+#[test]
+fn assigned_by_a_comptime_for() {
+    let with = |declared: &str, body: &str| {
+        format!(
+            "struct P {{ u32 a; u32 b; }} P go(bool c) {{ {declared} t = undefined; comptime for (std.reflect.Field f : @P.fields) {{ {body} }} return t; }}"
+        )
+    };
+    ok(&with("P", "t.@(f.name) = 1;"));
+    ok(&with("mut P", "t.@(f.name) = 1; if (c) { continue; } t.@(f.name) = 2;"));
+    rejects(&with("P", "t.@(\"a\") = 1;"), "t.a is already assigned");
+    rejects(&with("mut P", "if (c) { continue; } t.@(f.name) = 1;"), "t is not assigned when c is false");
+    rejects(&with("mut P", "t.@(f.name) = 1; if (c) { break; }"), "t is not assigned");
+}
+
+/// `undefined` writes nothing: what was not assigned still is not.
+#[test]
+fn assigning_undefined() {
+    ok("mut u32 x = 1; x = undefined; u32 y = x; mut u32[4] v = [1; 4]; v = undefined; u32 z = v[0];");
+    rejects("mut u32 x = undefined; x = undefined; u32 y = x;", "x is not assigned");
+    rejects("u32 x = 1; x = undefined;", "x is not mut");
+    rejects("u32 x = undefined; x = 1; x = undefined;", "x is already assigned");
+    ok("void f(out u32[4]* o) { *o = undefined; }");
+}

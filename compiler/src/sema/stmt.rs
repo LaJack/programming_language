@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::comptime_vars::Order;
+use super::eval::is_undefined;
 use super::expr::{Builtin, Val};
 use super::flow::{Flow, LoopFlow};
 use super::resolve::{ComptimeArgs, same};
@@ -171,7 +172,14 @@ impl Checker<'_> {
                     }
                 }
                 if let Some((span, field)) = assigned {
+                    let before = self.flow.vars.clone();
                     self.flow_assign(span, field.as_deref(), target.span);
+                    // Nothing is written: the variable is as unassigned as
+                    // it was. What an `out` parameter points to is left so
+                    // on purpose.
+                    if is_undefined(value) && !self.tracked[&span].out {
+                        self.flow.vars = before;
+                    }
                 }
                 if self.assign_comptime(stmt, target).is_none() && *op != ast::AssignOp::Assign {
                     // As for the operator: checked when its operand is known.
@@ -213,6 +221,7 @@ impl Checker<'_> {
             }
             StmtKind::Loop { body, label } => self.check_loop(label.as_ref(), None, |c| c.check_runtime_block(body)),
             StmtKind::Critical(body) | StmtKind::Block(body) => self.check_block(body),
+            StmtKind::For(f) if f.comptime => self.check_comptime_loop(f),
             StmtKind::For(f) => {
                 let leaves = Some("the loop does not run".to_string());
                 self.check_loop(f.label.as_ref(), leaves, |c| c.check_for(f));
@@ -327,10 +336,40 @@ impl Checker<'_> {
         self.flow = Flow::merge(paths);
     }
 
-    fn check_for(&mut self, f: &ast::For) {
-        if f.comptime && self.check_comptime_for(f) {
-            return;
+    /// A `comptime for`: its copies run one after the other, each once.
+    fn check_comptime_loop(&mut self, f: &ast::For) {
+        let before = self.flow.clone();
+        let label = f.label.as_ref().map(|l| l.name.clone());
+        let scope = self.ctx.scopes.len();
+        self.loops.push(LoopFlow { label, exits: Vec::new(), continue_exits: false, again: Vec::new(), scope });
+        let known = self.check_comptime_for(f);
+        if !known {
+            self.check_for(f);
+            self.join_continues();
         }
+        self.end_jumps(scope, &[Order::Break, Order::Continue]);
+        let exits = self.loops.pop().unwrap().exits;
+        let mut paths = vec![(std::mem::take(&mut self.flow), None)];
+        // How many copies a generic body has is not known. One at least is
+        // the useful guess: each specialization is checked with its own.
+        if !known && paths[0].0.reach.is_none() {
+            paths.push((before, None));
+        }
+        paths.extend(exits.into_iter().map(|f| (f, None)));
+        self.flow = Flow::merge(paths);
+    }
+
+    /// The end of a copy of a `comptime for`, where each `continue` in it
+    /// goes.
+    fn join_continues(&mut self) {
+        let again = self.loops.last_mut().map(|l| std::mem::take(&mut l.again)).unwrap_or_default();
+        if !again.is_empty() {
+            let end = std::mem::take(&mut self.flow);
+            self.flow = Flow::merge([end].into_iter().chain(again).map(|f| (f, None)).collect());
+        }
+    }
+
+    fn check_for(&mut self, f: &ast::For) {
         self.ctx.scopes.push(HashMap::new());
         let declared = self.resolve_type(&f.element.0);
         if let Some(end) = &f.range_end {
@@ -376,9 +415,12 @@ impl Checker<'_> {
         } else {
             self.value_of(&f.source, None);
         }
+        // The elements of a `comptime for` in a generic body: comptime
+        // values, not known before the specialization.
+        let unknown = f.comptime.then_some(Const::Unknown);
         if let Some((ty, name)) = &f.index {
             let t = self.resolve_type(ty);
-            self.declare_local(name, t, false, None);
+            self.declare_local(name, t, false, unknown.clone());
             self.set_kind(&name.name, LocalKind::LoopVar);
         }
         if self.holds_function(&declared) {
@@ -389,7 +431,7 @@ impl Checker<'_> {
             let elements = elements.collect();
             self.keep_functions(&f.element.1, elements);
         }
-        self.declare_local(&f.element.1, declared, false, None);
+        self.declare_local(&f.element.1, declared, false, unknown);
         self.set_kind(&f.element.1.name, LocalKind::LoopVar);
         let entered = self.enter(if f.comptime { Order::Undecided } else { Order::Runtime });
         self.check_block(&f.body);
@@ -650,6 +692,7 @@ impl Checker<'_> {
             self.check_block(&f.body);
             self.pop_scope();
             // The next copy runs whatever this one skipped.
+            self.join_continues();
             self.end_jumps(self.ctx.scopes.len(), &[Order::Continue]);
         }
         true

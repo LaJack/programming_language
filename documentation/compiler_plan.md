@@ -620,6 +620,20 @@ From `compiler/`:
     have its address taken (`unnamed_value` in mutability.rs). Found next to it:
     `x.@(name) = ...` and the argument of an `out` parameter did not check that
     what they write is mutable, so an immutable global could be written.
+  - Fourth pass, the same day: the compiler refused valid code.
+    - `t.@(f.name)` in a generic body: the loop variable of a `comptime for`
+      whose elements are not known is now an unknown comptime value, not a
+      runtime one. A structure can be filled that way: the copies of a
+      `comptime for` run once each (`check_comptime_loop` in stmt.rs), and an
+      assignment to a field that is not known counts for all of them until the
+      specialization is checked (`flow_assign_some`).
+    - Assigning `undefined` generates nothing but the calls of the place, and
+      does not count as assigning a local. For what an `out` parameter points
+      to, it does.
+    - `x.@(name)` is a place at compile time too.
+    - Kept: `f()[..][0] = 4` compiles and may lose the write, since a slice is
+      something the value points to.
+    - tests/programs/reflected_fields.
 - **Known gaps**:
   - A global of more than 2^24 elements that are not zeros.
   - Targets: Cortex-M, which the reference's program layout is written for, and

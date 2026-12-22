@@ -186,7 +186,10 @@ const HELD: &str = "the result ";
 /// Whether evaluating a part of a place can call a function.
 fn calls(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Paren(inner) | ExprKind::Unary(_, inner) | ExprKind::Member(inner, _) => calls(inner),
+        ExprKind::Paren(inner)
+        | ExprKind::Unary(_, inner)
+        | ExprKind::Member(inner, _)
+        | ExprKind::NamedMember(inner, _) => calls(inner),
         ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) => calls(a) || calls(b),
         ExprKind::Slice(base, low, high) => {
             calls(base) || low.as_deref().is_some_and(calls) || high.as_deref().is_some_and(calls)
@@ -195,6 +198,13 @@ fn calls(e: &Expr) -> bool {
             true
         }
         _ => false,
+    }
+}
+
+pub fn is_undefined(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Paren(inner) => is_undefined(inner),
+        kind => matches!(kind, ExprKind::Undefined),
     }
 }
 
@@ -481,11 +491,8 @@ impl Checker<'_> {
             ExprKind::Name(name) => self.eval_name(e, name, mode),
             ExprKind::Member(base, member) => self.eval_member(e, base, &member.name, mode),
             ExprKind::NamedMember(base, name) => {
-                let Const::Str(name) = self.eval(name, Some(&Ty::Str), Mode::Comptime)?.value else {
-                    return Err(Stop::Unknown);
-                };
-                let name = String::from_utf8_lossy(&name).into_owned();
-                self.eval_member(e, base, &name, mode)
+                let name = self.member_named(name, mode)?;
+                self.eval_member(e, base, &name.name, mode)
             }
             ExprKind::Describe(_)
             | ExprKind::SliceType(_)
@@ -965,7 +972,11 @@ impl Checker<'_> {
             return Ok(Tv::new(Const::Ref(frame, name.into(), Rc::new(path)), pointer));
         }
         let mut root = inner;
-        while let ExprKind::Member(base, _) | ExprKind::Index(base, _) | ExprKind::Paren(base) = &root.kind {
+        while let ExprKind::Member(base, _)
+        | ExprKind::NamedMember(base, _)
+        | ExprKind::Index(base, _)
+        | ExprKind::Paren(base) = &root.kind
+        {
             root = base;
         }
         if let Some((id, offset)) = self.global_offset(inner, mode) {
@@ -995,6 +1006,10 @@ impl Checker<'_> {
                 let (bits, width) = *self.type_layout(t).fields.get(i)?;
                 (bits % 8 == 0 && width % 8 == 0 && self.types[t].backing.is_none()).then_some((id, offset + bits / 8))
             }
+            ExprKind::NamedMember(base, name) => {
+                let member = self.member_named(name, mode).ok()?;
+                self.global_offset(&Expr { kind: ExprKind::Member(base.clone(), member), span: e.span }, mode)
+            }
             ExprKind::Index(base, index) => {
                 let (id, offset) = self.global_offset(base, mode)?;
                 let Ty::Array(of, _) = self.ty_of(base, None) else { return None };
@@ -1003,6 +1018,18 @@ impl Checker<'_> {
             }
             _ => None,
         }
+    }
+
+    /// The member that `x.@(name)` names. The checker reports a name that is
+    /// not known, wherever the expression is.
+    fn member_named(&mut self, name: &Expr, mode: Mode) -> R<ast::Ident> {
+        let text = match self.eval(name, Some(&Ty::Str), Mode::Comptime) {
+            Ok(tv) => tv.value,
+            Err(Stop::Runtime { .. }) if mode == Mode::Fold => return Err(Stop::Unknown),
+            Err(stop) => return Err(stop),
+        };
+        let Const::Str(text) = text else { return Err(Stop::Unknown) };
+        Ok(ast::Ident { name: String::from_utf8_lossy(&text).into_owned(), span: name.span })
     }
 
     /// A place with the calls it contains done, each replaced by a name for
@@ -1019,6 +1046,10 @@ impl Checker<'_> {
             }
             ExprKind::Member(base, member) => {
                 ExprKind::Member(Box::new(self.call_done(base, None, mode)?), member.clone())
+            }
+            ExprKind::NamedMember(base, name) => {
+                let base = Box::new(self.call_done(base, None, mode)?);
+                ExprKind::Member(base, self.member_named(name, mode)?)
             }
             ExprKind::Index(base, index) => {
                 let base = Box::new(self.call_done(base, None, mode)?);
@@ -1037,7 +1068,11 @@ impl Checker<'_> {
         if expected.is_none()
             && matches!(
                 e.kind,
-                ExprKind::Paren(_) | ExprKind::Unary(UnaryOp::Deref, _) | ExprKind::Member(..) | ExprKind::Index(..)
+                ExprKind::Paren(_)
+                    | ExprKind::Unary(UnaryOp::Deref, _)
+                    | ExprKind::Member(..)
+                    | ExprKind::NamedMember(..)
+                    | ExprKind::Index(..)
             )
         {
             return Ok(self.with_calls_done(e, mode)?.into_owned());
@@ -1098,6 +1133,10 @@ impl Checker<'_> {
                     .ok_or(Stop::Unknown)?;
                 path.push(i);
                 Ok((frame, name, path, members[i].ty.clone()))
+            }
+            ExprKind::NamedMember(base, name) => {
+                let member = self.member_named(name, mode)?;
+                self.place(&Expr { kind: ExprKind::Member(base.clone(), member), span: target.span }, mode)
             }
             ExprKind::Index(base, index) => {
                 let (frame, name, path, start, n, of) = match self.place(base, mode) {
@@ -1938,6 +1977,8 @@ impl Checker<'_> {
                 let target = &*self.with_calls_done(target, mode)?;
                 let (frame, name, path, ty) = self.place(target, mode)?;
                 let new = match op {
+                    // The memory is left as it is.
+                    ast::AssignOp::Assign if is_undefined(value) => return Ok(()),
                     ast::AssignOp::Assign => {
                         let tv = self.eval(value, Some(&ty), mode)?;
                         self.convert_declared(tv, &ty, value.span)?

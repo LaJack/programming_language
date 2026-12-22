@@ -358,3 +358,17 @@ fn conditional_declarations() {
     rejects("comptime if (3) { u32 a = 2; }", "integers do not convert to bool");
     module_ok(&program("comptime if (false) { comptime panic(\"stop\"); u32 a = true; }"));
 }
+
+/// A place that names a member by `x.@(name)`, and `undefined`, which leaves
+/// what is there.
+#[test]
+fn places_named_and_left() {
+    let program = |body: &str, n: u32| {
+        format!(
+            "struct P {{ u32 a; u32[2] v; }} u32 f() {{ mut P p = P {{ a = 1, v = [2, 3] }}; {body} }} assert(f() == {n}); never main() {{ loop {{ }} }}"
+        )
+    };
+    module_ok(&program("p.@(\"a\") = 5; p.@(\"v\")[1] += 4; return p.a * 10 + p.v[1];", 57));
+    module_ok(&program("inout u32* q = &p.@(\"a\"); *q = 6; return p.a;", 6));
+    module_ok(&program("p = undefined; p.v = undefined; p.v[0] = undefined; return p.a + p.v[0];", 3));
+}

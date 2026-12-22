@@ -1,0 +1,147 @@
+// Generic functions that go over the fields of any structure, and `undefined`
+// assigned to what exists: nothing is written
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+struct Pair {
+    u32 a;
+    u16 b;
+    u16 c;
+}
+
+struct Nested {
+    Pair pair;
+    u32[3] values;
+}
+
+struct Pins : b32 {
+    b8 high;
+    b24 low;
+}
+
+void show(comptime type T, in T* value) {
+    comptime for (usize i, std.reflect.Field field : @T.fields) {
+        comptime usize size = field.width / 8;
+        u8[size] room = [0; size];
+        std.io.stdout.print(f"{i}:{field.name}={value.@(field.name)}/{room.length} ");
+    }
+    std.io.stdout.print("\n");
+}
+
+T filled(comptime type T) {
+    T value = undefined;
+    comptime for (std.reflect.Field field : @T.fields) {
+        value.@(field.name) = 5;
+    }
+    return value;
+}
+
+void clear(comptime type T, out T* value) {
+    comptime for (std.reflect.Field field : @T.fields) {
+        value.@(field.name) = 0;
+    }
+}
+
+void bump(comptime type T, inout T* value) {
+    comptime for (std.reflect.Field field : @T.fields) {
+        value.@(field.name) += 1;
+    }
+}
+
+struct Box(comptime type T) {
+    T value;
+
+    void show(in Box* self) {
+        comptime for (std.reflect.Field field : @T.fields) {
+            std.io.stdout.print(f"[{self.value.@(field.name)}]");
+        }
+        std.io.stdout.print("\n");
+    }
+}
+
+// Each copy ends where its `continue` goes
+Pair skipping(bool skip) {
+    mut Pair pair = undefined;
+    comptime for (std.reflect.Field field : @Pair.fields) {
+        pair.@(field.name) = 3;
+        if (skip) {
+            continue;
+        }
+        pair.@(field.name) = 4;
+    }
+    return pair;
+}
+
+// The same result at compile time and in the program
+u32 computed() {
+    mut Nested n = Nested { pair = Pair { a = 1, b = 2, c = 0 }, values = [1, 2, 3] };
+    n.@("pair").@("a") = 7;
+    n.@("values")[1] = 9;
+    n.pair.@("b") += 1;
+    n.values = undefined;
+    inout Pair* pair = &n.@("pair");
+    pair.@("a") += 1;
+    return n.pair.a * 100 + u32.from(n.pair.b) * 10 + n.values[1];
+}
+comptime u32 total = computed();
+
+mut Nested global = Nested { pair = Pair { a = 1, b = 2, c = 0 }, values = [1, 2, 3] };
+in u16* inside = &global.@("pair").@("b");
+
+mut u32 calls = 0;
+
+usize next() {
+    calls += 1;
+    return 1;
+}
+
+void take(Nested nested, u32 n) {}
+
+Nested nothing() {
+    return undefined;
+}
+
+never main() {
+    mut Pair pair = filled(Pair);
+    bump(Pair, &pair);
+    show(Pair, &pair);
+    Box(Pair) box = Box(Pair) { value = pair };
+    box.show();
+    clear(Pair, &pair);
+    show(Pair, &pair);
+    Pair skipped = skipping(true);
+    Pair whole = skipping(false);
+    std.io.stdout.print(f"{skipped.a}{skipped.b} {whole.a}{whole.b} {total} {computed()} {*inside}\n");
+
+    // The calls that say where are still made
+    mut Nested[2] all = [global, global];
+    all[next()].values = undefined;
+    all[next()] = undefined;
+    all[1].values[next()] = undefined;
+    std.io.stdout.print(f"{calls} {all[1].values[1]} {all[0].pair.b}\n");
+
+    global = undefined;
+    global.values = undefined;
+    mut Pins pins = Pins { high = 0x6, low = 0x5 };
+    pins.low = undefined;
+    pins = undefined;
+    mut str text = "kept";
+    text = undefined;
+    mut Optional(u32*) none = Optional(u32*).none;
+    none = undefined;
+    std.io.stdout.print(f"{global.values[2]} {pins.low} {text} {none == Optional(u32*).none}\n");
+
+    // Parts of literals, arguments and results
+    mut u32[3] some = [1, undefined, 3];
+    Nested literal = Nested { pair = pair, values = undefined };
+    mut Nested[2] rows = [undefined; 2];
+    rows = [undefined, undefined];
+    rows[1].values[0] = 8;
+    take(undefined, undefined);
+    Nested result = nothing();
+    std.io.stdout.print(f"{some[2]} {literal.pair.a} {rows[1].values[0]}\n");
+    host.exit(0);
+}

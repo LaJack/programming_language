@@ -16,7 +16,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write as _;
 
-use super::eval::Mode;
+use super::eval::{Mode, is_undefined};
 use super::expr::{Builtin, Val};
 use super::failures::Fails;
 use super::layout::align_at;
@@ -287,6 +287,17 @@ fn pin(g: &mut Gen, mut place: Place) -> (String, Place) {
         sub.start = name;
     }
     (out, place)
+}
+
+/// What is left of assigning `undefined` to a pinned place: the calls that
+/// say where it is.
+fn left_as_is(pins: &str, place: &Place) -> String {
+    if pins.is_empty() {
+        return String::new();
+    }
+    let base = if let Base::Mem(ptr) = &place.base { ptr } else { "0" };
+    let bit = place.sub.as_ref().map_or("0", |sub| &sub.start);
+    format!("{{ {pins}(void){base}; (void){bit}; }} ")
 }
 
 /// Whether nothing that runs can change what C gives: the address of a
@@ -1274,6 +1285,11 @@ impl Checker<'_> {
         let ty = place.ty.clone();
         // The place comes first, and once: C would not say so.
         let (pins, place) = pin(g, place);
+        // Nothing is written; the calls of the place are still made.
+        if op == ast::AssignOp::Assign && is_undefined(value) {
+            let calls = left_as_is(&pins, &place);
+            return Ok(if calls.is_empty() { calls } else { format!("{pad}{calls}\n") });
+        }
         let code = if op == ast::AssignOp::Assign {
             self.gen_expr(g, value, Some(&ty))?
         } else {
@@ -2793,12 +2809,24 @@ impl Checker<'_> {
                     let fty = place.ty.clone();
                     // The indices come first, and once.
                     let (pins, place) = pin(g, place);
+                    if is_undefined(&entry.value) {
+                        out.push_str(&left_as_is(&pins, &place));
+                        continue;
+                    }
                     let v = self.gen_expr(g, &entry.value, Some(&fty))?;
                     let store = self.store_place(g, &place, &v, entry.value.span)?;
                     let _ = if pins.is_empty() { write!(out, "{store} ") } else { write!(out, "{{ {pins}{store} }} ") };
                 }
                 out.push_str("jack_l; })");
                 Ok(out)
+            }
+            ExprKind::ArrayLiteral(elements) if elements.iter().all(is_undefined) && !elements.is_empty() => {
+                let t = self.ty_of(e, expected);
+                self.gen_expr(g, &Expr { kind: ExprKind::Undefined, span: e.span }, expected.or(Some(&t)))
+            }
+            ExprKind::Repeat(element, _) if is_undefined(element) => {
+                let t = self.ty_of(e, expected);
+                self.gen_expr(g, &Expr { kind: ExprKind::Undefined, span: e.span }, expected.or(Some(&t)))
             }
             ExprKind::ArrayLiteral(elements) => {
                 let t = match expected {
@@ -2816,7 +2844,7 @@ impl Checker<'_> {
                     volatile: false,
                     big: false,
                 };
-                for (i, element) in elements.iter().enumerate() {
+                for (i, element) in elements.iter().enumerate().filter(|(_, e)| !is_undefined(e)) {
                     let place = self.element_place(g, &whole, of, *n, &i.to_string(), element.span)?;
                     let v = self.gen_expr(g, element, Some(of))?;
                     let store = self.store_place(g, &place, &v, element.span)?;
@@ -2886,9 +2914,8 @@ impl Checker<'_> {
             ExprKind::Undefined => {
                 let ty = expected.cloned().unwrap_or(Ty::Unknown);
                 let ct = self.ctype(g, &ty, e.span)?;
-                // clang rejects reading a scalar nothing wrote; any value will do.
-                let zero = if self.is_blob(&ty) { "" } else { " = {0}" };
-                Ok(format!("({{ {ct} jack_u{zero}; jack_u; }})"))
+                // clang rejects reading what nothing wrote; any value will do.
+                Ok(format!("({{ {ct} jack_u = {{0}}; jack_u; }})"))
             }
             _ => unsupported(e.span, "this expression"),
         }

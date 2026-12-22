@@ -355,6 +355,17 @@ impl Checker<'_> {
         }
     }
 
+    /// An assignment to a field whose name is not known, in a generic body:
+    /// it may be any of them. Each specialization checks the ones it assigns.
+    pub fn flow_assign_some(&mut self, span: Span) {
+        for ((of, _), state) in self.flow.vars.iter_mut() {
+            if *of == span {
+                state.all = true;
+                state.missing.clear();
+            }
+        }
+    }
+
     /// An immutable variable from outside a loop is not assigned on a path
     /// that runs the loop again: the next turn would assign it once more.
     pub fn check_assigned_once(&mut self, before: &Flow, again: &[&Flow]) {

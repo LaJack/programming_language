@@ -882,6 +882,16 @@ impl<'a> Parser<'a> {
                     }
                 };
                 let on = self.other_type();
+                if self.at_operator() {
+                    if !self.in_type {
+                        return Err(self.error_here("an operator is declared in the body of its type"));
+                    }
+                    self.report_duplicates(duplicates);
+                    let name = self.operator_name()?;
+                    let kind = self.declaration_after_name(ty, None, name)?;
+                    self.check_extern_only(&qualifiers, &kind);
+                    return Ok(Some(Decl { qualifiers, kind, span: self.since(start) }));
+                }
                 if on.is_none()
                     && let Some(failure) = self.almost_a_declaration(&ty)
                 {
@@ -1175,6 +1185,27 @@ impl<'a> Parser<'a> {
         Ok(block)
     }
 
+    /// Whether an operator's declaration is here: `operator +(`.
+    fn at_operator(&self) -> bool {
+        self.is_kw("operator")
+            && matches!(self.peek(1), Tok::P(p) if *p != "(")
+            && (self.peek_is_p(2, "(") || self.peek_is_p(3, "("))
+    }
+
+    /// An operator's name is `operator +`: no call can write it. The checker
+    /// says which can be declared.
+    fn operator_name(&mut self) -> PResult<Ident> {
+        let start = self.span().start;
+        self.advance();
+        let from = self.span().start;
+        let mut end = self.span().end;
+        while !self.is_p("(") {
+            end = self.span().end;
+            self.advance();
+        }
+        Ok(Ident { name: format!("operator {}", &self.text[from..end]), span: Span::new(start, end) })
+    }
+
     /// The type before the name of a function that another type's body
     /// declares: `i32` in `i32 i32.from(Q16 x)`, `uint(8)` in
     /// `uint(8) uint(8).from(Q16 x)`.
@@ -1255,7 +1286,7 @@ impl<'a> Parser<'a> {
             return Err(self.error_at(span, message));
         }
         let on = self.other_type();
-        let name = self.ident()?;
+        let name = if self.at_operator() { self.operator_name()? } else { self.ident()? };
         if field_only && self.eat_p(";") {
             return Ok(Member::Field {
                 private: qualifiers.private,

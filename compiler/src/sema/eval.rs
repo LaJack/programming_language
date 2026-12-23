@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::expr::{Builtin, Val};
+use super::operators::Operator;
 use super::resolve::int_value;
 use super::ty::{Const, Ty, TypeId, build};
 use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
@@ -955,6 +956,9 @@ impl Checker<'_> {
         match op {
             UnaryOp::Negate => {
                 let tv = self.eval(inner, expected, mode)?;
+                if let Some(operator) = self.declared_negation(&tv.ty) {
+                    return self.call_operator(operator, vec![tv], e.span, mode);
+                }
                 match tv.value {
                     Const::Int(n) => self.checked(-n, &tv.ty, e.span),
                     Const::Float(bits) => Ok(Tv::new(Const::Float((-f64::from_bits(bits)).to_bits()), tv.ty)),
@@ -1287,8 +1291,16 @@ impl Checker<'_> {
         {
             return Err(Stop::Unknown);
         }
+        if let Some(operator) = self.declared_operator(op, &a.ty) {
+            let operands = if operator.swapped { vec![b, a] } else { vec![a, b] };
+            let result = self.call_operator(operator, operands, e.span, mode)?;
+            return match result.value {
+                Const::Bool(value) => Ok(Tv::new(Const::Bool(value != operator.negated), Ty::Bool)),
+                _ => Ok(result),
+            };
+        }
         if matches!(op, Eq | Ne) {
-            let equal = self.equal(&a.value, &b.value)?;
+            let equal = self.equal(&a.value, &b.value, e.span, mode)?;
             return Ok(Tv::new(Const::Bool(equal == (op == Eq)), Ty::Bool));
         }
         if let (Const::Float(_), _) | (_, Const::Float(_)) = (&a.value, &b.value) {
@@ -1370,8 +1382,27 @@ impl Checker<'_> {
         Ok(Tv::new(Const::Float(value.to_bits()), ty))
     }
 
+    /// Like any call, evaluated only in a compile-time context.
+    fn call_operator(&mut self, operator: Operator, operands: Vec<Tv>, span: Span, mode: Mode) -> R<Tv> {
+        if mode == Mode::Fold {
+            return Err(Stop::Unknown);
+        }
+        self.call(operator.decl, Some(operator.of), operands, span, mode)
+    }
+
     /// Whether two values are equal; unknown when a part is.
-    fn equal(&self, a: &Const, b: &Const) -> R<bool> {
+    fn equal(&mut self, a: &Const, b: &Const, span: Span, mode: Mode) -> R<bool> {
+        if let (Const::Struct(id, _) | Const::Member(id, ..), Const::Struct(other, _) | Const::Member(other, ..)) =
+            (a, b)
+            && id == other
+            && let Some(operator) = self.declared_operator(BinaryOp::Eq, &Ty::Named(*id))
+        {
+            let operand = |c: &Const| Tv::new(c.clone(), Ty::Named(*id));
+            return match self.call_operator(operator, vec![operand(a), operand(b)], span, mode)?.value {
+                Const::Bool(equal) => Ok(equal),
+                _ => Err(Stop::Unknown),
+            };
+        }
         match (a, b) {
             (Const::Unknown | Const::Undefined, _) | (_, Const::Unknown | Const::Undefined) => Err(Stop::Unknown),
             (Const::Float(x), Const::Float(y)) => Ok(f64::from_bits(*x) == f64::from_bits(*y)),
@@ -1380,7 +1411,7 @@ impl Checker<'_> {
                     return Ok(false);
                 }
                 for (p, q) in x.iter().zip(y.iter()) {
-                    if !self.equal(p, q)? {
+                    if !self.equal(p, q, span, mode)? {
                         return Ok(false);
                     }
                 }
@@ -1391,7 +1422,7 @@ impl Checker<'_> {
                     return Ok(false);
                 }
                 match (p, q) {
-                    (Some(p), Some(q)) => self.equal(p, q),
+                    (Some(p), Some(q)) => self.equal(p, q, span, mode),
                     _ => Ok(true),
                 }
             }
@@ -1498,7 +1529,7 @@ impl Checker<'_> {
                         return Ok(Tv::new(Const::Bool(false), Ty::Bool));
                     }
                     for (x, y) in a.iter().zip(&b) {
-                        if !self.equal(x, y)? {
+                        if !self.equal(x, y, e.span, mode)? {
                             return Ok(Tv::new(Const::Bool(false), Ty::Bool));
                         }
                     }
@@ -2279,7 +2310,7 @@ impl Checker<'_> {
                 let equal = match (&value.value, &scrutinee.value) {
                     // A union member without its payload matches the tag.
                     (Const::Member(t, i, None), Const::Member(u, j, _)) => t == u && i == j,
-                    _ => self.equal(&value.value, &scrutinee.value)?,
+                    _ => self.equal(&value.value, &scrutinee.value, e.span, mode)?,
                 };
                 Ok(equal.then_some(None))
             }

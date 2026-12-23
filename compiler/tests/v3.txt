@@ -3,5 +3,3 @@
 # documentation/language_references. An example that is complete leaves the list.
 9 comptime/target.jack
 8 functions/number_literals.jack
-8 functions/operators.jack
-8 modules/visibility.jack

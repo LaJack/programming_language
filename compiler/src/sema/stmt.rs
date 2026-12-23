@@ -159,13 +159,16 @@ impl Checker<'_> {
                         self.expect(value, &ty);
                     }
                     ast::AssignOp::Shl | ast::AssignOp::Shr => {
-                        self.check_shift(&ty, value, stmt.span);
+                        self.check_shift(super::eval::compound(*op), &ty, value, stmt.span);
                     }
                     other => {
                         self.expect(value, &ty);
                         let binary = super::eval::compound(*other);
                         if let Some(message) = self.operator_error(binary, &ty) {
                             self.error(stmt.span, message);
+                        } else {
+                            let called = self.operators_called(binary, &ty);
+                            self.check_operators_called(called, stmt.span);
                         }
                     }
                 }

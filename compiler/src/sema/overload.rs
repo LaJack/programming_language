@@ -883,7 +883,7 @@ impl Checker<'_> {
 }
 
 /// `a u8`, `an i32`
-fn one(ty: &str) -> String {
+pub fn one(ty: &str) -> String {
     let article = if ty.starts_with(['a', 'e', 'i', 'o', 'A', 'E', 'I', 'O']) { "an" } else { "a" };
     format!("{article} {ty}")
 }

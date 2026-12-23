@@ -31,6 +31,7 @@ pub const KEYWORDS: &[&str] = &[
     "match",
     "mut",
     "never",
+    "operator",
     "out",
     "private",
     "public",

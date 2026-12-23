@@ -1430,6 +1430,14 @@ impl Checker<'_> {
                 Val::Value(Value::of(ty))
             }
             Builtin::Equals(of) => {
+                if let Ty::Slice(p) = &of {
+                    if let Some(message) = self.equality_error(&p.to) {
+                        self.error(e.span, message);
+                    } else {
+                        let called = self.equalities(&p.to);
+                        self.check_operators_called(called, e.span);
+                    }
+                }
                 if let Some(arg) = one(self, "equals") {
                     // Only read: `in` is enough.
                     let of = match &of {
@@ -2330,6 +2338,16 @@ impl Checker<'_> {
                         self.error(e.span, format!("{shown} has no negation"));
                     }
                     t if t.is_unknown() || t.is_number() => {}
+                    t if let Some(operator) = self.declared_negation(t) => {
+                        if let Some(message) = self.private_operator(operator) {
+                            self.error(e.span, message);
+                        }
+                        self.check_operators_called(vec![operator], e.span);
+                    }
+                    Ty::Named(id) if matches!(self.types[*id].kind, TypeKind::Struct | TypeKind::Union) => {
+                        let shown = self.show(&v.ty);
+                        self.error(e.span, format!("{shown} does not declare the unary -"));
+                    }
                     t => {
                         let shown = self.show(t);
                         self.error(e.span, format!("{shown} has no negation"));
@@ -2479,7 +2497,7 @@ impl Checker<'_> {
         }
         if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
             let a = self.value_of(l, expected);
-            self.check_shift(&a.ty, r, e.span);
+            self.check_shift(op, &a.ty, r, e.span);
             // Operations on comptime values are evaluated at compile time.
             self.fold(e, Some(&a.ty));
             return value(a.ty);
@@ -2520,6 +2538,8 @@ impl Checker<'_> {
         if let Some(message) = self.operator_error(op, &ty) {
             self.error(e.span, message);
         } else {
+            let called = self.operators_called(op, &ty);
+            self.check_operators_called(called, e.span);
             // Operations on comptime values are evaluated at compile time.
             self.fold(e, if comparison { None } else { Some(&ty) });
         }
@@ -2527,7 +2547,7 @@ impl Checker<'_> {
     }
 
     /// Checks a shift of a value of type `ty`.
-    pub fn check_shift(&mut self, ty: &Ty, amount: &Expr, span: Span) {
+    pub fn check_shift(&mut self, op: BinaryOp, ty: &Ty, amount: &Expr, span: Span) {
         let b = self.value_of(amount, None);
         if !b.ty.is_unknown() && !b.ty.is_unsigned_integer() {
             let shown = self.show(&b.ty);
@@ -2535,7 +2555,13 @@ impl Checker<'_> {
         }
         if !(ty.is_unknown() || ty.is_integer() || matches!(ty, Ty::Bits(_))) {
             let shown = self.show(ty);
-            self.error(span, format!("{shown} cannot be shifted"));
+            let message = match ty {
+                Ty::Named(id) if matches!(self.types[*id].kind, TypeKind::Struct | TypeKind::Union) => {
+                    format!("{shown} has no operator {}", super::operators::written(op))
+                }
+                _ => format!("{shown} cannot be shifted"),
+            };
+            self.error(span, message);
         }
     }
 
@@ -2577,20 +2603,12 @@ impl Checker<'_> {
                 match kind {
                     TypeKind::Enum | TypeKind::Errors if ordering => Some("enums have no ordering".into()),
                     TypeKind::Enum | TypeKind::Errors if !equality => Some("enums have no arithmetic".into()),
-                    TypeKind::Struct | TypeKind::Union if ordering => Some("structures have no ordering".into()),
-                    TypeKind::Struct if equality => {
-                        let private = self.members(id).iter().any(|m| m.private);
-                        if private && self.types[id].module != self.ctx.module {
-                            Some(format!("{name} has private fields: it provides equals instead"))
-                        } else {
-                            None
-                        }
-                    }
+                    TypeKind::Struct | TypeKind::Union => self.declared_operator_error(op, ty),
                     _ if equality => None,
                     _ => Some(format!("{name} has no arithmetic")),
                 }
             }
-            Ty::Array(..) if equality => None,
+            Ty::Array(..) if equality => self.equality_error(ty),
             Ty::Str | Ty::StringN(_) if op == Add => {
                 Some("text is not joined with +: build it with `string(N).format(f\"{a}{b}\")`".into())
             }

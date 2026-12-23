@@ -20,6 +20,7 @@ use super::eval::{Mode, is_undefined};
 use super::expr::{Builtin, Val};
 use super::failures::Fails;
 use super::layout::align_at;
+use super::operators::Operator;
 use super::ty::{Const, Ty, TypeId, soft_format};
 use super::{Binding, Checker, DeclId, Item, LocalKind, TypeKind, decl_name};
 use crate::ast::{
@@ -822,6 +823,7 @@ impl Checker<'_> {
         let module = mangle_module(&self.modules[decl.module].name);
         let owner = decl.owner.and_then(|o| decl_name(&self.decls[o].decl)).map(|n| format!("{}$", n.name));
         let twin = if decl.twin > 0 { format!("${}", decl.twin) } else { String::new() };
+        let base = super::operators::c_name(&base);
         format!("j_{module}${}{base}{twin}", owner.unwrap_or_default())
     }
 
@@ -1304,7 +1306,10 @@ impl Checker<'_> {
             let current = self.load_place(g, &place, span)?;
             let operand = self.gen_expr(g, value, Some(&ty))?;
             let binary = super::eval::compound(op);
-            self.arithmetic(g, binary, &ty, &current, &operand, span)?
+            match self.declared_operator(binary, &ty) {
+                Some(operator) => self.operator_call(g, operator, &ty, &current, &operand, span)?,
+                None => self.arithmetic(g, binary, &ty, &current, &operand, span)?,
+            }
         };
         let store = self.store_place(g, &place, &code, span)?;
         Ok(if pins.is_empty() { format!("{pad}{store}\n") } else { format!("{pad}{{ {pins}{store} }}\n") })
@@ -3052,6 +3057,9 @@ impl Checker<'_> {
             UnaryOp::Negate => {
                 let ty = self.ty_of(e, expected);
                 let v = self.gen_expr(g, inner, Some(&ty))?;
+                if let Some(operator) = self.declared_negation(&ty) {
+                    return Ok(format!("{}({v})", self.operator_name(g, operator)));
+                }
                 let ct = self.ctype(g, &ty, e.span)?;
                 match &ty {
                     Ty::Int { bits, .. } if g.checked => {
@@ -3111,6 +3119,9 @@ impl Checker<'_> {
         let shift = matches!(op, Shl | Shr);
         let a = self.gen_expr(g, l, Some(&operand))?;
         let b = if shift { self.gen_expr(g, r, None)? } else { self.gen_expr(g, r, Some(&operand))? };
+        if let Some(operator) = self.declared_operator(op, &operand) {
+            return self.operator_call(g, operator, &operand, &a, &b, e.span);
+        }
         if comparison {
             let c = match op {
                 Eq => "==",
@@ -3147,6 +3158,20 @@ impl Checker<'_> {
             return Ok(format!("((uint8_t)(({a}) {c} ({b})))"));
         }
         self.arithmetic(g, op, &operand, &a, &b, e.span)
+    }
+
+    fn operator_name(&mut self, g: &mut Gen, operator: Operator) -> String {
+        self.fn_name(g, FnKey { decl: operator.decl, instance: Some(operator.of), args: Vec::new() })
+    }
+
+    /// The call of an operator that a type declares. The left operand is
+    /// evaluated first, also in `a > b`, which is `b < a`.
+    fn operator_call(&mut self, g: &mut Gen, operator: Operator, ty: &Ty, a: &str, b: &str, span: Span) -> R<String> {
+        let ct = self.ctype(g, ty, span)?;
+        let name = self.operator_name(g, operator);
+        let (first, second) = if operator.swapped { ("jack_y", "jack_x") } else { ("jack_x", "jack_y") };
+        let not = if operator.negated { "(uint8_t)!" } else { "" };
+        Ok(format!("({{ {ct} jack_x = {a}; {ct} jack_y = {b}; {not}{name}({first}, {second}); }})"))
     }
 
     /// An arithmetic or bitwise operation on values of one type: wrapping
@@ -4069,6 +4094,11 @@ impl Checker<'_> {
 
     fn equal_parts(&mut self, g: &mut Gen, a: &Place, b: &Place, depth: usize, span: Span) -> R<String> {
         let mut out = String::new();
+        if let Some(operator) = self.declared_operator(BinaryOp::Eq, &a.ty) {
+            let (x, y) = (self.load_place(g, a, span)?, self.load_place(g, b, span)?);
+            let equal = self.operator_call(g, operator, &a.ty, &x, &y, span)?;
+            return Ok(format!("    if (!{equal}) return 0;\n"));
+        }
         match a.ty.clone() {
             Ty::Array(of, n) => {
                 let i = format!("i{depth}");

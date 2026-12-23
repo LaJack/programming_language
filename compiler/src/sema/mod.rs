@@ -18,6 +18,7 @@ pub mod flow;
 mod hints;
 mod layout;
 mod mutability;
+mod operators;
 mod options;
 mod overload;
 mod program;

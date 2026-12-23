@@ -704,6 +704,16 @@ Then, in order:
      `add_saturate(200, 100)`, or an enum or another float to `std.atomic`.
    - tests/programs/overloading compares compile time and runtime.
 8. Operators, then number literals of user types, with `Q16` as the test.
+   - Operators: **done** (2026-12-23), in `sema/operators.rs`. An operator is a
+     function named `operator +`, which no call can write; its C name is
+     `Q16$operator$add`. `declared_operator` says what an operator calls, for the
+     checker, the interpreter, the generator and the analyses, so recursion, races,
+     lifetimes and conditions go through it like any call.
+   - `equality_error` says why `==` does not apply. It now looks inside: a structure
+     that holds a slice, or a type of another module with private fields and no
+     `==`, was compared before, or failed in the generator.
+   - tests/programs/operators compares compile time and runtime.
+   - Number literals: to do. `gain * 2` is an error until then.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
    types, and floats last, which replaces `std/soft_float.jack`. With them,
    `@target.has_float`, and a format that the target does not have is an error in

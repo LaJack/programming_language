@@ -370,6 +370,7 @@ s = ...; ==> = undefined;
 s     ... ==> 
 s catch ...; ==> catch (e) { return; };
 s void wait_ready() fails { ==> void wait_ready() fails UartError { fail UartError.timeout;
+s bool changed(counter.Ticks before, counter.Ticks now) { ==> bool changed(counter.Ticks before, counter.Ticks now) { return false;
 === memory/pointers.jack
 usize read_address() { return 0x4100_0000; }
 === control_flow/conditional_declarations.jack

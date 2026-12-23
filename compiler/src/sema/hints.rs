@@ -138,7 +138,8 @@ impl Checker<'_> {
             if space.contains_key(name) {
                 return ": a comptime condition in the type leaves it out".into();
             }
-            let mut others: Vec<String> = space.keys().cloned().collect();
+            let mut others: Vec<String> =
+                space.keys().filter(|n| super::operators::operator_symbol(n).is_none()).cloned().collect();
             others.sort();
             names.extend(others);
         }

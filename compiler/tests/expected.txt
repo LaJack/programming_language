@@ -118,3 +118,4 @@
 7 data_types/builtin.jack
 7 data_types/backed_widths.jack
 7 functions/comptime_functions.jack
+7 functions/operators.jack

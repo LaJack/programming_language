@@ -64,6 +64,7 @@ impl Checker<'_> {
                     return;
                 }
                 self.check_signature(id);
+                self.check_operator(id, instance);
                 // For each specialization, its condition says.
                 self.speculative += declared.is_none() as u32;
                 self.check_function_body(id);

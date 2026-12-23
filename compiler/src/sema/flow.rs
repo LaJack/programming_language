@@ -169,7 +169,7 @@ pub fn render(e: &Expr) -> String {
     }
 }
 
-fn operator(op: BinaryOp) -> &'static str {
+pub fn operator(op: BinaryOp) -> &'static str {
     use BinaryOp::*;
     match op {
         Mul => "*",

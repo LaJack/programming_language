@@ -1,0 +1,132 @@
+// Operators that types declare, at compile time and at runtime
+import host;
+import std.io;
+
+void stdout_write(in b8[] bytes) { host.write_bytes(bytes); }
+
+struct Q16 {
+    i32 raw;
+
+    public Q16 operator +(Q16 a, Q16 b) { return Q16 { raw = a.raw + b.raw }; }
+    public Q16 operator -(Q16 a, Q16 b) { return Q16 { raw = a.raw - b.raw }; }
+    public Q16 operator -(Q16 a) { return Q16 { raw = -a.raw }; }
+    public Q16 operator *(Q16 a, Q16 b) {
+        return Q16 { raw = i32.truncate(i64.from(a.raw) * i64.from(b.raw) >> 16) };
+    }
+    public Q16 operator /(Q16 a, Q16 b) {
+        return Q16 { raw = i32.truncate((i64.from(a.raw) << 16) / i64.from(b.raw)) };
+    }
+    public bool operator <(Q16 a, Q16 b) { return a.raw < b.raw; }
+    public bool operator <=(Q16 a, Q16 b) { return a.raw <= b.raw; }
+}
+
+struct Angle {
+    u32 degrees;
+
+    public bool operator ==(Angle a, Angle b) { return a.degrees % 360 == b.degrees % 360; }
+}
+
+// A declared == is used inside a structure, an array and a union
+struct Heading {
+    Angle angle;
+    u32 speed;
+    Angle[2] others;
+}
+
+union Turn {
+    void none;
+    Angle to;
+    u32 by;
+}
+
+// In a generic type, and on a backed structure
+struct Pair(comptime type T) {
+    T x;
+    T y;
+
+    public Pair operator +(Pair a, Pair b) { return Pair { x = a.x + b.x, y = a.y + b.y }; }
+    public bool operator ==(Pair a, Pair b) { return a.x == b.x; }
+}
+
+struct Level : b16 {
+    b8;
+    u8 value;
+
+    public Level operator +(Level a, Level b) { return Level { value = a.value + b.value }; }
+}
+
+// A union declares some too
+union Size {
+    u32 bytes;
+    u32 kilobytes;
+
+    u32 total(Size self) {
+        return match (self) {
+            Size.bytes(u32 n) => n,
+            Size.kilobytes(u32 n) => n * 1024,
+        };
+    }
+    public bool operator ==(Size a, Size b) { return a.total() == b.total(); }
+    public bool operator <(Size a, Size b) { return a.total() < b.total(); }
+}
+
+T sum(comptime type T, in T[] values, T first) {
+    mut T total = first;
+    for (T value : values) {
+        total += value;
+    }
+    return total;
+}
+
+T larger(comptime type T, T a, T b) { return if (a > b) a else b; }
+
+string(300) work(Q16 a, Q16 b, u32 turned) {
+    mut Q16 c = a + b * a - b / a;
+    c += a;
+    c -= b;
+    c *= -a;
+    c /= Q16 { raw = 0x8000 };
+    Q16[3] values = [a, b, c];
+    Heading north = Heading { angle = Angle { degrees = 0 }, speed = 5, others = [Angle { degrees = 1 }; 2] };
+    mut Heading other = Heading { angle = Angle { degrees = turned }, speed = 5, others = [Angle { degrees = 361 }; 2] };
+    bool same = north == other;
+    other.others[1].degrees = 2;
+    bool different = north != other;
+    Angle[2] angles = [north.angle, other.angle];
+    Angle[2] again = [other.angle, north.angle];
+    in Angle[] view = angles;
+    Turn left = Turn.to(Angle { degrees = 90 });
+    Turn right = Turn.to(Angle { degrees = 90 + turned });
+    Pair(Q16) p = Pair(Q16) { x = a, y = b };
+    Pair(Q16) q = p + p;
+    Pair(u32) r = Pair(u32) { x = 1, y = 2 } + Pair(u32) { x = 3, y = 4 };
+    Level l = Level { value = 3 } + Level { value = 4 };
+    Size s = Size.bytes(2048);
+    string(150) first = string(150).format(f"{c.raw} {sum(Q16, values, a).raw} {larger(Q16, a, b).raw} {larger(u8, 3, 9)} {a < b} {a <= b} {a > b} {a >= b} {a <= a} {a > a}");
+    return string(300).format(f"{first}\n{same} {different} {angles == again} {view.equals(again)} {left == right} {left != Turn.none} {q.x.raw} {q.y.raw} {q == p} {p == p} {r.x} {r.y} {l.value} {s == Size.kilobytes(2)} {s < Size.kilobytes(3)} {s != Size.bytes(1)}\n");
+}
+
+// a > b calls b < a, with a evaluated first
+shared u32 order = 0;
+Q16 next(u32 digit) {
+    order = order * 10 + digit;
+    return Q16 { raw = 1 };
+}
+Q16[2] table = [Q16 { raw = 5 }, Q16 { raw = 6 }];
+usize at(u32 digit) {
+    order = order * 10 + digit;
+    return 1;
+}
+
+never main() {
+    comptime Q16 a = Q16 { raw = 0x0001_8000 };
+    comptime Q16 b = Q16 { raw = 0x0000_4000 };
+    comptime string(300) known = work(a, b, 720);
+    io.stdout.print(f"{known}{work(a, b, 720)}");
+    bool above = next(1) > next(2);
+    bool below = next(3) <= next(4) + next(5);
+    mut Q16[2] values = table;
+    values[at(6)] += next(7);
+    io.stdout.print(f"{above} {below} {values[1].raw} {order}\n");
+    host.exit(0);
+}

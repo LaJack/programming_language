@@ -18,8 +18,8 @@ use super::resolve::same;
 use super::ty::{Const, Ty};
 use super::{Binding, Checker, Ctx, DeclId, Item, LocalKind, ModRef, TypeKind, decl_name, decl_params, is_type_param};
 use crate::ast::{
-    self, Annotation, ArmBody, AssignOp, Block, CatchHandler, DeclKind, Expr, ExprKind, FormatPiece, Match, Pattern,
-    Stmt, StmtKind, UnaryOp,
+    self, Annotation, ArmBody, AssignOp, BinaryOp, Block, CatchHandler, DeclKind, Expr, ExprKind, FormatPiece, Match,
+    Pattern, Stmt, StmtKind, UnaryOp,
 };
 use crate::source::Span;
 
@@ -566,7 +566,16 @@ impl Checker<'_> {
             StmtKind::Assign { target, .. } if self.quietly(|c| c.assign_comptime(stmt, target)).is_some() => {}
             StmtKind::Assign { target, op, value } => {
                 let ty = self.ty_of(target, None);
-                let origins = self.walk_expr(w, value, Some(&ty));
+                let origins = match *op {
+                    AssignOp::Assign => self.walk_expr(w, value, Some(&ty)),
+                    _ => {
+                        let e = Expr { kind: ExprKind::Undefined, span: stmt.span };
+                        match self.walk_operator(w, &e, super::eval::compound(*op), target, value) {
+                            Some(origins) => origins,
+                            None => self.walk_expr(w, value, Some(&ty)),
+                        }
+                    }
+                };
                 let Some(base) = self.walk_place(w, target) else { return };
                 let bits = self.is_part_of_a_byte(target);
                 let what = if *op != AssignOp::Assign || bits { Use::ReadWrite } else { Use::Write };
@@ -1141,11 +1150,21 @@ impl Checker<'_> {
             | ExprKind::NamedMember(..)
             | ExprKind::Index(..)
             | ExprKind::Unary(UnaryOp::Deref, _) => self.walk_read(w, e),
-            ExprKind::Unary(_, inner) => {
+            ExprKind::Unary(op, inner) => {
+                if *op == UnaryOp::Negate
+                    && let ty = self.ty_of(inner, expected)
+                    && let Some(operator) = self.declared_negation(&ty)
+                {
+                    let operands = std::slice::from_ref(&**inner);
+                    return self.walk_function_call(w, e, operator.decl, Some(operator.of), None, operands);
+                }
                 self.walk_expr(w, inner, expected);
                 Vec::new()
             }
-            ExprKind::Binary(_, l, r) => {
+            ExprKind::Binary(op, l, r) => {
+                if let Some(origins) = self.walk_operator(w, e, *op, l, r) {
+                    return origins;
+                }
                 self.walk_expr(w, l, None);
                 self.walk_expr(w, r, None);
                 Vec::new()
@@ -1344,6 +1363,9 @@ impl Checker<'_> {
                             return self.walk_borrow(w, &base, false, e.span);
                         }
                         Builtin::Equals(_) | Builtin::CharFn(_) => {
+                            if let Builtin::Equals(Ty::Slice(p)) = &builtin {
+                                self.walk_equality(w, BinaryOp::Eq, &p.to.clone(), e.span);
+                            }
                             self.walk_expr(w, base, None);
                             for arg in args {
                                 self.walk_expr(w, arg, Some(&Ty::slice(Ty::Unknown, super::ty::Access::In)));
@@ -1528,6 +1550,31 @@ impl Checker<'_> {
                     todo.push_back((call.to.clone(), path));
                 }
             }
+        }
+    }
+
+    /// An operator that calls what a type declares: the call, or for an
+    /// `==` on what holds such a type, those on its parts.
+    fn walk_operator(&mut self, w: &mut Walk, e: &Expr, op: BinaryOp, l: &Expr, r: &Expr) -> Option<Origins> {
+        let ty = match self.ty_of(l, None) {
+            Ty::IntLiteral | Ty::FloatLiteral => self.ty_of(r, None),
+            ty => ty,
+        };
+        if let Some(operator) = self.declared_operator(op, &ty) {
+            let (first, second) = if operator.swapped { (r, l) } else { (l, r) };
+            let operands = [first.clone(), second.clone()];
+            return Some(self.walk_function_call(w, e, operator.decl, Some(operator.of), None, &operands));
+        }
+        self.walk_equality(w, op, &ty, e.span);
+        None
+    }
+
+    /// The declared `==` that comparing values of a type calls.
+    fn walk_equality(&mut self, w: &mut Walk, op: BinaryOp, ty: &Ty, span: Span) {
+        for operator in self.operators_called(op, ty) {
+            let key = FnKey { decl: operator.decl, instance: Some(operator.of), args: Vec::new() };
+            self.record_call(w, key.clone(), span);
+            self.summarize(&key);
         }
     }
 

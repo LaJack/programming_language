@@ -1,0 +1,5 @@
+-581634 -368642 98304 9 false false true true true false
+true true true true true true 196608 32768 false true 4 6 7 true true true
+-581634 -368642 98304 9 false false true true true false
+true true true true true true 196608 32768 false true 4 6 7 true true true
+false true 7 1234567

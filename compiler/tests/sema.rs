@@ -461,6 +461,91 @@ fn overloading_across_modules() {
     assert_eq!(errors.len(), 3, "{errors:?}");
 }
 
+/// Operators that a type declares (see "Declared operators").
+#[test]
+fn declared_operators() {
+    let with = |inside: &str, code: &str| format!("struct A {{ i32 x; {inside} }} A a = A {{ x = 1 }}; {code}");
+    let add = "A operator +(A a, A b) { return A { x = a.x + b.x }; }";
+    let less = "bool operator <(A a, A b) { return a.x < b.x; }";
+    ok(&with(add, "A b = a + a; mut A c = a; c += b;"));
+    ok(&with(less, "bool b = a < a; bool c = a > a;"));
+    ok(&with("A operator -(A a) { return a; } A operator -(A a, A b) { return a; }", "A b = -a - a;"));
+    // Those of the language follow from the declared ones, and no others.
+    rejects(&with(add, "A b = a - a;"), "A does not declare -");
+    rejects(&with(add, "A b = -a;"), "A does not declare the unary -");
+    rejects(&with(add, "A b = a +% a;"), "A has no operator +%");
+    rejects(&with(add, "mut A b = a; b -= a;"), "A does not declare -");
+    rejects(&with(less, "bool b = a <= a;"), "A does not declare <=");
+    rejects(&with(less, "bool b = a >= a;"), "A does not declare <=, which >= uses");
+    rejects(&with("", "bool b = a > a;"), "A does not declare <, which > uses");
+    rejects(&with(add, "A b = a << 1;"), "A has no operator <<");
+    rejects(&with(add, "A b = a + 1;"), "A and an integer literal are different types");
+    // Their shape is fixed.
+    rejects(&with("A operator %(A a, A b) { return a; }", ""), "% cannot be declared");
+    rejects(&with("A operator +(A a, i32 b) { return a; }", ""), "both operands of an operator are A");
+    rejects(&with("A operator +(in A* a, in A* b) { return *a; }", ""), "both operands of an operator are A");
+    rejects(&with("A operator -(i32 a) { return A { x = a }; }", ""), "the operand of the unary - is an A");
+    rejects(&with("A operator *(A a) { return a; }", ""), "* has two operands");
+    rejects(&with("i32 operator +(A a, A b) { return 1; }", ""), "+ returns an A");
+    rejects(&with("A operator <(A a, A b) { return a; }", ""), "< returns a bool");
+    rejects(&with("A operator +(A a, A b) fails { return a; }", ""), "an operator cannot fail");
+    rejects(&with(&format!("{add} {add}"), ""), "operator +(A, A) is already declared");
+    rejects(
+        "enum C { a, bool operator <(C a, C b) { return true; } }",
+        "only a structure or a union declares operators",
+    );
+    rejects(
+        "struct A { i32 x; } A operator +(A a, A b) { return a; }",
+        "an operator is declared in the body of its type",
+    );
+    // Generic code needs those that it uses.
+    let twice = "T twice(comptime type T, T x) { return x + x; } A b = twice(A, a);";
+    ok(&with(add, twice));
+    rejects(&with("", twice), "A does not declare +, needed by twice(A)");
+}
+
+/// What `==` compares, and the operators of another module.
+#[test]
+fn declared_equality() {
+    let other = "public struct Ticks { private u32 n; bool operator ==(Ticks a, Ticks b) { return true; }
+                                       Ticks operator -(Ticks a) { return a; } }
+                 public struct Closed { private u32 n; }
+                 public struct Open { private u32 n; public bool operator ==(Open a, Open b) { return true; } }";
+    let check = |code: &str| {
+        let main = format!(
+            "import other; struct H {{ other.Ticks t; }} struct K {{ other.Closed c; }} struct O {{ other.Open o; }}
+             struct S {{ str s; }} void f(H h, K k, O o, S s, other.Ticks t) {{ {code} }}"
+        );
+        program(&[("main", &main), ("other", other)], false)
+    };
+    assert_eq!(check("_ = o == o; _ = [o, o] != [o, o];"), [""; 0]);
+    assert_eq!(check("_ = t != t;"), ["the == of Ticks is private to other"]);
+    assert_eq!(check("_ = -t;"), ["the - of Ticks is private to other"]);
+    assert_eq!(check("_ = h == h;"), ["H has no ==, for its field t: the == of Ticks is private to other"]);
+    assert_eq!(check("_ = k == k;"), ["K has no ==, for its field c: Closed has private fields, and declares no =="]);
+    assert_eq!(
+        check("_ = s == s;"),
+        ["S has no ==, for its field s: strings have no ==; compare them with `a.equals(b)`"]
+    );
+}
+
+/// An operator counts like any function: recursion, lifetimes, conditions.
+#[test]
+fn operators_in_the_whole_program() {
+    let check = |types: &str, code: &str| {
+        let main = format!("shared u32 count = 0; {types} void f() {{ {code} }} never main() {{ f(); loop {{ }} }}");
+        program(&[("main", &main)], false)
+    };
+    let types = "struct A { u32 x; A operator +(A a, A b) { return a + b; } }";
+    assert_eq!(check(types, "A a = A { x = 1 }; _ = a + a;"), ["A.operator + calls itself, and runtime code calls it"]);
+    let types = "struct A { u32 x; bool operator ==(A a, A b) { count = 1; return true; } } struct B { A a; }";
+    let code = "B b = B { a = A { x = 1 } }; assert(b == b);";
+    assert_eq!(check(types, code), ["A.operator == writes count: a condition has no side effects"]);
+    let types = "struct P { in u32* p; P operator +(P a, P b) { return b; } }
+                 P leak(P a) { u32 here = 1; return a + P { p = &here }; }";
+    assert_eq!(check(types, ""), ["the result points into here, a local of leak, through P.operator +"]);
+}
+
 /// An imported module of `std` is the one its full path names.
 #[test]
 fn imported_std_modules() {

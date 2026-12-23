@@ -1,6 +1,6 @@
 //! Arithmetic on any `float(E, M)` at compile time, exact then rounded once:
 //! through `f64`, a result would be rounded twice. What the program computes
-//! is in std/soft_float.jack, or in the processor; tests/soft_float.rs
+//! is in std/types.jack, or in the processor; tests/soft_float.rs
 //! compares them.
 
 use super::ty::value_of_bits;

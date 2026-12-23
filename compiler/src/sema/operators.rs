@@ -78,6 +78,14 @@ impl Checker<'_> {
         Some(Operator { decl, of, swapped, negated })
     }
 
+    /// What `op` calls on two values of a float that the processor does not
+    /// have, in the program: at compile time, the compiler computes it.
+    pub fn software_binary(&mut self, op: BinaryOp, ty: &Ty) -> Option<Operator> {
+        let (symbol, swapped, negated) = declared_as(op);
+        let (decl, of) = self.software_operator(ty, symbol, 2)?;
+        Some(Operator { decl, of, swapped, negated })
+    }
+
     /// What `-x` calls.
     pub fn declared_negation(&mut self, ty: &Ty) -> Option<Operator> {
         let (decl, of) = self.operator_function(ty, "-", 1)?;

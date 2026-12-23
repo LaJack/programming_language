@@ -8,7 +8,7 @@ use std::process::Command;
 
 use crate::elf::{self, Image};
 use crate::sema::cgen::StackFacts;
-use crate::sema::ty::{self, Target};
+use crate::sema::ty::Target;
 
 /// Whether a file is linked as it is, rather than compiled.
 pub fn is_object(path: &Path) -> bool {
@@ -17,7 +17,7 @@ pub fn is_object(path: &Path) -> bool {
 
 /// Objects and libraries are for the program's target.
 pub fn check_objects(files: &[PathBuf], target: Target) -> Result<(), Vec<String>> {
-    let wanted = match (target == ty::HOST, std::env::consts::ARCH) {
+    let wanted = match (target.is_host(), std::env::consts::ARCH) {
         (false, _) | (true, "aarch64") => 183,
         (true, "x86_64") => 62,
         _ => return Ok(()),

@@ -201,7 +201,7 @@ fn run(args: &[String]) -> ExitCode {
         Ok(options) => options,
         Err(code) => return code,
     };
-    if options.setup.target != jackc::sema::ty::HOST {
+    if !options.setup.target.is_host() {
         eprintln!("running on QEMU: to stop it, press Ctrl-A, then X");
     }
     match jackc::build::run_here(&options.dir, options.modules, &options.c, &options.setup) {

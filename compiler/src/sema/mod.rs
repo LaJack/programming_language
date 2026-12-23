@@ -60,7 +60,6 @@ const STD_MODULES: &[(&str, &str)] = &[
     ("std.types", include_str!("../../std/types.jack")),
     ("std.math", include_str!("../../std/math.jack")),
     ("std.atomic", include_str!("../../std/atomic.jack")),
-    ("std.soft_float", include_str!("../../std/soft_float.jack")),
     ("std.collections", include_str!("../../std/collections.jack")),
     ("std.c", include_str!("../../std/c.jack")),
 ];
@@ -829,7 +828,7 @@ impl<'d> Checker<'d> {
             let full: Vec<&str> = path.iter().map(|p| p.name.as_str()).collect();
             let full = full.join(".");
             if full == "std.io.semihosting" {
-                if ty::target() == ty::HOST {
+                if ty::target().is_host() {
                     self.error(decl.span, "std.io.semihosting does not exist on this target: it needs a debugger");
                 }
             } else if !matches!(&*path[1].name, "arch" | "io" | "reflect" | "target") {

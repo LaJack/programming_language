@@ -911,6 +911,9 @@ fn operators_and_conversions_of_floats() {
     rejects(&with("f32 a = x +% 1.0;"), "f32 has no operator +%");
     rejects(&with("float(8, 7) a = z & z;"), "float(8, 7) has no operator &");
     rejects(&with("f32 a = ~x;"), "f32 has no operator ~");
+    // What its body uses to compute in software is not for programs.
+    rejects(&with("u64 a = f32.word(x);"), "f32 has no function word");
+    rejects(&with("u64 a = z.word();"), "float(8, 7) has no function word");
     rejects(&with("f32 a = f32.from(true);"), "bool does not convert to f32");
     rejects(&with("b16 a = 0x1; f32 b = f32.from(a);"), "b16 and f32 have different widths");
     rejects(&with("f16 a = 1.5; f16 b = f16.from(e);"), "E does not convert to f16: go through b16, its backing type");

@@ -328,7 +328,12 @@ pub fn run_host_files(files: &[SourceFile], c_files: &[PathBuf]) -> Result<Run, 
 
 /// The same, built another way.
 pub fn run_host_built(files: &[SourceFile], c_files: &[PathBuf], build: &Build) -> Result<Run, Vec<String>> {
-    let (binary, _work) = build_host_files(files, c_files, build)?;
+    run_host_setup(files, c_files, &Setup { target: ty::HOST, build: build.clone() })
+}
+
+/// The same, as if this computer were another: without `f64`, for example.
+pub fn run_host_setup(files: &[SourceFile], c_files: &[PathBuf], setup: &Setup) -> Result<Run, Vec<String>> {
+    let (binary, _work) = build_host_files(files, c_files, setup)?;
     let run = Command::new(&binary).output().map_err(|e| vec![e.to_string()])?;
     Ok(Run { stdout: run.stdout, status: run.status.code().unwrap_or(-1) })
 }
@@ -338,9 +343,9 @@ pub fn run_host_built(files: &[SourceFile], c_files: &[PathBuf], build: &Build) 
 fn build_host_files(
     files: &[SourceFile],
     c_files: &[PathBuf],
-    build: &Build,
+    setup: &Setup,
 ) -> Result<(PathBuf, WorkDir), Vec<String>> {
-    let c = files_to_c(files, Setup { target: ty::HOST, build: build.clone() })?.c;
+    let c = files_to_c(files, setup.clone())?.c;
     let work = WorkDir::new()?;
     let source = work.join("program.c");
     let binary = work.join("program");
@@ -377,12 +382,12 @@ pub fn run_here(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf], setup: 
     // A program that runs until it is interrupted leaves nothing behind: its
     // files are removed once it has started.
     let mut open = None;
-    let (mut command, work) = if setup.target == ty::HOST {
+    let (mut command, work) = if setup.target.is_host() {
         let mut files = sources(dir)?;
         files.extend(extra);
         let mut c = c_files(dir)?;
         c.extend(extra_c.iter().cloned());
-        let (binary, work) = build_host_files(&files, &c, &setup.build)?;
+        let (binary, work) = build_host_files(&files, &c, setup)?;
         (Command::new(&binary), work)
     } else {
         let image = build_image(dir, extra, extra_c, &setup.build)?;
@@ -397,7 +402,7 @@ pub fn run_here(dir: &Path, extra: Vec<SourceFile>, extra_c: &[PathBuf], setup: 
     let name = command.get_program().to_string_lossy().into_owned();
     let failed = |e: std::io::Error| vec![format!("{name}: {e}")];
     let mut child = command.spawn().map_err(failed)?;
-    if setup.target == ty::HOST || open.is_some() {
+    if setup.target.is_host() || open.is_some() {
         drop(work);
         return Ok(child.wait().map_err(failed)?.code().unwrap_or(-1));
     }

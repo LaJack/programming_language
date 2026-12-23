@@ -1,13 +1,11 @@
-//! Formats of floating point in software: std/soft_float.jack, in a program,
+//! Formats of floating point in software: std/types.jack, in a program,
 //! gives what the compiler computes, and what the processor does for the
 //! formats that it has.
 
-use std::fmt::Write as _;
-
-use jackc::build::run_host_built;
+use jackc::build::{files_to_c, run_host_built, run_host_setup};
 use jackc::sema::SourceFile;
 use jackc::sema::soft;
-use jackc::sema::ty::{Build, format_bits, value_of_bits};
+use jackc::sema::ty::{Build, HOST, Setup, Target, format_bits, value_of_bits};
 
 fn random(state: &mut u64) -> u64 {
     *state ^= *state << 13;
@@ -55,22 +53,27 @@ fn check(seed: u64, (e, m): (u32, u32), count: usize) {
     let mut state = 0x9e37_79b9_7f4a_7c15 ^ seed.wrapping_mul(0x1234_5678_9abc_def1);
     let pairs: Vec<(u64, u64)> = (0..count).map(|i| operands(&mut state, i, (e, m))).collect();
     let integers: Vec<u64> = (0..count).map(|i| random(&mut state) >> (i % 64)).collect();
+    let width = 1 + e + m;
     let list = |values: Vec<u64>| values.iter().map(|v| format!("{v:#x}")).collect::<Vec<_>>().join(", ");
     let main = format!(
         r#"
 import host;
-import std.soft_float;
+type F = float({e}, {m});
+type W = bits({width});
 void stdout_write(in b8[] bytes) {{ host.write_bytes(bytes); }}
-u64[{count}] first = [{}];
-u64[{count}] second = [{}];
+W[{count}] first = [{}];
+W[{count}] second = [{}];
 u64[{count}] integers = [{}];
 never main() {{
     for (usize i : 0..{count}) {{
-        u64 a = first[i];
-        u64 b = second[i];
-        std.io.stdout.print(f"{{soft_float.add({e}, {m}, a, b):x}} {{soft_float.mul({e}, {m}, a, b):x}} {{soft_float.div({e}, {m}, a, b):x}} ");
-        std.io.stdout.print(f"{{soft_float.equal({e}, {m}, a, b)}} {{soft_float.less({e}, {m}, a, b)}} {{soft_float.less_or_equal({e}, {m}, a, b)}} ");
-        std.io.stdout.print(f"{{soft_float.from_integer({e}, {m}, true, integers[i]):x}} {{soft_float.convert({e}, {m}, 7, 12, a):x}}\n");
+        F a = F.from(first[i]);
+        F b = F.from(second[i]);
+        u64 n = integers[i];
+        std.io.stdout.print(f"{{W.from(a + b)}} {{W.from(a - b)}} {{W.from(a * b)}} {{W.from(a / b)}} {{W.from(-a)}} ");
+        std.io.stdout.print(f"{{a == b}} {{a != b}} {{a < b}} {{a <= b}} {{a > b}} {{a >= b}} ");
+        std.io.stdout.print(f"{{W.from(F.from(n))}} {{W.from(F.from(i64.truncate(n)))}} {{W.from(F.from(i8.truncate(n)))}} ");
+        std.io.stdout.print(f"{{b20.from(float(7, 12).from(a))}} {{b16.from(f16.from(a))}} {{b32.from(f32.from(a))}} {{b64.from(f64.from(a))}} ");
+        std.io.stdout.print(f"{{W.from(F.from(f64.from(b64.from(n))))}} {{W.from(F.from(f32.from(b32.from(u32.truncate(n)))))}}\n");
     }}
     host.exit(0);
 }}
@@ -82,24 +85,58 @@ never main() {{
     let file =
         |name: &str, text: &str| SourceFile { name: name.into(), path: format!("{name}.jack"), text: text.into() };
     let files = [file("main", &main), file("host", include_str!("programs/host.jack"))];
-    let run = run_host_built(&files, &[], &Build::default()).map_err(|e| e.join("\n")).unwrap();
+    // Without floating point at all, so that f32 is in software too.
+    let target = Target { has_f32: false, has_f64: false, ..HOST };
+    let setup = Setup { target, build: Build { soft_float: true, ..Build::default() } };
+    let c = files_to_c(&files, setup.clone()).map_err(|e| e.join("\n")).unwrap().c;
+    assert!(c.contains("float$operator$add"), "({e}, {m}) is not in software");
+    let run = run_host_setup(&files, &[], &setup).map_err(|e| e.join("\n")).unwrap();
     let output = String::from_utf8_lossy(&run.stdout);
     assert_eq!((output.lines().count(), run.status), (count, 0), "({e}, {m}): {output}");
     // Any NaN: which one an operation gives is not said.
     let bits = |x: f64, e: u32, m: u32| if x.is_nan() { ((2 << e) - 1) << (m - 1) } else { format_bits(x, e, m) };
+    // A NaN that a program negates, or converts to its own format, keeps its
+    // bits: here, they are those of any NaN.
+    let same = |printed: &str, expected: &str, (e, m): (u32, u32)| {
+        let nan = |text: &str| {
+            let pattern = text.strip_prefix("0x").and_then(|t| u64::from_str_radix(t, 16).ok());
+            pattern.is_some_and(|p| value_of_bits(p, e, m).is_nan())
+        };
+        printed == expected || nan(printed) && nan(expected)
+    };
     let mut wrong = Vec::new();
     for ((line, &(a, b)), &n) in output.lines().zip(&pairs).zip(&integers) {
         let (x, y) = (value_of_bits(a, e, m), value_of_bits(b, e, m));
-        let mut expected = String::new();
-        for value in [soft::add(x, y, (e, m)), soft::mul(x, y, (e, m)), soft::div(x, y, (e, m))] {
-            let _ = write!(expected, "{:x} ", bits(value, e, m));
+        let own = (e, m);
+        let mut expected: Vec<(String, (u32, u32))> = Vec::new();
+        let mut value = |x: f64, format: (u32, u32)| {
+            expected.push((format!("{:#x}", bits(x, format.0, format.1)), format));
+        };
+        value(soft::add(x, y, own), own);
+        value(soft::add(x, -y, own), own);
+        value(soft::mul(x, y, own), own);
+        value(soft::div(x, y, own), own);
+        value(-x, own);
+        for result in [x == y, x != y, x < y, x <= y, x > y, x >= y] {
+            expected.push((result.to_string(), own));
         }
-        let negative = soft::from_integer(-(n as i128), (e, m));
-        let _ = write!(expected, "{} {} {} {:x} ", x == y, x < y, x <= y, bits(negative, e, m));
-        let _ = write!(expected, "{:x}", bits(value_of_bits(format_bits(x, 7, 12), 7, 12), 7, 12));
-        // -0 from an integer: the program says that it is negative.
-        if n != 0 && line != expected {
-            wrong.push(format!("float({e}, {m}) {a:#x} {b:#x} {n}: {line}\n  expected {expected}"));
+        let mut value = |x: f64, format: (u32, u32)| {
+            expected.push((format!("{:#x}", bits(x, format.0, format.1)), format));
+        };
+        for integer in [n as i128, n as i64 as i128, n as i8 as i128] {
+            value(soft::from_integer(integer, own), own);
+        }
+        for format in [(7, 12), (5, 10), (8, 23), (11, 52)] {
+            value(x, format);
+        }
+        value(f64::from_bits(n), own);
+        value(f32::from_bits(n as u32) as f64, own);
+        let printed: Vec<&str> = line.split(' ').collect();
+        assert_eq!(printed.len(), expected.len(), "{line}");
+        for (i, (printed, (expected, format))) in printed.iter().zip(&expected).enumerate() {
+            if !same(printed, expected, *format) {
+                wrong.push(format!("float({e}, {m}) {a:#x} {b:#x} {n:#x}, value {i}: {printed}, not {expected}"));
+            }
         }
     }
     assert!(wrong.is_empty(), "{} wrong:\n{}", wrong.len(), wrong[..wrong.len().min(8)].join("\n"));

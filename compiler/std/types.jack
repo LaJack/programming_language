@@ -134,37 +134,289 @@ public builtin struct bits(comptime usize N) {
 }
 
 // Floating point, as IEEE 754: E exponent bits, M mantissa bits and a sign.
-// Every operation rounds to nearest, ties to even
+// Every operation gives the exact result, rounded to nearest, ties to even: in
+// the processor for the formats that it has, with integers for the others
 public builtin struct float(comptime usize E, comptime usize M) {
     assert(E >= 2 && E <= 11 && M >= 1 && M <= 52);
 
-    public builtin float operator +(float a, float b);
-    public builtin float operator -(float a, float b);
-    public builtin float operator -(float a);
-    public builtin float operator *(float a, float b);
-    // By zero, an infinity, or NaN for 0 / 0
-    public builtin float operator /(float a, float b);
-    // NaN is not equal to itself, nor less than anything
-    public builtin bool operator ==(float a, float b);
-    public builtin bool operator <(float a, float b);
-    public builtin bool operator <=(float a, float b);
-
     public builtin float from(float x);
-    // The nearest value: one that is too large becomes an infinity
-    comptime for (type T : [u8, u16, u32, u64, i8, i16, i32, i64, char]) {
-        public builtin float from(T x);
-    }
-    comptime if (E != 5 || M != 10) {
-        public builtin float from(f16 x);
-    }
-    comptime if (E != 8 || M != 23) {
-        public builtin float from(f32 x);
-    }
-    comptime if (E != 11 || M != 52) {
-        public builtin float from(f64 x);
-    }
     // The same bits
     public builtin float from(bits(1 + E + M) x);
+
+    comptime if (@target.has_float(E, M)) {
+        public builtin float operator +(float a, float b);
+        public builtin float operator -(float a, float b);
+        public builtin float operator -(float a);
+        public builtin float operator *(float a, float b);
+        // By zero, an infinity, or NaN for 0 / 0
+        public builtin float operator /(float a, float b);
+        // NaN is not equal to itself, nor less than anything
+        public builtin bool operator ==(float a, float b);
+        public builtin bool operator <(float a, float b);
+        public builtin bool operator <=(float a, float b);
+
+        // The nearest value: one that is too large becomes an infinity
+        comptime for (type T : [u8, u16, u32, u64, i8, i16, i32, i64, char]) {
+            public builtin float from(T x);
+        }
+        comptime if (E != 5 || M != 10) {
+            public builtin float from(f16 x);
+        }
+        comptime if (E != 8 || M != 23) {
+            public builtin float from(f32 x);
+        }
+        comptime if (E != 11 || M != 52) {
+            public builtin float from(f64 x);
+        }
+    } else {
+        public float operator +(float a, float b) {
+            Number x = float.unpack(a);
+            Number y = float.unpack(b);
+            if (x.nan || y.nan || (x.infinite && y.infinite && x.negative != y.negative)) {
+                return float.not_a_number();
+            }
+            if (x.infinite) {
+                return a;
+            }
+            if (y.infinite) {
+                return b;
+            }
+            bool swapped = x.exponent < y.exponent;
+            Number high = if (swapped) y else x;
+            Number low = if (swapped) x else y;
+            // One bit for the carry, and the rest below for what a shift moves down.
+            comptime u32 room = 62 - u32.truncate(M);
+            u64 left = high.significand << room;
+            u64 moved = low.significand << room;
+            u32 distance = u32.truncate(high.exponent - low.exponent);
+            u64 right = if (distance > 63) 0 else moved >> (distance % 64);
+            bool lost = if (distance > 63) moved != 0 else (right << (distance % 64)) != moved;
+            i32 exponent = high.exponent - i32.truncate(room);
+            if (high.negative == low.negative) {
+                Number sum = Number { ..high, significand = left + right, exponent = exponent };
+                return float.pack(sum, lost);
+            }
+            if (left == right && !lost) {
+                return float.zero(false);
+            }
+            // When a bit is lost, the difference is a little less than this one, so
+            // a little more than the one below.
+            bool larger = left > right;
+            u64 difference = if (larger) left - right else right - left;
+            Number result = Number {
+                ..high,
+                significand = if (lost) difference - 1 else difference,
+                exponent = exponent,
+                negative = high.negative == larger,
+            };
+            return float.pack(result, lost);
+        }
+
+        public float operator -(float a, float b) { return a + -b; }
+
+        // The sign alone changes, also for NaN
+        public float operator -(float a) {
+            return float.of_word(float.word(a) +% (1 << (E + M)));
+        }
+
+        public float operator *(float a, float b) {
+            Number x = float.unpack(a);
+            Number y = float.unpack(b);
+            bool negative = x.negative != y.negative;
+            bool x_zero = !x.infinite && x.significand == 0;
+            bool y_zero = !y.infinite && y.significand == 0;
+            if (x.nan || y.nan || (x.infinite && y_zero) || (y.infinite && x_zero)) {
+                return float.not_a_number();
+            }
+            if (x.infinite || y.infinite) {
+                return float.infinity(negative);
+            }
+            if (x_zero || y_zero) {
+                return float.zero(negative);
+            }
+            u32 x_shift = leading_zeros(x.significand);
+            u32 y_shift = leading_zeros(y.significand);
+            Product product = multiply(x.significand << x_shift, y.significand << y_shift);
+            Number result = Number {
+                significand = product.high,
+                exponent = x.exponent + y.exponent - i32.truncate(x_shift + y_shift) + 64,
+                negative = negative,
+                infinite = false,
+                nan = false,
+            };
+            return float.pack(result, product.more);
+        }
+
+        public float operator /(float a, float b) {
+            Number x = float.unpack(a);
+            Number y = float.unpack(b);
+            bool negative = x.negative != y.negative;
+            bool x_zero = !x.infinite && x.significand == 0;
+            bool y_zero = !y.infinite && y.significand == 0;
+            if (x.nan || y.nan || (x.infinite && y.infinite) || (x_zero && y_zero)) {
+                return float.not_a_number();
+            }
+            if (x.infinite || y_zero) {
+                return float.infinity(negative);
+            }
+            if (y.infinite || x_zero) {
+                return float.zero(negative);
+            }
+            u32 x_shift = leading_zeros(x.significand);
+            u32 y_shift = leading_zeros(y.significand);
+            u64 divisor = y.significand << y_shift;
+            // Half of the dividend is less than the divisor: 64 bits of quotient.
+            mut u64 rest = (x.significand << x_shift) / 2;
+            mut u64 quotient = 0;
+            for (u32 i : 0..64) {
+                bool carry = rest >> 63 == 1;
+                rest = rest << 1;
+                quotient = quotient << 1;
+                if (carry || rest >= divisor) {
+                    rest = rest -% divisor;
+                    quotient += 1;
+                }
+            }
+            Number result = Number {
+                significand = quotient,
+                exponent = x.exponent - y.exponent - i32.truncate(x_shift) + i32.truncate(y_shift) - 63,
+                negative = negative,
+                infinite = false,
+                nan = false,
+            };
+            return float.pack(result, rest != 0);
+        }
+
+        // Both zeros are equal
+        public bool operator ==(float a, float b) {
+            bool zeros = float.magnitude(a) == 0 && float.magnitude(b) == 0;
+            return !float.is_nan(a) && !float.is_nan(b) && (float.word(a) == float.word(b) || zeros);
+        }
+
+        public bool operator <(float a, float b) {
+            if (float.is_nan(a) || float.is_nan(b)) {
+                return false;
+            }
+            u64 x = float.magnitude(a);
+            u64 y = float.magnitude(b);
+            bool a_negative = float.word(a) != x;
+            bool b_negative = float.word(b) != y;
+            if (a_negative != b_negative) {
+                return a_negative && (x != 0 || y != 0);
+            }
+            return if (a_negative) y < x else x < y;
+        }
+
+        public bool operator <=(float a, float b) {
+            return !float.is_nan(a) && !float.is_nan(b) && !(b < a);
+        }
+
+        comptime for (type T : [u8, u16, u32, u64, char]) {
+            public float from(T x) { return float.of_integer(false, u64.from(x)); }
+        }
+        comptime for (type T : [i8, i16, i32, i64]) {
+            public float from(T x) {
+                u64 value = u64.truncate(x);
+                return float.of_integer(x < 0, if (x < 0) 0 -% value else value);
+            }
+        }
+        comptime if (E != 5 || M != 10) {
+            public float from(f16 x) { return convert(5, 10, E, M, x); }
+        }
+        comptime if (E != 8 || M != 23) {
+            public float from(f32 x) { return convert(8, 23, E, M, x); }
+        }
+        comptime if (E != 11 || M != 52) {
+            public float from(f64 x) { return convert(11, 52, E, M, x); }
+        }
+    }
+
+    // The bits as a number, to compute with.
+    u64 word(float x) {
+        comptime if (1 + E + M == 64) {
+            return u64.from(b64.from(x));
+        } else {
+            return u64.from(b64.from(Word(1 + E + M) { value = bits(1 + E + M).from(x) }));
+        }
+    }
+
+    float of_word(u64 word) {
+        comptime if (1 + E + M == 64) {
+            return float.from(b64.from(word));
+        } else {
+            return float.from(Word(1 + E + M).from(b64.from(word)).value);
+        }
+    }
+
+    // The bits without the sign.
+    u64 magnitude(float x) { return float.word(x) % (1 << (E + M)); }
+
+    bool is_nan(float x) { return float.magnitude(x) > largest(E) << M; }
+
+    float zero(bool negative) {
+        return float.of_word(if (negative) (1 << (E + M)) else 0);
+    }
+
+    float infinity(bool negative) {
+        return float.of_word((if (negative) (1 << (E + M)) else 0) + (largest(E) << M));
+    }
+
+    float not_a_number() { return float.of_word((largest(E) << M) + (1 << (M - 1))); }
+
+    Number unpack(float x) {
+        u64 value = float.word(x);
+        u64 fraction = value % (1 << M);
+        u64 field = (value >> M) % (1 << E);
+        bool special = field == largest(E);
+        // Subnormal numbers have no leading 1, and the smallest exponent.
+        bool normal = field != 0;
+        i32 exponent = i32.truncate(if (normal) field else 1) - bias(E) - i32.truncate(M);
+        return Number {
+            significand = if (normal) fraction + (1 << M) else fraction,
+            exponent = exponent,
+            negative = (value >> (E + M)) % 2 == 1,
+            infinite = special && fraction == 0,
+            nan = special && fraction != 0,
+        };
+    }
+
+    // The nearest value to significand * 2^exponent, a little more when `more`.
+    float pack(Number number, bool more) {
+        if (number.significand == 0) {
+            return float.zero(number.negative);
+        }
+        u32 shift = leading_zeros(number.significand);
+        u64 significand = number.significand << shift;
+        // The exponent field, if there is no carry and the number is normal.
+        mut i32 field = number.exponent - i32.truncate(shift) + 63 + bias(E);
+        if (field >= i32.truncate(largest(E))) {
+            return float.infinity(number.negative);
+        }
+        // The bits that do not fit; more of them in a subnormal number.
+        mut u32 dropped = 63 - u32.truncate(M);
+        if (field < 1) {
+            dropped += u32.truncate(1 - field);
+            field = 1;
+            if (dropped > 64) {
+                return float.zero(number.negative);
+            }
+        }
+        u64 half = 1 << 63;
+        u64 kept = if (dropped == 64) 0 else significand >> (dropped % 64);
+        u64 rest = if (dropped == 64) significand else significand << (64 - dropped);
+        bool up = rest > half || (rest == half && (more || kept % 2 == 1));
+        u64 sign = if (number.negative) (1 << (E + M)) else 0;
+        // The leading 1 adds one to the field, and so does a carry.
+        u64 word = sign + (u64.from(u32.truncate(field - 1)) << M) + kept + (if (up) 1 else 0);
+        return float.of_word(word);
+    }
+
+    float of_integer(bool negative, u64 magnitude) {
+        Number x = Number {
+            significand = magnitude, exponent = 0, negative = negative, infinite = false, nan = false,
+        };
+        return float.pack(x, false);
+    }
 }
 
 public builtin struct bool {
@@ -251,4 +503,77 @@ public builtin struct string(comptime usize N) {
     // Builds a text, which can be a f"...". It is an error when the longest one
     // that its types allow does not fit
     public builtin string format(str text);
+}
+
+// The rest of this part is for the floats that the processor does not have.
+
+// Between any two formats. Those of a program are not declared: the compiler
+// calls this one
+float(F, N) convert(comptime usize E, comptime usize M, comptime usize F, comptime usize N, float(E, M) a) {
+    Number x = float(E, M).unpack(a);
+    if (x.nan) {
+        return float(F, N).not_a_number();
+    }
+    if (x.infinite) {
+        return float(F, N).infinity(x.negative);
+    }
+    return float(F, N).pack(x, false);
+}
+
+// Fewer than 64 bits in a b64, whose others are 0.
+struct Word(comptime usize N) : b64 {
+    bits(64 - N);
+    bits(N) value;
+}
+
+// A number, as significand * 2^exponent.
+padded struct Number {
+    u64 significand;
+    i32 exponent;
+    bool negative;
+    bool infinite;
+    bool nan;
+}
+
+i32 bias(comptime usize E) {
+    return (1 << (E - 1)) - 1;
+}
+
+// The exponent field of infinities and NaN.
+u64 largest(comptime usize E) {
+    return (1 << E) - 1;
+}
+
+// How far the highest 1 is from the top; not for 0.
+u32 leading_zeros(u64 value) {
+    mut u64 rest = value;
+    mut u32 count = 0;
+    comptime for (u32 step : [32, 16, 8, 4, 2, 1]) {
+        if (rest >> (64 - step) == 0) {
+            rest = rest << step;
+            count += step;
+        }
+    }
+    return count;
+}
+
+struct Product {
+    u64 high;
+    // Whether the 64 bits below have a 1.
+    bool more;
+    b7;
+    b8[7];
+}
+
+// The high half of a 128-bit product.
+Product multiply(u64 a, u64 b) {
+    comptime u64 half = 0x1_0000_0000;
+    u64 low = (a % half) * (b % half);
+    u64 left = (a >> 32) * (b % half);
+    u64 right = (a % half) * (b >> 32);
+    u64 middle = (low >> 32) + left % half + right % half;
+    return Product {
+        high = (a >> 32) * (b >> 32) + (left >> 32) + (right >> 32) + (middle >> 32),
+        more = middle % half != 0 || low % half != 0,
+    };
 }

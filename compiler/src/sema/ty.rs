@@ -273,6 +273,13 @@ impl Const {
     }
 }
 
+impl Target {
+    /// Whether programs run on this computer.
+    pub fn is_host(self) -> bool {
+        self.name == HOST.name
+    }
+}
+
 /// What the checker needs to know about the target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target {
@@ -281,20 +288,33 @@ pub struct Target {
     pub cpu: &'static str,
     /// The member of `std.target.Arch`.
     pub arch: &'static str,
-    /// Whether the processor computes `f64`. All of them compute `f32`.
+    /// Whether the processor computes `f32`, and `f16` through it.
+    pub has_f32: bool,
     pub has_f64: bool,
 }
 
 /// The reference target the examples are written for: a 32-bit Cortex-M4,
 /// little-endian (see compiler_plan.md).
-pub const REFERENCE: Target =
-    Target { name: "reference", pointer_bytes: 4, cpu: "cortex-m4", arch: "std.target.Arch.arm", has_f64: false };
+pub const REFERENCE: Target = Target {
+    name: "reference",
+    pointer_bytes: 4,
+    cpu: "cortex-m4",
+    arch: "std.target.Arch.arm",
+    has_f32: true,
+    has_f64: false,
+};
 /// The computer the compiler runs on, for tests: 64-bit, little-endian.
 pub const HOST: Target =
-    Target { name: "host", pointer_bytes: 8, cpu: "host", arch: "std.target.Arch.host", has_f64: true };
+    Target { name: "host", pointer_bytes: 8, cpu: "host", arch: "std.target.Arch.host", has_f32: true, has_f64: true };
 /// The Cortex-A72 of an LX2160A, or of QEMU's virt machine.
-pub const A72: Target =
-    Target { name: "qemu-a72", pointer_bytes: 8, cpu: "cortex-a72", arch: "std.target.Arch.aarch64", has_f64: true };
+pub const A72: Target = Target {
+    name: "qemu-a72",
+    pointer_bytes: 8,
+    cpu: "cortex-a72",
+    arch: "std.target.Arch.aarch64",
+    has_f32: true,
+    has_f64: true,
+};
 
 thread_local! {
     static TARGET: std::cell::Cell<Target> = const { std::cell::Cell::new(REFERENCE) };
@@ -468,10 +488,15 @@ pub fn value_of_bits(bits: u64, exponent: u32, mantissa: u32) -> f64 {
 /// result is the same.
 pub fn processor_has(exponent: u32, mantissa: u32) -> bool {
     match (exponent, mantissa) {
-        (5, 10) | (8, 23) => true,
+        (5, 10) | (8, 23) => target().has_f32,
         (11, 52) => target().has_f64,
         _ => false,
     }
+}
+
+/// A float that the processor does not compute: `std/types.jack` does.
+pub fn in_software(ty: &Ty) -> bool {
+    matches!(ty, Ty::Float { exponent, mantissa } if !processor_has(*exponent, *mantissa))
 }
 
 /// Whether a format is one of C's, on every target.
@@ -479,7 +504,7 @@ pub fn has_format(exponent: u32, mantissa: u32) -> bool {
     matches!((exponent, mantissa), (5, 10) | (8, 23) | (11, 52))
 }
 
-/// A format that C does not have: `std/soft_float.jack` computes it.
+/// A format that C does not have: a value is its bits, a `bits(N)`.
 pub fn soft_format(ty: &Ty) -> Option<(u32, u32)> {
     match ty {
         Ty::Float { exponent, mantissa } if !has_format(*exponent, *mantissa) => Some((*exponent, *mantissa)),

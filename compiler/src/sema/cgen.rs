@@ -21,7 +21,7 @@ use super::expr::{Builtin, Val};
 use super::failures::Fails;
 use super::layout::align_at;
 use super::operators::Operator;
-use super::ty::{Const, Ty, TypeId, soft_format};
+use super::ty::{Const, Ty, TypeId, in_software, soft_format};
 use super::{Binding, Checker, DeclId, Item, LocalKind, TypeKind, decl_name};
 use crate::ast::{
     self, ArmBody, BinaryOp, Block, CatchHandler, DeclKind, Expr, ExprKind, FormatPiece, Match, Pattern, Stmt,
@@ -59,7 +59,7 @@ pub enum Platform {
 
 impl Platform {
     pub fn of(target: super::ty::Target) -> Platform {
-        if target == super::ty::HOST { Platform::Host } else { Platform::BareMetal }
+        if target.is_host() { Platform::Host } else { Platform::BareMetal }
     }
 }
 
@@ -3063,6 +3063,9 @@ impl Checker<'_> {
                 if let Some(operator) = self.declared_negation(&ty) {
                     return Ok(format!("{}({v})", self.operator_name(g, operator)));
                 }
+                if let Some((decl, of)) = self.software_operator(&ty, "-", 1) {
+                    return Ok(format!("{}({v})", self.software_name(g, decl, of, e.span)?));
+                }
                 let ct = self.ctype(g, &ty, e.span)?;
                 match &ty {
                     Ty::Int { bits, .. } if g.checked => {
@@ -3070,10 +3073,6 @@ impl Checker<'_> {
                         Ok(format!("JACK_CHECKED(sub, {ct}, 0, {v}, {w})"))
                     }
                     Ty::Int { bits, .. } => Ok(format!("(({ct})(uint{bits}_t)(0 - (uint{bits}_t)({v})))")),
-                    ty if soft_format(ty).is_some() => {
-                        let sign = ty.bit_width().unwrap_or(1) - 1;
-                        Ok(format!("(({ct})(({v}) ^ {:#x}ULL))", 1u64 << sign))
-                    }
                     _ => Ok(format!("(-({v}))")),
                 }
             }
@@ -3125,6 +3124,10 @@ impl Checker<'_> {
         if let Some(operator) = self.declared_operator(op, &operand) {
             return self.operator_call(g, operator, &operand, &a, &b, e.span);
         }
+        if comparison && let Some(operator) = self.software_binary(op, &operand) {
+            self.software_name(g, operator.decl, operator.of, e.span)?;
+            return self.operator_call(g, operator, &operand, &a, &b, e.span);
+        }
         if comparison {
             let c = match op {
                 Eq => "==",
@@ -3140,22 +3143,6 @@ impl Checker<'_> {
                 let not = if op == Ne { "!" } else { "" };
                 return Ok(format!(
                     "({{ {ct} jack_x = {a}; {ct} jack_y = {b}; (uint8_t){not}{equal}(jack_x.b, jack_y.b); }})"
-                ));
-            }
-            if let Some(format) = soft_format(&operand) {
-                // less(b, a) is a > b; NaN is in none but !=.
-                let (function, first, second, not) = match op {
-                    Eq => ("equal", "jack_x", "jack_y", ""),
-                    Ne => ("equal", "jack_x", "jack_y", "!"),
-                    Lt => ("less", "jack_x", "jack_y", ""),
-                    Le => ("less_or_equal", "jack_x", "jack_y", ""),
-                    Gt => ("less", "jack_y", "jack_x", ""),
-                    _ => ("less_or_equal", "jack_y", "jack_x", ""),
-                };
-                let name = self.soft_function(g, function, &[format], e.span)?;
-                // The left operand is evaluated first.
-                return Ok(format!(
-                    "({{ uint64_t jack_x = {a}; uint64_t jack_y = {b}; (uint8_t){not}{name}({first}, {second}); }})"
                 ));
             }
             return Ok(format!("((uint8_t)(({a}) {c} ({b})))"));
@@ -3230,18 +3217,9 @@ impl Checker<'_> {
                 };
                 format!("(({a}) {c} ({b}))")
             }
-            Ty::Float { .. } if soft_format(ty).is_some() => {
-                let format = soft_format(ty).unwrap_or_default();
-                let sign = 1u64 << (format.0 + format.1);
-                let (function, b) = match op {
-                    Add => ("add", b.to_string()),
-                    Sub => ("add", format!("(({b}) ^ {sign:#x}ULL)")),
-                    Mul => ("mul", b.to_string()),
-                    Div => ("div", b.to_string()),
-                    _ => return unsupported(span, "this operator on floats"),
-                };
-                let name = self.soft_function(g, function, &[format], span)?;
-                format!("({{ uint64_t jack_x = {a}; uint64_t jack_y = {b}; ({ct}){name}(jack_x, jack_y); }})")
+            Ty::Float { .. } if let Some(operator) = self.software_binary(op, ty) => {
+                self.software_name(g, operator.decl, operator.of, span)?;
+                return self.operator_call(g, operator, ty, a, b, span);
             }
             Ty::Float { .. } | Ty::FloatLiteral => {
                 let c = match op {
@@ -3754,7 +3732,7 @@ impl Checker<'_> {
                         n.div_ceil(8)
                     ));
                 }
-                if soft_format(&to).or(soft_format(&from)).is_some() {
+                if in_software(&to) || in_software(&from) && matches!(to, Ty::Float { .. }) {
                     return self.convert_float(g, &to, &from, &x, e.span);
                 }
                 let _ = expected;
@@ -3933,50 +3911,39 @@ impl Checker<'_> {
         Ok((self.ctype(g, ty, span)?, self.gen_expr(g, a, Some(ty))?, self.gen_expr(g, b, Some(ty))?))
     }
 
-    /// A function of std/soft_float.jack, for these formats.
-    fn soft_function(&mut self, g: &mut Gen, name: &str, formats: &[(u32, u32)], span: Span) -> R<String> {
+    /// A function of the declaration of a float that the processor does not
+    /// have.
+    fn software_name(&mut self, g: &mut Gen, decl: DeclId, of: TypeId, span: Span) -> R<String> {
         if !super::ty::build().soft_float {
             return unsupported(span, "this value of a format that the target does not have");
         }
-        let module = self.modules.iter().position(|m| m.name == "std.soft_float");
-        let Some(Item::Decl(decl)) = module.and_then(|m| self.items[m].get(name)).copied() else {
-            return unsupported(span, "software floating point");
-        };
-        let args = ["E", "M", "F", "N"].iter().zip(formats.iter().flat_map(|(e, m)| [*e, *m]));
-        let args = args.map(|(name, bits)| (name.to_string(), Const::Int(bits as i128))).collect();
-        Ok(self.fn_name(g, FnKey { decl, instance: None, args }))
+        Ok(self.fn_name(g, FnKey { decl, instance: Some(of), args: Vec::new() }))
     }
 
-    /// `T.from(x)` between floats, or from an integer, when one of the two is
-    /// in software.
+    /// `T.from(x)` to a float from another, or from an integer, when one of
+    /// the two is in software.
     fn convert_float(&mut self, g: &mut Gen, to: &Ty, from: &Ty, x: &str, span: Span) -> R<String> {
-        let double = Ty::Float { exponent: 11, mantissa: 52 };
-        let ct = self.ctype(g, to, span)?;
-        let format = |t: &Ty| match t {
-            Ty::Float { exponent, mantissa } => (*exponent, *mantissa),
-            _ => (11, 52),
+        if to == from {
+            return Ok(x.to_string());
+        }
+        let source = if *from == Ty::IntLiteral { &Ty::Int { signed: true, bits: 64 } } else { from };
+        if let Some((decl, of)) = self.software_conversion(to, source) {
+            return Ok(format!("{}({x})", self.software_name(g, decl, of, span)?));
+        }
+        // Between formats that the types do not declare.
+        let (Ty::Float { exponent: e, mantissa: m }, Ty::Float { exponent: f, mantissa: n }) = (from, to) else {
+            return unsupported(span, format!("{} from {}", self.show(to), self.show(from)));
         };
-        if let Ty::Int { signed: true, .. } | Ty::IntLiteral = from {
-            let name = self.soft_function(g, "from_integer", &[format(to)], span)?;
-            return Ok(format!(
-                "({{ int64_t jack_i = {x}; ({ct}){name}(jack_i < 0, jack_i < 0 ? 0 - (uint64_t)jack_i : (uint64_t)jack_i); }})"
-            ));
+        let module = self.modules.iter().position(|m| m.name == "std.types");
+        let Some(Item::Decl(decl)) = module.and_then(|m| self.items[m].get("convert")).copied() else {
+            return unsupported(span, "software floating point");
+        };
+        if !super::ty::build().soft_float {
+            return unsupported(span, "this value of a format that the target does not have");
         }
-        if let Ty::Int { .. } = from {
-            let name = self.soft_function(g, "from_integer", &[format(to)], span)?;
-            return Ok(format!("(({ct}){name}(0, {x}))"));
-        }
-        // What the processor has goes through an f64, which is exact.
-        let raw = if soft_format(from).is_some() { x.to_string() } else { format!("jack_f64_bits((double)({x}))") };
-        let source = if soft_format(from).is_some() { format(from) } else { format(&double) };
-        if soft_format(to).is_some() {
-            let name = self.soft_function(g, "convert", &[source, format(to)], span)?;
-            return Ok(format!("(({ct}){name}({raw}))"));
-        }
-        // Rounded once, to the format wanted.
-        let name = self.soft_function(g, "convert", &[source, format(to)], span)?;
-        let bits = to.bit_width().unwrap_or(64);
-        Ok(format!("jack_f{bits}((uint{bits}_t){name}({raw}))"))
+        let args = [("E", e), ("M", m), ("F", f), ("N", n)];
+        let args = args.map(|(name, bits)| (name.to_string(), Const::Int(*bits as i128))).to_vec();
+        Ok(format!("{}({x})", self.fn_name(g, FnKey { decl, instance: None, args })))
     }
 
     fn gen_math(&mut self, g: &mut Gen, e: &Expr, f: &str, args: &[Expr], expected: Option<&Ty>) -> R<String> {
@@ -4138,8 +4105,8 @@ impl Checker<'_> {
             }
             _ => {
                 let (x, y) = (self.load_place(g, a, span)?, self.load_place(g, b, span)?);
-                let test = match soft_format(&a.ty) {
-                    Some(format) => format!("!{}({x}, {y})", self.soft_function(g, "equal", &[format], span)?),
+                let test = match self.software_operator(&a.ty, "==", 2) {
+                    Some((decl, of)) => format!("!{}({x}, {y})", self.software_name(g, decl, of, span)?),
                     None => format!("{x} != {y}"),
                 };
                 let _ = writeln!(out, "    if ({test}) return 0;");

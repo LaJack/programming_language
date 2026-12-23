@@ -144,7 +144,7 @@ From `compiler/`:
 ## Status
 
 - Specification tagged `spec-v2-draft`; version 3 is written in the reference, on
-  `v3_draft`, and in the compiler but for the `builtin` declaration of `float` in step 9: see "Version 3" below.
+  `v3_draft`, and in the compiler: see "Version 3" below.
 - **Milestone 1 done** (2026-12-15): lexer and parser. Every example parses;
   the parser reports the grammar's own errors, and that only `extern` leaves
   out a function body or an initializer. A mutation check (deleting a `)` or
@@ -546,9 +546,9 @@ From `compiler/`:
   - `src/elf.rs` reads what this needs of ELF files.
 - **Every format of floating point** (2026-12-21): with `--soft-float`,
   `float(E, M)` for E from 2 to 11 and M from 1 to 52.
-  - `std/soft_float.jack` has the operations, on the bits of a format. The
-    generator calls them for the formats that `ty::has_format` refuses: a value
-    is then its bits, as a `bits(N)`.
+  - `float` in `std/types.jack` has the operations, for the formats that
+    `ty::processor_has` refuses, and the generator calls them. A value of a format
+    that C does not have (`ty::has_format`) is its bits, as a `bits(N)`.
   - At compile time `sema/soft.rs` computes exactly, then rounds once. Through
     an `f64`, formats of more than 24 bits would be rounded twice, and so would
     a decimal literal.
@@ -725,11 +725,11 @@ Then, in order:
    - Open: `1 catch 2`, where nothing can fail, is accepted.
    - tests/programs/number_literals compares compile time and runtime.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
-   types, and floats last, which replaces `std/soft_float.jack`.
+   types, and floats last, which replaced `std/soft_float.jack`.
    - `@target.has_float`: **done** (2026-12-23). `processor_has` in ty.rs answers, from
      the `Target`. `f16` counts as one that a processor with `f32` has: it is computed
      as an `f32`, then rounded. `has_format` is another question, whether C has the
-     format, which chooses between C's operators and `std/soft_float.jack`.
+     format, which says whether a value is a `float` of C or its bits.
    - A format that the target does not have is an error in code that runs only:
      **done** (2026-12-23), in `sema/formats.rs`. The whole-program walk notes each
      format that a function uses, and `check_formats` reports those of the functions
@@ -786,7 +786,19 @@ Then, in order:
      - The same C for the 36 test programs, and the same check time.
      - Now errors, where nothing was said: an enum from a float, and a union from or to
        one. `f32 has no Rem` is now `f32 has no operator %`.
-     - To do: `std/soft_float.jack` moves into the type.
+   - Software floats: **done** (2026-12-23). `std/soft_float.jack` is gone: `float` has
+     the operators and conversions in Jack where `@target.has_float(E, M)` is false, and
+     `software_operator` and `software_conversion` give them to the generator. They need
+     `--soft-float`, as before. The compiler still computes them itself at compile time.
+     - tests/soft_float.rs builds 11 formats for a host without floating point, so `f16`,
+       `f32` and `f64` are in software there too, and compares every operator and
+       conversion with `sema/soft.rs`. An `f64` on a Cortex-M4 would use the same code,
+       except to convert it to an integer and in `std.math`, which still use C's `double`.
+     - The same C for the 36 test programs (apart from a line number), and software floats
+       as fast as before, with slightly less code. Checking takes about 2 ms less,
+       on 10 to 18 ms: the bodies are not checked in each program, tests/soft_float.rs
+       builds them all.
+     - The functions that are not `public` in a built-in type do not exist for a program.
 
 Step 9 is kept only if nothing gets worse. Otherwise, the declarations can stay as
 documentation, with a test that they agree with the compiler, or the reference goes

@@ -5,13 +5,13 @@ use std::rc::Rc;
 
 use super::failures::{Errs, Fails};
 use super::operators::written;
-use super::ty::{Const, Ty, TypeId};
+use super::ty::{Const, Ty, TypeId, in_software};
 use super::{Checker, DeclId, Item};
 use crate::ast::{BinaryOp, DeclKind};
 
 /// What `from` or `truncate` of one built-in type takes, and the errors it
 /// fails with.
-pub type Conversions = Rc<Vec<(Ty, Option<Errs>)>>;
+pub type Conversions = Rc<Vec<(Ty, Option<Errs>, DeclId)>>;
 
 /// What the declarations say of a conversion.
 pub enum Declared {
@@ -97,7 +97,10 @@ impl Checker<'_> {
             return None;
         }
         let id = self.declared_type(ty)?;
-        Some((id, self.namespace_entry(id, name)?))
+        let decl = self.namespace_entry(id, name)?;
+        let entry = &self.decls[decl];
+        // To a program, what only the declarations use is not there.
+        (entry.decl.qualifiers.public || entry.module == self.ctx.module).then_some((id, decl))
     }
 
     /// The type of a field of a built-in type, such as `length`.
@@ -134,10 +137,35 @@ impl Checker<'_> {
     /// None when `to` is not declared.
     pub fn declared_conversion(&mut self, to: &Ty, name: &'static str, from: &Ty) -> Option<Declared> {
         let list = self.conversions(to, name)?;
-        Some(match list.iter().find(|(t, _)| t == from) {
-            Some((_, errs)) => Declared::Yes(errs.clone()),
+        Some(match list.iter().find(|(t, ..)| t == from) {
+            Some((_, errs, _)) => Declared::Yes(errs.clone()),
             None => Declared::No,
         })
+    }
+
+    /// The function in Jack that computes an operator of a float, with one
+    /// or two operands: none when the processor does.
+    pub fn software_operator(&mut self, ty: &Ty, symbol: &str, operands: usize) -> Option<(DeclId, TypeId)> {
+        if !in_software(ty) {
+            return None;
+        }
+        let id = self.declared_type(ty)?;
+        let set = self.namespace_entries(id, &format!("operator {symbol}"));
+        let decl = set.into_iter().find(|d| super::decl_fn_params(&self.decls[*d].decl).len() == operands)?;
+        Some((decl, id))
+    }
+
+    /// The function in Jack that converts to a float from a type: none when
+    /// the processor does, or when no function is declared for it.
+    pub fn software_conversion(&mut self, to: &Ty, from: &Ty) -> Option<(DeclId, TypeId)> {
+        if !in_software(to) {
+            return None;
+        }
+        let decl = self.conversions(to, "from")?.iter().find(|(t, ..)| t == from)?.2;
+        if self.decls[decl].decl.qualifiers.builtin {
+            return None;
+        }
+        Some((decl, self.declared_type(to)?))
     }
 
     /// None while the declarations themselves are read.
@@ -157,8 +185,8 @@ impl Checker<'_> {
             };
             found.extend(info.params.first().map(|p| match &p.ty {
                 // Its access alone matters, not where the declaration writes it.
-                Ty::Slice(p) => (Ty::slice(p.to.clone(), p.access), errs),
-                ty => (ty.clone(), errs),
+                Ty::Slice(p) => (Ty::slice(p.to.clone(), p.access), errs, decl),
+                ty => (ty.clone(), errs, decl),
             }));
         }
         let found = Some(Rc::new(found));

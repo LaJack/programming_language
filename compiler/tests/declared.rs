@@ -388,7 +388,24 @@ fn shapes() {
     ];
     for (name, binary, compared, unary) in types {
         let start = DECLARATIONS.find(&format!("public builtin struct {name}")).unwrap();
-        let body = &DECLARATIONS[start..start + DECLARATIONS[start..].find("\n}\n").unwrap()];
+        let mut body = &DECLARATIONS[start..start + DECLARATIONS[start..].find("\n}\n").unwrap()];
+        // In software, a float has what it has in the processor.
+        if let Some((processor, software)) = body.split_once("\n    } else {\n") {
+            let signatures = |part: &str, builtin: &str| {
+                let lines =
+                    part.lines().map(str::trim).filter_map(|l| l.strip_prefix("public ")?.strip_prefix(builtin));
+                let mut found: Vec<String> =
+                    lines.map(|l| l.split([';', '{']).next().unwrap().trim().to_string()).collect();
+                // One loop there is two here.
+                found.sort();
+                found.dedup();
+                found
+            };
+            let (_, processor_only) = processor.split_once("comptime if (@target").unwrap();
+            let software = software.split_once("\n    }\n").unwrap().0;
+            assert_eq!(signatures(processor_only, "builtin "), signatures(software, ""));
+            body = processor;
+        }
         let mut found: Vec<&str> =
             body.lines().map(str::trim).filter(|l| l.starts_with("public") && l.contains(" operator ")).collect();
         let mut expected: Vec<String> =

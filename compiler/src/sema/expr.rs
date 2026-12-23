@@ -791,7 +791,7 @@ impl Checker<'_> {
             return Val::Module(match self.modules.iter().position(|m| m.name == "std.io.semihosting") {
                 Some(i) => ModRef::Known(i),
                 None => {
-                    if ty::target() == ty::HOST {
+                    if ty::target().is_host() {
                         self.error(e.span, "std.io.semihosting does not exist on this target: it needs a debugger");
                     }
                     ModRef::Unknown

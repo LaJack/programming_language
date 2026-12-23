@@ -213,17 +213,17 @@ fn bit_patterns() {
     );
     rejects(
         "comptime volatile bool* b = volatile bool*.from(0x4000_0000);",
-        "a bool on its own has two valid patterns",
+        "a register has 8, 16, 32 or 64 bits; bool has 1",
     );
     rejects("union U { void a; u8 b; } comptime volatile U* u = volatile U*.from(0x4000_0000);", "U is a union");
     // An array of registers is several registers.
     ints("comptime volatile u8[3]* r = volatile u8[3]*.from(0x4000_0000); comptime usize n = 1;");
-    rejects("comptime volatile b24[2]* r = volatile b24[2]*.from(0x4000_0000);", "b24 takes 3");
+    rejects("comptime volatile b24[2]* r = volatile b24[2]*.from(0x4000_0000);", "b24 has 24");
     rejects("comptime u32* p = u32*.from(0);", "address 0 is not a pointer");
     // A block's fields are registers; a block with a b24 field is not one.
     rejects(
         "struct Block { u32 control; b24 odd; b8; } comptime volatile Block* b = volatile Block*.from(0x4000_0000);",
-        "a register is 1, 2, 4 or 8 bytes; b24 takes 3",
+        "a register has 8, 16, 32 or 64 bits; b24 has 24",
     );
     // A .from copy checks backed enums; a view cannot.
     ints(
@@ -239,7 +239,7 @@ fn bit_patterns() {
 #[test]
 fn values_from_c() {
     rejects("enum S : i32 { ok = 0, error = 1 } extern stack(8) S status();", "S does not accept every i32");
-    rejects("extern stack(8) void read(out bool* ready);", "a bool on its own has two valid patterns");
+    ints("extern stack(8) void read(out bool* ready); extern stack(8) bool ready(); comptime usize n = 1;");
     rejects("extern struct Handle; Handle h = undefined;", "Handle has no size");
     ints("import std.c; extern stack(8) c.int status(); comptime usize n = @(c.long).size;");
 }
@@ -257,4 +257,21 @@ fn registers_are_written_whole() {
     // Through an ordinary pointer, field writes are allowed.
     let (errors, _) = check(&format!("{blocks} mut Moder local = gpio.moder; Moder* p = &local; p.pins[5] = M.b;"));
     assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn spare_bits() {
+    let raw = "mut align(4) b8[2] raw = undefined;";
+    let view = "has spare bits, which a view cannot clear";
+    rejects(&format!("{raw} b14* p = b14*.from(&raw);"), view);
+    rejects(&format!("{raw} bool[2]* p = bool[2]*.from(&raw);"), view);
+    rejects(&format!("{raw} in bool[] p = bool[].from(raw[..]);"), view);
+    rejects("mut bool[2] on = [true; 2]; in b8[] p = b8[].from(on[..]);", "bool has spare bits");
+    // A copy clears them.
+    ints(&format!("{raw} b14 a = b14.from(raw); bool[2] b = bool[2].from(raw); comptime usize n = 1;"));
+    rejects("b8[3] raw = undefined; b14[2] a = b14[2].from(raw);", "3 bytes, b14[2] takes 4");
+    rejects("b8[3] raw = undefined; b14 a = b14.from(raw);", "3 bytes, b14 takes 2");
+    let three = "enum T : b2 { a = 0b00, b = 0b01, c = 0b10 } b8[2] raw = undefined;";
+    rejects(&format!("{three} T[2] a = T[2].from(raw);"), "this conversion can fail");
+    ints(&format!("{three} T[2] a = T[2].from(raw) catch [T.a; 2]; comptime usize n = 1;"));
 }

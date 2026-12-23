@@ -985,6 +985,9 @@ impl Checker<'_> {
         };
         let mut scope = HashMap::new();
         let mut cparams = Vec::new();
+        // What C passes, without its spare bits.
+        let from_c = self.called_by_c(key.decl);
+        let mut received = String::new();
         for (param, pinfo) in params.iter().zip(&info.params) {
             let pname = &param.name.name;
             let ty = pinfo.ty.clone();
@@ -994,6 +997,13 @@ impl Checker<'_> {
             }
             let ct = self.ctype(g, &ty, param.ty.span)?;
             cparams.push(format!("{ct} l_{pname}"));
+            if from_c && !self.is_blob(&ty) {
+                let (raw, name) = (format!("l_{pname}"), &param.name);
+                let value = self.without_spare(g, &ty, &raw, name.span)?;
+                if value != raw {
+                    let _ = writeln!(received, "    {raw} = {value};");
+                }
+            }
             scope.insert(
                 pname.clone(),
                 Binding::Local {
@@ -1047,7 +1057,7 @@ impl Checker<'_> {
             attributes.push_str(" __attribute__((noinline))");
         }
         let _ = writeln!(g.protos, "{signature}{attributes};");
-        let mut code = format!("{}{}", g.held, code?);
+        let mut code = format!("{}{received}{}", g.held, code?);
         if fails {
             code.push_str("    return 0;\n");
         } else if !matches!(returns, Ty::Void) {
@@ -2583,6 +2593,45 @@ impl Checker<'_> {
         }
     }
 
+    /// A scalar that comes from bytes or from C, without what its spare bits
+    /// hold.
+    fn without_spare(&mut self, g: &mut Gen, ty: &Ty, code: &str, span: Span) -> R<String> {
+        if self.is_blob(ty) {
+            return Ok(code.to_string());
+        }
+        match self.value_mask(ty) {
+            Some(mask) => Ok(format!("(({})(({code}) & {mask:#x}u))", self.ctype(g, ty, span)?)),
+            // C can return a b24 with more bits: it is in a uint32_t.
+            None => Ok(match ty {
+                Ty::Bits(n) if !matches!(n, 8 | 16 | 32 | 64) => format!("(({code}) & {:#x}u)", (1u64 << n) - 1),
+                _ => code.to_string(),
+            }),
+        }
+    }
+
+    /// Clears the spare bits of each element of an array: the highest of its
+    /// last byte.
+    fn clear_elements(&mut self, ty: &Ty, bytes: &str) -> String {
+        let Some(mask) = self.value_mask(ty).filter(|_| matches!(ty, Ty::Array(..))) else { return String::new() };
+        let mut element = ty;
+        while let Ty::Array(of, _) = element {
+            element = of;
+        }
+        let each = self.layout(element).map_or(1, |l| l.size);
+        let size = self.layout(ty).map_or(0, |l| l.size);
+        format!(
+            "for (uintptr_t jack_i = {}; jack_i < {size}; jack_i += {each}) {bytes}[jack_i] &= {:#x}; ",
+            each - 1,
+            mask >> (8 * (each - 1))
+        )
+    }
+
+    /// Whether C can call a function: it is exported, or its address is
+    /// given to C.
+    fn called_by_c(&mut self, decl: DeclId) -> bool {
+        self.decls[decl].decl.qualifiers.export.is_some() || self.held_by_c.contains(&decl)
+    }
+
     /// A function as a pointer: one that cannot fail, since function types
     /// have no errors.
     fn function_pointer(
@@ -2616,6 +2665,7 @@ impl Checker<'_> {
                 Ty::Void | Ty::Never => format!("{call};"),
                 returns => {
                     params.push(format!("{} *result", self.ctype(g, returns, span)?));
+                    let call = self.without_spare(g, returns, &call, span)?;
                     format!("*result = {call};")
                 }
             };
@@ -3245,7 +3295,11 @@ impl Checker<'_> {
         }
         let name = self.fn_name(g, FnKey { decl, instance, args: bound });
         let fails = !matches!(self.fn_fails(decl), Fails::Cannot);
-        Ok((format!("{name}({})", cargs.join(", ")), fails))
+        let call = format!("{name}({})", cargs.join(", "));
+        if self.decls[decl].decl.qualifiers.external.is_some() {
+            return Ok((self.without_spare(g, &info.returns, &call, e.span)?, fails));
+        }
+        Ok((call, fails))
     }
 
     /// A call through a comptime table indexed at runtime. The function
@@ -3266,7 +3320,13 @@ impl Checker<'_> {
         for (arg, ty) in args.iter().zip(&sig.params) {
             cargs.push(self.gen_expr(g, arg, Some(ty))?);
         }
-        Ok(format!("({pointer})({})", cargs.join(", ")))
+        let call = format!("({pointer})({})", cargs.join(", "));
+        let external =
+            |t: &Const| matches!(t, Const::Function(d, _) if self.decls[*d].decl.qualifiers.external.is_some());
+        if sig.fails.is_none() && targets.iter().any(external) {
+            return self.without_spare(g, &sig.returns, &call, callee.span);
+        }
+        Ok(call)
     }
 
     /// Runs an expression that can fail, keeping its error code and value.
@@ -3321,8 +3381,9 @@ impl Checker<'_> {
     /// `T.from(x)` when the value may not fit: the error is a code.
     fn gen_failing_conversion(&mut self, g: &mut Gen, to: &Ty, args: &[Expr], span: Span) -> R<Fallible> {
         let [arg] = args else { return unsupported(span, "this conversion") };
+        let bytes = super::expr::literal_bytes(arg);
         // A literal can be out of range too.
-        let from = match self.ty_of(arg, None) {
+        let from = match self.ty_of(arg, bytes.as_ref()) {
             Ty::IntLiteral => Ty::Int { signed: true, bits: 64 },
             from => from,
         };
@@ -3349,7 +3410,18 @@ impl Checker<'_> {
         let value = g.temp("v");
         let ct = self.ctype(g, to, span)?;
         let sct = self.ctype(g, &from, span)?;
-        let x = self.gen_expr(g, arg, None)?;
+        let mut x = self.gen_expr(g, arg, bytes.as_ref())?;
+        // An enum made from bytes.
+        let (sct, from) = match to {
+            Ty::Named(id) if self.types[*id].kind == TypeKind::Enum && self.is_blob(&from) => {
+                let size = self.layout(&from).map_or(1, |l| l.size);
+                x = format!("({{ {sct} jack_b = {x}; ({ct})jack_ld(jack_b.b, {size}, 0, 1); }})");
+                x = self.without_spare(g, to, &x, span)?;
+                let backing = self.types[*id].backing.clone().unwrap_or(from);
+                (self.ctype(g, &backing, span)?, backing)
+            }
+            _ => (sct, from),
+        };
         // To an integer, an f64 has every value of the other formats.
         let double = Ty::Float { exponent: 11, mantissa: 52 };
         let (from, x) = match (to, soft_format(&from)) {
@@ -3394,7 +3466,7 @@ impl Checker<'_> {
                 )
             }
             // A copy of bytes, checked where an enum misses a pattern.
-            (Ty::Named(id), _) if self.types[*id].kind == TypeKind::Struct => {
+            (Ty::Named(_) | Ty::Array(..), _) => {
                 let whole = Place {
                     align: self.align_of(to),
                     base: Base::Mem(format!("{value}.b")),
@@ -3405,12 +3477,13 @@ impl Checker<'_> {
                 };
                 let mut tests = Vec::new();
                 self.enum_tests(g, &whole, &mut tests, span)?;
+                let clear = self.clear_elements(to, &format!("{value}.b"));
                 let copy = if self.is_blob(&from) {
-                    format!("{sct} jack_x = {x}; __builtin_memcpy(&{value}, &jack_x, sizeof {value});")
+                    format!("{sct} jack_x = {x}; __builtin_memcpy(&{value}, &jack_x, sizeof {value}); {clear}")
                 } else {
                     let size = self.layout(to).map_or(1, |l| l.size);
                     let big = self.word_is_big(to) as u8;
-                    format!("jack_st({value}.b, {size}, {big}, 1, (uint64_t)({x}));")
+                    format!("jack_st({value}.b, {size}, {big}, 1, (uint64_t)({x})); {clear}")
                 };
                 format!(
                     "{ct} {value}; uint16_t {error} = 0; {{ {copy} if (!({})) {error} = {code}; }}",
@@ -3425,7 +3498,7 @@ impl Checker<'_> {
     /// The conditions that every enum inside a value holds one of its
     /// members.
     fn enum_tests(&mut self, g: &mut Gen, place: &Place, tests: &mut Vec<String>, span: Span) -> R<()> {
-        if self.rejects_patterns(&place.ty.clone(), false, true).is_none() {
+        if self.rejects_patterns(&place.ty.clone(), false).is_none() {
             return Ok(());
         }
         match place.ty.clone() {
@@ -3443,7 +3516,7 @@ impl Checker<'_> {
                     }
                 }
             }
-            Ty::Array(of, n) if n <= 64 => {
+            Ty::Array(of, n) if n <= 256 => {
                 for i in 0..n {
                     let element = self.element_place(g, place, &of, n, &i.to_string(), span)?;
                     self.enum_tests(g, &element, tests, span)?;
@@ -3589,7 +3662,8 @@ impl Checker<'_> {
             }
             Builtin::From(to) => {
                 let [arg] = args else { return unsupported(e.span, "this conversion") };
-                let from = self.ty_of(arg, None);
+                let literal = super::expr::literal_bytes(arg);
+                let from = self.ty_of(arg, literal.as_ref());
                 if self.conversion_errors(&to, &from).is_some() {
                     return unsupported(e.span, "a conversion that can fail outside catch");
                 }
@@ -3604,7 +3678,7 @@ impl Checker<'_> {
                     }
                     return Ok(format!("(({ct})jack_f{n}_bits({x}))"));
                 }
-                let x = self.gen_expr(g, arg, None)?;
+                let x = self.gen_expr(g, arg, literal.as_ref())?;
                 if let (Ty::Float { .. }, Ty::Bits(n)) = (&to, &from) {
                     if soft_format(&to).is_some() {
                         return Ok(format!("(({ct})({x}))"));
@@ -3687,21 +3761,24 @@ impl Checker<'_> {
                         let size = self.layout(&to).map_or(1, |l| l.size);
                         if self.is_blob(&to) && self.is_blob(&from) {
                             format!(
-                                "({{ {} jack_x = {x}; {ct} jack_r; __builtin_memcpy(&jack_r, &jack_x, {size}); jack_r; }})",
-                                self.ctype(g, &from, e.span)?
+                                "({{ {} jack_x = {x}; {ct} jack_r; __builtin_memcpy(&jack_r, &jack_x, {size}); {}jack_r; }})",
+                                self.ctype(g, &from, e.span)?,
+                                self.clear_elements(&to, "jack_r.b")
                             )
                         } else if self.is_blob(&to) {
                             let big = self.word_is_big(&to) as u8;
                             format!(
-                                "({{ {ct} jack_r; jack_st(jack_r.b, {size}, {big}, 1, (uint64_t)({x})); jack_r; }})"
+                                "({{ {ct} jack_r; jack_st(jack_r.b, {size}, {big}, 1, (uint64_t)({x})); {}jack_r; }})",
+                                self.clear_elements(&to, "jack_r.b")
                             )
                         } else {
                             let fsize = self.layout(&from).map_or(1, |l| l.size);
-                            format!(
+                            let value = format!(
                                 "({{ {} jack_x = {x}; ({ct})jack_ld(jack_x.b, {fsize}, {}, 1); }})",
                                 self.ctype(g, &from, e.span)?,
                                 self.word_is_big(&from) as u8
-                            )
+                            );
+                            self.without_spare(g, &to, &value, e.span)?
                         }
                     }
                     _ => return unsupported(e.span, format!("{}.from({})", self.show(&to), self.show(&from))),

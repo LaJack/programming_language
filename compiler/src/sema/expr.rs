@@ -198,6 +198,21 @@ fn keep_qualifiers(target: Ty, source: &Value) -> Ty {
     }
 }
 
+/// The type of an array of integer literals that `T.from` converts: bytes.
+pub fn literal_bytes(e: &Expr) -> Option<Ty> {
+    match &e.kind {
+        ExprKind::Paren(inner) => literal_bytes(inner),
+        ExprKind::ArrayLiteral(items) if items.iter().all(|i| matches!(i.kind, ExprKind::Int(_))) => {
+            // Bits have no decimal literals.
+            let decimal =
+                |i: &Expr| matches!(&i.kind, ExprKind::Int(text) if !text.starts_with("0x") && !text.starts_with("0b"));
+            let byte = if items.iter().any(decimal) { Ty::Int { signed: false, bits: 8 } } else { Ty::Bits(8) };
+            Some(Ty::Array(Rc::new(byte), items.len() as u64))
+        }
+        _ => None,
+    }
+}
+
 impl Checker<'_> {
     /// The value of an expression; types, modules and the like are reported
     /// where only a value makes sense.
@@ -1434,7 +1449,7 @@ impl Checker<'_> {
             }
             Builtin::From(mut target) => {
                 if let Some(arg) = one(self, "from") {
-                    let source = self.value_of(&arg, None);
+                    let source = self.value_of(&arg, literal_bytes(&arg).as_ref());
                     if matches!(target, Ty::Slice(_)) {
                         self.check_viewed(&arg, &source);
                     }
@@ -1503,6 +1518,11 @@ impl Checker<'_> {
             (Ty::Slice(p), Ty::Slice(_) | Ty::Array(_, _)) => {
                 if let Some(from_elem) = q_elem(from) {
                     widths(self, &from_elem, &p.to);
+                    if !same(&from_elem, &p.to)
+                        && let Some(reason) = self.no_view(&p.to, &from_elem)
+                    {
+                        self.error(span, reason);
+                    }
                 }
             }
             (_, Ty::Type | Ty::Function(_) | Ty::Void)
@@ -1527,6 +1547,22 @@ impl Checker<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Why memory of one type cannot be seen as another: a pattern that it
+    /// does not accept, or spare bits, that a view cannot clear.
+    fn no_view(&mut self, to: &Ty, from: &Ty) -> Option<String> {
+        if let Some(reason) = self.rejects_patterns(to, false) {
+            return Some(reason);
+        }
+        for ty in [to, from] {
+            if self.value_mask(ty).is_some() {
+                let shown = self.show(ty);
+                let copied = self.show(to);
+                return Some(format!("{shown} has spare bits, which a view cannot clear; copy it with {copied}.from"));
+            }
+        }
+        None
     }
 
     /// `T[].init(pointer, length)`: the slice reads and writes as the
@@ -1896,6 +1932,21 @@ impl Checker<'_> {
                     (Ty::Named(_), Ty::Array(of, n)) | (Ty::Array(of, n), Ty::Named(_)) if is_byte(of) => {
                         (if matches!(to, Ty::Named(_)) { to } else { from }, *n)
                     }
+                    // An array from what has its size, or the reverse.
+                    (Ty::Array(..), t) | (t, Ty::Array(..))
+                        if !matches!(t, Ty::Pointer(_) | Ty::Slice(_) | Ty::Str | Ty::StringN(_)) =>
+                    {
+                        let (Some(a), Some(b)) = (self.layout(to), self.layout(from)) else { return };
+                        if a.size != b.size {
+                            let (s, shown) = (if b.size == 1 { "" } else { "s" }, self.show(to));
+                            self.error(span, format!("{} byte{s}, {shown} takes {}", b.size, a.size));
+                        } else if !same(to, from)
+                            && let Some(reason) = self.rejects_patterns(to, true)
+                        {
+                            self.error(span, reason);
+                        }
+                        return;
+                    }
                     _ => return,
                 };
                 if let Some(l) = self.layout(structure)
@@ -1905,7 +1956,7 @@ impl Checker<'_> {
                     self.error(span, format!("{bytes} bytes, {shown} takes {}", l.size));
                 }
                 if matches!(to, Ty::Named(_))
-                    && let Some(reason) = self.rejects_patterns(to, true, false)
+                    && let Some(reason) = self.rejects_patterns(to, true)
                 {
                     self.error(span, reason);
                 }
@@ -1916,8 +1967,9 @@ impl Checker<'_> {
     /// `T*.from(&array)`: the array has T's size and at least its
     /// alignment, and T accepts every bit pattern.
     fn check_view(&mut self, to: &Ty, array: &Ty, arg: &Expr, span: Span) {
-        if let Some(reason) = self.rejects_patterns(to, false, false) {
+        if let Some(reason) = self.no_view(to, array) {
             self.error(span, reason);
+            return;
         }
         let (Some(t), Some(a)) = (self.layout(to), self.layout(array)) else { return };
         let shown = self.show(to);

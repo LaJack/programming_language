@@ -293,6 +293,14 @@ impl Checker<'_> {
             Ty::Char => Some((0, 255)),
             _ => None,
         };
+        // An array fails as its elements do.
+        if let (Ty::Array(..), Ty::Int { .. } | Ty::Bits(_) | Ty::Array(..)) = (to, from)
+            && to != from
+        {
+            let strict = self.rejects_patterns(to, false);
+            let checked = self.rejects_patterns(to, true);
+            return (strict.is_some() && checked.is_none()).then(|| self.prelude_errs("EnumError", "no_member"));
+        }
         match (to, from) {
             (Ty::Int { .. } | Ty::Char, Ty::Int { .. } | Ty::Char) => {
                 let (Some((a, b)), Some((c, d))) = (range(to), range(from)) else { return None };
@@ -305,13 +313,13 @@ impl Checker<'_> {
                 let id = *id;
                 match self.types[id].kind {
                     TypeKind::Enum if self.types[id].backing.is_some() => {
-                        self.rejects_patterns(to, false, false).map(|_| self.prelude_errs("EnumError", "no_member"))
+                        self.rejects_patterns(to, false).map(|_| self.prelude_errs("EnumError", "no_member"))
                     }
                     TypeKind::Struct => {
                         // A structure fails only on an enum field that does not
                         // cover every pattern.
-                        let strict = self.rejects_patterns(to, false, false);
-                        let checked = self.rejects_patterns(to, true, false);
+                        let strict = self.rejects_patterns(to, false);
+                        let checked = self.rejects_patterns(to, true);
                         (strict.is_some() && checked.is_none()).then(|| self.prelude_errs("EnumError", "no_member"))
                     }
                     _ => None,

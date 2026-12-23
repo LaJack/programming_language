@@ -288,7 +288,7 @@ impl Checker<'_> {
         {
             return None;
         }
-        let reason = self.rejects_patterns(t, false, false)?;
+        let reason = self.rejects_patterns(t, false)?;
         Some(match t {
             Ty::Named(id) if self.types[*id].kind == TypeKind::Enum && self.types[*id].backing.is_some() => {
                 let backing = self.types[*id].backing.clone().unwrap();

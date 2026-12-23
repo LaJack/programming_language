@@ -17,3 +17,15 @@ const char *c_name(uint32_t index) {
     static const char *const names[] = {"uart0", ""};
     return index < 2 ? names[index] : 0;
 }
+
+// Values with bits that their Jack types do not have
+uint8_t c_flag(uint32_t index) { return index ? 0xFD : 0xFE; }
+uint16_t c_sample(void) { return 0xFFFF; }
+uint32_t c_address(void) { return 0xFF123456; }
+uint8_t c_mode(void) { return 0xFE; }
+
+extern uint32_t jack_received(uint8_t flag, uint16_t sample, uint32_t address, uint8_t mode);
+
+uint32_t c_send(uint32_t (*handler)(uint16_t)) {
+    return jack_received(0xFF, 0xD234, 0x99000001, 0xF1) * 10 + handler(0xC001);
+}

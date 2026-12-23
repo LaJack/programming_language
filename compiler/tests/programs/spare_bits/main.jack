@@ -1,0 +1,86 @@
+// Values made from bytes whose spare bits are set: they are cleared, at compile
+// time and in the program. Each test that holds adds its bit
+import host;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+enum Two : b2 { a = 0b00, b = 0b01, c = 0b10, d = 0b11 }
+enum Three : b2 { a = 0b00, b = 0b01, c = 0b10 }
+
+struct Plain {
+    b8 kind;
+    b3 low;
+    bool on;
+    b4;
+}
+
+u32 sum(b8[4] raw) {
+    mut u32 total = 0;
+    b8[2] half = [raw[0], raw[1]];
+    b14 x = b14.from(half);
+    if (x == 0x3FFF) {
+        total += 1;
+    }
+    b14[2] pair = b14[2].from(raw);
+    if (pair[1] == 0x3FFF && pair == [0x3FFF, 0x3FFF]) {
+        total += 2;
+    }
+    bool[4] flags = bool[4].from(raw);
+    if (flags[0] == true && flags == [true, true, true, true]) {
+        total += 4;
+    }
+    Two two = Two.from([raw[0]]);
+    if (two == Two.d) {
+        total += 8;
+    }
+    Three three = Three.from([raw[0] & 0xFE]) catch Three.a;
+    if (three == Three.c) {
+        total += 16;
+    }
+    Three none = Three.from([raw[0]]) catch Three.b;
+    if (none == Three.b) {
+        total += 32;
+    }
+    bool one = bool.from([raw[0]]);
+    if (one == true) {
+        total += 64;
+    }
+    b8[1] back = b8[1].from(one);
+    if (back[0] == 0x01) {
+        total += 128;
+    }
+    Plain p = Plain.from(half);
+    if (p.on == true && p.low == 0b111) {
+        total += 256;
+    }
+    b20 wide = b20.from([raw[0], raw[1], raw[2]]);
+    if (wide == 0xF_FFFF) {
+        total += 512;
+    }
+    Two[4] many = Two[4].from(raw);
+    if (many[3] == Two.d) {
+        total += 1024;
+    }
+    Three[4] some = Three[4].from([raw[0] & 0xFE, raw[1] & 0xFC, 0xF1, 0x00]) catch [Three.a; 4];
+    if (some == [Three.c, Three.a, Three.b, Three.a]) {
+        total += 2048;
+    }
+    Three[4] bad = Three[4].from(raw) catch [Three.b; 4];
+    if (bad[0] == Three.b) {
+        total += 4096;
+    }
+    if (~x == 0x0000 && b14.from(b14.from([0x00, 0xC0]) ^ 0x0001) == 0x0001) {
+        total += 8192;
+    }
+    return total;
+}
+
+comptime u32 known = sum([0xFF, 0xFF, 0xFF, 0xFF]);
+
+never main() {
+    mut b8[4] raw = [0xFF; 4];
+    std.io.stdout.print(f"{known} {sum(raw)}\n");
+    host.exit(0);
+}

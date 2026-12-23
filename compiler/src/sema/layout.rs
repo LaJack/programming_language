@@ -641,14 +641,32 @@ impl Checker<'_> {
         })
     }
 
+    /// The bits of a value on its own that are its value, when its bytes
+    /// have spare ones: always 0 in memory (see "Bits"). For an array, those
+    /// of an element.
+    pub fn value_mask(&mut self, ty: &Ty) -> Option<u64> {
+        match ty {
+            Ty::Array(of, _) => self.value_mask(of),
+            Ty::Bool | Ty::Bits(_) | Ty::Float { .. } => {
+                let bits = self.layout(ty)?.bits;
+                (bits % 8 != 0).then(|| (1 << bits) - 1)
+            }
+            Ty::Named(id) => {
+                let backing = self.types[*id].backing.clone();
+                let word = matches!(self.types[*id].kind, TypeKind::Enum | TypeKind::Struct);
+                backing.filter(|_| word).and_then(|b| self.value_mask(&b))
+            }
+            _ => None,
+        }
+    }
+
     /// Why a type does not accept every bit pattern, or None when it does
     /// (see "Memory-mapped I/O"). With `checked`, a backed enum that some
-    /// patterns miss is accepted, since a `.from` copy checks it. `packed`
-    /// is inside a structure, where a `bool` is one bit.
-    pub fn rejects_patterns(&mut self, ty: &Ty, checked: bool, packed: bool) -> Option<String> {
+    /// patterns miss is accepted, since a `.from` copy checks it. Spare bits
+    /// do not count: they are not part of the value.
+    pub fn rejects_patterns(&mut self, ty: &Ty, checked: bool) -> Option<String> {
         match ty {
-            Ty::Bool if !packed => Some("a bool on its own has two valid patterns".into()),
-            Ty::Array(of, _) => self.rejects_patterns(of, checked, packed),
+            Ty::Array(of, _) => self.rejects_patterns(of, checked),
             Ty::Pointer(_) | Ty::Slice(_) | Ty::Str | Ty::Function(_) => {
                 Some(format!("{} is a pointer, which does not accept every pattern", self.show(ty)))
             }
@@ -680,7 +698,7 @@ impl Checker<'_> {
                     if matches!(member.ty, Ty::Pointer(_) | Ty::Slice(_) | Ty::Str | Ty::Function(_)) {
                         return Some(format!("{name} has a pointer field, which does not accept every pattern"));
                     }
-                    if let Some(reason) = self.rejects_patterns(&member.ty, checked, true) {
+                    if let Some(reason) = self.rejects_patterns(&member.ty, checked) {
                         return Some(reason);
                     }
                 }
@@ -691,7 +709,8 @@ impl Checker<'_> {
 
     /// Why a type cannot be read through a volatile pointer, if it cannot.
     /// Each field of a plain structure is a register; a backed structure or
-    /// a scalar is one, of 1, 2, 4 or 8 bytes.
+    /// a scalar is one, of exactly 8, 16, 32 or 64 bits: spare bits would be
+    /// written as 0.
     pub fn register_error(&mut self, ty: &Ty) -> Option<String> {
         if let Ty::Named(id) = ty
             && self.types[*id].kind == TypeKind::Struct
@@ -706,7 +725,18 @@ impl Checker<'_> {
             if notes.align == Some(1) {
                 return Some(format!("{name} is align(1): its fields are not aligned registers"));
             }
-            for member in self.members(id) {
+            for (i, member) in self.members(id).into_iter().enumerate() {
+                let part = self.type_layout(id).fields.get(i).copied();
+                if let Some(field) = &member.name
+                    && part.is_some_and(|part| !self.stored_whole(&member.ty, part))
+                {
+                    return Some(match member.ty {
+                        Ty::Array(..) => {
+                            format!("the elements of {field} are smaller than a byte; put them in a backed structure")
+                        }
+                        _ => format!("{field} is smaller than a byte; put it in a backed structure"),
+                    });
+                }
                 if notes.align.is_some_and(|a| a < self.align_of(&member.ty)) {
                     return Some(format!("{name} is align({}): its fields are not aligned registers", notes.align?));
                 }
@@ -721,13 +751,13 @@ impl Checker<'_> {
         if let Ty::Array(of, _) = ty {
             return self.register_error(of);
         }
-        if let Some(reason) = self.rejects_patterns(ty, false, false) {
+        if let Some(reason) = self.rejects_patterns(ty, false) {
             return Some(reason);
         }
         let l = self.layout(ty)?;
-        if !matches!(l.size, 1 | 2 | 4 | 8) {
+        if !matches!(l.bits, 8 | 16 | 32 | 64) {
             let shown = self.show(ty);
-            return Some(format!("a register is 1, 2, 4 or 8 bytes; {shown} takes {}", l.size));
+            return Some(format!("a register has 8, 16, 32 or 64 bits; {shown} has {}", l.bits));
         }
         None
     }

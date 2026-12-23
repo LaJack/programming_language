@@ -1424,7 +1424,7 @@ impl Checker<'_> {
                         }
                         Ty::Str => Some(Ty::slice(Ty::Bits(8), super::ty::Access::In)),
                         Ty::Named(_) => self.layout(&t).map(|l| Ty::Array(Rc::new(Ty::Bits(8)), l.size)),
-                        _ => None,
+                        _ => super::expr::literal_bytes(arg),
                     };
                     let value = self.eval(arg, expected.as_ref(), mode)?;
                     return if name == "from" {
@@ -1762,6 +1762,7 @@ impl Checker<'_> {
         match (to, &arg.ty, &arg.value) {
             (_, _, Const::Unknown | Const::Undefined) => Err(Stop::Unknown),
             (Ty::Slice(_) | Ty::Str, _, _) => self.view_as(to, arg, span),
+            (Ty::Bits(_) | Ty::Bool, from, _) if from == to => Ok(arg),
             (Ty::Int { .. } | Ty::Bits(_) | Ty::Char, Ty::Pointer(_), Const::Pointer(address)) => {
                 result(Const::Int(*address as i128))
             }

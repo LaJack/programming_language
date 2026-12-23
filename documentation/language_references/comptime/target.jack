@@ -9,5 +9,9 @@ comptime bool divide = @target.features.divide;
 comptime bool atomics = @target.features.atomics;
 comptime bool unaligned = @target.features.unaligned_access;
 
+// The formats that the processor computes: here, f32 only
+comptime bool single = @target.has_float(8, 23);   // true
+comptime bool double = @target.has_float(11, 52);  // false
+
 // The pointer size is the size of usize
 comptime usize pointer = @usize.size;  // 4

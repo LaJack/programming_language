@@ -1,8 +1,8 @@
 # Proposal for v3: types written in Jack
 
-Status: every decision is accepted. Parts 1 to 4 are in the reference, not in the
-compiler yet. Part 5 is in neither. It builds on the specification tagged
-`spec-v2-draft`.
+Status: accepted, and written into the reference on 2026-12-23. **The reference is
+what counts**: this file keeps the reasons and the alternatives, and is not
+updated. The order of work is in `compiler_plan.md`.
 
 ## Goal
 
@@ -374,17 +374,6 @@ converts itself; the shifts, `&&`, `||` and `!`; `f32` and `f64` as C's `float` 
 `double`; and the text of a value in `f"{x}"`. Formatting a user's type is a separate subject, listed under
 "Later" in the reference.
 
-### Conditions
-
-Part 5 is kept only if nothing gets worse:
-
-- the same results, compared as `tests/soft_float.rs` does;
-- the same machine code for integers, and for `f32` and `f64` where the processor
-  has them;
-- error messages that still say `f32` and `u32`;
-- no noticeable increase in compile time, measured on the test programs and the
-  shell.
-
 ### Alternatives considered
 
 - **`f16`, `f32` and `f64` built in, apart from a library `Float(E, M)`.** This is
@@ -418,20 +407,3 @@ A real format would be a better test than this one.
 
 - **Mixed operands**, such as `Q16 * i32`. Overloading would allow them,
   but which conversion happens would no longer be written.
-
-## Order of work
-
-1. Part 1, with a register format as the test.
-2. Part 2, with `std.math` and the signatures of `std.atomic` declared in Jack as the
-   test.
-3. Parts 3 and 4, with `Q16` as the test.
-4. Part 5, integers first: they are the simplest test of `builtin`. Then `bits`,
-   `bool`, `char` and the text types. Floats come last, and replace
-   `soft_float.jack`.
-
-Decision 2 fixes a wrong value, so it can be done now, on its own.
-
-What changes in the reference: Reflection, Bits, Structures, Floating-point
-numbers, Operators, Equality, Conversions, Functions named on a type, Comptime
-loops, The call graph through C, Target and build, Integers, and the grammar
-(`operator` and `builtin` become keywords).

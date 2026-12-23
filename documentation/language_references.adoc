@@ -293,6 +293,9 @@ they are built by literals (see <<Structure literals>>), and built and converted
 by functions named on the type, such as `T.init(...)` and `T.from(...)` (see
 <<Functions named on a type>>).
 
+The body of a type can contain `assert(condition)`, checked at compile time for each
+specialization: a type can refuse arguments that make no sense.
+
 `@T` describes the type `T` (see <<Reflection>>). `@T.size` is its size in
 bytes.
 
@@ -394,7 +397,9 @@ other name (see <<Reflection>>).
 `std.target.Arch.riscv`), `cpu` (a `str`, such as `"cortex-m4"`), `byte_order`
 (a `std.target.ByteOrder`, `little` or `big`), and `features`, a structure of
 `bool`s extended per architecture: `fpu`, `divide`, `atomics` and
-`unaligned_access` for every target. The pointer size is `@usize.size`.
+`unaligned_access` for every target. `@target.has_float(E, M)` is a comptime
+function value that says whether the processor computes a format: a Cortex-M4F has
+`f32` and not `f64`. The pointer size is `@usize.size`.
 
 [source]
 ----
@@ -430,6 +435,47 @@ Pointers are the only references.
 [source]
 ----
 include::{ex}/data_types/declarations.jack[]
+----
+
+=== Declarations of the built-in types
+
+Every built-in type with a name is declared in the standard library: `bits(N)`,
+`uint(N)`, `int(N)`, `float(E, M)`, `bool`, `char`, `str` and `string(N)`. The
+declarations list what each type can do, and the compiler takes the members and
+operators of these types from them.
+
+`builtin` marks what the compiler provides. Such a function has no body, like an
+`extern` one; the others are ordinary Jack. An extract:
+
+[source]
+----
+/// Unsigned integers. An overflow of + - * is a bug: it wraps, and panics in a
+/// checked build
+public builtin struct uint(comptime usize N) {
+    assert(N == 8 || N == 16 || N == 32 || N == 64);
+
+    public builtin uint operator +(uint a, uint b);
+    public builtin uint operator %(uint a, uint b);
+    public builtin bool operator <(uint a, uint b);
+    ...
+}
+----
+
+Only the standard library can use `builtin`. With it, a type can declare operators
+that others cannot: `%`, `&`, `|`, `^`, `~`, `+%`, `-%` and `*%`.
+
+Some things are specified here and declared nowhere:
+
+* pointers, arrays and slices: `T*`, `T[N]` and `T[]` have no name to declare;
+* the shifts, whose amount can be any unsigned integer, and `&&`, `||` and `!`;
+* number literals of these types, and their text in `f"{x}"`;
+* conversions from the types of a program, such as `u8.from(my_enum)`: each enum and
+  each structure has its own, as if its body declared them. `usize.from(pointer)` is
+  one for every pointer.
+
+[source]
+----
+include::{ex}/data_types/builtin.jack[]
 ----
 
 === Integers
@@ -484,11 +530,26 @@ and `f64` are aliases for the IEEE 754 formats `float(5, 10)`,
 `float(8, 23)` and `float(11, 52)`.
 
 Formats follow the IEEE 754 rules for rounding, infinities, NaN and subnormal
-numbers. The compiler uses the target's floating-point instructions for the
-formats it supports. Any other format is a compile error, unless the build
-enables software floating point: the standard library implements every
-`float(E, M)` in Jack, and the compiler uses it where the hardware falls short.
-On a target without a floating-point unit, that is tens of cycles per operation
+numbers. The declaration of `float(E, M)` chooses how they are computed: with the
+instructions of the target for the formats it has (`@target.has_float(E, M)`), and
+in Jack for the others. Using one of those is a compile error, unless the build
+enables software floating point (`@build.soft_float`). An extract:
+
+[source]
+----
+public builtin struct float(comptime usize E, comptime usize M) {
+    assert(E >= 2 && E <= 11 && M >= 1 && M <= 52);
+
+    comptime if (@target.has_float(E, M)) {
+        public builtin float operator +(float a, float b);
+    } else {
+        public float operator +(float a, float b) { ... }  // with integers
+    }
+    ...
+}
+----
+
+A float has no fields: its bits are reached with `bits(1 + E + M).from(x)`. On a target without a floating-point unit, that is tens of cycles per operation
 and several kilobytes of code, so the program asks for it. The results are the
 same as an instruction would give.
 
@@ -2050,7 +2111,7 @@ declares functions in both places (see <<Overloading>>).
 compilation with the message (see <<Panic>>): the way to reject an unsupported
 configuration. At module level, `assert(condition)` checks a condition during
 compilation, such as the size of a wire format; the condition must be known at
-compile time.
+compile time. So can the body of a type (see <<Structure specialization>>).
 
 [source]
 ----
@@ -2602,7 +2663,7 @@ compiler's choice. Inline assembly is not supported for now.
 === Annotations
 
 Annotations are qualifiers in front of a declaration, like `comptime`,
-`runtime`, `extern` and `in`. They are reserved words only in that position.
+`runtime`, `extern`, `builtin` and `in`. They are reserved words only in that position.
 `byte_order(big)`, `align(32)` and `padded` are specified with <<Structures>>,
 `interrupt` and `shared` with <<Concurrency>>, `public` and `private` with
 <<Modules>>, `region` with <<Program layout>>, `export`, `stack`, `calls` and
@@ -2706,10 +2767,10 @@ These keywords are reserved everywhere:
 
 [source]
 ----
-as break catch comptime continue critical defer else enum errdefer errors
+as break builtin catch comptime continue critical defer else enum errdefer errors
 export extern fail fails false fn for if import in inout loop match mut never
-operator out private public return runtime shared struct true try type undefined union
-void volatile while
+operator out private public return runtime shared struct true try type undefined
+union void volatile while
 ----
 
 These are reserved only in annotation position, in front of a declaration, and
@@ -2838,8 +2899,9 @@ module_comptime_for
                  = "comptime" "for" "(" type IDENT ":" expression ")" module_block ;
                    (* its block declares functions only *)
 module_block     = "{" { top_item } "}" ;
-type_comptime    = module_comptime_if | module_comptime_match | module_comptime_for ;
-                   (* in the body of a type: functions only *)
+type_comptime    = module_comptime_if | module_comptime_match | module_comptime_for
+                 | "assert" "(" expression ")" ";" ;
+                   (* in the body of a type: their blocks declare functions only *)
 
 (* Declarations *)
 
@@ -2848,6 +2910,7 @@ declaration      = { qualifier }
                    | error_set | type_alias ) ;
 qualifier        = "public" | "private" | "mut" | "comptime" | "runtime"
                  | "shared"
+                 | "builtin"                    (* standard library only *)
                  | "extern" [ "(" STRING ")" ]
                  | "export" [ "(" STRING ")" ]
                  | annotation ;
@@ -2866,12 +2929,14 @@ variable         = type IDENT [ "=" expression ] ";" ;
 type_alias       = "type" IDENT "=" type ";" ;
 
 function         = type function_name "(" [ parameter_list ] ")" [ fails ]
-                   ( block | ";" ) ;            (* ";" only for extern *)
+                   ( block | ";" ) ;            (* ";" only for extern and builtin *)
 function_name    = IDENT
                  | type_base "." IDENT          (* i32.from, in the body of a type *)
                  | "operator" declared_operator ;        (* in the body of a type *)
 declared_operator
-                 = "+" | "-" | "*" | "/" | "==" | "<" | "<=" ;
+                 = "+" | "-" | "*" | "/" | "==" | "<" | "<="
+                 | "%" | "&" | "|" | "^" | "~" | "+%" | "-%" | "*%" ;
+                   (* the second line: only with builtin *)
 parameter_list   = parameter { "," parameter } [ "," ] ;
 parameter        = [ "comptime" ] type IDENT ;
 fails            = "fails" [ name_path { "," name_path } [ "," ] ] ;

@@ -6,3 +6,11 @@ struct Array(comptime usize size) {
 // @ is the reflection operator: @(Array(10)) describes the type Array(10)
 usize size = @(Array(10)).size;
 std.io.stdout.print(f"{size}"); // Prints 40: ten i32 of 4 bytes each
+
+// A type can refuse arguments that make no sense
+struct Ring(comptime usize capacity) {
+    assert(capacity > 0 && capacity % 2 == 0);
+    u8[capacity] items;
+}
+Ring(16) even = undefined;  // ok
+Ring(3) odd = undefined;    // error: the assertion is false, in Ring(3)

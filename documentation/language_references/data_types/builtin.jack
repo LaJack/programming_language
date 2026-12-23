@@ -1,0 +1,15 @@
+// The short names are aliases of the types the library declares
+uint(32) a = 7;
+u32 b = a;  // ok: the same type
+
+// Their members and operators come from the declarations
+u32 rest = b % 4;
+bool digit = '7'.is_digit();
+
+// Only the standard library can use builtin
+builtin u32 magic(u32 x);  // error: builtin is for the standard library
+struct Fixed {
+    i32 raw;
+
+    public builtin Fixed operator +(Fixed a, Fixed b);  // error: builtin is for the standard library
+}

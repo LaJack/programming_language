@@ -143,7 +143,8 @@ From `compiler/`:
 
 ## Status
 
-- Specification tagged `spec-v2-draft`.
+- Specification tagged `spec-v2-draft`; version 3 is written in the reference, on
+  `v3_draft`, and not in the compiler: see "Version 3" below.
 - **Milestone 1 done** (2026-12-15): lexer and parser. Every example parses;
   the parser reports the grammar's own errors, and that only `extern` leaves
   out a function body or an initializer. A mutation check (deleting a `)` or
@@ -643,3 +644,39 @@ From `compiler/`:
 - No other architecture before the board has run (decided 2026-12-21).
 - Next, from 2027-01-04: the first run on the LX2160A. To check there with U-Boot's `bdinfo`:
   that 0x9000_0000 to 0x9400_0000 is free.
+
+## Version 3
+
+The reference describes it all; `proposals/v3_library_types.md` has the reasons.
+Until a step is done, the examples that need it fail.
+
+First, bugs of version 2, the first two of which give wrong values silently:
+
+1. `f32.from(bytes)`, with a `b8[4]`, converts the bytes as a number instead of
+   keeping their bits. `float(5, 8).from(bytes)` generates C that clang rejects.
+2. A `padded` structure packs its small fields. `std.collections.Vector(b14, 4)`
+   loses what is pushed, and a `bool` is not where C puts it.
+3. A `match` followed by a statement in a `catch (e) { ... }` block is refused.
+4. `is_digit()` and `digit_value()` are not computed at compile time.
+
+Then, in order:
+
+5. Spare bits: cleared when a value is made from bytes, or received from C by copy;
+   no view of a type that has some. With a test at run time: the interpreter does
+   it already.
+6. Backed structures of any width; registers of exactly 8, 16, 32 or 64 bits.
+7. Overloading, with `std.math` and the signatures of `std.atomic` declared in Jack
+   as the test. The calls of `std.atomic` on enums state the type.
+8. Operators, then number literals of user types, with `Q16` as the test.
+9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
+   types, and floats last, which replaces `std/soft_float.jack`.
+
+Step 9 is kept only if nothing gets worse. Otherwise, the reference goes back to
+types without declarations, and no program changes.
+
+- the same results, compared as `tests/soft_float.rs` does;
+- the same machine code for integers, and for `f32` and `f64` where the processor
+  has them;
+- error messages that still say `f32` and `u32`;
+- no noticeable increase in compile time, measured on the test programs and the
+  shell.

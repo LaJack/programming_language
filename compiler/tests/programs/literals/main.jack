@@ -15,6 +15,8 @@ struct Length {
 mut bool yes = true;
 mut u32 n = 0;
 mut u8 x = 5;
+mut f32 half = 0.5;
+mut u8[2] pair = [8, 9];
 mut Kind outer = Kind.a;
 mut Kind inner = Kind.a;
 
@@ -34,6 +36,10 @@ never main() {
     io.stdout.print(f"{a} {b} {c} {d}\n");
     // The literals come before what gives them their type.
     io.stdout.print(f"{if (yes) 3 else x} {match (n) { 0 => 4, else => x }} {[6, x][n]} {[3, 4][n] + x}\n");
+    // Of two kinds, with a type that comes later.
+    io.stdout.print(f"{(if (yes) 2 else 1.5) + half} {[1.5, 2][n] + half} {if (yes) (if (yes) 1.5 else 2) else half}\n");
+    in u8[] bytes = if (yes) pair else pair[..];
+    io.stdout.print(f"{bytes[1]}\n");
     show(if (yes) 1 else 2);
     show(match (n) { 0 => 7, else => 8 });
     Length e = [1, 22][n];

@@ -540,6 +540,7 @@ impl Checker<'_> {
             let narrowed = caught.and_then(|errs| self.narrow_caught(m, index, errs));
             match &arm.body {
                 ArmBody::Expr(e) => {
+                    let start = self.diags.len();
                     let v = match &result {
                         Some(t) if !statement => self.expect(e, t),
                         _ if statement => self.check_unused(e),
@@ -549,7 +550,8 @@ impl Checker<'_> {
                         match v.ty {
                             Ty::Never => {}
                             ty if is_literal_type(&ty) => {
-                                untyped.push(index);
+                                // An arm after it can give the type it lacks.
+                                untyped.push((index, self.diags.split_off(start)));
                                 let first = literals.get_or_insert_with(|| ty.clone());
                                 if *first != ty && mixed.is_none() {
                                     mixed = Some((first.clone(), ty, e.span));
@@ -586,16 +588,9 @@ impl Checker<'_> {
             paths.push((std::mem::take(&mut self.flow), Some(shown)));
             self.pop_scope();
         }
-        if result.is_none()
-            && let Some((first, second, span)) = mixed
-        {
-            literals = Some(self.mixed_literals(&first, &second, span));
-        }
         // The literals take the type of an arm after them.
-        if let Some(ty) = result.clone()
-            && !untyped.is_empty()
-        {
-            for index in untyped {
+        if let Some(ty) = result.clone() {
+            for (index, _) in untyped {
                 self.ctx.scopes.push(HashMap::new());
                 self.flow = before.clone();
                 self.aside(|c| {
@@ -607,6 +602,11 @@ impl Checker<'_> {
                     self.expect(e, &ty);
                 }
                 self.pop_scope();
+            }
+        } else {
+            self.diags.extend(untyped.into_iter().flat_map(|(_, found)| found));
+            if let Some((first, second, span)) = mixed {
+                literals = Some(self.mixed_literals(&first, &second, span));
             }
         }
         let result = result.or(literals);

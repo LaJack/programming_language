@@ -47,7 +47,7 @@ fn hides_literals(e: &Expr) -> bool {
 }
 
 /// An array literal, or an element of one.
-fn literal_array(e: &Expr) -> bool {
+pub fn literal_array(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Paren(inner) | ExprKind::Index(inner, _) => literal_array(inner),
         ExprKind::ArrayLiteral(_) | ExprKind::Repeat(..) => true,
@@ -77,7 +77,7 @@ impl Checker<'_> {
     /// The type that an expression has where nothing expects one, found
     /// without reporting. It is kept until the expression around it is
     /// checked: each level of `(if (b) 1 else 2) + 1 + 1` asks for it.
-    fn own_type(&mut self, e: &Expr) -> Ty {
+    pub fn own_type(&mut self, e: &Expr) -> Ty {
         if let Some(known) = self.own_types.get(&e.span) {
             return known.clone();
         }
@@ -91,12 +91,17 @@ impl Checker<'_> {
     }
 
     /// Reports an integer literal and a floating-point literal that nothing
-    /// gives a type, and returns the type of the two. They are still literals
-    /// for who asks whether they are, to give them a type.
+    /// gives a type, once for an expression, and returns the type of the two.
+    /// They are still literals, which what comes after them can give a type.
     pub fn mixed_literals(&mut self, first: &Ty, second: &Ty, span: Span) -> Ty {
         let (first, second) = (self.show(first), self.show(second));
-        self.error(span, format!("{first} and {second} are different types"));
-        if self.quiet > 0 { Ty::FloatLiteral } else { Ty::Unknown }
+        let messages = [(&first, &second), (&second, &first)].map(|(a, b)| format!("{a} and {b} are different types"));
+        let inside = |s: Span| span.start <= s.start && s.end <= span.end;
+        if !self.diags.iter().any(|d| inside(d.span) && messages.contains(&d.message)) {
+            let [message, _] = messages;
+            self.error(span, message);
+        }
+        Ty::FloatLiteral
     }
 
     /// The type an array literal takes, when an element of it is read where a
@@ -125,7 +130,7 @@ impl Checker<'_> {
         for element in elements {
             let ty = self.own_type(element);
             match (&shared, &ty) {
-                (_, Ty::IntLiteral | Ty::Unknown | Ty::Never) if shared.is_some() => {}
+                (_, Ty::IntLiteral | Ty::Never) if shared.is_some() => {}
                 (_, Ty::IntLiteral | Ty::FloatLiteral) => shared = Some(ty),
                 _ => return Some(ty),
             }

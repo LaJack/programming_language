@@ -739,6 +739,13 @@ Then, in order:
      of an expression has on its own once, and a sum asks its operands: a sum of 20
      literals after an `if` took 10 s to check, and nested arrays more. A read through a
      pointer or a slice that a function returns is a plain read: `ps().status;`.
+     Fourth pass, the same day: a literal in the first branch of an `if` was not compared
+     with the type expected (`u32* p = if (b) 77 else &g;` compiled); both branches are
+     now. Mixed literals take the type of an operand, a branch or an arm after them: what
+     is said of them waits until it is known that none has one. A `comptime for` over
+     types runs at compile time too. Found next to it: what one branch of an `if`
+     expression assigns counted as assigned after it.
+     Open: `b && put(&v)` counts `v` as assigned after it, also where `b` is false.
    - tests/programs/number_literals compares compile time and runtime.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
    types, and floats last, which replaced `std/soft_float.jack`.

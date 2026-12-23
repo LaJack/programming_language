@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::declared::Declared;
-use super::literals::{is_comparison, is_literal_type};
+use super::flow::Flow;
+use super::literals::{is_comparison, is_literal_type, literal_array};
 use super::resolve::{int_value, same};
 use super::ty::{self, Access, Const, Signature, Ty, TypeId};
 use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
@@ -552,24 +553,55 @@ impl Checker<'_> {
     /// Checks an `if` expression, and returns its type.
     fn check_if(&mut self, e: &Expr, condition: &Expr, then: &Expr, otherwise: &Expr, expected: Option<&Ty>) -> Ty {
         self.expect(condition, &Ty::Bool);
-        let a = self.value_of(then, expected).ty;
-        let target = if is_literal_type(&a) || a == Ty::Never { expected.cloned() } else { Some(a.clone()) };
-        if let Some(t) = target {
-            self.expect(otherwise, &t);
-            return t;
-        }
-        let b = self.value_of(otherwise, None).ty;
-        match (&a, &b) {
-            (_, Ty::Never) => a,
-            (Ty::Never, _) => b,
-            _ if a == b => a,
-            _ if is_literal_type(&b) => self.mixed_literals(&a, &b, e.span),
-            // The first one takes the type of the second.
-            _ => {
+        let start = self.diags.len();
+        let before = self.flow.clone();
+        let (holds, fails) = (super::flow::condition(condition, true), super::flow::condition(condition, false));
+        self.path.push(holds.clone());
+        let first = self.value_of(then, expected);
+        self.path.pop();
+        let after_then = std::mem::replace(&mut self.flow, before.clone());
+        let a = first.ty.clone();
+        // The type that the second one must have.
+        let target = match expected {
+            Some(t) if is_literal_type(&a) || a == Ty::Never || !t.is_unknown() && self.assignable(&first, t) => {
+                self.coerce(&first, t, then.span);
+                if matches!(t, Ty::Slice(_)) {
+                    self.check_viewed(then, &first);
+                }
+                Some(t.clone())
+            }
+            None if is_literal_type(&a) || a == Ty::Never => None,
+            // What is around the `if` says that the type is another.
+            _ => Some(a.clone()),
+        };
+        // What the literals of the first one lack can come from the second.
+        let found = if target.is_none() { self.diags.split_off(start) } else { Vec::new() };
+        self.path.push(fails.clone());
+        let second = match &target {
+            Some(t) => self.expect(otherwise, t),
+            None => self.value_of(otherwise, None),
+        };
+        self.path.pop();
+        let after_else = std::mem::take(&mut self.flow);
+        let ty = match (target, second.ty) {
+            (Some(t), _) => t,
+            (None, b) if is_literal_type(&a) && !is_literal_type(&b) && b != Ty::Never => {
+                self.flow = before;
                 self.expect(then, &b);
                 b
             }
-        }
+            (None, b) => {
+                self.diags.extend(found);
+                match (&a, &b) {
+                    (_, Ty::Never) => a,
+                    (Ty::Never, _) => b,
+                    _ if a == b => a,
+                    _ => self.mixed_literals(&a, &b, e.span),
+                }
+            }
+        };
+        self.flow = Flow::merge(vec![(after_then, Some(holds)), (after_else, Some(fails))]);
+        ty
     }
 
     fn int_literal(&mut self, text: &str, negative: bool, span: Span, expected: Option<&Ty>) -> Ty {
@@ -2229,7 +2261,14 @@ impl Checker<'_> {
     // --------------------------------------------------- indexing, slicing
 
     fn check_index(&mut self, base: &Expr, index: &Expr, expected: Option<&Ty>) -> Val {
-        let array = self.array_read(base, expected);
+        // An unknown type causes no other error.
+        let array = match (self.array_read(base, expected), expected) {
+            (None, Some(t)) if t.is_unknown() && literal_array(base) => match self.own_type(base) {
+                Ty::Array(_, n) => Some(Ty::Array(Ty::Unknown.into(), n)),
+                _ => None,
+            },
+            (array, _) => array,
+        };
         let mut b = self.check_expr(base, array.as_ref());
         if let Val::Const(ty, c) = b {
             if let Const::List(items) = &c {
@@ -2669,6 +2708,9 @@ impl Checker<'_> {
                 return value(if comparison { Ty::Bool } else { Ty::Unknown });
             }
             (x, y) if is_literal_type(x) && is_literal_type(y) && x != y => {
+                if expected.is_some_and(|t| t.is_unknown()) {
+                    return value(Ty::Unknown);
+                }
                 let ty = self.mixed_literals(x, y, e.span);
                 return value(if comparison { Ty::Bool } else { ty });
             }

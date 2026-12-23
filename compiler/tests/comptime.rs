@@ -23,6 +23,25 @@ fn value(text: &str) -> Const {
     values.last().cloned().unwrap_or_else(|| panic!("no value in {text:?}"))
 }
 
+/// Each turn of a `comptime for` over types is in a type of its own.
+#[test]
+fn loops_over_types() {
+    let functions = "u32 w(u8 a) { return 1; } u32 w(u16 a) { return 10; } u32 w(b8 a) { return 100; }
+        u32 q() { mut u32 s = 0; comptime for (u32 i, type T : [u8, u16, b8]) {
+            mut T y = 0x2; T[2] z = [y, 0x3]; s += w(y) + w(T.from(0x1)) + w(z[1]) * i;
+        } return s; }
+        usize r() { mut usize s = 0; comptime for (type T : [u8, u16]) { comptime for (type U : [u8, u32]) {
+            s = s * 10 + @T.size + @U.size; if (s > 2000) { break; }
+        } } return s; }";
+    assert_eq!(int(&format!("{functions} comptime u32 k = q();")), 432);
+    assert_eq!(int(&format!("{functions} comptime usize k = r();")), 2536);
+    let (errors, _) = check(
+        "u32 q() { comptime for (type T : [u8, u16]) { mut T y = 255; y += 1; } return 1; } comptime u32 k = q();",
+        true,
+    );
+    assert_eq!(errors, ["256 does not fit in u8, in q"]);
+}
+
 fn int(text: &str) -> i128 {
     match value(text) {
         Const::Int(n) => n,

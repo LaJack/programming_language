@@ -528,7 +528,7 @@ impl Checker<'_> {
                     Some(Ty::Slice(p)) => Some(p.to.clone()),
                     // Literals first, which take the type of the others.
                     _ if elements.first().is_some_and(is_literalish) && !elements.iter().all(is_literalish) => {
-                        self.shared_type(elements)
+                        self.shared_type(elements).filter(|t| !t.is_unknown())
                     }
                     _ => None,
                 };
@@ -1217,7 +1217,7 @@ impl Checker<'_> {
         let typed = |tv: &R<Tv>| {
             tv.as_ref().ok().map(|tv| tv.ty.clone()).filter(|t| !matches!(t, Ty::IntLiteral | Ty::FloatLiteral))
         };
-        if is_literalish(l) && !is_literalish(r) {
+        if self.is_literal(l) && !self.is_literal(r) {
             let b = self.eval(r, hint, mode);
             let a = self.eval(l, typed(&b).as_ref().or(hint), mode);
             (a, b)
@@ -2247,8 +2247,17 @@ impl Checker<'_> {
             let ty = self.resolve_type(ty);
             self.bind(&name.name, Tv::new(Const::Int(i as i128), ty));
         }
-        self.bind(&f.element.1.name, element);
+        // A type is found where those of comptime parameters are.
+        let mut types = HashMap::new();
+        match element.value {
+            Const::Type(t) => {
+                types.insert(f.element.1.name.clone(), Binding::TypeParam(t));
+            }
+            _ => self.bind(&f.element.1.name, element),
+        }
+        self.ctx.scopes.push(types);
         let done = self.loop_body(&f.body, &f.label, mode);
+        self.ctx.scopes.pop();
         self.pop_frame_scope();
         done
     }

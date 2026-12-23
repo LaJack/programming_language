@@ -595,6 +595,70 @@ fn mixed_literals() {
     }
 }
 
+/// An operand, a branch or an arm that comes later gives mixed literals a type.
+#[test]
+fn mixed_literals_typed_later() {
+    let with = |code: &str| {
+        format!(
+            "import std.io; void stdout_write(in b8[] b) {{ }} 
+             void f(bool y, u32 n, f32 a, u8 x) {{ io.stdout.print(f\"{{{code}}}\"); }}"
+        )
+    };
+    for e in [
+        "(if (y) 2 else 1.5) + a",
+        "[1.5, 2][n] + a",
+        "if (y) (if (y) 1.5 else 2) else a",
+        "match (n) { 0 => (if (y) 1.5 else 2), else => a }",
+        "[[1.5, 2][n], a][n]",
+        "1.5 + 2 < a",
+    ] {
+        ok(&with(e));
+    }
+    // One mistake is one error; `snippet` leaves out the undeclared names.
+    let mixed = "a floating-point literal and an integer literal are different types";
+    assert_eq!(snippet(&with("1.5 + 2 + 2")), [mixed]);
+    assert_eq!(snippet(&with("if (y) (if (y) 1.5 else 2) else 3")), [mixed]);
+    assert_eq!(snippet(&with("(if (nope) 2 else 1.5) + a")), [""; 0]);
+    assert_eq!(snippet(&with("[[1.5, 2][n], nope][n]")), [""; 0]);
+    assert_eq!(snippet(&with("[1.5, 2][n] + nope")), [""; 0]);
+    assert_eq!(snippet(&with("(1.5 + 2) + nope")), [""; 0]);
+    ok("comptime f32 a = 0.5; comptime f32 b = (if (true) 2 else 1.5) + a; comptime bool c = [2, 1.5][0] == b - a;");
+    assert_eq!(snippet(&with("if (y) (if (y) 1.5 else 2) else x")), ["expected u8, found a floating-point literal"]);
+}
+
+/// Each branch of an `if` is checked with the type expected.
+#[test]
+fn branches_of_an_if() {
+    let main = |code: &str| {
+        format!(
+            "enum K {{ a, b }} struct Q {{ u8 v; }} mut bool y = true; mut u32 g = 0; u32 fixed = 1; mut u8[2] two = [1, 2];
+             void f() {{ {code} }}"
+        )
+    };
+    for (code, message) in [
+        ("u32* p = if (y) 77 else &g;", "an integer is not a pointer"),
+        ("K k = if (y) 77 else K.a;", "expected K, found an integer literal"),
+        ("bool b = if (y) 1 else true;", "integers do not convert to bool"),
+        ("u8 x = if (y) 1.5 else 2;", "expected u8, found a floating-point literal"),
+        ("str s = if (y) 1 else \"a\";", "expected str, found an integer literal"),
+        ("Q q = if (y) 1 else Q { v = 1 };", "Q does not declare from(str)"),
+        ("u8 x = if (y) (if (y) 1.5 else 2) else 2;", "expected u8, found a floating-point literal"),
+    ] {
+        assert_eq!(snippet(&main(code)), [message], "{code}");
+    }
+    // What one branch assigns is not assigned after the `if`.
+    let assigns = |code: &str| {
+        let put = "bool put(out u8* v) { *v = 1; return true; }";
+        format!("{put} mut bool y = true; void f() {{ mut u8 v = undefined; bool w = {code}; u8 q = v; }}")
+    };
+    assert_eq!(snippet(&assigns("if (y) put(&v) else false")), ["v is not assigned when y is false"]);
+    assert_eq!(snippet(&assigns("if (y) false else put(&v)")), ["v is not assigned when y is true"]);
+    ok(&assigns("if (y) put(&v) else put(&v)"));
+    ok(&assigns("if (y) put(&v) else panic(\"no\")"));
+    // Two types that both convert to the one expected.
+    ok(&main("in u32* p = if (y) &g else &fixed; in u8[] s = if (y) two else two[..];"));
+}
+
 /// What literals are made of is asked at each level: it is found once, or this
 /// would never end.
 #[test]

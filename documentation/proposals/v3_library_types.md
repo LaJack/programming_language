@@ -1,7 +1,7 @@
 # Proposal for v3: types written in Jack
 
-Status: every decision is accepted. Parts 1 and 2 are in the reference, not in
-the compiler yet. The other parts are in neither. It builds on the specification tagged
+Status: every decision is accepted. Parts 1 to 4 are in the reference, not in the
+compiler yet. Part 5 is in neither. It builds on the specification tagged
 `spec-v2-draft`.
 
 ## Goal

@@ -1,0 +1,63 @@
+// A type can declare + - * / == < <= and the unary -
+struct Q16 {
+    i32 raw;
+
+    public Q16 operator +(Q16 a, Q16 b) {
+        return Q16 { raw = a.raw + b.raw };
+    }
+
+    public Q16 operator -(Q16 a, Q16 b) {
+        return Q16 { raw = a.raw - b.raw };
+    }
+
+    public Q16 operator -(Q16 a) {  // one operand: the unary -
+        return Q16 { raw = -a.raw };
+    }
+
+    public Q16 operator *(Q16 a, Q16 b) {
+        return Q16 { raw = i32.truncate(i64.from(a.raw) * i64.from(b.raw) >> 16) };
+    }
+
+    public bool operator <(Q16 a, Q16 b) {
+        return a.raw < b.raw;
+    }
+
+    public Q16 operator %(Q16 a, Q16 b) { ... }    // error: % cannot be declared
+    public Q16 operator /(Q16 a, i32 b) { ... }    // error: both operands of an operator are Q16
+}
+
+comptime Q16 gain = Q16 { raw = 0x0001_8000 };    // 1.5
+comptime Q16 offset = Q16 { raw = 0x0000_4000 };  // 0.25
+comptime Q16 level = gain * gain - offset;
+comptime i32 raw = level.raw;          // 0x0002_0000
+comptime bool above = level > gain;    // true: gain < level
+
+mut Q16 sum = gain;
+sum += offset;  // sum = sum + offset
+
+bool ordered = gain <= offset;  // error: Q16 does not declare <=
+Q16 shifted = gain << 1;        // error: Q16 has no operator <<
+
+// Generic code accepts it: Q16 has the operator that total needs
+T total(comptime type T, T a, T b) {
+    return a + b;
+}
+Q16 both = total(Q16, gain, offset);
+
+// A declared == replaces the comparison field by field, also inside a structure
+struct Angle {
+    u32 degrees;
+
+    public bool operator ==(Angle a, Angle b) {
+        return a.degrees % 360 == b.degrees % 360;
+    }
+}
+
+struct Heading {
+    Angle angle;
+    u32 speed;
+}
+
+comptime Heading north = Heading { angle = Angle { degrees = 0 }, speed = 5 };
+comptime Heading turned = Heading { angle = Angle { degrees = 360 }, speed = 5 };
+comptime bool same = north == turned;  // true

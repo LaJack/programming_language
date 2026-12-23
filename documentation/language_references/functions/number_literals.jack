@@ -1,0 +1,57 @@
+// A type that declares from(str) accepts number literals. The compiler calls it
+// at compile time, with the text of the literal
+errors ParseError { not_a_number, out_of_range }
+
+struct Q16 {
+    i32 raw;
+
+    // The same function serves literals, at compile time, and text at runtime
+    public Q16 from(str text) fails ParseError {
+        mut bool negative = false;
+        mut i64 digits = 0;
+        mut i64 scale = 0;  // 0 before the point
+        for (usize i, char c : text) {
+            if (c == '-' && i == 0) {
+                negative = true;
+            } else if (c == '.' && scale == 0) {
+                scale = 1;
+            } else if (c.is_digit() && digits < 1_000_000_000) {
+                digits = digits * 10 + i64.from(c.digit_value());
+                scale *= 10;
+            } else {
+                fail ParseError.not_a_number;
+            }
+        }
+        i64 raw = digits * 65_536 / (if (scale == 0) 1 else scale);
+        return Q16 {
+            raw = i32.from(if (negative) -raw else raw) catch (e) {
+                fail ParseError.out_of_range;
+            },
+        };
+    }
+
+    public Q16 operator *(Q16 a, Q16 b) {
+        return Q16 { raw = i32.truncate(i64.from(a.raw) * i64.from(b.raw) >> 16) };
+    }
+}
+
+comptime Q16 half = 0.5;                 // Q16.from("0.5")
+comptime i32 half_raw = half.raw;        // 32_768
+comptime Q16 product = half * -2.25;     // the literal takes the type of the other operand
+comptime i32 product_raw = product.raw;  // -73_728
+
+// A literal that the function refuses is a compile error
+Q16 large = 40_000;  // error: ParseError.out_of_range: Q16 cannot hold 40000
+Q16 hexadecimal = 0x10;  // error: ParseError.not_a_number: Q16 cannot hold 0x10
+
+// Text known only at runtime can fail, and the error is handled
+Q16 gain = Q16.from(read_line()) catch half;
+
+// Only number literals do this: text is not converted
+Q16 quoted = "0.5";  // error: expected Q16, found str
+
+// Without from(str), a type takes no literal
+struct Celsius {
+    i16 tenths;
+}
+Celsius outside = 21;  // error: Celsius does not declare from(str)

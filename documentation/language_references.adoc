@@ -1048,6 +1048,9 @@ unary operators; `* / % *%`; `+ - +% -%`; `<< >>`; `&`; `^`; `|`; comparisons;
 Compound assignments such as `+=`, `+%=` and `|=` exist. `++` and `--` do not:
 `i += 1` says the same without an expression that has a side effect.
 
+These are the operators of the built-in types. A structure or a union can declare
+some of its own (see <<Declared operators>>).
+
 [source]
 ----
 include::{ex}/arithmetic/operators.jack[]
@@ -1059,7 +1062,9 @@ include::{ex}/arithmetic/operators.jack[]
 
 * Structures compare field by field, in declaration order. Reserved fields and
   padding are ignored. `==` is allowed only where every field is visible: a
-  type with private fields provides `equals` instead.
+  type with private fields declares its own `==`.
+* A type that declares `==` is compared with it, also inside a structure, an array
+  or a union (see <<Declared operators>>).
 * Arrays `T[N]` compare element by element.
 * Unions compare their tags, then their payloads if the tags match.
 * Pointers compare addresses.
@@ -1067,8 +1072,8 @@ include::{ex}/arithmetic/operators.jack[]
 Slices and `str` have no `==`: their length is known only at runtime, and
 comparing their contents is a visible call. Bytes are never compared directly,
 since reserved bits, padding and floating-point numbers (`-0.0 == 0.0`,
-`NaN != NaN`) would make it wrong. Ordering operators stay on numbers and
-`char`.
+`NaN != NaN`) would make it wrong. Ordering operators are for numbers, `char` and
+the types that declare them.
 
 [source]
 ----
@@ -1759,7 +1764,8 @@ a function never changes silently what a call does. These cannot share a name:
   the functions have as many parameters.
 
 A literal has no type of its own: it fits every type it could initialize, whatever
-its value. If that leaves several functions, the call is an error, which a typed
+its value, including a type that declares `from(str)` (see
+<<Number literals of a type>>). If that leaves several functions, the call is an error, which a typed
 literal such as `u8.from(1)` fixes (see <<Conversions>>).
 
 Each function has its own `fails`: supporting a new type never makes the others
@@ -1782,6 +1788,54 @@ functions only: anything else would exist several times under one name.
 [source]
 ----
 include::{ex}/functions/comptime_functions.jack[]
+----
+
+=== Declared operators
+
+A structure or a union can declare, in its body, what these operators do on its
+values: `+`, `-`, `*`, `/`, the unary `-`, `==`, `<` and `<=`. The declaration is a
+function whose name is `operator` and the symbol. With one operand, `-` is the
+unary one.
+
+Its operands are values of the type itself. Arithmetic gives the same type, and
+comparisons give a `bool`. It cannot fail. Mixed operands, such as a `Q16` times an
+`i32`, go through a conversion or a named function, so what is converted stays
+visible.
+
+Other operators follow: `a != b` is `!(a == b)`, `a > b` is `b < a`, `a >= b` is
+`b <= a`, and `a += b` is `a = a + b`, with the place evaluated once. `<` and `<=`
+are separate, because one is not always the opposite of the other: with a NaN, both
+are false. Every other operator keeps one meaning, and cannot be declared.
+
+An operator is otherwise an ordinary function: it counts for the stack bound and
+the race checks, runs at compile time, and an overflow inside it panics in a
+checked build. It has no name to use as a function value: write a function that
+uses it. So `a + b` can cost a call when its type declares `+`, as it does for a
+floating-point number in software.
+
+[source]
+----
+include::{ex}/functions/operators.jack[]
+----
+
+=== Number literals of a type
+
+A structure or a union that declares `from(str)` accepts number literals, wherever
+the context gives the type: `Q16 gain = 0.5;` is `Q16.from("0.5")`, evaluated at
+compile time. `Q16.from(0.5)` means the same, whatever other `from` the type has.
+If the function fails, it is a compile error, so there is nothing to handle.
+
+The text is the literal as it is written, without its `_`, and with the `-`
+directly before it if there is one. `0x10` arrives as `"0x10"`: the type accepts it
+or not.
+
+The same function converts text at runtime, where its error is handled as usual.
+Only number literals are converted: a `"0.5"` is a `str`, and never becomes a `Q16`
+by itself.
+
+[source]
+----
+include::{ex}/functions/number_literals.jack[]
 ----
 
 === Results
@@ -2609,7 +2663,7 @@ These keywords are reserved everywhere:
 ----
 as break catch comptime continue critical defer else enum errdefer errors
 export extern fail fails false fn for if import in inout loop match mut never
-out private public return runtime shared struct true try type undefined union
+operator out private public return runtime shared struct true try type undefined union
 void volatile while
 ----
 
@@ -2766,9 +2820,13 @@ variable         = type IDENT [ "=" expression ] ";" ;
                    (* the initializer is left out only by extern *)
 type_alias       = "type" IDENT "=" type ";" ;
 
-function         = type [ type_base "." ] IDENT "(" [ parameter_list ] ")" [ fails ]
+function         = type function_name "(" [ parameter_list ] ")" [ fails ]
                    ( block | ";" ) ;            (* ";" only for extern *)
-                   (* "i32 i32.from(Q16 x)", only in the body of a type *)
+function_name    = IDENT
+                 | type_base "." IDENT          (* i32.from, in the body of a type *)
+                 | "operator" declared_operator ;        (* in the body of a type *)
+declared_operator
+                 = "+" | "-" | "*" | "/" | "==" | "<" | "<=" ;
 parameter_list   = parameter { "," parameter } [ "," ] ;
 parameter        = [ "comptime" ] type IDENT ;
 fails            = "fails" [ name_path { "," name_path } [ "," ] ] ;

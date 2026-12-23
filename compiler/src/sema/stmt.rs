@@ -202,9 +202,10 @@ impl Checker<'_> {
                 self.value_of(e, None);
             }
             StmtKind::If { condition, then, otherwise } => {
-                self.expect(condition, &Ty::Bool);
+                let (goes, before) = self.check_condition(condition);
+                self.flow = goes;
                 let entered = self.enter(Order::Runtime);
-                self.check_branches(condition, then, otherwise.as_deref());
+                self.check_branches(condition, then, otherwise.as_deref(), before);
                 self.leave(entered);
             }
             // Only the taken branch is analyzed.
@@ -218,23 +219,30 @@ impl Checker<'_> {
                 None => {
                     self.speculative += 1;
                     let entered = self.enter(Order::Undecided);
-                    self.check_branches(condition, then, otherwise.as_deref());
+                    let before = self.flow.clone();
+                    self.check_branches(condition, then, otherwise.as_deref(), before);
                     self.leave(entered);
                     self.speculative -= 1;
                 }
             },
             StmtKind::While { condition, body, label } => {
-                self.expect(condition, &Ty::Bool);
+                let start = self.flow.clone();
+                let (goes, ends) = self.check_condition(condition);
+                self.flow = goes;
                 let forever = self.fold(condition, Some(&Ty::Bool)) == Const::Bool(true);
-                let leaves = (!forever).then(|| super::flow::condition(condition, false));
-                self.check_loop(label.as_ref(), leaves, |c| c.check_runtime_block(body));
+                let leaves = (!forever).then(|| (ends, super::flow::condition(condition, false)));
+                self.check_loop(label.as_ref(), start, leaves, |c| c.check_runtime_block(body));
             }
-            StmtKind::Loop { body, label } => self.check_loop(label.as_ref(), None, |c| c.check_runtime_block(body)),
+            StmtKind::Loop { body, label } => {
+                let start = self.flow.clone();
+                self.check_loop(label.as_ref(), start, None, |c| c.check_runtime_block(body));
+            }
             StmtKind::Critical(body) | StmtKind::Block(body) => self.check_block(body),
             StmtKind::For(f) if f.comptime => self.check_comptime_loop(f),
             StmtKind::For(f) => {
-                let leaves = Some("the loop does not run".to_string());
-                self.check_loop(f.label.as_ref(), leaves, |c| c.check_for(f));
+                let start = self.flow.clone();
+                let leaves = Some((start.clone(), "the loop does not run".to_string()));
+                self.check_loop(f.label.as_ref(), start, leaves, |c| c.check_for(f));
             }
             StmtKind::Match(m) => {
                 self.check_match(m, None, true);
@@ -296,9 +304,9 @@ impl Checker<'_> {
         self.flow_stop();
     }
 
-    /// The branches of an `if`: each path, then where they join.
-    fn check_branches(&mut self, condition: &ast::Expr, then: &Block, otherwise: Option<&Stmt>) {
-        let before = self.flow.clone();
+    /// The branches of an `if`: each path, then where they join. The first
+    /// one starts from the current state, the other from `before`.
+    fn check_branches(&mut self, condition: &ast::Expr, then: &Block, otherwise: Option<&Stmt>, before: Flow) {
         self.path.push(super::flow::condition(condition, true));
         self.check_block(then);
         self.path.pop();
@@ -316,28 +324,30 @@ impl Checker<'_> {
     }
 
     /// A loop: it may run zero times when `leaves` says how it ends
-    /// without running, and it leaves through `break`.
-    fn check_loop(&mut self, label: Option<&ast::Ident>, leaves: Option<String>, check: impl FnOnce(&mut Self)) {
-        let before = self.flow.clone();
+    /// without running, and in which state. It leaves through `break` too.
+    /// `start` is the state before its condition, which each turn checks.
+    fn check_loop(
+        &mut self,
+        label: Option<&ast::Ident>,
+        start: Flow,
+        leaves: Option<(Flow, String)>,
+        check: impl FnOnce(&mut Self),
+    ) {
         let label = label.map(|l| l.name.clone());
         let scope = self.ctx.scopes.len();
-        self.loops.push(LoopFlow {
-            label,
-            exits: Vec::new(),
-            continue_exits: leaves.is_some(),
-            again: Vec::new(),
-            scope,
-        });
+        self.loops.push(LoopFlow { label, exits: Vec::new(), again: Vec::new(), scope });
         check(self);
         self.end_jumps(scope, &[Order::Break, Order::Continue]);
         let lp = self.loops.pop().unwrap();
         let end = std::mem::take(&mut self.flow);
         let again: Vec<&Flow> = lp.again.iter().chain([&end]).collect();
-        self.check_assigned_once(&before, &again);
+        self.check_assigned_once(&start, &again);
         let mut paths = Vec::new();
-        if leaves.is_some() {
-            paths.push((before, leaves));
-            paths.push((end, None));
+        if let Some((ends, how)) = leaves {
+            // A turn leaves through the condition too.
+            let turns = [end].into_iter().chain(lp.again).map(|turn| (turn.then(&ends), None));
+            paths.extend(turns.collect::<Vec<_>>());
+            paths.insert(0, (ends, Some(how)));
         }
         paths.extend(lp.exits.into_iter().map(|f| (f, None)));
         if paths.is_empty() {
@@ -351,7 +361,7 @@ impl Checker<'_> {
         let before = self.flow.clone();
         let label = f.label.as_ref().map(|l| l.name.clone());
         let scope = self.ctx.scopes.len();
-        self.loops.push(LoopFlow { label, exits: Vec::new(), continue_exits: false, again: Vec::new(), scope });
+        self.loops.push(LoopFlow { label, exits: Vec::new(), again: Vec::new(), scope });
         let known = self.check_comptime_for(f);
         if !known {
             self.check_for(f);

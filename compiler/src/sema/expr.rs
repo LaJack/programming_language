@@ -552,14 +552,14 @@ impl Checker<'_> {
 
     /// Checks an `if` expression, and returns its type.
     fn check_if(&mut self, e: &Expr, condition: &Expr, then: &Expr, otherwise: &Expr, expected: Option<&Ty>) -> Ty {
-        self.expect(condition, &Ty::Bool);
+        let (goes, before) = self.check_condition(condition);
         let start = self.diags.len();
-        let before = self.flow.clone();
+        self.flow = goes.clone();
         let (holds, fails) = (super::flow::condition(condition, true), super::flow::condition(condition, false));
         self.path.push(holds.clone());
         let first = self.value_of(then, expected);
         self.path.pop();
-        let after_then = std::mem::replace(&mut self.flow, before.clone());
+        let after_then = std::mem::replace(&mut self.flow, before);
         let a = first.ty.clone();
         // The type that the second one must have.
         let target = match expected {
@@ -586,7 +586,7 @@ impl Checker<'_> {
         let ty = match (target, second.ty) {
             (Some(t), _) => t,
             (None, b) if is_literal_type(&a) && !is_literal_type(&b) && b != Ty::Never => {
-                self.flow = before;
+                self.flow = goes;
                 self.expect(then, &b);
                 b
             }
@@ -2681,8 +2681,13 @@ impl Checker<'_> {
     fn check_binary(&mut self, e: &Expr, op: BinaryOp, l: &Expr, r: &Expr, expected: Option<&Ty>) -> Val {
         let value = |ty| Val::Value(Value::of(ty));
         if matches!(op, BinaryOp::And | BinaryOp::Or) {
-            self.expect(l, &Ty::Bool);
-            self.expect(r, &Ty::Bool);
+            let (holds, fails) = self.check_condition(e);
+            let shown = |holds| Some(super::flow::condition(e, holds));
+            self.flow = if holds.differs(&fails) {
+                Flow::merge(vec![(holds, shown(true)), (fails, shown(false))])
+            } else {
+                fails
+            };
             return value(Ty::Bool);
         }
         if matches!(op, BinaryOp::Shl | BinaryOp::Shr) {

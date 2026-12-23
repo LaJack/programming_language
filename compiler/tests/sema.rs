@@ -659,6 +659,46 @@ fn branches_of_an_if() {
     ok(&main("in u32* p = if (y) &g else &fixed; in u8[] s = if (y) two else two[..];"));
 }
 
+/// `&&` and `||` can leave their second operand out, and what it assigns.
+#[test]
+fn assigned_by_conditions() {
+    let with = |mutable: &str, code: &str| {
+        let put = "bool put(out u8* v) { *v = 1; return true; } void use(u8 v) { }";
+        format!("{put} void f(bool y, u32 n) {{ {mutable} u8 v = undefined; {code} }}")
+    };
+    for code in [
+        "bool w = put(&v) && y; use(v);",
+        "bool w = y && put(&v) && v == 1;",
+        "if (y && put(&v)) { use(v); }",
+        "if (!y || !(put(&v))) { return; } use(v);",
+        "if (!(y && put(&v)) || v == 0) { return; } use(v);",
+        "u8 q = if (y && put(&v)) v else 0;",
+        "while (y && put(&v)) { use(v); }",
+        "while (put(&v) && n < 2) { } use(v);",
+        // Each turn goes through the condition before it leaves.
+        "while (!y || !put(&v)) { if (n == 1) { continue; } } use(v);",
+    ] {
+        ok(&with("mut", code));
+    }
+    let fails = "v is not assigned when not (y && put(&v))";
+    for (code, message) in [
+        ("bool w = y && put(&v); use(v);", fails),
+        ("bool w = y || put(&v); use(v);", "v is not assigned when y || put(&v)"),
+        ("bool w = y && (n == 1 || put(&v)) && v == 1;", "v is not assigned"),
+        ("if (y && put(&v)) { } use(v);", fails),
+        ("if (y && put(&v)) { } else { use(v); }", "v is not assigned"),
+        ("u8 q = if (y && put(&v)) 0 else v;", "v is not assigned"),
+        ("while (y && put(&v)) { } use(v);", fails),
+        ("while (!y || !put(&v)) { if (n == 2) { break; } } use(v);", "v is not assigned"),
+    ] {
+        rejects(&with("mut", code), message);
+    }
+    // An immutable variable is assigned once.
+    ok(&with("", "while (put(&v)) { break; } use(v);"));
+    rejects(&with("", "while (y && put(&v)) { }"), "the loop can assign v again");
+    rejects(&with("", "if (y && put(&v)) { } v = 2;"), "v is already assigned");
+}
+
 /// What literals are made of is asked at each level: it is found once, or this
 /// would never end.
 #[test]

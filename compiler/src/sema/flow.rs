@@ -67,8 +67,6 @@ pub struct Tracked {
 pub struct LoopFlow {
     pub label: Option<String>,
     pub exits: Vec<Flow>,
-    /// `continue` leaves too, through the condition: `while` and `for`.
-    pub continue_exits: bool,
     /// The states of each `continue`: the loop can run again from them.
     pub again: Vec<Flow>,
     /// The number of scopes around it.
@@ -130,6 +128,69 @@ impl Flow {
             }
         }
         Flow { reach, vars, uncertain }
+    }
+
+    /// Merges two states without a condition to tell: the caller's says it.
+    pub fn join(a: Flow, b: Flow) -> Flow {
+        if a.differs(&b) { Flow::merge(vec![(a, None), (b, None)]) } else { b }
+    }
+
+    /// This state after a condition that assigns what `ends` says, on the
+    /// path where it leaves its loop.
+    pub fn then(mut self, ends: &Flow) -> Flow {
+        for (key, state) in &mut self.vars {
+            if let Some(end) = ends.vars.get(key) {
+                state.some |= end.some;
+                state.at = state.at.or(end.at);
+                if end.all && !state.all {
+                    state.all = true;
+                    state.missing.clear();
+                }
+            }
+        }
+        self
+    }
+
+    /// Whether two states are not of the same variables, assigned alike.
+    pub fn differs(&self, other: &Flow) -> bool {
+        let alike =
+            |(key, a): (&VarKey, &VarState)| other.vars.get(key).is_some_and(|b| (a.all, a.some) == (b.all, b.some));
+        self.reach.is_some() != other.reach.is_some()
+            || self.uncertain != other.uncertain
+            || self.vars.len() != other.vars.len()
+            || !self.vars.iter().all(alike)
+    }
+}
+
+impl Checker<'_> {
+    /// Checks a condition, and returns the states where it holds and where it
+    /// does not: `&&` and `||` can leave their second operand out. The caller
+    /// says which state continues.
+    pub fn check_condition(&mut self, e: &Expr) -> (Flow, Flow) {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.check_condition(inner),
+            ExprKind::Unary(UnaryOp::Not, inner) => {
+                let (holds, fails) = self.check_condition(inner);
+                (fails, holds)
+            }
+            ExprKind::Binary(BinaryOp::And, l, r) => {
+                let (goes, skips) = self.check_condition(l);
+                self.flow = goes;
+                let (holds, fails) = self.check_condition(r);
+                (holds, Flow::join(skips, fails))
+            }
+            ExprKind::Binary(BinaryOp::Or, l, r) => {
+                let (skips, goes) = self.check_condition(l);
+                self.flow = goes;
+                let (holds, fails) = self.check_condition(r);
+                (Flow::join(skips, holds), fails)
+            }
+            _ => {
+                self.expect(e, &Ty::Bool);
+                let after = std::mem::take(&mut self.flow);
+                (after.clone(), after)
+            }
+        }
     }
 }
 
@@ -462,12 +523,8 @@ impl Checker<'_> {
                 .rposition(|l| label.is_none() || l.label.as_deref() == label.map(|l| l.name.as_str()));
             if let Some(i) = target {
                 let state = self.flow.clone();
-                if !is_break {
-                    self.loops[i].again.push(state.clone());
-                }
-                if is_break || self.loops[i].continue_exits {
-                    self.loops[i].exits.push(state);
-                }
+                let target = &mut self.loops[i];
+                if is_break { target.exits.push(state) } else { target.again.push(state) }
             }
         }
         let mut loops = self.loops.iter().rev();

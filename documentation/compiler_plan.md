@@ -745,7 +745,10 @@ Then, in order:
      is said of them waits until it is known that none has one. A `comptime for` over
      types runs at compile time too. Found next to it: what one branch of an `if`
      expression assigns counted as assigned after it.
-     Open: `b && put(&v)` counts `v` as assigned after it, also where `b` is false.
+     Then `&&` and `||`, which can leave their second operand out: `b && put(&v)` counted
+     `v` as assigned after it. `Checker::check_condition` gives two states, where a
+     condition holds and where it does not, to `if`, `while` and `if` expressions.
+     Each turn of a `while` goes through its condition too, before it leaves.
    - tests/programs/number_literals compares compile time and runtime.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
    types, and floats last, which replaced `std/soft_float.jack`.

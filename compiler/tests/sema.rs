@@ -482,17 +482,56 @@ fn conversions_across_modules() {
     assert!(wrong.len() == 1 && wrong[0].starts_with("no T.from takes (u16): there are T.from(u8), "), "{wrong:?}");
 }
 
+/// What is made of literals has a type too, however it is written, and one
+/// that is too large is one error.
+#[test]
+fn literals_in_expressions() {
+    let main = |code: &str| {
+        format!(
+            "u8 id(u8 a) {{ return a; }} void g(bool yes, u32 n) {{ mut u8 x = 1; mut u16 w = 1; mut bool b = true; {code} }}"
+        )
+    };
+    for code in [
+        "x = id(u8.from(if (yes) 300 else 1));",
+        "u8 y = u8.from(if (yes) 300 else 1);",
+        "x = id(u8.from(comptime 300));",
+        "x = id([300, 1][0]);",
+        "x = [[1, 300], [2, 3]][n][1];",
+        "x = [300; 4][n];",
+        "x = u8.from([300, 1][n]) catch 9;",
+        "x = u8.from(match (n) { 0 => 300, else => 1 });",
+        "w = u16.from(if (yes) 300 else x);",
+        "w = u16.from(match (n) { 0 => 300, else => x });",
+        "w = u16.from([300, x][n]);",
+        "b = (if (yes) 300 else 1) == x;",
+        "b = [300, 1][0] == x;",
+        "x = x + [300, 1][0];",
+        "comptime u8 y = u8.from(300);",
+        "comptime u8 y = u8.from(if (true) 300 else 1);",
+        "assert(u8.from(300) == 1);",
+    ] {
+        assert_eq!(snippet(&main(code)), ["300 does not fit in u8"], "{code}");
+    }
+    for code in ["comptime u8 a = u8.from(300);", "mut u8 a = 300;", "comptime u8 a = if (true) 300 else 1;"] {
+        assert_eq!(program(&[("main", code)], false), ["300 does not fit in u8"], "{code}");
+    }
+    assert_eq!(snippet(&main("char c = char.from(if (yes) 300 else 65);")), ["300 does not fit in char"]);
+    assert_eq!(program(&[("main", "comptime b8 a = 0x1FF;")], false), ["0x1FF does not fit in 8 bits"]);
+    // The elements of an array have one type.
+    rejects(&main("b = [x, w][1] == x;"), "expected u8, found u16");
+}
+
 /// Nothing drops a result silently (see "Results").
 #[test]
 fn unused_results() {
     let with = |code: &str| {
         format!(
-            "errors E {{ bad }} u8 one() {{ return 1; }} void none() {{ }} u8 may() fails E {{ return 1; }}
+            "errors E {{ bad }} u8 one() {{ return 1; }} void none() {{ }} u8 may() fails E {{ return 1; }} u8[2] two() {{ return [1, 2]; }}
              struct Q {{ u8 v; Q operator +(Q a, Q b) {{ return a; }} }}
              void g(in volatile u32* reg, Q q) {{ mut u8 x = 1; bool b = true; {code} }}"
         )
     };
-    ok(&with("*reg; x; none(); _ = x + 1; _ = q + q; _ = one(); _ = may() catch 0; x += 1;"));
+    ok(&with("*reg; x; q.v; (x); none(); _ = x + 1; _ = q + q; _ = one(); _ = may() catch 0; x += 1;"));
     ok(&with("match (x) { 1 => none(), else => { x = 2; } }"));
     for code in [
         "x == 5;",
@@ -505,6 +544,12 @@ fn unused_results() {
         "one();",
         "may() catch 0;",
         "match (x) { 1 => one(), else => none() }",
+        "match (x) { 1 => match (x) { 1 => one(), else => none() }, else => none() }",
+        "5;",
+        "\"a\";",
+        "[1, 2];",
+        "E.bad;",
+        "two()[0];",
         "defer x == 5;",
     ] {
         let code = code.replace("-x", "-1.5");

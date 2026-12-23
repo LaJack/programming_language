@@ -44,11 +44,15 @@ impl Checker<'_> {
                 }
                 if let Some(init) = init {
                     let ctx = self.decl_ctx(id);
-                    let failures = self.failures.len();
+                    let (failures, errors) = (self.failures.len(), self.diags.len());
                     self.in_ctx(ctx, |c| {
                         c.expect(init, &ty);
                     });
                     self.flush_failures(failures);
+                    // One mistake is one error.
+                    if self.diags.len() > errors {
+                        return;
+                    }
                     // A global's initializer is evaluated at compile time.
                     if let Some(value) = self.global_value(id) {
                         self.record_value(decl.span, &ty, &value);

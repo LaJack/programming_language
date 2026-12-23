@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::declared::Declared;
-use super::literals::{is_comparison, is_literalish};
+use super::literals::is_comparison;
 use super::resolve::{int_value, same};
 use super::ty::{self, Access, Const, Signature, Ty, TypeId};
 use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
@@ -419,7 +419,7 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Call(callee, args) => self.check_call(e, callee, args, expected),
-            ExprKind::Index(base, index) => self.check_index(base, index),
+            ExprKind::Index(base, index) => self.check_index(base, index, expected),
             ExprKind::Slice(base, low, high) => self.check_slice(base, low.as_deref(), high.as_deref()),
             ExprKind::SliceType(inner) => match self.check_expr(inner, None) {
                 Val::Type(t) => Val::Type(Ty::slice(t, Access::ReadWrite)),
@@ -553,7 +553,15 @@ impl Checker<'_> {
                         self.expect(otherwise, &t);
                         value(t)
                     }
-                    None => value(self.value_of(otherwise, None).ty),
+                    None => {
+                        let b = self.value_of(otherwise, None).ty;
+                        // The first one takes its type.
+                        if matches!(a.ty, Ty::IntLiteral | Ty::FloatLiteral) && !matches!(b, Ty::IntLiteral | Ty::Never)
+                        {
+                            self.expect(then, &b);
+                        }
+                        value(if b == Ty::Never { a.ty } else { b })
+                    }
                 }
             }
             ExprKind::Match(m) => value(self.check_match(m, expected, false)),
@@ -1410,7 +1418,9 @@ impl Checker<'_> {
             Builtin::Assert => {
                 if let Some(arg) = one(self, "assert") {
                     let outer = std::mem::replace(&mut self.in_assertion, true);
+                    let before = self.diags.len();
                     self.expect(&arg, &Ty::Bool);
+                    let mistaken = self.diags.len() > before;
                     self.check_assertion_effects(&arg);
                     // A condition known at compile time is checked now; at
                     // module level, it must be known.
@@ -1431,7 +1441,7 @@ impl Checker<'_> {
                     } else {
                         self.fold(&arg, Some(&Ty::Bool))
                     };
-                    if value == Const::Bool(false) {
+                    if value == Const::Bool(false) && !mistaken {
                         self.error(arg.span, "the assertion is false");
                     }
                     self.in_assertion = outer;
@@ -1519,12 +1529,13 @@ impl Checker<'_> {
                     if matches!(target, Ty::Slice(_) | Ty::Str) {
                         self.check_viewed(&arg, &source);
                     }
-                    // A literal is a character by its code.
-                    if (&target, &source.ty) == (&Ty::Char, &Ty::IntLiteral)
-                        && let Const::Int(n) = self.fold(&arg, None)
-                        && !(0..=255).contains(&n)
-                    {
-                        self.error(arg.span, format!("{n} does not fit in char"));
+                    // A literal is a character by its code, a u8.
+                    if (&target, &source.ty) == (&Ty::Char, &Ty::IntLiteral) {
+                        let errors = self.diags.len();
+                        self.value_of(&arg, Some(&Ty::Int { signed: false, bits: 8 }));
+                        for diag in &mut self.diags[errors..] {
+                            diag.message = diag.message.replace("does not fit in u8", "does not fit in char");
+                        }
                     }
                     self.check_conversion(&target, &source.ty, arg.span);
                     self.check_reinterpretation(&target, &source.ty, &arg, e.span);
@@ -2213,8 +2224,9 @@ impl Checker<'_> {
 
     // --------------------------------------------------- indexing, slicing
 
-    fn check_index(&mut self, base: &Expr, index: &Expr) -> Val {
-        let mut b = self.check_expr(base, None);
+    fn check_index(&mut self, base: &Expr, index: &Expr, expected: Option<&Ty>) -> Val {
+        let array = self.array_read(base, expected);
+        let mut b = self.check_expr(base, array.as_ref());
         if let Val::Const(ty, c) = b {
             if let Const::List(items) = &c {
                 self.value_of(index, Some(&Ty::usize()));
@@ -2425,17 +2437,14 @@ impl Checker<'_> {
             Some(Ty::Slice(p)) => Some(p.to.clone()),
             _ => None,
         };
-        let mut first = None;
-        for element in elements {
-            let v = self.value_of(element, element_expected.as_ref().or(first.as_ref()));
-            if first.is_none() {
-                first = Some(v.ty);
+        if let Some(of) = element_expected.or_else(|| self.shared_type(elements)) {
+            for element in elements {
+                self.expect(element, &of);
             }
+            let ty = Ty::Array(Rc::new(of), elements.len() as u64);
+            return Val::Value(Value { ty, place: Some(false) });
         }
-        match first {
-            Some(t) => Val::Value(Value { ty: Ty::Array(Rc::new(t), elements.len() as u64), place: Some(false) }),
-            None => Val::Value(Value::of(expected.cloned().unwrap_or(Ty::Unknown))),
-        }
+        Val::Value(Value::of(expected.cloned().unwrap_or(Ty::Unknown)))
     }
 
     // ----------------------------------------------------------- operators
@@ -2594,7 +2603,7 @@ impl Checker<'_> {
     /// The type both operands share: a literal takes the type of the other
     /// operand, or the expected type.
     fn operands(&mut self, l: &Expr, r: &Expr, expected: Option<&Ty>) -> (Value, Value) {
-        if is_literalish(l) && !is_literalish(r) {
+        if self.is_literal(l) && !self.is_literal(r) {
             let b = self.value_of(r, expected);
             let a = self.value_of(l, Some(&b.ty));
             (a, b)

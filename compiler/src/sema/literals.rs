@@ -36,11 +36,74 @@ pub fn is_literalish(e: &Expr) -> bool {
     }
 }
 
+/// An expression that can be made of literals without being written as one:
+/// `if (b) 1 else 2`, `comptime 1`, `[1, 2][n]`.
+fn hides_literals(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Paren(inner) | ExprKind::Unary(UnaryOp::Negate, inner) => hides_literals(inner),
+        ExprKind::Binary(_, l, r) => (hides_literals(l) || is_literalish(l)) && (hides_literals(r) || is_literalish(r)),
+        ExprKind::Index(base, _) => literal_array(base),
+        ExprKind::If { .. } | ExprKind::Match(_) | ExprKind::Comptime(_) => true,
+        _ => false,
+    }
+}
+
+/// An array literal, or an element of one.
+fn literal_array(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Paren(inner) | ExprKind::Index(inner, _) => literal_array(inner),
+        ExprKind::ArrayLiteral(_) | ExprKind::Repeat(..) => true,
+        _ => false,
+    }
+}
+
+fn is_literal_type(ty: &Ty) -> bool {
+    matches!(ty, Ty::IntLiteral | Ty::FloatLiteral)
+}
+
 pub fn is_comparison(op: BinaryOp) -> bool {
     matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge)
 }
 
 impl Checker<'_> {
+    /// Whether an expression has no type but the one its context gives,
+    /// because it is made of literals.
+    pub fn is_literal(&mut self, e: &Expr) -> bool {
+        is_literalish(e) || hides_literals(e) && is_literal_type(&self.aside(|c| c.value_of(e, None)).ty)
+    }
+
+    /// The type an array literal takes, when an element of it is read where a
+    /// type is expected: a `u8[2]` in `u8 x = [1, 2][n];`.
+    pub fn array_read(&mut self, base: &Expr, expected: Option<&Ty>) -> Option<Ty> {
+        let expected = expected?;
+        if !literal_array(base) {
+            return None;
+        }
+        fn item(ty: &Ty) -> &Ty {
+            if let Ty::Array(of, _) = ty { item(of) } else { ty }
+        }
+        let takes = matches!(item(expected), Ty::Int { .. } | Ty::Bits(_) | Ty::Float { .. } | Ty::Named(_));
+        match self.aside(|c| c.value_of(base, None)).ty {
+            ty @ Ty::Array(_, n) if takes && is_literal_type(item(&ty)) => Some(Ty::Array(expected.clone().into(), n)),
+            _ => None,
+        }
+    }
+
+    /// The type that the elements of an array literal share, when nothing
+    /// expects one: that of the first element that has one.
+    pub fn shared_type(&mut self, elements: &[Expr]) -> Option<Ty> {
+        let mut shared = None;
+        for element in elements {
+            let ty = self.aside(|c| c.value_of(element, None)).ty;
+            match (&shared, &ty) {
+                (_, Ty::IntLiteral | Ty::Unknown | Ty::Never) if shared.is_some() => {}
+                (_, Ty::IntLiteral | Ty::FloatLiteral) => shared = Some(ty),
+                _ => return Some(ty),
+            }
+        }
+        shared
+    }
+
     /// The `from(str)` that a type declares.
     pub fn from_str_of(&mut self, id: TypeId) -> Option<DeclId> {
         if !matches!(self.types[id].kind, TypeKind::Struct | TypeKind::Union) {

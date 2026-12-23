@@ -726,8 +726,13 @@ Then, in order:
    - From the review (2026-12-23): `T.from` of a number literal is that literal with
      the type `T`, everywhere: `f(u8.from(300))` passed 44. A `catch` on it is an error.
      A private `from` of another module does not count when one is chosen.
+     What is made of literals without being written as one (`if (b) 300 else 1`,
+     `comptime 300`, `[300, 1][n]`, an arm of a `match`) is checked in the same way, and
+     takes the type of the operand, arm or element that it meets: `Checker::is_literal`.
+     tests/programs/literals has them at runtime.
      The result of an operator cannot be dropped, like that of a call: `x == 5;` is an
      error, also in an arm of a `match`, or with a `catch`. A plain read is allowed.
+     A `match` that is an arm of a statement is a statement: the parser says so.
    - tests/programs/number_literals compares compile time and runtime.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
    types, and floats last, which replaced `std/soft_float.jack`.

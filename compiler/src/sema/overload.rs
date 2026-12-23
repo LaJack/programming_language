@@ -157,7 +157,7 @@ impl Checker<'_> {
     }
 
     /// Runs `f` without a trace: what it checks is checked again.
-    fn aside<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+    pub fn aside<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         let (saved, failures, flow) = (self.diags.len(), self.failures.len(), self.flow.clone());
         let (receiver, calling) = (self.receiver.take(), std::mem::take(&mut self.calling));
         self.quiet += 1;
@@ -260,8 +260,7 @@ impl Checker<'_> {
             Val::Builtin(Builtin::From(Ty::Named(id))) => self.declared_from(id, args, span),
             // The literal has the type itself, as where it initializes one.
             Val::Builtin(Builtin::From(to))
-                if matches!(to, Ty::Int { .. } | Ty::Float { .. })
-                    && matches!(args, [arg] if super::literals::is_literalish(arg)) =>
+                if matches!(to, Ty::Int { .. } | Ty::Float { .. }) && matches!(args, [arg] if self.is_literal(arg)) =>
             {
                 Val::Builtin(Builtin::Literal(to))
             }

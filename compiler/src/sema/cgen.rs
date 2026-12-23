@@ -2799,6 +2799,16 @@ impl Checker<'_> {
                 let member = self.plain_member(e)?;
                 self.gen_expr(g, &member, expected)
             }
+            ExprKind::Index(base, index) if let Some(array @ Ty::Array(..)) = self.array_read(base, expected) => {
+                let Ty::Array(of, n) = &array else { unreachable!() };
+                let i = self.gen_expr(g, index, Some(&Ty::usize()))?;
+                let value = self.gen_expr(g, base, Some(&array))?;
+                let base = Base::Mem(self.hold(g, &value, &array, base.span)?);
+                let align = self.align_of(&array);
+                let whole = Place { align, base, ty: array.clone(), sub: None, volatile: false, big: false };
+                let place = self.element_place(g, &whole, of, *n, &i, e.span)?;
+                self.load_place(g, &place, e.span)
+            }
             ExprKind::Name(_) | ExprKind::Member(..) | ExprKind::Index(..) => self.gen_read(g, e),
             ExprKind::Call(callee, args) => {
                 let code = self.gen_call(g, e, callee, args, expected)?;

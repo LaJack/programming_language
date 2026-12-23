@@ -518,7 +518,7 @@ impl Checker<'_> {
                 self.val_to_tv(val)
             }
             ExprKind::Call(callee, args) => self.eval_call(e, callee, args, expected, mode),
-            ExprKind::Index(base, index) => self.eval_index(e, base, index, mode),
+            ExprKind::Index(base, index) => self.eval_index(e, base, index, expected, mode),
             ExprKind::StructLiteral { ty, base, entries, elided } => {
                 self.eval_struct_literal(ty, base.as_deref(), entries, *elided, mode)
             }
@@ -526,6 +526,10 @@ impl Checker<'_> {
                 let element = match expected {
                     Some(Ty::Array(of, _)) => Some((**of).clone()),
                     Some(Ty::Slice(p)) => Some(p.to.clone()),
+                    // Literals first, which take the type of the others.
+                    _ if elements.first().is_some_and(is_literalish) && !elements.iter().all(is_literalish) => {
+                        self.shared_type(elements)
+                    }
                     _ => None,
                 };
                 let mut values = Vec::new();
@@ -841,8 +845,9 @@ impl Checker<'_> {
         Ok(Tv::new(value, of))
     }
 
-    fn eval_index(&mut self, e: &Expr, base: &Expr, index: &Expr, mode: Mode) -> R<Tv> {
-        let b = self.eval(base, None, mode)?;
+    fn eval_index(&mut self, e: &Expr, base: &Expr, index: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        let array = self.array_read(base, expected);
+        let b = self.eval(base, array.as_ref(), mode)?;
         if let Const::Type(_) = b.value {
             let val = self.quiet_check(e, None);
             return self.val_to_tv(val);

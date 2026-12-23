@@ -1,0 +1,51 @@
+// What is made of literals takes the type of what it meets, also through an
+// `if`, a `match` or an element of an array.
+import host;
+import std.io;
+
+void stdout_write(in b8[] bytes) { host.write_bytes(bytes); }
+
+enum Kind { a, b }
+
+struct Length {
+    usize n;
+    Length from(str text) { return Length { n = text.length }; }
+}
+
+mut bool yes = true;
+mut u32 n = 0;
+mut u8 x = 5;
+mut Kind outer = Kind.a;
+mut Kind inner = Kind.a;
+
+void show(u8 a) { io.stdout.print(f"u8 {a}\n"); }
+void show(bool a) { io.stdout.print(f"bool {a}\n"); }
+void hello() { io.stdout.print("hello\n"); }
+
+never main() {
+    u8 first = [200, 1][n];
+    i64 second = [-3, 1][n];
+    f32 third = [[1, 2.5], [3, 4]][n][1];
+    io.stdout.print(f"{first} {second} {third}\n");
+    u16 a = u16.from(if (yes) 300 else 1);
+    i8 b = i8.from(match (n) { 0 => -5, else => 1 });
+    char c = char.from(if (yes) 65 else 66);
+    f32 d = f32.from(match (n) { 0 => 1.5, else => 2 });
+    io.stdout.print(f"{a} {b} {c} {d}\n");
+    // The literals come before what gives them their type.
+    io.stdout.print(f"{if (yes) 3 else x} {match (n) { 0 => 4, else => x }} {[6, x][n]} {[3, 4][n] + x}\n");
+    show(if (yes) 1 else 2);
+    show(match (n) { 0 => 7, else => 8 });
+    Length e = [1, 22][n];
+    Length f = match (n) { 0 => 333, else => 1 };
+    io.stdout.print(f"{e.n} {f.n}\n");
+    // A match in an arm of a statement is a statement.
+    match (outer) {
+        Kind.a => match (inner) {
+            Kind.a => hello(),
+            Kind.b => {},
+        },
+        Kind.b => {},
+    }
+    host.exit(0);
+}

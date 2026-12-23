@@ -94,8 +94,17 @@ impl Checker<'_> {
                     }
                     let mut known = None;
                     if let Some(init) = init {
+                        let errors = self.diags.len();
                         self.expect(init, &t);
-                        let v = if comptime { self.comptime_init(Some(init), &t) } else { self.fold(init, Some(&t)) };
+                        // One mistake is one error.
+                        let mistaken = self.diags.len() > errors;
+                        let v = if mistaken {
+                            Const::Unknown
+                        } else if comptime {
+                            self.comptime_init(Some(init), &t)
+                        } else {
+                            self.fold(init, Some(&t))
+                        };
                         self.record_value(decl.span, &t, &v);
                         known = Some(v);
                     }
@@ -449,13 +458,26 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether an expression only reads a place: a variable, a field, an
+    /// element, or what a pointer points to.
+    fn is_read(&mut self, e: &ast::Expr) -> bool {
+        match &e.kind {
+            ast::ExprKind::Name(_) | ast::ExprKind::Unary(ast::UnaryOp::Deref, _) => true,
+            ast::ExprKind::Paren(inner) => self.is_read(inner),
+            ast::ExprKind::Member(base, _) | ast::ExprKind::NamedMember(base, _) | ast::ExprKind::Index(base, _) => {
+                self.is_read(base) && !matches!(self.val_of(base), super::expr::Val::Type(_))
+            }
+            _ => false,
+        }
+    }
+
     /// Checks an expression whose value nothing uses. Reading a place is
     /// allowed: it can be a register.
     fn check_unused(&mut self, e: &ast::Expr) -> super::expr::Value {
         let errors = self.diags.len();
         let v = self.value_of(e, None);
         if !matches!(v.ty, Ty::Void | Ty::Never | Ty::Unknown | Ty::Param(_))
-            && has_result(e)
+            && !self.is_read(e)
             && self.diags.len() == errors
         {
             self.error(e.span, "the result is not used: use it, or discard it with `_ =`");
@@ -489,6 +511,9 @@ impl Checker<'_> {
         let before = self.flow.clone();
         let mut paths = Vec::new();
         let mut result = expected.cloned().filter(|t| !matches!(t, Ty::IntLiteral));
+        // The type of the arms that are literals, and the first of these arms.
+        let mut literals: Option<Ty> = None;
+        let mut untyped = Vec::new();
         for (index, arm) in m.arms.iter().enumerate() {
             self.ctx.scopes.push(HashMap::new());
             self.flow = before.clone();
@@ -515,9 +540,15 @@ impl Checker<'_> {
                         _ if statement => self.check_unused(e),
                         _ => self.value_of(e, None),
                     };
-                    if result.is_none() && !statement && !matches!(v.ty, Ty::Never | Ty::IntLiteral | Ty::FloatLiteral)
-                    {
-                        result = Some(v.ty);
+                    if result.is_none() && !statement {
+                        match v.ty {
+                            Ty::Never => {}
+                            Ty::IntLiteral | Ty::FloatLiteral => {
+                                untyped.push(index);
+                                literals = literals.filter(|t| *t == Ty::FloatLiteral).or(Some(v.ty));
+                            }
+                            ty => result = Some(ty),
+                        }
                     }
                 }
                 ArmBody::Block(block) => self.check_block(block),
@@ -547,6 +578,25 @@ impl Checker<'_> {
             paths.push((std::mem::take(&mut self.flow), Some(shown)));
             self.pop_scope();
         }
+        // The literals take the type of an arm after them.
+        if let Some(ty) = result.clone()
+            && !untyped.is_empty()
+        {
+            for index in untyped {
+                self.ctx.scopes.push(HashMap::new());
+                self.flow = before.clone();
+                self.aside(|c| {
+                    for pattern in &m.arms[index].patterns {
+                        c.check_pattern(pattern, &scrutinee.ty);
+                    }
+                });
+                if let ArmBody::Expr(e) = &m.arms[index].body {
+                    self.expect(e, &ty);
+                }
+                self.pop_scope();
+            }
+        }
+        let result = result.or(literals);
         let exhaustive = self.check_coverage(m, &scrutinee.ty, caught) || taken.is_some();
         if !exhaustive {
             paths.push((before, Some("no arm matches".into())));
@@ -1070,20 +1120,6 @@ fn pattern_text(pattern: &Pattern) -> String {
             format!("{}{op}{}", end(low), end(high))
         }
         Pattern::Binding { member, .. } => render(member),
-    }
-}
-
-/// Whether an expression is the result of a call or of an operator.
-fn has_result(e: &ast::Expr) -> bool {
-    match &e.kind {
-        ast::ExprKind::Call(..) | ast::ExprKind::Binary(..) => true,
-        ast::ExprKind::Unary(op, _) => *op != ast::UnaryOp::Deref,
-        ast::ExprKind::Try(inner)
-        | ast::ExprKind::Paren(inner)
-        | ast::ExprKind::Comptime(inner)
-        | ast::ExprKind::Catch { expr: inner, .. } => has_result(inner),
-        ast::ExprKind::If { then, otherwise, .. } => has_result(then) || has_result(otherwise),
-        _ => false,
     }
 }
 

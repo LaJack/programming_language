@@ -96,6 +96,21 @@ fn check_module_items(items: &[Stmt], diags: &mut Vec<Diagnostic>) {
     }
 }
 
+/// A `match` that is an arm of a statement is one too: `K.a => match (j) {...}`
+/// is `K.a => { match (j) {...} }`.
+fn match_statement(mut m: Match) -> Match {
+    for arm in &mut m.arms {
+        arm.body = match std::mem::replace(&mut arm.body, ArmBody::Return(None)) {
+            ArmBody::Expr(Expr { kind: ExprKind::Match(inner), span }) => {
+                let inner = Stmt { kind: StmtKind::Match(match_statement(*inner)), span };
+                ArmBody::Block(Block { items: vec![inner], span })
+            }
+            body => body,
+        };
+    }
+    m
+}
+
 /// Rejects what the `comptime` blocks of a type's body, and a `comptime for`
 /// at module level, cannot declare: anything but functions.
 fn check_functions_only(item: &Stmt, diags: &mut Vec<Diagnostic>) {
@@ -544,7 +559,7 @@ impl<'a> Parser<'a> {
             Tok::Kw("match") => {
                 let m = self.match_expr(false)?;
                 self.no_semicolon();
-                StmtKind::Match(m)
+                StmtKind::Match(match_statement(m))
             }
             Tok::Kw("critical") => {
                 self.advance();
@@ -596,7 +611,7 @@ impl<'a> Parser<'a> {
                 self.advance();
                 let m = self.match_expr(true)?;
                 self.no_semicolon();
-                StmtKind::Match(m)
+                StmtKind::Match(match_statement(m))
             }
             Tok::Ident(_) if self.peek_is_p(1, ":") => {
                 let label = self.ident()?;

@@ -9,6 +9,11 @@ bool less = x < y;  // error: comparisons need the same type too
 u8 next = x + 1;    // a u8 addition
 u8 far = x + 300;   // error: 300 does not fit in u8
 
+// Where nothing gives a type, integer and floating-point literals do not mix
+f32 sum = 1.5 + 2;                    // ok: both are f32
+std.io.stdout.print(f"{1.5 + 2}");    // error: a floating-point literal and an integer literal are different types
+std.io.stdout.print(f"{1.5 + 2.0}");  // ok
+
 // Integer literals are decimal, hexadecimal or binary, with _ separators
 u32 million = 1_000_000;
 u32 mask = 0xFFFF_0000;

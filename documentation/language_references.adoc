@@ -1123,8 +1123,11 @@ include::{ex}/arithmetic/division.jack[]
 Both operands of a binary operator have the same type, comparisons included,
 except the amount of a shift (see below). There is no integer promotion: `u8 +
 u8` is a `u8`. A literal takes the type of the other operand, or the declared
-type, and must fit in it. Integer literals are decimal, hexadecimal or binary,
-with `_` separators.
+type, and must fit in it. Where nothing gives a type, an integer literal and a
+floating-point literal are of different types: `1.5 + 2` is an error in
+`f"{1.5 + 2}"`, and so are `if (b) 1.5 else 2`, the arms of a `match` and
+`[1.5, 2][i]`. Integer literals are decimal, hexadecimal or binary, with `_`
+separators.
 
 Integers have no bitwise operators: masks and flags are bits, and converting
 between the two is free. Shifts on integers are arithmetic: `x << n` multiplies

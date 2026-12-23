@@ -133,6 +133,40 @@ public builtin struct bits(comptime usize N) {
     }
 }
 
+// Floating point, as IEEE 754: E exponent bits, M mantissa bits and a sign.
+// Every operation rounds to nearest, ties to even
+public builtin struct float(comptime usize E, comptime usize M) {
+    assert(E >= 2 && E <= 11 && M >= 1 && M <= 52);
+
+    public builtin float operator +(float a, float b);
+    public builtin float operator -(float a, float b);
+    public builtin float operator -(float a);
+    public builtin float operator *(float a, float b);
+    // By zero, an infinity, or NaN for 0 / 0
+    public builtin float operator /(float a, float b);
+    // NaN is not equal to itself, nor less than anything
+    public builtin bool operator ==(float a, float b);
+    public builtin bool operator <(float a, float b);
+    public builtin bool operator <=(float a, float b);
+
+    public builtin float from(float x);
+    // The nearest value: one that is too large becomes an infinity
+    comptime for (type T : [u8, u16, u32, u64, i8, i16, i32, i64, char]) {
+        public builtin float from(T x);
+    }
+    comptime if (E != 5 || M != 10) {
+        public builtin float from(f16 x);
+    }
+    comptime if (E != 8 || M != 23) {
+        public builtin float from(f32 x);
+    }
+    comptime if (E != 11 || M != 52) {
+        public builtin float from(f64 x);
+    }
+    // The same bits
+    public builtin float from(bits(1 + E + M) x);
+}
+
 public builtin struct bool {
     public builtin bool operator ==(bool a, bool b);
 

@@ -779,7 +779,14 @@ Then, in order:
        the `length` of a `string(N)`.
      - Now supported: `str.from` of an array, viewed where it is as by `T[].from`;
        `str.equals(a, b)`; `equals` through a pointer.
-   - `float`: to do, to decide first: `std/soft_float.jack` would move into it.
+   - `float`: **declared** (2026-12-23), in the same file, with nothing changed in how it
+     is computed. A type cannot list every other format, so the conversions between
+     `float(8, 7)` and `float(4, 3)`, or an integer, are the language's: only those from
+     `f16`, `f32` and `f64` are declared.
+     - The same C for the 36 test programs, and the same check time.
+     - Now errors, where nothing was said: an enum from a float, and a union from or to
+       one. `f32 has no Rem` is now `f32 has no operator %`.
+     - To do: `std/soft_float.jack` moves into the type.
 
 Step 9 is kept only if nothing gets worse. Otherwise, the declarations can stay as
 documentation, with a test that they agree with the compiler, or the reference goes

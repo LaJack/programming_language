@@ -892,6 +892,35 @@ fn conversions_of_members_and_addresses() {
     rejects(&with("bool a = bool.from(p);"), "u32* does not convert to bool");
 }
 
+/// What `float(E, M)` has, as `std/types.jack` declares.
+#[test]
+fn operators_and_conversions_of_floats() {
+    let with = |code: &str| {
+        format!(
+            "enum E : b16 {{ a = 0x1, b = 0x2 }} union U {{ u16 a; b16 b; }} E e = E.b; U u = U.a(1); \
+             f32 x = 1.5; f64 y = 2.5; float(8, 7) z = 0.5; {code}"
+        )
+    };
+    ok(&with("f32 a = -x * x / x - x + 1.0; bool b = x < 2.0 && x >= a && x != a; f32 c = f32.from(x);"));
+    ok(&with(
+        "f32 a = f32.from(y); f32 b = f32.from(z); f64 c = f64.from(x); f32 d = f32.from('a'); f32 f = f32.from(3);",
+    ));
+    ok(&with("float(8, 7) a = float(8, 7).from(z); float(4, 3) b = float(4, 3).from(z); b16 c = b16.from(z);"));
+    ok(&with("u8 a = u8.from(z) catch 0; float(8, 7) b = float(8, 7).from(a);"));
+    rejects(&with("f32 a = x % x;"), "f32 has no operator %");
+    rejects(&with("f32 a = x +% 1.0;"), "f32 has no operator +%");
+    rejects(&with("float(8, 7) a = z & z;"), "float(8, 7) has no operator &");
+    rejects(&with("f32 a = ~x;"), "f32 has no operator ~");
+    rejects(&with("f32 a = f32.from(true);"), "bool does not convert to f32");
+    rejects(&with("b16 a = 0x1; f32 b = f32.from(a);"), "b16 and f32 have different widths");
+    rejects(&with("f16 a = 1.5; f16 b = f16.from(e);"), "E does not convert to f16: go through b16, its backing type");
+    rejects(&with("f16 a = 1.5; E b = E.from(a) catch E.a;"), "f16 does not convert to E");
+    rejects(&with("f16 a = f16.from(u);"), "U does not convert to f16");
+    rejects(&with("f16 a = 1.5; U b = U.from(a);"), "f16 does not convert to U");
+    rejects(&with("f32 a = f32.from(y) catch 1.0;"), "f32.from cannot fail here");
+    rejects(&with("f32 a = f32.from(z) catch 1.0;"), "f32.from cannot fail here");
+}
+
 /// The functions of `char` are ordinary functions of a type.
 #[test]
 fn functions_of_char() {
@@ -941,6 +970,8 @@ fn conversions_of_text() {
 #[test]
 fn one_error_for_a_conversion() {
     assert_eq!(snippet("str a = \"b\"; b8 b = b8.from(a) catch 0x1;"), ["str does not convert to b8"]);
+    assert_eq!(snippet("b8 a = 0x1; f32 b = f32.from(a) catch 1.0;"), ["b8 and f32 have different widths"]);
+    assert_eq!(snippet("f32 a = 1.0; char b = char.from(a) catch 'b';"), ["f32 does not convert to char"]);
     assert_eq!(snippet("b8 a = 0x1; str b = str.truncate(a);"), ["truncate gives an integer, not str"]);
     assert_eq!(snippet("f32 a = 1.0; b8 b = b8.truncate(a);"), ["truncate gives an integer, not b8"]);
 }

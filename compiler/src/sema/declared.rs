@@ -46,10 +46,11 @@ impl Checker<'_> {
         if !decl.qualifiers.builtin {
             return None;
         }
-        let width = match self.types[current].args.first() {
-            Some((_, Const::Int(width))) => Some(*width as u64),
+        let argument = |i: usize| match self.types[current].args.get(i) {
+            Some((_, Const::Int(n))) => Some(*n as u64),
             _ => None,
         };
+        let width = argument(0);
         let bits = width.map(|w| w as u32);
         Some(match (super::decl_name(decl)?.name.as_str(), bits) {
             ("str", _) => Ty::Str,
@@ -59,13 +60,15 @@ impl Checker<'_> {
             ("uint", Some(bits)) => Ty::Int { signed: false, bits },
             ("int", Some(bits)) => Ty::Int { signed: true, bits },
             ("bits", Some(bits)) => Ty::Bits(bits),
+            ("float", Some(exponent)) => Ty::Float { exponent, mantissa: argument(1)? as u32 },
             _ => Ty::Unknown,
         })
     }
 
-    /// The declaration of a type that `std/types.jack` declares, and its width.
-    fn declaration_of(&self, ty: &Ty) -> Option<(DeclId, Option<u64>)> {
-        let (name, width) = match ty {
+    /// The declaration of a type that `std/types.jack` declares, and its
+    /// arguments, such as its width.
+    fn declaration_of(&self, ty: &Ty) -> Option<(DeclId, [Option<u64>; 2])> {
+        let (name, first) = match ty {
             Ty::Int { signed: false, bits } => ("uint", Some(*bits as u64)),
             Ty::Int { signed: true, bits } => ("int", Some(*bits as u64)),
             Ty::Bits(bits) => ("bits", Some(*bits as u64)),
@@ -73,16 +76,18 @@ impl Checker<'_> {
             Ty::Char => ("char", None),
             Ty::Str => ("str", None),
             Ty::StringN(capacity) => ("string", Some(*capacity)),
+            Ty::Float { exponent, .. } => ("float", Some(*exponent as u64)),
             _ => return None,
         };
-        Some((self.builtin_declaration(name)?, width))
+        let second = if let Ty::Float { mantissa, .. } = ty { Some(*mantissa as u64) } else { None };
+        Some((self.builtin_declaration(name)?, [first, second]))
     }
 
-    /// The declaration of a built-in type for its width: what the functions of
+    /// The declaration of a built-in type for its arguments: what the functions of
     /// its body are functions of.
     pub fn declared_type(&mut self, ty: &Ty) -> Option<TypeId> {
-        let (owner, width) = self.declaration_of(ty)?;
-        Some(self.instantiate(owner, width.map(|width| Const::Int(width as i128)).into_iter().collect()))
+        let (owner, args) = self.declaration_of(ty)?;
+        Some(self.instantiate(owner, args.into_iter().flatten().map(|n| Const::Int(n as i128)).collect()))
     }
 
     /// A function of a built-in type, such as `char.is_digit`, other than its

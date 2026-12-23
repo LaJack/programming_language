@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use jackc::build::run_host_built;
 use jackc::sema::SourceFile;
-use jackc::sema::ty::Build;
+use jackc::sema::ty::{Build, format_bits};
 
 const DECLARATIONS: &str = include_str!("../std/types.jack");
 
@@ -279,6 +279,66 @@ fn booleans_and_characters() {
     cases.run();
 }
 
+/// The formats of the processor, compared by their bits: it computes what is
+/// expected too.
+#[test]
+fn floats() {
+    if !has_clang() {
+        return;
+    }
+    let mut cases = Cases::default();
+    for (width, e, m) in [(16, 5, 10), (32, 8, 23), (64, 11, 52)] {
+        let (name, raw) = (format!("f{width}"), format!("b{width}"));
+        // Rounded once: an f64 has more than twice the bits of the others.
+        let shown = |x: f64| pattern(format_bits(x, e, m));
+        let given = [0.0, 0.75, -2.5, 7.5, 1000.0];
+        let mut each = |to: &str, code: &str, result: &dyn Fn(f64) -> String| {
+            cases.add(to, &name, code, &given.map(|x| (format!("{x:?}"), result(x))));
+        };
+        each(&raw, &format!("{raw}.from(x + 7.5)"), &|x| shown(x + 7.5));
+        each(&raw, &format!("{raw}.from(x - 7.5)"), &|x| shown(x - 7.5));
+        each(&raw, &format!("{raw}.from(x * 7.5)"), &|x| shown(x * 7.5));
+        each(&raw, &format!("{raw}.from(x / 7.0)"), &|x| shown(x / 7.0));
+        each(&raw, &format!("{raw}.from(1.0 / (x - 7.5))"), &|x| shown(1.0 / (x - 7.5)));
+        each(&raw, &format!("{raw}.from(-x)"), &|x| shown(-x));
+        each("bool", "x == 7.5", &|x| (x == 7.5).to_string());
+        each("bool", "x != 7.5", &|x| (x != 7.5).to_string());
+        each("bool", "x < 7.5", &|x| (x < 7.5).to_string());
+        each("bool", "x <= 7.5", &|x| (x <= 7.5).to_string());
+        each("bool", "x > 7.5", &|x| (x > 7.5).to_string());
+        each("bool", "x >= 7.5", &|x| (x >= 7.5).to_string());
+        // 0 / 0 is not equal to itself.
+        each("bool", "x / 0.0 == x / 0.0", &|x| (x != 0.0).to_string());
+        each("bool", "x / 0.0 <= x / 0.0", &|x| (x != 0.0).to_string());
+        for to in ["f16", "f32", "f64"] {
+            each(&raw, &format!("{raw}.from({name}.from({to}.from(x)))"), &shown);
+        }
+        each(&raw, &format!("{raw}.from({name}.from({raw}.from(x)))"), &shown);
+        for source in Int::all() {
+            let values = [source.low(), source.high(), 0, 77, source.high() / 3];
+            let values = values.map(|x| (x.to_string(), pattern(rounded(x, width))));
+            cases.add(&raw, &source.name(), &format!("{raw}.from({name}.from(x))"), &values);
+        }
+        cases.add(&raw, "char", &format!("{raw}.from({name}.from(x))"), &[("'a'".into(), shown(97.0))]);
+        // From the widest: too large, too small, and halfway.
+        let values = [1e300, -1e300, 1e-300, 1.0 + 0.5f64.powi(24), 1.0009765625 / 3.0];
+        let nearest = |x: f64| if width == 32 { (x as f32).to_bits() as u64 } else { format_bits(x, e, m) };
+        let values = values.map(|x| (format!("{x:?}"), pattern(nearest(x))));
+        cases.add(&raw, "f64", &format!("{raw}.from({name}.from(x))"), &values);
+    }
+    cases.run();
+}
+
+/// The bits of the float nearest to an integer.
+fn rounded(x: i128, width: u32) -> u64 {
+    match width {
+        // An integer that an f64 rounds is too large for an f16.
+        16 => format_bits(x as f64, 5, 10),
+        32 => (x as f32).to_bits() as u64,
+        _ => (x as f64).to_bits(),
+    }
+}
+
 /// Text as `str` and in a `string(N)`: each value is a text and what it gives.
 #[test]
 fn text() {
@@ -316,10 +376,11 @@ type Shape = (&'static str, &'static [&'static str], &'static [&'static str], &'
 #[test]
 fn shapes() {
     const NUMBERS: &[&str] = &["+", "-", "*", "/", "%", "+%", "-%", "*%"];
-    let types: [Shape; 7] = [
+    let types: [Shape; 8] = [
         ("uint", NUMBERS, &["==", "<", "<="], &[]),
         ("int", NUMBERS, &["==", "<", "<="], &["-"]),
         ("bits", &["&", "|", "^"], &["=="], &["~"]),
+        ("float", &["+", "-", "*", "/"], &["==", "<", "<="], &["-"]),
         ("bool", &[], &["=="], &[]),
         ("char", &[], &["==", "<", "<="], &[]),
         ("str", &[], &[], &[]),

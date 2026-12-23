@@ -1602,7 +1602,7 @@ impl Checker<'_> {
         let declared = match from {
             // The language converts the other formats.
             Ty::Float { exponent, mantissa }
-                if !ty::has_format(*exponent, *mantissa) && !matches!(to, Ty::Bool | Ty::Char) =>
+                if to != from && !ty::has_format(*exponent, *mantissa) && !matches!(to, Ty::Bool | Ty::Char) =>
             {
                 None
             }
@@ -1695,6 +1695,14 @@ impl Checker<'_> {
                 let (from, to) = (self.show(from), self.show(to));
                 self.error(span, format!("{from} does not convert to {to}"));
             }
+            // Nor does a float, whatever the backing type of an enum.
+            (Ty::Float { .. }, Ty::Named(id)) | (Ty::Named(id), Ty::Float { .. })
+                if self.types[*id].kind == TypeKind::Union
+                    || self.types[*id].backing.is_some() && matches!(from, Ty::Float { .. }) =>
+            {
+                let (from, to) = (self.show(from), self.show(to));
+                self.error(span, format!("{from} does not convert to {to}"));
+            }
             // A pointer gives its address, which only `usize` holds everywhere.
             (Ty::Int { .. } | Ty::Bits(_) | Ty::Char | Ty::Bool | Ty::Float { .. }, Ty::Pointer(_))
                 if *to != Ty::usize() =>
@@ -1709,7 +1717,8 @@ impl Checker<'_> {
             {
                 let same_type = same(to, &backing);
                 if !same_type
-                    && !matches!(self.declared_conversion(to, "from", &backing), Some(Declared::Yes(None)))
+                    && (to.is_float()
+                        || !matches!(self.declared_conversion(to, "from", &backing), Some(Declared::Yes(None))))
                     && !backing.is_unknown()
                 {
                     let (from, to, backing) = (self.show(from), self.show(to), self.show(&backing));
@@ -2423,7 +2432,7 @@ impl Checker<'_> {
             UnaryOp::Negate => {
                 let v = self.value_of(inner, expected);
                 match &v.ty {
-                    t @ Ty::Int { .. } if !self.builtin_prefix(t, "-") => {
+                    t @ (Ty::Int { .. } | Ty::Float { .. }) if !self.builtin_prefix(t, "-") => {
                         let shown = self.show(&v.ty);
                         self.error(e.span, format!("{shown} has no negation"));
                     }
@@ -2678,19 +2687,23 @@ impl Checker<'_> {
         let wrapping = matches!(op, MulWrap | AddWrap | SubWrap);
         match ty {
             t if t.is_unknown() => None,
-            Ty::Int { .. } | Ty::Bits(_) | Ty::Bool | Ty::Char if self.builtin_operator(ty, op) => None,
+            Ty::Int { .. } | Ty::Float { .. } | Ty::Bits(_) | Ty::Bool | Ty::Char if self.builtin_operator(ty, op) => {
+                None
+            }
             Ty::Int { .. } | Ty::IntLiteral if bitwise => {
                 Some("integers have no bitwise operators: bits have them, such as `b32.from(x)`".into())
             }
-            Ty::Int { .. } => Some(format!("{shown} has no operator {}", super::operators::written(op))),
+            Ty::Int { .. } | Ty::Float { .. } => {
+                Some(format!("{shown} has no operator {}", super::operators::written(op)))
+            }
             Ty::IntLiteral => None,
             Ty::Bits(_) if arithmetic || ordering => {
                 Some("bits have no arithmetic; convert to an integer first".into())
             }
-            Ty::Float { .. } | Ty::FloatLiteral if bitwise || wrapping || op == Rem => {
-                Some(format!("{shown} has no {op:?}"))
+            Ty::FloatLiteral if bitwise || wrapping || op == Rem => {
+                Some(format!("{shown} has no operator {}", super::operators::written(op)))
             }
-            Ty::Float { .. } | Ty::FloatLiteral => None,
+            Ty::FloatLiteral => None,
             Ty::Bool if arithmetic || ordering => Some("bool has no arithmetic".into()),
             Ty::Char if arithmetic || bitwise => Some("char has no arithmetic".into()),
             Ty::Pointer(_) if arithmetic => Some("pointers have no arithmetic".into()),

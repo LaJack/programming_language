@@ -1,6 +1,7 @@
 //! What messages add to say how to fix an error: a close name, the Jack
 //! spelling of another language's word, a conversion.
 
+use super::declared::Declared;
 use super::expr::Val;
 use super::options::FormatOptions;
 use super::ty::{self, Const, Ty, TypeId};
@@ -292,11 +293,14 @@ impl Checker<'_> {
             Val::Builtin(super::expr::Builtin::From(to)) => {
                 let from = self.ty_of(args.first()?, None);
                 let known = |t: &Ty| matches!(t, Ty::Int { .. } | Ty::Float { .. } | Ty::Bits(_) | Ty::Char);
-                // One that does not exist is another error.
-                let declared = self.declared_conversion(&to, "from", &from);
-                let cannot = known(&to) && known(&from) && self.conversion_errors(&to, &from).is_none();
-                (cannot || matches!(declared, Some(super::declared::Declared::Yes(None))))
-                    .then(|| format!("{name} cannot fail here: there is nothing to catch"))
+                let cannot = match self.declared_conversion(&to, "from", &from) {
+                    Some(Declared::Yes(errs)) => errs.is_none(),
+                    // One that does not exist is another error, but the
+                    // floats of other formats are not declared.
+                    Some(Declared::No) if ty::soft_format(&from).is_none() => false,
+                    _ => known(&to) && known(&from) && self.conversion_errors(&to, &from).is_none(),
+                };
+                cannot.then(|| format!("{name} cannot fail here: there is nothing to catch"))
             }
             _ => None,
         }

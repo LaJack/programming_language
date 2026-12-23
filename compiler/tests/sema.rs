@@ -482,6 +482,38 @@ fn conversions_across_modules() {
     assert!(wrong.len() == 1 && wrong[0].starts_with("no T.from takes (u16): there are T.from(u8), "), "{wrong:?}");
 }
 
+/// Nothing drops a result silently (see "Results").
+#[test]
+fn unused_results() {
+    let with = |code: &str| {
+        format!(
+            "errors E {{ bad }} u8 one() {{ return 1; }} void none() {{ }} u8 may() fails E {{ return 1; }}
+             struct Q {{ u8 v; Q operator +(Q a, Q b) {{ return a; }} }}
+             void g(in volatile u32* reg, Q q) {{ mut u8 x = 1; bool b = true; {code} }}"
+        )
+    };
+    ok(&with("*reg; x; none(); _ = x + 1; _ = q + q; _ = one(); _ = may() catch 0; x += 1;"));
+    ok(&with("match (x) { 1 => none(), else => { x = 2; } }"));
+    for code in [
+        "x == 5;",
+        "x + 1;",
+        "(x + 1);",
+        "q + q;",
+        "-x;",
+        "!b;",
+        "&x;",
+        "one();",
+        "may() catch 0;",
+        "match (x) { 1 => one(), else => none() }",
+        "defer x == 5;",
+    ] {
+        let code = code.replace("-x", "-1.5");
+        assert_eq!(snippet(&with(&code)), ["the result is not used: use it, or discard it with `_ =`"], "{code}");
+    }
+    // One mistake is one error.
+    assert_eq!(snippet(&with("b + b;")), ["bool has no arithmetic"]);
+}
+
 /// `T.from` of a number literal is that literal with the type `T`.
 #[test]
 fn a_literal_with_a_type() {

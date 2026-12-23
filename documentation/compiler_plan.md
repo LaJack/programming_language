@@ -726,8 +726,8 @@ Then, in order:
    - From the review (2026-12-23): `T.from` of a number literal is that literal with
      the type `T`, everywhere: `f(u8.from(300))` passed 44. A `catch` on it is an error.
      A private `from` of another module does not count when one is chosen.
-   - Open: `a + b;` drops its result, also where `+` is declared. The reference
-     speaks of calls only.
+     The result of an operator cannot be dropped, like that of a call: `x == 5;` is an
+     error, also in an arm of a `match`, or with a `catch`. A plain read is allowed.
    - tests/programs/number_literals compares compile time and runtime.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
    types, and floats last, which replaced `std/soft_float.jack`.

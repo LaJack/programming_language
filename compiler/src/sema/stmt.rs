@@ -140,10 +140,7 @@ impl Checker<'_> {
                     self.flow.uncertain = true;
                     return;
                 }
-                let v = self.value_of(e, None);
-                if !matches!(v.ty, Ty::Void | Ty::Never | Ty::Unknown | Ty::Param(_)) && is_call(e) {
-                    self.error(e.span, "the result is not used: use it, or discard it with `_ =`");
-                }
+                self.check_unused(e);
             }
             StmtKind::Assign { target, op, value } => {
                 let plain = self.with_plain_members(target);
@@ -452,6 +449,20 @@ impl Checker<'_> {
         }
     }
 
+    /// Checks an expression whose value nothing uses. Reading a place is
+    /// allowed: it can be a register.
+    fn check_unused(&mut self, e: &ast::Expr) -> super::expr::Value {
+        let errors = self.diags.len();
+        let v = self.value_of(e, None);
+        if !matches!(v.ty, Ty::Void | Ty::Never | Ty::Unknown | Ty::Param(_))
+            && has_result(e)
+            && self.diags.len() == errors
+        {
+            self.error(e.span, "the result is not used: use it, or discard it with `_ =`");
+        }
+        v
+    }
+
     /// Checks a `match`, and returns the type of its value.
     pub fn check_match(&mut self, m: &Match, expected: Option<&Ty>, statement: bool) -> Ty {
         self.check_match_caught(m, expected, statement, None)
@@ -501,6 +512,7 @@ impl Checker<'_> {
                 ArmBody::Expr(e) => {
                     let v = match &result {
                         Some(t) if !statement => self.expect(e, t),
+                        _ if statement => self.check_unused(e),
                         _ => self.value_of(e, None),
                     };
                     if result.is_none() && !statement && !matches!(v.ty, Ty::Never | Ty::IntLiteral | Ty::FloatLiteral)
@@ -1061,11 +1073,16 @@ fn pattern_text(pattern: &Pattern) -> String {
     }
 }
 
-/// A type that names no type parameter and nothing unknown.
-fn is_call(e: &ast::Expr) -> bool {
+/// Whether an expression is the result of a call or of an operator.
+fn has_result(e: &ast::Expr) -> bool {
     match &e.kind {
-        ast::ExprKind::Call(..) => true,
-        ast::ExprKind::Try(inner) | ast::ExprKind::Paren(inner) | ast::ExprKind::Comptime(inner) => is_call(inner),
+        ast::ExprKind::Call(..) | ast::ExprKind::Binary(..) => true,
+        ast::ExprKind::Unary(op, _) => *op != ast::UnaryOp::Deref,
+        ast::ExprKind::Try(inner)
+        | ast::ExprKind::Paren(inner)
+        | ast::ExprKind::Comptime(inner)
+        | ast::ExprKind::Catch { expr: inner, .. } => has_result(inner),
+        ast::ExprKind::If { then, otherwise, .. } => has_result(then) || has_result(otherwise),
         _ => false,
     }
 }

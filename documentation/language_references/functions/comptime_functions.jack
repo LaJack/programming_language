@@ -1,0 +1,30 @@
+// limits.jack
+// One function for each type of the list
+comptime for (type T : [u8, u16, u32, u64, i8, i16, i32, i64]) {
+    public T clamp(T value, T low, T high) {
+        if (value < low) {
+            return low;
+        }
+        return if (value > high) high else value;
+    }
+}
+
+u8 level(u8 raw) {
+    return clamp(raw, 10, 200);  // clamp(u8, u8, u8)
+}
+
+// It declares functions only
+comptime for (type T : [u8, u16]) {
+    T largest = 0;  // error: a comptime for declares functions only
+}
+
+// In the body of a type too
+struct Meters {
+    u32 value;
+
+    comptime for (type T : [u8, u16, u32]) {
+        public Meters from(T x) {
+            return Meters { value = u32.from(x) };
+        }
+    }
+}

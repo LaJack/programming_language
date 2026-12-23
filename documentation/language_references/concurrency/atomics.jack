@@ -10,7 +10,9 @@ never main() {
     // std.atomic operations are single accesses that the target guarantees to
     // be atomic: no critical section is needed
     u32 previous = std.atomic.add(&ticks, 1);
-    bool claimed = std.atomic.compare_exchange(&state, State.idle, State.busy);
+
+    // For a type that the library does not know, the type comes first
+    bool claimed = std.atomic.compare_exchange(State, &state, State.idle, State.busy);
 
     loop { }
 }

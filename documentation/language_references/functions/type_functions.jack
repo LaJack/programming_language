@@ -47,6 +47,18 @@ enum Direction {
     }
 }
 
-// A type's functions are declared in its body only: other modules write
-// ordinary functions
+// The body of a type can declare a function of another type that takes it. A
+// call finds it through its argument
+struct Q16 {
+    i32 raw;
+
+    public i32 i32.from(Q16 x) {
+        return x.raw >> 16;
+    }
+}
+Q16 level = Q16 { raw = 0x0003_8000 };  // 3.5
+i32 whole = i32.from(level);            // calls the function above
+
+// Anywhere else, a module cannot add a function to a type: it writes an
+// ordinary function
 u32 u32.clamp(u32 self, u32 low, u32 high) { ... }  // error: functions are declared in their type's body

@@ -15,16 +15,16 @@ union Command {
     public void reset() { ... }  // error: Command already has a member reset
 }
 
-// The language's own functions cannot be declared by a type: user conversions
-// are named functions
-struct Celsius {
-    f32 degrees;
+// A type declares its own conversions with from, except those the language
+// provides
+struct Celsius : b16 {
+    i16 tenths;
 
-    public Celsius from(Fahrenheit f) { ... }  // error: from is provided by the language
-
-    public Celsius from_fahrenheit(Fahrenheit f) {  // ok
+    public Celsius from(Fahrenheit f) {  // ok
         ...
     }
+
+    public Celsius from(b16 raw) { ... }  // error: the language provides Celsius.from(b16)
 }
 
 // init is only a convention: a type can have several builders

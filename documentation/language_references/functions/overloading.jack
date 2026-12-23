@@ -1,0 +1,37 @@
+// Functions can share a name when their parameters differ
+void set(u32 x) {
+    ...
+}
+
+void set(u8 x) {
+    ...
+}
+
+void set(str text) fails ParseError {  // each has its own fails
+    ...
+}
+
+u32 count = 3;
+set(count);           // set(u32)
+try set("12");        // set(str)
+
+// A literal fits every type it could initialize, whatever its value
+set(1);               // error: set(u32) and set(u8) both fit
+set(300);             // error: set(u32) and set(u8) both fit
+set(u8.from(1));      // ok: set(u8)
+
+// The result does not count
+u8 read(usize index) { ... }
+u16 read(usize index) { ... }  // error: read(usize) is already declared
+
+// No argument may fit two of them, implicit conversions included
+void send(in u8[] data) { ... }
+void send(u8[4] data) { ... }  // error: a u8[4] fits send(in u8[]) too
+
+void swap(comptime type T, inout T* a, inout T* b) { ... }
+void swap(comptime type T, inout Pair* a, inout T* b) { ... }  // error: a Pair* fits the other swap too
+
+// A function type chooses one, which @ and calls can then name
+comptime fn void(u8) set_byte = set;
+comptime str parameter = @set_byte.parameters[0].type.name;  // "uint(8)"
+comptime usize stated = @set.parameters.length;  // error: set is several functions; name one with a function type

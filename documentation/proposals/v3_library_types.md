@@ -1,7 +1,7 @@
 # Proposal for v3: types written in Jack
 
-Status: every decision is accepted. Part 1 is in the reference, not in the
-compiler yet. The other parts are in neither. It builds on the specification tagged
+Status: every decision is accepted. Parts 1 and 2 are in the reference, not in
+the compiler yet. The other parts are in neither. It builds on the specification tagged
 `spec-v2-draft`.
 
 ## Goal
@@ -107,7 +107,14 @@ Letting only `from` have several versions would give the language a rule that
 users' functions do not have. Such exceptions exist already:
 `std.math.add_saturate(a, b)` and `std.atomic.add(&ticks, 1)` work on several
 types without naming one, and nobody can write a function like them in Jack. So
-overloading is for every function, and those become ordinary ones.
+overloading is for every function, and these become ordinary ones.
+
+Two families accept types that no list can give: `std.atomic` works on users'
+enums, and `std.math.round` on every `float(E, M)`. For these types, the call
+states the type, as for any comptime parameter:
+`std.atomic.load(State, &state)`. The short form stays for the types that the
+library lists. So their signatures are ordinary too; the bodies of `std.atomic`
+still need the compiler's instructions.
 
 **Decision 4. Functions of one module, or of one type, can share a name**, under
 these rules:
@@ -330,7 +337,8 @@ A real format would be a better test than this one.
 ## Order of work
 
 1. Part 1, with a register format as the test.
-2. Part 2, with `std.math` and `std.atomic` declared in Jack as the test.
+2. Part 2, with `std.math` and the signatures of `std.atomic` declared in Jack as the
+   test.
 3. Parts 3 and 4, with `Q16` as the test.
 4. Part 5, which rewrites `soft_float.jack` around the structure above.
 

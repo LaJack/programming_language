@@ -233,6 +233,9 @@ does not. So a function that can fail with errors of several sets, declared
 `fails A, B`, has no function type, and cannot be a function value. Pass a
 function that calls it and fails with one set.
 
+When several functions share a name (see <<Overloading>>), the function type
+chooses: `comptime fn void(u8) set_byte = set;` is the `set` that takes a `u8`.
+
 A function value is always known at compile time. A function that takes one
 gets a specialization for each function passed to it, so every call has a known
 target and the compiler sees the whole call graph (see <<Stack>>).
@@ -356,6 +359,10 @@ the `generic` of such a type is a compile error.
 Descriptions have types named in `std.reflect`: `Type`, `Field`, `Function`,
 `Parameter`, `Variable` and `Error`, so that comptime code can declare variables
 holding them.
+
+A name that several functions share describes none of them: `@set` is an error.
+A function value names one, so `@set_byte` describes that function (see
+<<Overloading>>).
 
 A type's comptime arguments are under `arguments`, so that a parameter named
 like a member cannot collide with it: for `Array(comptime usize size)`,
@@ -980,8 +987,10 @@ Saturating and checked arithmetic are in the standard library, not operators.
 `std.math.add_saturate(a, b)`, `sub_saturate` and `mul_saturate` give the
 nearest value that the type holds. `std.math.add_checked(a, b)`, `sub_checked`
 and `mul_checked` fail with `std.math.ArithmeticError.overflow`. Both operands
-are integers of the same type, which is also the type of the result; as with
-operators, a literal takes the type of the other operand. They behave the same
+are integers of the same type, which is also the type of the result. These
+functions are overloaded, one for each integer type (see <<Overloading>>), so a
+literal takes the type of the other operand, and two literals need a type:
+`std.math.mul_saturate(i8.from(-100), 2)`. They behave the same
 in every build. They are calls, so they are evaluated at compile time only in a
 compile-time context.
 
@@ -1087,6 +1096,12 @@ A conversion between numbers fails with `ConversionError.out_of_range` when the
 value does not fit. As for enums, when every value of the source fits in the
 target, it cannot fail and needs no handling.
 
+`T.from` of a number literal is that literal with the type `T`: `u8.from(1)` is a
+`u8`, and `u8.from(300)` a compile error. It says the type of a literal where the
+context does not, such as in a call to an overloaded function.
+
+A type can declare its own conversions (see <<Functions named on a type>>).
+
 `T.truncate(x)` converts an integer to a narrower or equally wide integer by
 keeping its low bits. It never fails, and at the same width it reinterprets the
 sign.
@@ -1101,8 +1116,9 @@ and never fails: a value too large becomes an infinity. Toward an integer, it
 rounds toward zero and fails on NaN or a value out of range. Other rounding
 goes through the standard library first: `std.math.round` rounds to the nearest
 whole number, halfway cases away from zero, `floor` rounds down, `ceil` up and
-`trunc` toward zero. They take a value of any floating-point type and give a
-value of the same type. They never fail: infinities and NaN stay as they are,
+`trunc` toward zero. They take an `f16`, an `f32` or an `f64`, and give a value of
+the same type. For any other format, the type comes first:
+`std.math.round(float(8, 7), x)`. They never fail: infinities and NaN stay as they are,
 and a result of zero keeps the sign of the operand.
 
 Floating-point operations at compile time round to the type of their result, as
@@ -1549,6 +1565,11 @@ allowed anywhere. On a target that lacks one, such as a Cortex-M0 without
 exclusive accesses, it is a compile error: the program uses `critical` instead,
 rather than a hidden fallback.
 
+`add` and `sub` work on integers, `and` and `or` on bits. The others are
+overloaded for integers, bits and `bool` (see <<Overloading>>). For any other type
+that the target reads in one access, such as an enum, the type comes first:
+`std.atomic.load(State, &state)`. The library cannot list the types of a program.
+
 [source]
 ----
 include::{ex}/concurrency/atomics.jack[]
@@ -1677,7 +1698,13 @@ specialization: inside `Vector(comptime type T, comptime usize capacity)`,
 layout, and in an enum or a union they follow the members. Types do not
 contain other types or globals: modules provide those.
 
-Another module cannot add a function to a type: it writes an ordinary
+The body of a type can also declare a function of another type, if one of its
+parameters is of the type being declared, or a pointer to it. This is how `Q16`
+says what `i32.from(q)` does: `public i32 i32.from(Q16 x) { ... }`. A call finds
+it through the type of its argument, so imports never change what a call means. If
+the other type declares the same function, it is an error.
+
+Anywhere else, a module cannot add a function to a type: it writes an ordinary
 function. The functions of built-in types, such as `u32.from`, `char.to_upper`
 or `str.equals`, come from the language and the standard library.
 
@@ -1700,10 +1727,10 @@ include::{ex}/functions/value_calls.jack[]
 ----
 
 A type has one namespace: its fields, members, functions and constants cannot
-share a name. A type cannot declare a function the language provides, such as
-`from` and `truncate`: there is no overloading, so user conversions are named
-functions, such as `Celsius.from_fahrenheit`. `init` is not reserved; it is
-the convention for building a value, and a type can have several builders.
+share a name, except functions with each other (see <<Overloading>>). A type
+declares its own conversions with `from`, but not those the language provides: a
+backed structure from its bits, or a plain one from its bytes. `init` is the
+convention for building a value, and a type can have several builders.
 
 Nothing is called implicitly: no constructor runs on a declaration and no
 destructor at the end of a scope. Cleanup is written out, for example with
@@ -1712,6 +1739,49 @@ destructor at the end of a scope. Cleanup is written out, for example with
 [source]
 ----
 include::{ex}/functions/type_namespace.jack[]
+----
+
+=== Overloading
+
+Functions of one module, or of one type, can share a name when their parameters
+differ, in number or in types. The type of the result does not count. A call uses
+the one its arguments fit.
+
+It is always clear which one that is, because no argument may fit two of them.
+This is checked where they are declared, implicit conversions included, so adding
+a function never changes silently what a call does. These cannot share a name:
+
+* `u8[4]` and `in u8[]`, or `T*` and `in T*`: one converts to the other;
+* a receiver by value and one by pointer: `x.f()` would fit both;
+* two aliases of one type. `usize` is `u32` on a 32-bit target, so a function
+  cannot have a version for each there;
+* a parameter whose type depends on a comptime parameter, and any other type, when
+  the functions have as many parameters.
+
+A literal has no type of its own: it fits every type it could initialize, whatever
+its value. If that leaves several functions, the call is an error, which a typed
+literal such as `u8.from(1)` fixes (see <<Conversions>>).
+
+Each function has its own `fails`: supporting a new type never makes the others
+fail. From another module, only the public ones count.
+
+Where a name must mean one function, a shared one is an error, as in `@f` or
+`calls(f)`. A function value chooses one by its type, and can be used there
+instead (see <<Function values>>). A program hook is never overloaded, and each
+exported function has its own C symbol.
+
+[source]
+----
+include::{ex}/functions/overloading.jack[]
+----
+
+A `comptime for` can declare a function for each type of a list, at module level
+or in the body of a type. The list says which types are accepted. It declares
+functions only: anything else would exist several times under one name.
+
+[source]
+----
+include::{ex}/functions/comptime_functions.jack[]
 ----
 
 === Results
@@ -1776,7 +1846,8 @@ A name cannot be declared where it is already visible: another local in an
 enclosing scope, a parameter, a declaration of the same module, an imported
 module, or a name the language provides: a built-in type, such as `bits`,
 `u8` or `str`, or a name of the prelude, such as `Optional` or `assert` (see
-<<Imports>>). Shadowing hides bugs that type checking does not catch. Fields and
+<<Imports>>). Functions that share a name are not shadowing (see
+<<Overloading>>). Shadowing hides bugs that type checking does not catch. Fields and
 functions named on a type do not count: they are always reached through a
 value or a type.
 
@@ -1873,6 +1944,8 @@ declarations, with ordinary Jack declarations and no textual inclusion. A name
 declared in one branch exists only when that branch is taken, so code that
 uses it is guarded the same way. A condition can use the module's names, and
 those that another `comptime if` declares, as long as they do not depend on it.
+In the body of a type, both can declare functions, but not fields. `comptime for`
+declares functions in both places (see <<Overloading>>).
 
 `comptime panic("message")` evaluates `panic` at compile time, which stops the
 compilation with the message (see <<Panic>>): the way to reject an unsupported
@@ -2373,7 +2446,8 @@ C. Two annotations on an external function reconnect it:
   otherwise it is trusted, like the rest of the declaration.
 * `calls(f, ...)` lists the Jack functions the C function may call back. They
   join the call graph there: their stack adds to `N`, and they run in the
-  caller's context, so the concurrency checks apply to them.
+  caller's context, so the concurrency checks apply to them. Each name is one
+  function: for an overloaded one, name a function value (see <<Overloading>>).
 
 Every Jack function whose address C holds, exported or passed as a function
 value, appears in some `calls`, so that C never calls it from a context the
@@ -2648,7 +2722,7 @@ Lexical tokens are in upper case.
 
 file             = { top_item } ;
 top_item         = import | declaration
-                 | module_comptime_if | module_comptime_match
+                 | module_comptime_if | module_comptime_match | module_comptime_for
                  | "comptime" expression ";"       (* comptime panic("...") *)
                  | "assert" "(" expression ")" ";" ;
 import           = "import" name_path [ "as" IDENT ] ";" ;
@@ -2661,7 +2735,12 @@ module_comptime_match
                  = "comptime" "match" "(" expression ")"
                    "{" module_arm { "," module_arm } [ "," ] "}" ;
 module_arm       = ( "else" | pattern { "," pattern } ) "=>" module_block ;
+module_comptime_for
+                 = "comptime" "for" "(" type IDENT ":" expression ")" module_block ;
+                   (* its block declares functions only *)
 module_block     = "{" { top_item } "}" ;
+type_comptime    = module_comptime_if | module_comptime_match | module_comptime_for ;
+                   (* in the body of a type: functions only *)
 
 (* Declarations *)
 
@@ -2687,22 +2766,23 @@ variable         = type IDENT [ "=" expression ] ";" ;
                    (* the initializer is left out only by extern *)
 type_alias       = "type" IDENT "=" type ";" ;
 
-function         = type IDENT "(" [ parameter_list ] ")" [ fails ]
+function         = type [ type_base "." ] IDENT "(" [ parameter_list ] ")" [ fails ]
                    ( block | ";" ) ;            (* ";" only for extern *)
+                   (* "i32 i32.from(Q16 x)", only in the body of a type *)
 parameter_list   = parameter { "," parameter } [ "," ] ;
 parameter        = [ "comptime" ] type IDENT ;
 fails            = "fails" [ name_path { "," name_path } [ "," ] ] ;
 
 struct           = "struct" IDENT [ "(" parameter_list ")" ] [ ":" type ]
-                   ( "{" { field | declaration } "}" | ";" ) ;
+                   ( "{" { field | declaration | type_comptime } "}" | ";" ) ;
                    (* ";" only for an opaque extern struct *)
 field            = [ "private" ] { annotation } type [ IDENT ] ";" ;
 enum             = "enum" IDENT [ ":" type ]
                    "{" enum_member { "," enum_member } [ "," ]
-                   { declaration } "}" ;
+                   { declaration | type_comptime } "}" ;
 enum_member      = IDENT [ "=" expression ] ;
 union            = "union" IDENT [ "(" parameter_list ")" ] [ ":" type ]
-                   "{" { field | declaration } "}" ;
+                   "{" { field | declaration | type_comptime } "}" ;
 error_set        = "errors" IDENT "{" ident_list "}" ;
 
 (* Types *)

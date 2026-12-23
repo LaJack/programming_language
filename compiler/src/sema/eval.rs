@@ -18,6 +18,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::expr::{Builtin, Val};
+use super::literals::{is_comparison, is_literalish};
 use super::operators::Operator;
 use super::resolve::int_value;
 use super::ty::{Const, Ty, TypeId, build};
@@ -100,10 +101,6 @@ pub struct Slot {
 pub struct GlobalValue {
     pub value: Option<Const>,
     pub errors: Vec<Diagnostic>,
-}
-
-fn is_comparison(op: BinaryOp) -> bool {
-    matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge)
 }
 
 /// The range of an integer type, or of the patterns of a bits type.
@@ -271,7 +268,7 @@ impl Checker<'_> {
 
     /// Reports why an evaluation stopped, at `span` unless the error has a
     /// place of its own.
-    fn report_stop(&mut self, stop: Stop, span: Span, context: &str) {
+    pub fn report_stop(&mut self, stop: Stop, span: Span, context: &str) {
         let with_context = |message: String| {
             if context.is_empty() { message } else { format!("{context}: {message}") }
         };
@@ -331,7 +328,7 @@ impl Checker<'_> {
         }
     }
 
-    fn fail_error(&mut self, message: String, span: Span) -> Stop {
+    pub fn fail_error(&mut self, message: String, span: Span) -> Stop {
         Stop::Error { message, span, chain: Vec::new() }
     }
 
@@ -484,6 +481,13 @@ impl Checker<'_> {
     }
 
     fn eval_exact(&mut self, e: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        if let Some((id, text, from)) = self.taken_literal(e, expected) {
+            return match self.literal_value(id, &text, from, e.span) {
+                Ok(value) => Ok(Tv::new(value, Ty::Named(id))),
+                Err(Some(message)) => Err(self.fail_error(message, e.span)),
+                Err(None) => Err(Stop::Unknown),
+            };
+        }
         match &e.kind {
             ExprKind::Int(text) => {
                 let value = int_value(text).ok_or(Stop::Unknown)?;
@@ -1221,7 +1225,7 @@ impl Checker<'_> {
         let typed = |tv: &R<Tv>| {
             tv.as_ref().ok().map(|tv| tv.ty.clone()).filter(|t| !matches!(t, Ty::IntLiteral | Ty::FloatLiteral))
         };
-        if matches!(l.kind, ExprKind::Int(_) | ExprKind::Float(_)) {
+        if is_literalish(l) && !is_literalish(r) {
             let b = self.eval(r, hint, mode);
             let a = self.eval(l, typed(&b).as_ref().or(hint), mode);
             (a, b)
@@ -1441,6 +1445,7 @@ impl Checker<'_> {
             Some((Val::Builtin(Builtin::Math(f)), args)) => {
                 return if mode == Mode::Fold { Err(Stop::Unknown) } else { self.eval_math(f, args, expected, mode) };
             }
+            Some((Val::Builtin(Builtin::Literal(ty)), [arg])) => return self.eval(arg, Some(&ty), mode),
             Some((Val::Func { decl, instance, receiver: false }, args)) => {
                 let mut values = Vec::new();
                 self.eval_arguments(decl, instance, args, mode, &mut values)?;
@@ -1780,7 +1785,7 @@ impl Checker<'_> {
     }
 
     /// Calls a function at compile time.
-    fn call(&mut self, decl: DeclId, instance: Option<TypeId>, args: Vec<Tv>, span: Span, mode: Mode) -> R<Tv> {
+    pub fn call(&mut self, decl: DeclId, instance: Option<TypeId>, args: Vec<Tv>, span: Span, mode: Mode) -> R<Tv> {
         let entry = self.decls[decl].decl.clone();
         let DeclKind::Function { name, params, body, .. } = &entry.kind else { return Err(Stop::Unknown) };
         let fn_name = name.name.clone();

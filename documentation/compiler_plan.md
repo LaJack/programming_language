@@ -144,7 +144,7 @@ From `compiler/`:
 ## Status
 
 - Specification tagged `spec-v2-draft`; version 3 is written in the reference, on
-  `v3_draft`, and not in the compiler: see "Version 3" below.
+  `v3_draft`, and in the compiler but for step 9: see "Version 3" below.
 - **Milestone 1 done** (2026-12-15): lexer and parser. Every example parses;
   the parser reports the grammar's own errors, and that only `extern` leaves
   out a function body or an initializer. A mutation check (deleting a `)` or
@@ -713,7 +713,17 @@ Then, in order:
      that holds a slice, or a type of another module with private fields and no
      `==`, was compared before, or failed in the generator.
    - tests/programs/operators compares compile time and runtime.
-   - Number literals: to do. `gain * 2` is an error until then.
+   - Number literals: **done** (2026-12-23), in `sema/literals.rs`. `taken_literal`
+     says when a type takes a literal: the checker, the interpreter and the analyses
+     ask it before anything else. `literal_value` calls `from(str)` once for each
+     type and text, and the generator emits the result as a constant, so no literal
+     is converted at runtime. `Q16.from(0.25)` is a `Builtin::Literal`, which cannot
+     fail.
+   - Found next to it: `match` on a structure, a `str` or an array gave C that clang
+     rejects, and on a `bool` or a float it passed; the reference allows none of
+     them. `~` on what is not bits was not an error either.
+   - Open: `1 catch 2`, where nothing can fail, is accepted.
+   - tests/programs/number_literals compares compile time and runtime.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
    types, and floats last, which replaces `std/soft_float.jack`. With them,
    `@target.has_float`, and a format that the target does not have is an error in

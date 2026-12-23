@@ -462,6 +462,9 @@ impl Checker<'_> {
         caught: Option<&super::failures::Errs>,
     ) -> Ty {
         let scrutinee = self.value_of(&m.scrutinee, None);
+        if let Some(message) = self.not_matched(&scrutinee.ty) {
+            self.error(m.scrutinee.span, message);
+        }
         // A comptime match analyzes the arm it takes only.
         let taken = if m.comptime { self.comptime_arm(m) } else { None };
         let speculative = m.comptime && taken.is_none();
@@ -574,6 +577,21 @@ impl Checker<'_> {
         };
         self.caught.insert(span, super::failures::Errs { items, unknown: errs.unknown });
         Some((span, previous))
+    }
+
+    /// Why `match` does not work on a type, if it does not.
+    fn not_matched(&self, ty: &Ty) -> Option<String> {
+        match ty {
+            Ty::Int { .. } | Ty::IntLiteral | Ty::Bits(_) | Ty::Char | Ty::Never | Ty::Unknown | Ty::Param(_) => None,
+            Ty::Bool => Some("match does not work on bool: use `if`".into()),
+            Ty::Named(id) if matches!(self.types[*id].kind, TypeKind::Errors | TypeKind::Enum | TypeKind::Union) => {
+                None
+            }
+            _ => Some(format!(
+                "match does not work on {}: only on errors, enums, unions, integers, bits and char",
+                self.show(ty)
+            )),
+        }
     }
 
     pub fn check_pattern(&mut self, pattern: &Pattern, scrutinee: &Ty) {

@@ -2784,6 +2784,9 @@ impl Checker<'_> {
                 }
             }
         }
+        if let Some((id, text, _)) = self.taken_literal(e, expected) {
+            return unsupported(e.span, format!("computing the {} {text} at compile time", self.types[id].name));
+        }
         match &e.kind {
             ExprKind::Paren(inner) => Ok(format!("({})", self.gen_expr(g, inner, expected)?)),
             ExprKind::Str(s) => Ok(slice_literal(s)),
@@ -3685,6 +3688,10 @@ impl Checker<'_> {
                 let v = self.gen_expr(g, arg, Some(&payload))?;
                 let store = self.store_place(g, &payload_place, &v, arg.span)?;
                 Ok(format!("({{ {ct} jack_u; __builtin_memset(&jack_u, 0, {size}); {tag_store} {store} jack_u; }})"))
+            }
+            Builtin::Literal(to) => {
+                let [arg] = args else { return unsupported(e.span, "this literal") };
+                self.gen_expr(g, arg, Some(&to))
             }
             Builtin::Truncate(to) => {
                 let [arg] = args else { return unsupported(e.span, "this truncate") };

@@ -17,6 +17,7 @@ pub mod failures;
 pub mod flow;
 mod hints;
 mod layout;
+mod literals;
 mod mutability;
 mod operators;
 mod options;
@@ -440,6 +441,8 @@ pub struct Checker<'d> {
     /// The specializations of types that the program names, and where.
     pub uses_of_types: Vec<(TypeId, Span)>,
     pub evaluated: Vec<Evaluated>,
+    /// The number literals that types take, by type and text.
+    pub literals: HashMap<(TypeId, String), literals::LiteralValue>,
     /// Whether the checker is in an assertion's condition, where
     /// `@f.stack_size` may be read.
     pub in_assertion: bool,
@@ -545,6 +548,7 @@ impl<'d> Checker<'d> {
             layout_errors: HashMap::new(),
             uses_of_types: Vec::new(),
             evaluated: Vec::new(),
+            literals: HashMap::new(),
             in_assertion: false,
             frames: Vec::new(),
             steps: 0,
@@ -771,6 +775,7 @@ impl<'d> Checker<'d> {
         self.tracked.clear();
         self.failures.clear();
         self.evaluated.clear();
+        self.literals.clear();
         self.measured.clear();
         self.stdout_use = None;
         self.flow = flow::Flow::default();

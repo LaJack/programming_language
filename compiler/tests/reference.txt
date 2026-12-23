@@ -177,6 +177,8 @@ never system_reset() { loop { } }
 u8[16] table = [1; 16];
 === functions/never.jack
 void save_state() { }
+=== functions/number_literals.jack
+str read_line() { return "0.75"; }
 === functions/results.jack
 shared u32 ticks = 0;
 void flush() { }

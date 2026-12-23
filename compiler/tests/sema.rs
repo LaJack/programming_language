@@ -461,6 +461,77 @@ fn overloading_across_modules() {
     assert_eq!(errors.len(), 3, "{errors:?}");
 }
 
+/// Number literals of a type that declares `from(str)` (see "Number literals
+/// of a type").
+#[test]
+fn number_literals_of_a_type() {
+    let with = |code: &str| {
+        format!(
+            "errors E {{ too_long }} struct A {{ usize n;
+             A from(str t) fails E {{ if (t.length > 4) {{ fail E.too_long; }} return A {{ n = t.length }}; }}
+             A from(i16 x) {{ return A {{ n = 0 }}; }}
+             A operator +(A a, A b) {{ return A {{ n = a.n + b.n }}; }} }}
+             struct B {{ u8 x; }} {code}"
+        )
+    };
+    ok(&with("A a = 1; A b = -2.5; A c = 1_000; A d = a + 1 + 0x10; A[2] e = [1, 2.5]; A f = A.from(1.5);"));
+    ok(&with("void f(A a) { } void g() { mut A a = if (true) 1 else 2.5; a += 1; f(3); f(-1.5); }"));
+    // The text is the literal's, without `_`: computed here, not at runtime.
+    ok(&with(
+        "assert(A.from(-1.5).n == 4); comptime A a = 1_0; assert(a.n == 2); comptime A b = 0x1F; assert(b.n == 4);",
+    ));
+    ok(&with("comptime A a = 1 + 22; assert(a.n == 3);"));
+    rejects(&with("A a = 40_000;"), "E.too_long: A cannot hold 40000");
+    rejects(&with("void f() { A a = -2.55; }"), "E.too_long: A cannot hold -2.55");
+    rejects(&with("void f(A a) { } void g() { f(12345); }"), "E.too_long: A cannot hold 12345");
+    // Two `from` can take it, and only number literals convert.
+    rejects(&with("A a = A.from(2);"), "from(str) and from(i16) both take 2; write `A x = 2`");
+    rejects(&with("A a = \"1\";"), "expected A, found str");
+    rejects(&with("B b = 1;"), "B does not declare from(str)");
+    rejects(&with("B b = -1.5;"), "B does not declare from(str)");
+    rejects(&with("A a = A.from(1.5) catch A { n = 0 };"), "there is nothing to catch");
+    // Overloading counts it.
+    ok(&with("u8 f(A a) { return 1; } u8 f(bool b) { return 2; } u8 x = f(1);"));
+    rejects(&with("u8 f(A a) { return 1; } u8 f(u8 b) { return 2; } u8 x = f(1);"), "both fit");
+    ok(&with("u8 f(A a) { return 1; } u8 f(u8 b) { return 2; } u8 x = f(1.5);"));
+    // What the function does has to be possible at compile time.
+    let other = |body: &str| format!("struct A {{ usize n; A from(str t) {{ {body} }} }} A a = 1;");
+    let errors = program(&[("main", &format!("mut usize now = 1; {}", other("return A { n = now };")))], false);
+    assert!(errors.iter().any(|e| e.contains("A 1: now is not known at compile time")), "{errors:?}");
+    rejects(&other("panic(\"no\");"), "comptime panic: no");
+    rejects(&other("A b = 1; return b;"), "A.from(str) needs the A 1 to compute it");
+    // The backing type is a `from` too.
+    rejects(
+        "struct A : b8 { u8 x; A from(str t) { return A { x = 1 }; } } A a = A.from(0x10);",
+        "from(str) and from(b8)",
+    );
+    let module = "public struct A { u8 x; A from(str t) { return A { x = 1 }; } }";
+    let errors = program(&[("main", "import m; m.A a = 1;"), ("m", module)], false);
+    assert!(errors.iter().any(|e| e == "from(str) of A is private to m"), "{errors:?}");
+}
+
+/// What `match` works on (see "Match"), and the prefix `~`.
+#[test]
+fn match_and_not_follow_their_types() {
+    let with = |ty: &str, pattern: &str| {
+        format!(
+            "struct A {{ u8 x; A from(str t) {{ return A {{ x = 1 }}; }} }}
+             u8 f({ty} v) {{ return match (v) {{ {pattern} => 1, else => 2 }}; }}"
+        )
+    };
+    ok(&with("u8", "1"));
+    ok(&with("char", "'a'"));
+    ok(&with("b8", "0x01"));
+    rejects(&with("bool", "true"), "match does not work on bool: use `if`");
+    rejects(&with("f32", "1.5"), "match does not work on f32");
+    rejects(&with("str", "\"a\""), "match does not work on str");
+    rejects(&with("A", "1"), "match does not work on A");
+    ok("b8 a = ~0x01;");
+    rejects("bool a = ~true;", "bool has no operator ~");
+    rejects("f32 a = ~1.5;", "f32 has no operator ~");
+    rejects("struct A { u8 x; } A a = A { x = 1 }; A b = ~a;", "A has no operator ~");
+}
+
 /// Operators that a type declares (see "Declared operators").
 #[test]
 fn declared_operators() {
@@ -479,7 +550,7 @@ fn declared_operators() {
     rejects(&with(less, "bool b = a >= a;"), "A does not declare <=, which >= uses");
     rejects(&with("", "bool b = a > a;"), "A does not declare <, which > uses");
     rejects(&with(add, "A b = a << 1;"), "A has no operator <<");
-    rejects(&with(add, "A b = a + 1;"), "A and an integer literal are different types");
+    rejects(&with(add, "A b = a + 1;"), "A does not declare from(str)");
     // Their shape is fixed.
     rejects(&with("A operator %(A a, A b) { return a; }", ""), "% cannot be declared");
     rejects(&with("A operator +(A a, i32 b) { return a; }", ""), "both operands of an operator are A");

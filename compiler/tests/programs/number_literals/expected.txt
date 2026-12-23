@@ -1,0 +1,36 @@
+gain 32768
+product -73728
+sum 229376
+grouped 65536
+field 98304
+tap -163840
+tap 65552384
+times -73728
+before -73728
+added 262144
+grouped 65536
+half 24576
+limited 294912
+limited -65536
+limited 131072
+argument -458752
+from 16384
+negative -16384
+global 1638400
+generic 196608
+12
+a Q16 a Q16
+true false
+0x10|
+-1000.50|
+12|
+0b1010|
+tap 229376
+on 2
+off
+48 768
+1.5 98304
+-0.25 -16384
+x -65536
+40000 -65536
+caught 8192

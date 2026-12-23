@@ -283,6 +283,9 @@ impl Checker<'_> {
             Val::Func { decl, .. } if matches!(self.fn_fails(decl), super::failures::Fails::Cannot) => {
                 Some(format!("{name} cannot fail: there is nothing to catch"))
             }
+            Val::Builtin(super::expr::Builtin::Literal(_)) => {
+                Some(format!("{name} cannot fail here: there is nothing to catch"))
+            }
             Val::Builtin(super::expr::Builtin::From(to)) => {
                 let from = self.ty_of(args.first()?, None);
                 let known = |t: &Ty| matches!(t, Ty::Int { .. } | Ty::Float { .. } | Ty::Bits(_) | Ty::Char);

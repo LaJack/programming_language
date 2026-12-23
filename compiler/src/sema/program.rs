@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use super::cgen::FnKey;
 use super::expr::{Builtin, Val, path_of};
+use super::literals::is_comparison;
 use super::resolve::same;
 use super::ty::{Const, Ty};
 use super::{Binding, Checker, Ctx, DeclId, Item, LocalKind, ModRef, TypeKind, decl_name, decl_params, is_type_param};
@@ -570,7 +571,7 @@ impl Checker<'_> {
                     AssignOp::Assign => self.walk_expr(w, value, Some(&ty)),
                     _ => {
                         let e = Expr { kind: ExprKind::Undefined, span: stmt.span };
-                        match self.walk_operator(w, &e, super::eval::compound(*op), target, value) {
+                        match self.walk_operator(w, &e, super::eval::compound(*op), target, value, None) {
                             Some(origins) => origins,
                             None => self.walk_expr(w, value, Some(&ty)),
                         }
@@ -1150,6 +1151,8 @@ impl Checker<'_> {
             | ExprKind::NamedMember(..)
             | ExprKind::Index(..)
             | ExprKind::Unary(UnaryOp::Deref, _) => self.walk_read(w, e),
+            // Computed at compile time.
+            _ if self.taken_literal(e, expected).is_some() => Vec::new(),
             ExprKind::Unary(op, inner) => {
                 if *op == UnaryOp::Negate
                     && let ty = self.ty_of(inner, expected)
@@ -1162,7 +1165,7 @@ impl Checker<'_> {
                 Vec::new()
             }
             ExprKind::Binary(op, l, r) => {
-                if let Some(origins) = self.walk_operator(w, e, *op, l, r) {
+                if let Some(origins) = self.walk_operator(w, e, *op, l, r, expected) {
                     return origins;
                 }
                 self.walk_expr(w, l, None);
@@ -1387,7 +1390,7 @@ impl Checker<'_> {
                     }
                 }
                 let target = match &builtin {
-                    Builtin::From(t) => Some(t.clone()),
+                    Builtin::From(t) | Builtin::Literal(t) => Some(t.clone()),
                     Builtin::UnionMember { payload, .. } => Some(payload.clone()),
                     _ => None,
                 };
@@ -1555,11 +1558,26 @@ impl Checker<'_> {
 
     /// An operator that calls what a type declares: the call, or for an
     /// `==` on what holds such a type, those on its parts.
-    fn walk_operator(&mut self, w: &mut Walk, e: &Expr, op: BinaryOp, l: &Expr, r: &Expr) -> Option<Origins> {
-        let ty = match self.ty_of(l, None) {
-            Ty::IntLiteral | Ty::FloatLiteral => self.ty_of(r, None),
-            ty => ty,
-        };
+    fn walk_operator(
+        &mut self,
+        w: &mut Walk,
+        e: &Expr,
+        op: BinaryOp,
+        l: &Expr,
+        r: &Expr,
+        expected: Option<&Ty>,
+    ) -> Option<Origins> {
+        let literal = |t: &Ty| matches!(t, Ty::IntLiteral | Ty::FloatLiteral);
+        let mut ty = self.ty_of(l, None);
+        if literal(&ty) {
+            ty = self.ty_of(r, None);
+        }
+        if literal(&ty)
+            && !is_comparison(op)
+            && let Some(expected) = expected
+        {
+            ty = expected.clone();
+        }
         if let Some(operator) = self.declared_operator(op, &ty) {
             let (first, second) = if operator.swapped { (r, l) } else { (l, r) };
             let operands = [first.clone(), second.clone()];

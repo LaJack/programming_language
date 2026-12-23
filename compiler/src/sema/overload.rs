@@ -385,12 +385,25 @@ impl Checker<'_> {
         }
         let shapes: Vec<Shape> = args.iter().map(|a| self.shape(a)).collect();
         let fits: Vec<DeclId> = set.iter().copied().filter(|f| self.all_fit(*f, Some(id), 0, args, &shapes)).collect();
+        let literal = match args {
+            [arg] => self.taken_literal(arg, Some(&Ty::Named(id))),
+            _ => None,
+        };
         let provided = match &shapes[..] {
             [Shape::Value(v)] if v.ty == Ty::Named(id) && fits.is_empty() => return language,
             [shape] => self.provided_from(id).into_iter().filter(|t| self.fits(shape, &param(t.clone()))).collect(),
             _ => Vec::new(),
         };
         let name = self.types[id].name.clone();
+        if let Some((_, text, _)) = literal {
+            let other = match (&fits[..], &provided[..]) {
+                ([], []) => return Val::Builtin(Builtin::Literal(Ty::Named(id))),
+                ([f, ..], _) => self.title(*f, Some(id), 0),
+                (_, [t, ..]) => format!("from({})", self.show(t)),
+            };
+            self.error(span, format!("from(str) and {other} both take {text}; write `{name} x = {text}`"));
+            return Val::Unknown;
+        }
         let mut titles: Vec<String> = fits.iter().map(|f| self.title(*f, Some(id), 0)).collect();
         titles.extend(provided.iter().take(1).map(|t: &Ty| format!("from({})", self.show(t))));
         let titles: Vec<String> = titles.into_iter().map(|t| format!("{name}.{t}")).collect();
@@ -548,6 +561,9 @@ impl Checker<'_> {
             return !matches!(shape, Shape::Type);
         }
         let item = |ty: &Ty| param(ty.clone());
+        if let (Shape::Int { .. } | Shape::Float, Ty::Named(id)) = (shape, &to.ty) {
+            return self.from_str_of(*id).is_some();
+        }
         match shape {
             Shape::Anything | Shape::Unknown => true,
             Shape::Type => to.ty == Ty::Type,

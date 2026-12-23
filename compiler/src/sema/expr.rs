@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::literals::{is_comparison, is_literalish};
 use super::resolve::{int_value, same};
 use super::ty::{self, Access, Const, Signature, Ty, TypeId};
 use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
@@ -57,6 +58,9 @@ impl Value {
 pub enum Builtin {
     /// `T.from`
     From(Ty),
+    /// `T.from` of a number literal, for a type that declares `from(str)`:
+    /// computed at compile time.
+    Literal(Ty),
     /// `T.truncate`
     Truncate(Ty),
     Assert,
@@ -122,21 +126,6 @@ pub const MATH: &[&str] = &[
     "trunc",
 ];
 pub const CHAR_FUNCTIONS: &[&str] = &["is_digit", "digit_value", "is_alpha", "to_upper", "to_lower"];
-
-/// A literal, or an expression made only of literals: it takes the type of
-/// its context.
-fn is_literalish(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) => true,
-        ExprKind::Paren(inner) | ExprKind::Unary(UnaryOp::Negate, inner) => is_literalish(inner),
-        ExprKind::Binary(op, l, r) => !is_comparison(*op) && is_literalish(l) && is_literalish(r),
-        _ => false,
-    }
-}
-
-fn is_comparison(op: BinaryOp) -> bool {
-    matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge)
-}
 
 /// The names of a dotted path, such as `std.io.stdout`.
 pub fn path_of(e: &Expr) -> Option<Vec<&str>> {
@@ -298,6 +287,12 @@ impl Checker<'_> {
         let message = match (&v.ty, to) {
             (Ty::IntLiteral, Ty::Bool) => "integers do not convert to bool".to_string(),
             (Ty::IntLiteral, Ty::Pointer(_)) => "an integer is not a pointer".to_string(),
+            (Ty::IntLiteral | Ty::FloatLiteral, to)
+                if self.conversion_meant(&v.ty, to).is_none()
+                    && let Some(message) = self.takes_no_literal(to) =>
+            {
+                message
+            }
             (Ty::Slice(_), Ty::Str) => format!("{} is not str", self.show(&v.ty)),
             (Ty::Slice(q), Ty::Slice(p)) if same(&q.to, &p.to) && (q.volatile, q.shared) != (p.volatile, p.shared) => {
                 format!("expected {}, found {}", self.show(to), self.show(&v.ty))
@@ -354,6 +349,10 @@ impl Checker<'_> {
 
     pub fn check_expr(&mut self, e: &Expr, expected: Option<&Ty>) -> Val {
         let value = |ty| Val::Value(Value::of(ty));
+        if let Some((id, text, from)) = self.taken_literal(e, expected) {
+            self.check_literal(id, &text, from, e.span);
+            return value(Ty::Named(id));
+        }
         match &e.kind {
             ExprKind::Int(text) => value(self.int_literal(text, false, e.span, expected)),
             ExprKind::Unary(UnaryOp::Negate, inner) if matches!(inner.kind, ExprKind::Int(_)) => {
@@ -1518,6 +1517,12 @@ impl Checker<'_> {
                 let _ = expected;
                 Val::Value(Value::of(target))
             }
+            Builtin::Literal(target) => {
+                if let Some(arg) = one(self, "from") {
+                    self.value_of(&arg, Some(&target));
+                }
+                Val::Value(Value::of(target))
+            }
             Builtin::Truncate(target) => {
                 if let Some(arg) = one(self, "truncate") {
                     let source = self.value_of(&arg, None);
@@ -2363,6 +2368,9 @@ impl Checker<'_> {
                 let v = self.value_of(inner, expected);
                 if v.ty.is_integer() {
                     self.error(e.span, "integers have no bitwise operators: bits have them, such as `b32.from(x)`");
+                } else if !matches!(v.ty, Ty::Bits(_) | Ty::Param(_) | Ty::Never) && !v.ty.is_unknown() {
+                    let shown = self.show(&v.ty);
+                    self.error(e.span, format!("{shown} has no operator ~"));
                 }
                 value(v.ty)
             }
@@ -2530,8 +2538,14 @@ impl Checker<'_> {
                     }
                     _ => String::new(),
                 };
+                let undeclared = match (x, y) {
+                    (Ty::IntLiteral | Ty::FloatLiteral, t) | (t, Ty::IntLiteral | Ty::FloatLiteral) => {
+                        self.takes_no_literal(t)
+                    }
+                    _ => None,
+                };
                 let (x, y) = (self.show(x), self.show(y));
-                self.error(e.span, format!("{x} and {y} are different types{hint}"));
+                self.error(e.span, undeclared.unwrap_or(format!("{x} and {y} are different types{hint}")));
                 return value(if comparison { Ty::Bool } else { Ty::Unknown });
             }
         };

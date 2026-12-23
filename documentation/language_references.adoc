@@ -1458,7 +1458,8 @@ flash.
 `T*.from(&array)` views an array as a structure in place, without a copy. The
 array has exactly `T`'s size and at least `T`'s alignment, both checked at
 compile time, and `T` accepts every bit pattern (see <<Conversions>>) and has no
-spare bits, which a view cannot clear (see <<Bits>>). The view
+spare bits, which a view cannot clear (see <<Bits>>). Nor can an array of such a
+type be seen as another, since a write could set them. The view
 keeps the access of the pointer it is made from: `in`, `volatile` and `shared`
 stay, as with `T[].from` and `T[].init`. Viewing a slice, whose length and
 address are known only at runtime, goes through a `.from` copy for now.

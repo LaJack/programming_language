@@ -1179,6 +1179,11 @@ it keeps the bits (see <<Bits>>), as it does between a backed structure and its
 bits type (see <<Structures>>). On arrays, slices and plain structures it
 reinterprets memory, as specified with them.
 
+A structure converts to its bits or to bytes, and back, and to nothing else: not
+to another structure, a number or an enum. Nor does an enum convert to another
+one. Such a conversion goes through bits or bytes, which says what is kept, unless
+the type declares its own.
+
 Making a value from raw bytes, by a `.from` copy from a byte array of the same
 size or by a view (see <<Pointers>>), needs a type that accepts every bit
 pattern (see <<Memory-mapped I/O>>), so that no pointer, slice or invalid enum

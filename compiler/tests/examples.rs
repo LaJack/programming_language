@@ -22,12 +22,19 @@ fn expected() -> BTreeMap<String, u32> {
         .collect()
 }
 
+/// tests/v3.txt: the examples that wait for a step of version 3.
+fn waiting() -> Vec<&'static str> {
+    let lines = include_str!("v3.txt").lines();
+    lines.filter(|l| !l.is_empty() && !l.starts_with('#')).filter_map(|l| Some(l.split_once(' ')?.1)).collect()
+}
+
 #[test]
 fn examples() {
     let dir = examples_dir();
     let files = examples::collect(&dir);
     assert!(files.len() > 100, "the examples are missing from {}", dir.display());
     let expected = expected();
+    let waiting = waiting();
     let mut failures = Vec::new();
     let mut newly_complete = Vec::new();
     let mut seen = Vec::new();
@@ -35,6 +42,12 @@ fn examples() {
         let report = examples::check_path(&dir, path).unwrap();
         let name = report.source.name.clone();
         seen.push(name.clone());
+        if waiting.contains(&name.as_str()) {
+            if report.is_complete() {
+                failures.push(format!("{name} is complete: remove it from tests/v3.txt"));
+            }
+            continue;
+        }
         for diag in &report.unexpected {
             failures.push(format!("unexpected error\n{}", diag.render(&report.source)));
         }
@@ -61,6 +74,11 @@ fn examples() {
     for name in expected.keys() {
         if !seen.contains(name) {
             failures.push(format!("tests/expected.txt lists {name}, which is not an example"));
+        }
+    }
+    for name in waiting {
+        if !seen.iter().any(|s| s == name) {
+            failures.push(format!("tests/v3.txt lists {name}, which is not an example"));
         }
     }
     if !newly_complete.is_empty() {

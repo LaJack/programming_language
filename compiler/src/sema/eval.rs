@@ -201,6 +201,19 @@ fn calls(e: &Expr) -> bool {
     }
 }
 
+/// What a function of `char` gives, as in runtime/jack.h.
+fn char_function(c: u8, name: &str) -> Option<Tv> {
+    let char = |c: u8| Tv::new(Const::Int(c as i128), Ty::Char);
+    Some(match name {
+        "is_digit" => Tv::new(Const::Bool(c.is_ascii_digit()), Ty::Bool),
+        "is_alpha" => Tv::new(Const::Bool(c.is_ascii_alphabetic()), Ty::Bool),
+        "digit_value" => Tv::new(Const::Int(c.wrapping_sub(b'0') as i128), Ty::Int { signed: false, bits: 8 }),
+        "to_upper" => char(c.to_ascii_uppercase()),
+        "to_lower" => char(c.to_ascii_lowercase()),
+        _ => return None,
+    })
+}
+
 pub fn is_undefined(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Paren(inner) => is_undefined(inner),
@@ -1435,6 +1448,9 @@ impl Checker<'_> {
                     let other = self.eval(arg, Some(&Ty::Str), mode)?;
                     let equal = self.text_of(value)? == self.text_of(&other.value)?;
                     return Ok(Tv::new(Const::Bool(equal), Ty::Bool));
+                }
+                (Const::Int(c), _) if base_tv.ty == Ty::Char && args.is_empty() => {
+                    return char_function(*c as u8, name).ok_or(Stop::Unknown);
                 }
                 (Const::Str(_), "text") if matches!(base_tv.ty, Ty::StringN(_)) => {
                     return Ok(Tv::new(base_tv.value, Ty::Str));

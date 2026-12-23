@@ -650,29 +650,42 @@ From `compiler/`:
 The reference describes it all; `proposals/v3_library_types.md` has the reasons.
 Until a step is done, the examples that need it fail.
 
-First, bugs of version 2, the first two of which give wrong values silently:
+First, bugs of version 2. **Done** (2026-12-23):
 
-1. `f32.from(bytes)`, with a `b8[4]`, converts the bytes as a number instead of
-   keeping their bits. `float(5, 8).from(bytes)` generates C that clang rejects.
-2. A `padded` structure packs its small fields. `std.collections.Vector(b14, 4)`
-   loses what is pushed, and a `bool` is not where C puts it.
-3. A `match` followed by a statement in a `catch (e) { ... }` block is refused.
-4. `is_digit()` and `digit_value()` are not computed at compile time.
+1. A float made from bytes, and the bytes of a float, keep the bits.
+2. In a `padded` structure, each field is stored as it is on its own, and so is
+   the payload of a union that does not fit in the byte of its tag. A field is
+   packed when its width is not that of its size (`stored_whole` in layout.rs).
+3. A `match` anywhere in a `catch (e) { ... }` block. `e` can be of several sets:
+   the generator uses its code.
+4. The functions of `char` are computed at compile time. At module level, an
+   assertion whose condition the compiler cannot compute is an error, where it
+   passed without a word.
+
+tests/programs/small_fields has them. The examples that wait for a step are in
+tests/v3.txt: the tests skip them, and fail when one of them passes, so that it
+leaves the list.
 
 Then, in order:
 
 5. Spare bits: cleared when a value is made from bytes, or received from C by copy;
    no view of a type that has some. With a test at run time: the interpreter does
    it already.
-6. Backed structures of any width; registers of exactly 8, 16, 32 or 64 bits.
+6. Backed structures of any width; registers of exactly 8, 16, 32 or 64 bits;
+   `assert` in the body of a type.
 7. Overloading, with `std.math` and the signatures of `std.atomic` declared in Jack
-   as the test. The calls of `std.atomic` on enums state the type.
+   as the test. The calls of `std.atomic` on enums state the type. Functions
+   declared on another type, such as `i32.from(Q16)`; `comptime for` and
+   `comptime if` in the body of a type.
 8. Operators, then number literals of user types, with `Q16` as the test.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
-   types, and floats last, which replaces `std/soft_float.jack`.
+   types, and floats last, which replaces `std/soft_float.jack`. With them,
+   `@target.has_float`, and a format that the target does not have is an error in
+   code that runs only: today it is one at compile time too.
 
-Step 9 is kept only if nothing gets worse. Otherwise, the reference goes back to
-types without declarations, and no program changes.
+Step 9 is kept only if nothing gets worse. Otherwise, the declarations can stay as
+documentation, with a test that they agree with the compiler, or the reference goes
+back to types without declarations. No program changes.
 
 - the same results, compared as `tests/soft_float.rs` does;
 - the same machine code for integers, and for `f32` and `f64` where the processor

@@ -372,3 +372,31 @@ fn places_named_and_left() {
     module_ok(&program("inout u32* q = &p.@(\"a\"); *q = 6; return p.a;", 6));
     module_ok(&program("p = undefined; p.v = undefined; p.v[0] = undefined; return p.a + p.v[0];", 3));
 }
+
+/// The functions of `char`, and an assertion that cannot be checked.
+#[test]
+fn functions_of_char() {
+    let program = |items: &str| format!("{items} never main() {{ loop {{ }} }}");
+    module_ok(&program("assert('7'.is_digit() && !'a'.is_digit()); assert('7'.digit_value() == 7);"));
+    module_ok(&program(
+        "assert('a'.is_alpha() && !'1'.is_alpha()); assert('a'.to_upper() == 'A' && 'A'.to_lower() == 'a');",
+    ));
+    rejects_in(&program("assert('7'.digit_value() == 8);"), false, "the assertion is false");
+}
+
+/// A padded structure and a union store a small value as it is on its own.
+#[test]
+fn small_values_on_their_own() {
+    let program = |items: &str| format!("{items} never main() {{ loop {{ }} }}");
+    module_ok(&program(
+        "padded struct F { bool a; bool b; b14 c; b1[3] d; } assert(@F.size == 8 && @F.fields[1].offset == 8 && @F.fields[1].width == 8 && @F.fields[3].width == 24);",
+    ));
+    module_ok(&program(
+        "union G { void n; b14 v; } assert(@G.size == 4); union H { bool a; b3 b; } assert(@H.size == 1);",
+    ));
+    // A plain structure still packs them.
+    module_ok(&program("struct P { bool a; bool b; b6; b1[16] c; } assert(@P.size == 3 && @P.fields[1].width == 1);"));
+    module_ok(&program(
+        "assert(b8[4].from(f32.from(b8[4].from(b32.from(0x3FC0_0000)))) == b8[4].from(b32.from(0x3FC0_0000)));",
+    ));
+}

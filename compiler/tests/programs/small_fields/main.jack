@@ -1,0 +1,154 @@
+// Values smaller than their bytes in padded structures and unions, where each
+// is stored as it is on its own; floats and their bytes; what a catch block
+// does with its error
+import host;
+import std.collections;
+
+void stdout_write(in b8[] bytes) {
+    host.write_bytes(bytes);
+}
+
+enum Mode : b2 { off = 0b00, slow = 0b01, fast = 0b10, full = 0b11 }
+
+struct Pins {
+    b1[8] low;
+    bool ready;
+    b7;
+}
+
+padded struct Mixed {
+    bool on;
+    bool fault;
+    b14 gain;
+    b1[3] flags;
+    Mode mode;
+    b14[2] levels;
+    Pins pins;
+    u32 count;
+}
+
+comptime Mixed table = Mixed {
+    on = false,
+    fault = true,
+    gain = 0x3FFF,
+    flags = [0b1, 0b0, 0b1],
+    mode = Mode.fast,
+    levels = [0x0001, 0x2002],
+    pins = Pins { low = [0b1, 0b0, 0b0, 0b0, 0b0, 0b0, 0b0, 0b1], ready = true },
+    count = 7,
+};
+mut Mixed global = table;
+
+union Gain {
+    void automatic;
+    b14 fixed;
+    b1[12] mask;
+}
+
+u32 one(b1 bit) {
+    return if (bit == 0b1) 1 else 0;
+}
+
+void show(in Mixed* m) {
+    std.io.stdout.print(f"{m.on} {m.fault} {m.gain} {m.mode} {m.levels[0]} {m.levels[1]} {m.count} ");
+    for (b1 flag : m.flags) {
+        std.io.stdout.print(f"{one(flag)}");
+    }
+    std.io.stdout.print(f" {one(m.pins.low[0])}{one(m.pins.low[1])}{one(m.pins.low[7])} {m.pins.ready}\n");
+}
+
+void set(inout bool* flag, inout b14* gain) {
+    *flag = true;
+    *gain = 0x1234;
+}
+
+void describe(Gain gain) {
+    match (gain) {
+        Gain.automatic => std.io.stdout.print("automatic "),
+        Gain.fixed(b14 value) => std.io.stdout.print(f"{value} "),
+        Gain.mask(b1[12] mask) => std.io.stdout.print(f"{one(mask[0])}{one(mask[10])}{one(mask[11])} "),
+    }
+}
+
+errors First { a, b }
+errors Second { c }
+
+u32 failing(u32 n) fails First, Second {
+    if (n == 0) {
+        fail First.a;
+    }
+    if (n == 1) {
+        fail First.b;
+    }
+    if (n == 2) {
+        fail Second.c;
+    }
+    return n;
+}
+
+u32 handled(u32 n) {
+    mut u32 kind = 0;
+    u32 x = failing(n) catch (e) {
+        match (e) {
+            First.a => {
+                kind = 1;
+            },
+            First.b => {
+                kind = 2;
+            },
+            else => {
+                kind = 3;
+            },
+        }
+        kind += 10;
+        u32 more = match (e) {
+            Second.c => 100,
+            else => 0,
+        };
+        return kind + more;
+    };
+    return x;
+}
+comptime u32[4] at_compile_time = [handled(0), handled(1), handled(2), handled(3)];
+
+never main() {
+    Mixed local = table;
+    show(&local);
+    show(&global);
+    set(&global.on, &global.gain);
+    global.flags[1] = 0b1;
+    global.levels[0] = 0x3000;
+    global.pins.low[0] = 0b0;
+    bool* fault = &global.fault;
+    *fault = false;
+    Mixed copy = global;
+    show(&copy);
+    b14[] levels = global.levels[..];
+    std.io.stdout.print(f"{levels[1]} {copy == global} {copy == table}\n");
+
+    describe(Gain.automatic);
+    describe(Gain.fixed(0x2ABC));
+    describe(Gain.mask([0b1, 0b0, 0b0, 0b0, 0b0, 0b0, 0b0, 0b0, 0b0, 0b0, 0b0, 0b1]));
+    mut collections.Vector(b14, 4) samples = collections.Vector(b14, 4).init();
+    samples.push(0x3FFF) catch (e) {
+        panic("full");
+    };
+    samples.push(0x1234) catch (e) {
+        panic("full");
+    };
+    std.io.stdout.print(f"{samples.items()[0]} {samples.items()[1]}\n");
+
+    // The bytes of a float are its bits
+    mut b8[4] raw = [0x00, 0x00, 0xC0, 0x3F];
+    f32 x = f32.from(raw);
+    b8[4] back = b8[4].from(x);
+    f64 y = f64.from(b8[8].from(f64.from(x)));
+    comptime f32 known = f32.from(b8[4].from(b32.from(0x3FC0_0000)));
+    std.io.stdout.print(f"{x} {back[3]} {back[2]} {y} {known}\n");
+
+    for (u32 n : 0..4) {
+        std.io.stdout.print(f"{handled(n)}={at_compile_time[n]} ");
+    }
+    std.io.stdout.print("\n");
+    host.exit(0);
+}

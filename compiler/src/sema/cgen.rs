@@ -1539,7 +1539,11 @@ impl Checker<'_> {
             let _ = writeln!(setup, "{pad}int {s} = 0; (void){s};");
             Some(place)
         } else {
-            let ct = self.ctype(g, &ty, m.scrutinee.span)?;
+            // An error that `catch` names may be of several sets: it is a
+            // code, as in every set.
+            let caught = matches!(&m.scrutinee.kind, ExprKind::Name(n) if ty.is_unknown()
+                && matches!(self.lookup_binding(n), Some(Binding::Local { kind: LocalKind::Binding, .. })));
+            let ct = if caught { "uint16_t".into() } else { self.ctype(g, &ty, m.scrutinee.span)? };
             let v = self.gen_expr(g, &m.scrutinee, None)?;
             let _ = writeln!(setup, "{pad}{ct} {s} = {v};");
             None
@@ -1886,7 +1890,7 @@ impl Checker<'_> {
         if container.sub.is_some() {
             return unsupported(span, "a plain structure inside a backed one");
         }
-        if offset % 8 == 0 && width % 8 == 0 && !self.packs_elements(&ty) {
+        if self.stored_whole(&ty, (offset, width)) {
             return Ok(Place {
                 align: align_at(container.align, offset / 8),
                 base: Base::Mem(format!("({ptr} + {})", offset / 8)),
@@ -2497,7 +2501,7 @@ impl Checker<'_> {
                         (Some(_), Some((c, s, _))) => {
                             self.encode(g, data, byte, Some((c, s + offset, width)), &fty, field, big, span)?
                         }
-                        (None, _) if offset % 8 == 0 && width % 8 == 0 && !self.packs_elements(&fty) => {
+                        (None, _) if self.stored_whole(&fty, (offset, width)) => {
                             self.encode(g, data, byte + (offset / 8) as usize, None, &fty, field, big, span)?
                         }
                         (None, _) => self.encode(
@@ -3606,6 +3610,29 @@ impl Checker<'_> {
                         return Ok(format!("(({ct})({x}))"));
                     }
                     return Ok(format!("jack_f{n}({x})"));
+                }
+                // Between bytes and a float too.
+                if let Ty::Float { .. } = to
+                    && self.is_blob(&from)
+                {
+                    let n = to.bit_width().unwrap_or(64);
+                    let bytes = self.ctype(g, &from, e.span)?;
+                    let raw = format!("({{ {bytes} jack_x = {x}; jack_ld(jack_x.b, {}, 0, 1); }})", n.div_ceil(8));
+                    return Ok(if soft_format(&to).is_some() {
+                        format!("(({ct})({raw} & {:#x}u))", u64::MAX >> (64 - n))
+                    } else {
+                        format!("jack_f{n}((uint{n}_t){raw})")
+                    });
+                }
+                if let Ty::Float { .. } = from
+                    && self.is_blob(&to)
+                {
+                    let n = from.bit_width().unwrap_or(64);
+                    let bits = if soft_format(&from).is_some() { x } else { format!("jack_f{n}_bits({x})") };
+                    return Ok(format!(
+                        "({{ {ct} jack_r; jack_st(jack_r.b, {}, 0, 1, (uint64_t)({bits})); jack_r; }})",
+                        n.div_ceil(8)
+                    ));
                 }
                 if soft_format(&to).or(soft_format(&from)).is_some() {
                     return self.convert_float(g, &to, &from, &x, e.span);

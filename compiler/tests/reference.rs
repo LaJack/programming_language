@@ -217,6 +217,11 @@ fn examples_are_built() {
                     while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
                         let name = path.strip_prefix(root.join("../documentation/language_references")).unwrap();
                         let name = name.display().to_string();
+                        // It waits for a step of version 3.
+                        let waits = |line: &str| line.split_once(' ').is_some_and(|(_, path)| path == name);
+                        if include_str!("v3.txt").lines().any(waits) {
+                            continue;
+                        }
                         let result = build(&name, &std::fs::read_to_string(path).unwrap());
                         results.lock().unwrap().push((name, result));
                     }

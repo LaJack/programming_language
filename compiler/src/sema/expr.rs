@@ -1335,7 +1335,19 @@ impl Checker<'_> {
                     // A condition known at compile time is checked now; at
                     // module level, it must be known.
                     let value = if self.module_level || reads_stack_size(&arg) {
-                        self.comptime_eval(&arg, Some(&Ty::Bool), "")
+                        let errors = self.diags.len();
+                        let value = self.comptime_eval(&arg, Some(&Ty::Bool), "");
+                        // Nothing checks it later. In a snippet, a name can
+                        // be missing.
+                        if value == Const::Unknown
+                            && errors == self.diags.len()
+                            && self.speculative == 0
+                            && !reads_stack_size(&arg)
+                            && !self.modules[self.ctx.module].snippet
+                        {
+                            self.error(arg.span, "the compiler cannot compute this condition yet");
+                        }
+                        value
                     } else {
                         self.fold(&arg, Some(&Ty::Bool))
                     };

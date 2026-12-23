@@ -109,9 +109,7 @@ impl Checker<'_> {
                     let (at, part) = match (word, part) {
                         (Some(word), None) => (at, Some((word, offset, width))),
                         (Some(_), Some((word, start, _))) => (at, Some((word, start + offset, width))),
-                        (None, _) if offset % 8 == 0 && width % 8 == 0 && !self.packs_elements(&member.ty) => {
-                            (at + offset as usize / 8, None)
-                        }
+                        (None, _) if self.stored_whole(&member.ty, (offset, width)) => (at + offset as usize / 8, None),
                         (None, _) => (at + offset as usize / 8, Some((1, offset % 8, width))),
                     };
                     fields.push(self.value_from(bytes, at, part, &member.ty, big, span)?);

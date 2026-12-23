@@ -149,13 +149,11 @@ impl Checker<'_> {
         }
     }
 
-    /// An array whose elements are smaller than a byte: inside a structure,
-    /// they share bytes.
-    pub fn packs_elements(&mut self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Array(of, _) => self.packs_elements(of) || self.layout(of).is_some_and(|l| l.bits % 8 != 0),
-            _ => false,
-        }
+    /// Whether a field of a structure is stored as its type is on its own:
+    /// not as bits, nor as an array whose elements share bytes. Always so in
+    /// a padded structure.
+    pub fn stored_whole(&mut self, ty: &Ty, (offset, width): (u64, u64)) -> bool {
+        offset.is_multiple_of(8) && self.layout(ty).is_none_or(|l| width == l.size * 8)
     }
 
     /// Whether elements that share bytes each stay inside one.
@@ -238,8 +236,8 @@ impl Checker<'_> {
                 if let Some(word) = self.types[id].backing.clone() {
                     return Some(format!("is bits of a {}", self.show(&word)));
                 }
-                let bits = self.type_layout(id).fields.get(i).is_some_and(|(at, width)| at % 8 != 0 || width % 8 != 0);
-                if bits || self.packs_elements(&field) {
+                let part = self.type_layout(id).fields.get(i).copied();
+                if part.is_some_and(|part| !self.stored_whole(&field, part)) {
                     return Some("is bits inside a byte".into());
                 }
                 if self.declares_order(id) && self.ordered_parts(&field).is_some() {
@@ -445,23 +443,20 @@ impl Checker<'_> {
         let mut offsets = Vec::new();
         for (field, l) in fields.iter().zip(&layouts) {
             let l = (*l)?;
-            let width = l.bits;
+            // In a padded structure, a field is stored as it is on its own.
+            let width = if notes.padded { l.size * 8 } else { l.bits };
             let whole = width % 8 == 0 && width > 0;
             let field_align = if whole { l.align.max(field.align.unwrap_or(1)) } else { 1 };
             let in_one_byte = |position: u64| width > 0 && position / 8 == (position + width - 1) / 8;
             if notes.padded {
-                if whole {
-                    position = position.next_multiple_of(field_align * 8);
-                } else if !in_one_byte(position) {
-                    position = position.next_multiple_of(8);
-                }
+                position = position.next_multiple_of(field_align * 8);
             }
             let name = field.name.clone().unwrap_or_else(|| "the reserved field".into());
             if !in_one_byte(position) && !whole {
                 errors.push((field.span, format!("{name} is not whole bytes and does not fit in one")));
             } else if !in_one_byte(position) && !position.is_multiple_of(8) {
                 errors.push((field.span, format!("{name} starts in the middle of a byte")));
-            } else if whole && !self.elements_fit(&field.ty) {
+            } else if whole && !notes.padded && !self.elements_fit(&field.ty) {
                 errors.push((field.span, format!("the elements of {name} do not fit whole in bytes")));
             } else if whole && position.is_multiple_of(8) {
                 let required = notes.align.map_or(field_align, |a| a.min(field_align));
@@ -500,13 +495,9 @@ impl Checker<'_> {
             }
         }
         if !position.is_multiple_of(8) {
-            if notes.padded {
-                position = position.next_multiple_of(8);
-            } else {
-                let missing = 8 - position % 8;
-                errors.push((closing, format!("{type_name} ends in the middle of a byte; add a reserved b{missing}")));
-                position = position.next_multiple_of(8);
-            }
+            let missing = 8 - position % 8;
+            errors.push((closing, format!("{type_name} ends in the middle of a byte; add a reserved b{missing}")));
+            position = position.next_multiple_of(8);
         }
         let align = notes.align.unwrap_or(align);
         let mut size = position / 8;
@@ -533,24 +524,36 @@ impl Checker<'_> {
         if self.types[id].elided {
             return None;
         }
-        let mut payload_bits = 0;
-        let mut payload_align = 1;
         let mut payloads = Vec::new();
         for field in &fields {
             let l = if field.ty == Ty::Void { Layout { size: 0, align: 1, bits: 0 } } else { self.layout(&field.ty)? };
-            payload_bits = payload_bits.max(l.bits);
-            if l.bits % 8 == 0 {
-                payload_align = payload_align.max(l.align);
-            }
             payloads.push(l);
         }
-        let (tag_width, size, align) = match self.types[id].backing.clone() {
+        let backing = self.types[id].backing.clone();
+        let tag_layout = match &backing {
+            Some(tag) => self.layout(tag)?,
+            None => {
+                let bits = tag_bits(fields.len());
+                Layout { size: bits.div_ceil(8), align: 1, bits }
+            }
+        };
+        // Every payload fits in the rest of the tag's byte, or each is
+        // stored as it is on its own, after the bytes of the tag.
+        let in_byte = payloads.iter().all(|l| tag_layout.bits + l.bits <= 8);
+        if !in_byte {
+            for l in &mut payloads {
+                l.bits = l.size * 8;
+            }
+        }
+        let payload_bits = payloads.iter().map(|l| l.bits).max().unwrap_or(0);
+        let payload_align = if in_byte { 1 } else { payloads.iter().map(|l| l.align).max().unwrap_or(1) };
+        let (tag_width, size, align) = match backing {
             // A backed tag keeps its width: the payload must be aligned
             // after it.
-            Some(tag) => {
-                let t = self.layout(&tag)?;
+            Some(_) => {
+                let t = tag_layout;
                 for (field, l) in fields.iter().zip(&payloads) {
-                    if l.bits % 8 != 0 || l.bits == 0 {
+                    if in_byte || l.bits == 0 {
                         continue;
                     }
                     if t.bits % 8 != 0 || (t.bits / 8) % l.align != 0 {
@@ -565,13 +568,12 @@ impl Checker<'_> {
                 ((t.bits), (t.bits + payload_bits).div_ceil(8), t.align.max(payload_align))
             }
             None => {
-                let t = tag_bits(fields.len());
-                if t + payload_bits <= 8 {
-                    (t, 1, 1)
+                if in_byte {
+                    (tag_layout.bits, 1, 1)
                 } else {
                     // The tag takes whole bytes, at least the payload's
                     // alignment, so that the payload area starts aligned.
-                    let tag_bytes = t.div_ceil(8).max(payload_align);
+                    let tag_bytes = tag_layout.size.max(payload_align);
                     (
                         tag_bytes * 8,
                         tag_bytes + payload_bits.div_ceil(8),

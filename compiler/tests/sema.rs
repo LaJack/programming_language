@@ -539,3 +539,10 @@ fn assigning_undefined() {
     rejects("u32 x = undefined; x = 1; x = undefined;", "x is already assigned");
     ok("void f(out u32[4]* o) { *o = undefined; }");
 }
+
+/// The address of a small field: a padded structure stores it whole.
+#[test]
+fn address_of_a_small_field() {
+    ok("padded struct F { bool a; b1[4] b; } mut F f = F { a = true, b = [0b0; 4] }; bool* p = &f.a; b1* q = &f.b[2];");
+    rejects("struct F { bool a; b7; } mut F f = F { a = true }; bool* p = &f.a;", "f.a is bits inside a byte");
+}

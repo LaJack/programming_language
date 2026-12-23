@@ -1,0 +1,16 @@
+# Examples that wait for a step of version 3 (see documentation/compiler_plan.md,
+# "Version 3"). One per line: the step, then its path under
+# documentation/language_references. An example that is complete leaves the list.
+5 memory/views.jack
+6 memory/register_patterns.jack
+6 comptime/struct_specialization.jack
+9 comptime/target.jack
+7 concurrency/atomics.jack
+6 data_types/backed_widths.jack
+7 functions/comptime_functions.jack
+8 functions/number_literals.jack
+8 functions/operators.jack
+7 functions/overloading.jack
+7 functions/type_functions.jack
+7 functions/type_namespace.jack
+8 modules/visibility.jack

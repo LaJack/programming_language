@@ -1,4 +1,3 @@
 # Examples that wait for a step of version 3 (see documentation/compiler_plan.md,
 # "Version 3"). One per line: the step, then its path under
 # documentation/language_references. An example that is complete leaves the list.
-9 comptime/target.jack

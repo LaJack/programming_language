@@ -281,17 +281,20 @@ pub struct Target {
     pub cpu: &'static str,
     /// The member of `std.target.Arch`.
     pub arch: &'static str,
+    /// Whether the processor computes `f64`. All of them compute `f32`.
+    pub has_f64: bool,
 }
 
 /// The reference target the examples are written for: a 32-bit Cortex-M4,
 /// little-endian (see compiler_plan.md).
 pub const REFERENCE: Target =
-    Target { name: "reference", pointer_bytes: 4, cpu: "cortex-m4", arch: "std.target.Arch.arm" };
+    Target { name: "reference", pointer_bytes: 4, cpu: "cortex-m4", arch: "std.target.Arch.arm", has_f64: false };
 /// The computer the compiler runs on, for tests: 64-bit, little-endian.
-pub const HOST: Target = Target { name: "host", pointer_bytes: 8, cpu: "host", arch: "std.target.Arch.host" };
+pub const HOST: Target =
+    Target { name: "host", pointer_bytes: 8, cpu: "host", arch: "std.target.Arch.host", has_f64: true };
 /// The Cortex-A72 of an LX2160A, or of QEMU's virt machine.
 pub const A72: Target =
-    Target { name: "qemu-a72", pointer_bytes: 8, cpu: "cortex-a72", arch: "std.target.Arch.aarch64" };
+    Target { name: "qemu-a72", pointer_bytes: 8, cpu: "cortex-a72", arch: "std.target.Arch.aarch64", has_f64: true };
 
 thread_local! {
     static TARGET: std::cell::Cell<Target> = const { std::cell::Cell::new(REFERENCE) };
@@ -460,13 +463,23 @@ pub fn value_of_bits(bits: u64, exponent: u32, mantissa: u32) -> f64 {
     f64::from_bits(magnitude.to_bits() | sign)
 }
 
-/// Whether the target's instructions have a floating-point format. An `f16`
-/// is computed as an `f32`, then rounded: the result is the same.
+/// Whether the processor computes a floating-point format:
+/// `@target.has_float`. An `f16` is computed as an `f32`, then rounded: the
+/// result is the same.
+pub fn processor_has(exponent: u32, mantissa: u32) -> bool {
+    match (exponent, mantissa) {
+        (5, 10) | (8, 23) => true,
+        (11, 52) => target().has_f64,
+        _ => false,
+    }
+}
+
+/// Whether a format is one of C's, on every target.
 pub fn has_format(exponent: u32, mantissa: u32) -> bool {
     matches!((exponent, mantissa), (5, 10) | (8, 23) | (11, 52))
 }
 
-/// A format that the program computes in software.
+/// A format that C does not have: `std/soft_float.jack` computes it.
 pub fn soft_format(ty: &Ty) -> Option<(u32, u32)> {
     match ty {
         Ty::Float { exponent, mantissa } if !has_format(*exponent, *mantissa) => Some((*exponent, *mantissa)),

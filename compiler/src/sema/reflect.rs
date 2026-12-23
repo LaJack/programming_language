@@ -81,6 +81,7 @@ impl Checker<'_> {
                 "arch" => symbol(super::ty::target().arch),
                 "byte_order" => symbol("std.target.ByteOrder.little"),
                 "features" => desc(Desc::Features),
+                "has_float" => Val::Const(Ty::Unknown, Const::Symbol("@target.has_float".into())),
                 _ => self.no_description_member("the target", member),
             },
             // A Cortex-M4 with a floating-point unit.

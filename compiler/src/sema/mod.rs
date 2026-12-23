@@ -15,6 +15,7 @@ pub mod eval;
 mod expr;
 pub mod failures;
 pub mod flow;
+mod formats;
 mod hints;
 mod layout;
 mod literals;
@@ -441,6 +442,9 @@ pub struct Checker<'d> {
     /// The specializations of types that the program names, and where.
     pub uses_of_types: Vec<(TypeId, Span)>,
     pub evaluated: Vec<Evaluated>,
+    /// Whether the program names a floating-point format that the processor
+    /// does not have.
+    pub lacks_a_format: bool,
     /// The number literals that types take, by type and text.
     pub literals: HashMap<(TypeId, String), literals::LiteralValue>,
     /// Whether the checker is in an assertion's condition, where
@@ -548,6 +552,7 @@ impl<'d> Checker<'d> {
             layout_errors: HashMap::new(),
             uses_of_types: Vec::new(),
             evaluated: Vec::new(),
+            lacks_a_format: false,
             literals: HashMap::new(),
             in_assertion: false,
             frames: Vec::new(),

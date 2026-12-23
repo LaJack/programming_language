@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use super::cgen::FnKey;
 use super::expr::{Builtin, Val, path_of};
+use super::formats::Format;
 use super::literals::is_comparison;
 use super::resolve::same;
 use super::ty::{Const, Ty};
@@ -117,6 +118,9 @@ pub struct Summary {
     stores: Vec<(Origin, Dest)>,
     /// What a condition may not do (see "Assertions").
     effects: Vec<Effect>,
+    /// The floating-point formats it uses that the target does not have,
+    /// and where first.
+    formats: Vec<(Span, Format)>,
 }
 
 /// Something that removing a call would change, besides what the function
@@ -308,13 +312,33 @@ impl Checker<'_> {
             }
         }
         let contexts = self.contexts(&functions);
-        if !self.check_recursion(&contexts, &functions) {
+        let mut running = HashSet::new();
+        if !self.check_recursion(&contexts, &functions, &mut running) {
             return;
         }
+        self.check_formats(&running);
         self.check_shared_data(&contexts);
         self.check_before_main();
         self.check_held_by_c();
         self.check_regions();
+    }
+
+    /// Notes a format that a value of running code has and the target does
+    /// not.
+    fn note_format(&mut self, w: &mut Walk, ty: &Ty, span: Span) {
+        if w.last
+            && let Some(format) = self.missing_format(ty)
+            && !w.summary.formats.iter().any(|(_, f)| *f == format)
+        {
+            w.summary.formats.push((span, format));
+        }
+    }
+
+    /// The formats a function uses that the target does not have. A function
+    /// of the library has those that its caller gives it.
+    pub fn formats_of(&mut self, key: &FnKey) -> Vec<(Span, Format)> {
+        let library = self.decls.get(key.decl).is_some_and(|d| self.modules[d.module].name.starts_with("std."));
+        if library { Vec::new() } else { self.summarize(key).formats.clone() }
     }
 
     fn name_of(&self, id: DeclId) -> String {
@@ -475,6 +499,16 @@ impl Checker<'_> {
         }
         ctx.scopes.push(scope);
         ctx.returns = Some(returns.clone());
+        if self.lacks_a_format {
+            walk.last = true;
+            if let DeclKind::Function { returns: written, .. } = &self.decls[key.decl].decl.clone().kind {
+                self.note_format(&mut walk, &returns, written.span);
+            }
+            for (param, pinfo) in params.iter().zip(&info.params).filter(|(_, p)| !p.comptime) {
+                self.note_format(&mut walk, &pinfo.ty, param.ty.span);
+            }
+            walk.last = false;
+        }
         // Code left out of an example may return any of its pointers.
         let elided = matches!(&body.items[..], [Stmt { kind: StmtKind::Elided, .. }]);
         if elided && !returns.is_unknown() && self.holds_pointer(&returns) {
@@ -541,6 +575,7 @@ impl Checker<'_> {
     fn walk_local(&mut self, w: &mut Walk, name: &ast::Ident, ty: Ty, origins: Origins) {
         let depth = w.scopes.len();
         let scope = *w.scopes.last().unwrap_or(&Scope::Block);
+        self.note_format(w, &ty, name.span);
         w.locals.insert(name.span, LocalInfo { name: name.name.clone(), depth, scope });
         if self.holds_pointer(&ty) {
             w.changed |= add(w.points.entry(name.span).or_default(), origins);
@@ -558,6 +593,7 @@ impl Checker<'_> {
                     self.bind_local(name, t, decl.qualifiers.mutable, Some(value), LocalKind::Local);
                     return;
                 }
+                self.note_format(w, &t, ty.span);
                 let origins = init.as_ref().map(|i| self.walk_expr(w, i, Some(&t))).unwrap_or_default();
                 self.walk_local(w, name, t, origins);
             }
@@ -1130,6 +1166,15 @@ impl Checker<'_> {
     /// Walks an expression; returns what its value points into, when it
     /// holds a pointer.
     fn walk_expr(&mut self, w: &mut Walk, e: &Expr, expected: Option<&Ty>) -> Origins {
+        if self.lacks_a_format {
+            if self.runs_nothing(e, expected) {
+                return Vec::new();
+            }
+            if w.last && !matches!(e.kind, ExprKind::Comptime(_)) {
+                let ty = self.ty_of(e, expected);
+                self.note_format(w, &ty, e.span);
+            }
+        }
         // An array converts to a slice of its elements.
         if matches!(expected, Some(Ty::Slice(_)))
             && !matches!(e.kind, ExprKind::Undefined)
@@ -1791,7 +1836,8 @@ impl Checker<'_> {
 
     /// Runtime code has no cycle of calls: its stack would have no bound.
     /// False when specializations never end: the program cannot be followed.
-    fn check_recursion(&mut self, contexts: &[Context], functions: &[FnKey]) -> bool {
+    /// `running` receives every function that runs.
+    fn check_recursion(&mut self, contexts: &[Context], functions: &[FnKey], running: &mut HashSet<FnKey>) -> bool {
         let mut roots: Vec<FnKey> = contexts.iter().flat_map(|c| c.roots.clone()).collect();
         for key in functions {
             let hook = ["panic_handler", "stdout_write"].iter().any(|h| self.hook(h) == Some(key.decl));
@@ -1799,9 +1845,8 @@ impl Checker<'_> {
                 roots.push(key.clone());
             }
         }
-        let mut done = HashSet::new();
         let mut reported = HashSet::new();
-        roots.iter().all(|root| self.find_cycles(root, &mut Vec::new(), &mut done, &mut reported))
+        roots.iter().all(|root| self.find_cycles(root, &mut Vec::new(), running, &mut reported))
     }
 
     fn find_cycles(

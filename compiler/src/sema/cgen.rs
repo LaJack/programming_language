@@ -3940,6 +3940,9 @@ impl Checker<'_> {
 
     /// A function of std/soft_float.jack, for these formats.
     fn soft_function(&mut self, g: &mut Gen, name: &str, formats: &[(u32, u32)], span: Span) -> R<String> {
+        if !super::ty::build().soft_float {
+            return unsupported(span, "this value of a format that the target does not have");
+        }
         let module = self.modules.iter().position(|m| m.name == "std.soft_float");
         let Some(Item::Decl(decl)) = module.and_then(|m| self.items[m].get(name)).copied() else {
             return unsupported(span, "software floating point");

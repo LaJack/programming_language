@@ -2,7 +2,8 @@
 //! errors a program must produce, apart from undeclared names.
 
 use jackc::parser::{Mode, parse};
-use jackc::sema::{ModuleInput, check_program};
+use jackc::sema::ty::{A72, Target};
+use jackc::sema::{ModuleInput, SourceFile, check_program, located_errors};
 
 /// Checks a snippet; returns its error messages, undeclared names apart.
 fn snippet(text: &str) -> Vec<String> {
@@ -508,6 +509,46 @@ fn number_literals_of_a_type() {
     let module = "public struct A { u8 x; A from(str t) { return A { x = 1 }; } }";
     let errors = program(&[("main", "import m; m.A a = 1;"), ("m", module)], false);
     assert!(errors.iter().any(|e| e == "from(str) of A is private to m"), "{errors:?}");
+}
+
+/// Formats that the target does not have (see "Floating-point numbers"): an
+/// error in code that runs only. The target here has no f64, like a Cortex-M4.
+#[test]
+fn formats_the_target_does_not_have() {
+    let target = Target { name: "without f64", has_f64: false, ..A72 };
+    let errors = |text: &str| -> Vec<String> {
+        let file = SourceFile { name: "main".into(), path: "main.jack".into(), text: text.into() };
+        located_errors(&[file], &target.into()).into_iter().map(|e| e.message).collect()
+    };
+    let fine = |text: &str| assert_eq!(errors(text), Vec::<String>::new(), "{text}");
+    let refused = |text: &str, format: &str, by: &str| {
+        let found = errors(text);
+        let needle = format!("the target has no {format}: only software can compute it");
+        assert!(found.iter().any(|e| e.starts_with(&needle) && e.ends_with(by)), "{text}: {found:?}");
+    };
+    fine(
+        "assert(@target.has_float(8, 23)); assert(!@target.has_float(11, 52)); assert(!@target.has_float(8, 7)); never main() { loop { } }",
+    );
+    fine("comptime f64 pi = 3.25; comptime f32 half = f32.from(pi / 2.0); never main() { f32 x = half; loop { } }");
+    fine("f64 f(f64 x) { return x * 2.0; } comptime f32 y = f32.from(f(1.0)); never main() { loop { } }");
+    fine("comptime f64 pi = 3.25; never main() { bool b = pi > 3.0; f32 x = comptime f32.from(pi); loop { } }");
+    let main = "never main() { f(); loop { } }";
+    let by = "--soft-float";
+    refused("never main() { f64 x = 1.0; loop { } }", "f64", by);
+    refused("f64 level = 1.0; never main() { loop { } }", "f64", by);
+    refused("struct S { f64 x; } mut S s = S { x = 1.0 }; never main() { loop { } }", "f64", by);
+    refused(
+        "struct S { f64 x; } void g(in S* s) { f32 y = f32.from(s.x); } S s = S { x = 1.0 }; never main() { g(&s); loop { } }",
+        "f64",
+        by,
+    );
+    refused(&format!("f64 g() {{ return 1.0; }} void f() {{ _ = g(); }} {main}"), "f64", by);
+    refused(&format!("void f() {{ b64 x = b64.from(f64.from(f32.from(1))); }} {main}"), "f64", by);
+    let generic = "void g(comptime usize M) { float(8, M) x = 1.0; } void f() { g(23); g(7); }";
+    refused(&format!("{generic} {main}"), "float(8, 7)", "needed by g(7)");
+    // An interrupt runs too.
+    refused("interrupt(1) void tick() { f64 x = 1.0; } never main() { loop { } }", "f64", by);
+    rejects("comptime bool a = @target.has_float(8);", "@target.has_float takes the bits");
 }
 
 /// What `match` works on (see "Match"), and the prefix `~`.

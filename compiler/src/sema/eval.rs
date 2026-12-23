@@ -1603,6 +1603,15 @@ impl Checker<'_> {
                 }
                 self.call(decl, instance, values, e.span, mode)
             }
+            Const::Symbol(s) if &*s == "@target.has_float" => {
+                let [exponent, mantissa] = args else { return Err(Stop::Unknown) };
+                let mut number = |arg| match self.eval(arg, Some(&Ty::usize()), mode)?.value {
+                    Const::Int(n) => u32::try_from(n).map_err(|_| Stop::Unknown),
+                    _ => Err(Stop::Unknown),
+                };
+                let has = super::ty::processor_has(number(exponent)?, number(mantissa)?);
+                Ok(Tv::new(Const::Bool(has), Ty::Bool))
+            }
             Const::Symbol(s) if &*s == "@build.has_option" => {
                 let [arg] = args else { return Err(Stop::Unknown) };
                 let Const::Str(name) = self.eval(arg, Some(&Ty::Str), mode)?.value else { return Err(Stop::Unknown) };

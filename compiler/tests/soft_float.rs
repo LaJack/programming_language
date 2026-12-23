@@ -225,3 +225,40 @@ fn in_the_language() {
     assert!(errors.contains("the target has no float(8, 7): only software can compute it"), "{errors}");
     assert!(errors.contains("the target has no float(3, 2)"), "{errors}");
 }
+
+/// A program that uses, at compile time only, formats that the target does
+/// not have, in a build without software floating point.
+const AT_COMPILE_TIME: &str = r#"
+import std.io;
+import board;
+void stdout_write(in b8[] bytes) { board.write(bytes); }
+
+bool has(comptime usize E, comptime usize M) {
+    comptime if (@target.has_float(E, M)) { return true; } else { return false; }
+}
+float(8, 7) half(float(8, 7) x) { return x / 2.0; }
+comptime float(8, 7) small = 0.3;
+comptime float(8, 7)[2] table = [1.0, 2.5];
+comptime f32 wide = f32.from(half(table[1]));
+
+never main() {
+    bool above = small > 0.5;
+    comptime float(3, 2) tiny = 1.25;
+    f32 z = comptime f32.from(half(1.0));
+    std.io.stdout.print(f"{has(8, 23)} {has(11, 52)} {has(5, 10)} {has(8, 7)} {above} {comptime b16.from(small)} {wide} {z} {comptime f32.from(tiny)}\n");
+    board.power_off();
+}
+"#;
+
+#[test]
+fn every_format_at_compile_time() {
+    if std::process::Command::new("clang").arg("--version").output().is_err() {
+        eprintln!("clang is not installed: nothing is run");
+        return;
+    }
+    let file =
+        |name: &str, text: &str| SourceFile { name: name.into(), path: format!("{name}.jack"), text: text.into() };
+    let files = [file("main", AT_COMPILE_TIME), file("board", include_str!("../boards/host/board.jack"))];
+    let run = run_host_built(&files, &[], &Build::default()).map_err(|e| e.join("\n")).unwrap();
+    assert_eq!(String::from_utf8_lossy(&run.stdout), "true true true false false 0x3e9a 1.25 0.5 1.25\n");
+}

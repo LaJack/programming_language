@@ -524,14 +524,7 @@ impl Checker<'_> {
             }
             ("float", Some(e), Some(m)) => {
                 let (exponent, mantissa) = (e as u32, m as u32);
-                if !super::ty::has_format(exponent, mantissa) && !super::ty::build().soft_float {
-                    let message = format!(
-                        "the target has no float({e}, {m}): only software can compute it, which the build enables \
-                         with --soft-float"
-                    );
-                    self.error(span, message);
-                    return Ty::Unknown;
-                }
+                self.lacks_a_format |= !super::ty::processor_has(exponent, mantissa);
                 Ty::Float { exponent, mantissa }
             }
             ("string", Some(n), _) => Ty::StringN(n),

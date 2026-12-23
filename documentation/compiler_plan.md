@@ -144,7 +144,7 @@ From `compiler/`:
 ## Status
 
 - Specification tagged `spec-v2-draft`; version 3 is written in the reference, on
-  `v3_draft`, and in the compiler but for step 9: see "Version 3" below.
+  `v3_draft`, and in the compiler but for the `builtin` declarations of step 9: see "Version 3" below.
 - **Milestone 1 done** (2026-12-15): lexer and parser. Every example parses;
   the parser reports the grammar's own errors, and that only `extern` leaves
   out a function body or an initializer. A mutation check (deleting a `)` or
@@ -725,9 +725,18 @@ Then, in order:
    - Open: `1 catch 2`, where nothing can fail, is accepted.
    - tests/programs/number_literals compares compile time and runtime.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
-   types, and floats last, which replaces `std/soft_float.jack`. With them,
-   `@target.has_float`, and a format that the target does not have is an error in
-   code that runs only: today it is one at compile time too.
+   types, and floats last, which replaces `std/soft_float.jack`.
+   - `@target.has_float`: **done** (2026-12-23). `processor_has` in ty.rs answers, from
+     the `Target`. `f16` counts as one that a processor with `f32` has: it is computed
+     as an `f32`, then rounded. `has_format` is another question, whether C has the
+     format, which chooses between C's operators and `std/soft_float.jack`.
+   - A format that the target does not have is an error in code that runs only:
+     **done** (2026-12-23), in `sema/formats.rs`. The whole-program walk notes each
+     format that a function uses, and `check_formats` reports those of the functions
+     that run, once in each, and those of globals that are not `comptime`. A
+     structure that holds such a format counts. A function that nothing calls, or
+     that only compile time calls, is free to use them.
+   - The declarations: to do.
 
 Step 9 is kept only if nothing gets worse. Otherwise, the declarations can stay as
 documentation, with a test that they agree with the compiler, or the reference goes

@@ -614,6 +614,8 @@ impl Checker<'_> {
             return self.val_of_item(item);
         }
         if let Some(t) = ty::builtin_type(name) {
+            self.lacks_a_format |=
+                matches!(t, Ty::Float { exponent, mantissa } if !ty::processor_has(exponent, mantissa));
             return Val::Type(t);
         }
         if let Some(g) = ty::BUILTIN_GENERICS.iter().find(|g| **g == name) {
@@ -1114,6 +1116,10 @@ impl Checker<'_> {
                 Val::Type(self.builtin_generic(name, &values, e.span))
             }
             Val::Builtin(builtin) => self.call_builtin(e, builtin, args, expected),
+            Val::Const(_, Const::Symbol(s)) if &*s == "@target.has_float" => {
+                let value = self.has_float(args, e.span).map_or(Const::Unknown, Const::Bool);
+                Val::Const(Ty::Bool, value)
+            }
             Val::Const(_, Const::Symbol(s)) if &*s == "@build.has_option" => {
                 for arg in args {
                     self.expect(arg, &Ty::Str);

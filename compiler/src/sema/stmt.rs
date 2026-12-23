@@ -772,7 +772,7 @@ impl Checker<'_> {
     }
 
     /// `Vector(u8, 4).push`, or `sum(u32, 8)` with the comptime arguments.
-    fn show_specialization(&self, decl: usize, instance: Option<ty::TypeId>, args: &ComptimeArgs) -> String {
+    pub fn show_specialization(&self, decl: usize, instance: Option<ty::TypeId>, args: &ComptimeArgs) -> String {
         let name = decl_name_of(&self.decls[decl].decl);
         let name = match instance {
             Some(i) if !self.types[i].args.is_empty() => format!("{}.{name}", self.types[i].name),

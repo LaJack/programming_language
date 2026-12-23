@@ -532,8 +532,11 @@ and `f64` are aliases for the IEEE 754 formats `float(5, 10)`,
 Formats follow the IEEE 754 rules for rounding, infinities, NaN and subnormal
 numbers. The declaration of `float(E, M)` chooses how they are computed: with the
 instructions of the target for the formats it has (`@target.has_float(E, M)`), and
-in Jack for the others. Using one of those is a compile error, unless the build
-enables software floating point (`@build.soft_float`). An extract:
+in Jack for the others. Using one of those in code that runs is a compile error,
+unless the build enables software floating point (`@build.soft_float`). What is
+evaluated only at compile time can use every format, since it costs the program
+nothing: a table of `f32` can be computed with `f64` on a processor that has only
+`f32`. An extract:
 
 [source]
 ----
@@ -596,6 +599,12 @@ They are cleared where a value is copied from elsewhere: made from bytes with
 a fixed address, and external globals, are trusted to hold zeros there, as their
 alignment is. C does so for its own `bool`. A view cannot clear them, so such a type
 has none (see <<Pointers>>).
+
+Memory declared `undefined` is trusted too, once something other than Jack code has
+filled it: a DMA transfer, or a C function that writes through a pointer it was
+given. What fills an `undefined` `b14[64]` leaves zeros in the spare bits. A device
+that does not, such as a converter that puts flags there, fills a `b16[64]`, and
+each sample is converted when it is read.
 
 [source]
 ----
@@ -1829,12 +1838,15 @@ backed structure or enum from its backing type, a structure from the bytes of it
 size, and the bits or bytes of these types. `init` is the convention for building
 a value, and a type can have several builders.
 
-A structure cannot declare a `from` that takes an `in b8[]`, since the array of its
-bytes converts to a slice, and would fit both. Reading a packet of any length is a
+A structure made from its bytes cannot declare a `from` that takes an `in b8[]`,
+since the array of its bytes converts to a slice, and would fit both. A `padded`
+one can: the language does not make it from bytes. Reading a packet of any length is a
 named function, such as `Header.parse(packet)`.
 
-Nothing is called implicitly: no constructor runs on a declaration and no
-destructor at the end of a scope. Cleanup is written out, for example with
+No constructor runs on a declaration, and no destructor at the end of a scope. Only
+two things call a function without naming it: an operator that a type declares (see
+<<Declared operators>>), and a number literal of a type that declares `from(str)`,
+at compile time (see <<Number literals of a type>>). Cleanup is written out, for example with
 `defer`.
 
 [source]
@@ -1986,7 +1998,9 @@ include::{ex}/control_flow/conditionals.jack[]
 
 === Match
 
-`match` works on errors, enums, unions, integers, bits and `char`. An arm gives
+`match` works on errors, enums, unions, integers, bits and `char`, and on nothing
+else, even a type that accepts number literals: patterns are compared as the
+language does, never with a declared `==`. An arm gives
 a value or leaves, and the arms cover every case or end with `else`. Patterns
 are values known at compile time, of the matched type. Several values in one arm
 are separated by `,`. A range `a..b` is half-open, as in slices and `for`; `a..`

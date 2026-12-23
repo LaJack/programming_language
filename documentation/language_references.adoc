@@ -1969,6 +1969,10 @@ A result cannot be ignored silently: a call that returns a value other than
 already handled explicitly (see <<Handling errors>>); a returned status or
 previous value is the other thing commonly dropped by accident.
 
+The same goes for the result of an operator, built-in or declared: `x == 5;` is
+usually a mistake for `x = 5;`. Only a plain read can stand alone, such as `*status;`,
+since reading a register can have an effect.
+
 [source]
 ----
 include::{ex}/functions/results.jack[]

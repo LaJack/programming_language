@@ -3,5 +3,11 @@ u32 previous = std.atomic.add(&ticks, 1);  // used
 std.atomic.add(&ticks, 1);                 // error: the result is not used
 _ = std.atomic.add(&ticks, 1);             // ok: discarded on purpose
 
+// Nor can the result of an operator
+mut u32 count = 0;
+count == 5;      // error: the result is not used
+count + 1;       // error: the result is not used
+_ = count + 1;   // ok: discarded on purpose
+
 // Functions returning void or never are not affected
 flush();

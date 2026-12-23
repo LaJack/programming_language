@@ -733,6 +733,12 @@ Then, in order:
      The result of an operator cannot be dropped, like that of a call: `x == 5;` is an
      error, also in an arm of a `match`, or with a `catch`. A plain read is allowed.
      A `match` that is an arm of a statement is a statement: the parser says so.
+     Third pass, the same day: an integer and a floating-point literal that nothing
+     gives a type are an error in an `if`, a `match` and an array, as in `1.5 + 2`:
+     `f"{if (b) 1.5 else 2}"` printed 1. `Checker::own_type` finds the type that a part
+     of an expression has on its own once, and a sum asks its operands: a sum of 20
+     literals after an `if` took 10 s to check, and nested arrays more. A read through a
+     pointer or a slice that a function returns is a plain read: `ps().status;`.
    - tests/programs/number_literals compares compile time and runtime.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
    types, and floats last, which replaced `std/soft_float.jack`.

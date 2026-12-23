@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::declared::Declared;
-use super::literals::is_comparison;
+use super::literals::{is_comparison, is_literal_type};
 use super::resolve::{int_value, same};
 use super::ty::{self, Access, Const, Signature, Ty, TypeId};
 use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
@@ -347,6 +347,8 @@ impl Checker<'_> {
 
     pub fn check_expr(&mut self, e: &Expr, expected: Option<&Ty>) -> Val {
         let value = |ty| Val::Value(Value::of(ty));
+        // A literal gives no type.
+        let expected = expected.filter(|t| !is_literal_type(t));
         if let Some((id, text, from)) = self.taken_literal(e, expected) {
             self.check_literal(id, &text, from, e.span);
             return value(Ty::Named(id));
@@ -419,7 +421,7 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Call(callee, args) => self.check_call(e, callee, args, expected),
-            ExprKind::Index(base, index) => self.check_index(base, index, expected),
+            ExprKind::Index(base, index) => self.choosing_once(|c| c.check_index(base, index, expected)),
             ExprKind::Slice(base, low, high) => self.check_slice(base, low.as_deref(), high.as_deref()),
             ExprKind::SliceType(inner) => match self.check_expr(inner, None) {
                 Val::Type(t) => Val::Type(Ty::slice(t, Access::ReadWrite)),
@@ -445,7 +447,7 @@ impl Checker<'_> {
             ExprKind::StructLiteral { ty, base, entries, elided } => {
                 self.check_struct_literal(e, ty, base.as_deref(), entries, *elided)
             }
-            ExprKind::ArrayLiteral(elements) => self.check_array_literal(e, elements, expected),
+            ExprKind::ArrayLiteral(elements) => self.choosing_once(|c| c.check_array_literal(e, elements, expected)),
             ExprKind::Repeat(element, count) => {
                 let (of, n) = match expected {
                     Some(Ty::Array(of, n)) => (Some((**of).clone()), Some(*n)),
@@ -468,7 +470,7 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Unary(op, inner) => self.check_unary(e, *op, inner, expected),
-            ExprKind::Binary(op, l, r) => self.check_binary(e, *op, l, r, expected),
+            ExprKind::Binary(op, l, r) => self.choosing_once(|c| c.check_binary(e, *op, l, r, expected)),
             ExprKind::Paren(inner) => self.check_expr(inner, expected),
             // try passes the error to the caller.
             ExprKind::Try(inner) => {
@@ -541,30 +543,32 @@ impl Checker<'_> {
                 value(ty)
             }
             ExprKind::If { condition, then, otherwise } => {
-                self.expect(condition, &Ty::Bool);
-                let a = self.value_of(then, expected);
-                let target = if matches!(a.ty, Ty::IntLiteral | Ty::FloatLiteral | Ty::Never) {
-                    expected.cloned()
-                } else {
-                    Some(a.ty.clone())
-                };
-                match target {
-                    Some(t) => {
-                        self.expect(otherwise, &t);
-                        value(t)
-                    }
-                    None => {
-                        let b = self.value_of(otherwise, None).ty;
-                        // The first one takes its type.
-                        if matches!(a.ty, Ty::IntLiteral | Ty::FloatLiteral) && !matches!(b, Ty::IntLiteral | Ty::Never)
-                        {
-                            self.expect(then, &b);
-                        }
-                        value(if b == Ty::Never { a.ty } else { b })
-                    }
-                }
+                value(self.choosing_once(|c| c.check_if(e, condition, then, otherwise, expected)))
             }
-            ExprKind::Match(m) => value(self.check_match(m, expected, false)),
+            ExprKind::Match(m) => value(self.choosing_once(|c| c.check_match(m, expected, false))),
+        }
+    }
+
+    /// Checks an `if` expression, and returns its type.
+    fn check_if(&mut self, e: &Expr, condition: &Expr, then: &Expr, otherwise: &Expr, expected: Option<&Ty>) -> Ty {
+        self.expect(condition, &Ty::Bool);
+        let a = self.value_of(then, expected).ty;
+        let target = if is_literal_type(&a) || a == Ty::Never { expected.cloned() } else { Some(a.clone()) };
+        if let Some(t) = target {
+            self.expect(otherwise, &t);
+            return t;
+        }
+        let b = self.value_of(otherwise, None).ty;
+        match (&a, &b) {
+            (_, Ty::Never) => a,
+            (Ty::Never, _) => b,
+            _ if a == b => a,
+            _ if is_literal_type(&b) => self.mixed_literals(&a, &b, e.span),
+            // The first one takes the type of the second.
+            _ => {
+                self.expect(then, &b);
+                b
+            }
         }
     }
 
@@ -2438,6 +2442,11 @@ impl Checker<'_> {
             _ => None,
         };
         if let Some(of) = element_expected.or_else(|| self.shared_type(elements)) {
+            if is_literal_type(&of) {
+                let of = self.untyped_elements(e, elements);
+                let ty = Ty::Array(Rc::new(of), elements.len() as u64);
+                return Val::Value(Value { ty, place: Some(false) });
+            }
             for element in elements {
                 self.expect(element, &of);
             }
@@ -2445,6 +2454,20 @@ impl Checker<'_> {
             return Val::Value(Value { ty, place: Some(false) });
         }
         Val::Value(Value::of(expected.cloned().unwrap_or(Ty::Unknown)))
+    }
+
+    /// Checks elements that are all literals, and returns the type they share.
+    fn untyped_elements(&mut self, e: &Expr, elements: &[Expr]) -> Ty {
+        let mut shared = Ty::Never;
+        for element in elements {
+            let ty = self.value_of(element, None).ty;
+            if shared == Ty::Never || ty.is_unknown() {
+                shared = ty;
+            } else if is_literal_type(&shared) && is_literal_type(&ty) && ty != shared {
+                return self.mixed_literals(&shared, &ty, e.span);
+            }
+        }
+        shared
     }
 
     // ----------------------------------------------------------- operators
@@ -2644,6 +2667,10 @@ impl Checker<'_> {
                 let message = self.operator_error(op, &other.clone()).unwrap();
                 self.error(e.span, message);
                 return value(if comparison { Ty::Bool } else { Ty::Unknown });
+            }
+            (x, y) if is_literal_type(x) && is_literal_type(y) && x != y => {
+                let ty = self.mixed_literals(x, y, e.span);
+                return value(if comparison { Ty::Bool } else { ty });
             }
             (Ty::FloatLiteral, Ty::Float { .. }) => b.ty.clone(),
             (Ty::Float { .. }, Ty::FloatLiteral) => a.ty.clone(),

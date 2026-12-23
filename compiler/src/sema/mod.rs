@@ -422,7 +422,10 @@ pub struct Checker<'d> {
     pub clashing: HashSet<DeclId>,
     /// What the calls inside the one being checked call, by callee.
     choices: HashMap<(Span, usize), expr::Val>,
-    /// The depth of calls being checked, and of checks that do not report.
+    /// The types that the parts of the expression being checked have on their
+    /// own (see `Checker::own_type`).
+    own_types: HashMap<Span, Ty>,
+    /// The depth of expressions being checked, and of checks that do not report.
     choosing: u32,
     quiet: u32,
     /// What the `comptime for` around a function gives its body.
@@ -541,6 +544,7 @@ impl<'d> Checker<'d> {
             shared_names: HashSet::new(),
             clashing: HashSet::new(),
             choices: HashMap::new(),
+            own_types: HashMap::new(),
             choosing: 0,
             quiet: 0,
             loop_scopes: HashMap::new(),

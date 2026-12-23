@@ -40,8 +40,6 @@ pub fn is_literalish(e: &Expr) -> bool {
 /// `if (b) 1 else 2`, `comptime 1`, `[1, 2][n]`.
 fn hides_literals(e: &Expr) -> bool {
     match &e.kind {
-        ExprKind::Paren(inner) | ExprKind::Unary(UnaryOp::Negate, inner) => hides_literals(inner),
-        ExprKind::Binary(_, l, r) => (hides_literals(l) || is_literalish(l)) && (hides_literals(r) || is_literalish(r)),
         ExprKind::Index(base, _) => literal_array(base),
         ExprKind::If { .. } | ExprKind::Match(_) | ExprKind::Comptime(_) => true,
         _ => false,
@@ -57,7 +55,7 @@ fn literal_array(e: &Expr) -> bool {
     }
 }
 
-fn is_literal_type(ty: &Ty) -> bool {
+pub fn is_literal_type(ty: &Ty) -> bool {
     matches!(ty, Ty::IntLiteral | Ty::FloatLiteral)
 }
 
@@ -69,7 +67,36 @@ impl Checker<'_> {
     /// Whether an expression has no type but the one its context gives,
     /// because it is made of literals.
     pub fn is_literal(&mut self, e: &Expr) -> bool {
-        is_literalish(e) || hides_literals(e) && is_literal_type(&self.aside(|c| c.value_of(e, None)).ty)
+        match &e.kind {
+            ExprKind::Paren(inner) | ExprKind::Unary(UnaryOp::Negate, inner) => self.is_literal(inner),
+            ExprKind::Binary(op, l, r) => !is_comparison(*op) && self.is_literal(l) && self.is_literal(r),
+            _ => is_literalish(e) || hides_literals(e) && is_literal_type(&self.own_type(e)),
+        }
+    }
+
+    /// The type that an expression has where nothing expects one, found
+    /// without reporting. It is kept until the expression around it is
+    /// checked: each level of `(if (b) 1 else 2) + 1 + 1` asks for it.
+    fn own_type(&mut self, e: &Expr) -> Ty {
+        if let Some(known) = self.own_types.get(&e.span) {
+            return known.clone();
+        }
+        self.choosing += 1;
+        let ty = self.aside(|c| c.value_of(e, None)).ty;
+        self.choosing -= 1;
+        if self.choosing > 0 {
+            self.own_types.insert(e.span, ty.clone());
+        }
+        ty
+    }
+
+    /// Reports an integer literal and a floating-point literal that nothing
+    /// gives a type, and returns the type of the two. They are still literals
+    /// for who asks whether they are, to give them a type.
+    pub fn mixed_literals(&mut self, first: &Ty, second: &Ty, span: Span) -> Ty {
+        let (first, second) = (self.show(first), self.show(second));
+        self.error(span, format!("{first} and {second} are different types"));
+        if self.quiet > 0 { Ty::FloatLiteral } else { Ty::Unknown }
     }
 
     /// The type an array literal takes, when an element of it is read where a
@@ -82,9 +109,11 @@ impl Checker<'_> {
         fn item(ty: &Ty) -> &Ty {
             if let Ty::Array(of, _) = ty { item(of) } else { ty }
         }
-        let takes = matches!(item(expected), Ty::Int { .. } | Ty::Bits(_) | Ty::Float { .. } | Ty::Named(_));
-        match self.aside(|c| c.value_of(base, None)).ty {
-            ty @ Ty::Array(_, n) if takes && is_literal_type(item(&ty)) => Some(Ty::Array(expected.clone().into(), n)),
+        if !matches!(item(expected), Ty::Int { .. } | Ty::Bits(_) | Ty::Float { .. } | Ty::Named(_)) {
+            return None;
+        }
+        match self.own_type(base) {
+            ty @ Ty::Array(_, n) if is_literal_type(item(&ty)) => Some(Ty::Array(expected.clone().into(), n)),
             _ => None,
         }
     }
@@ -94,7 +123,7 @@ impl Checker<'_> {
     pub fn shared_type(&mut self, elements: &[Expr]) -> Option<Ty> {
         let mut shared = None;
         for element in elements {
-            let ty = self.aside(|c| c.value_of(element, None)).ty;
+            let ty = self.own_type(element);
             match (&shared, &ty) {
                 (_, Ty::IntLiteral | Ty::Unknown | Ty::Never) if shared.is_some() => {}
                 (_, Ty::IntLiteral | Ty::FloatLiteral) => shared = Some(ty),

@@ -226,24 +226,26 @@ impl Checker<'_> {
         val
     }
 
-    /// Runs `f`, the check of a call: until it ends, what the calls in it
-    /// call is chosen once.
+    /// Runs `f`, the check of an expression: until it ends, what the calls in
+    /// it call is chosen once, and the types of its parts are found once.
     pub fn choosing_once<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
         self.choosing += 1;
         let result = f(self);
         self.choosing -= 1;
         if self.choosing == 0 {
             self.choices.clear();
+            self.own_types.clear();
         }
         result
     }
 
     /// Runs `f`, where the same calls can be of other types.
     pub fn choosing_anew<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
-        let choices = std::mem::take(&mut self.choices);
+        let (choices, own_types) = (std::mem::take(&mut self.choices), std::mem::take(&mut self.own_types));
         let (choosing, quiet) = (std::mem::take(&mut self.choosing), std::mem::take(&mut self.quiet));
         let result = f(self);
-        (self.choices, self.choosing, self.quiet) = (choices, choosing, quiet);
+        (self.choices, self.own_types) = (choices, own_types);
+        (self.choosing, self.quiet) = (choosing, quiet);
         result
     }
 

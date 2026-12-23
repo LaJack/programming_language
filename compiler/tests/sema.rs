@@ -528,10 +528,14 @@ fn unused_results() {
         format!(
             "errors E {{ bad }} u8 one() {{ return 1; }} void none() {{ }} u8 may() fails E {{ return 1; }} u8[2] two() {{ return [1, 2]; }}
              struct Q {{ u8 v; Q operator +(Q a, Q b) {{ return a; }} }}
+             mut Q shared_q = Q {{ v = 1 }}; Q one_q() {{ return shared_q; }}
+             Q* to_q() {{ return &shared_q; }} in u8[] some() {{ return fixed[..]; }} u8[2] fixed = [1, 2];
              void g(in volatile u32* reg, Q q) {{ mut u8 x = 1; bool b = true; {code} }}"
         )
     };
-    ok(&with("*reg; x; q.v; (x); none(); _ = x + 1; _ = q + q; _ = one(); _ = may() catch 0; x += 1;"));
+    ok(&with(
+        "*reg; x; q.v; (x); to_q().v; *to_q(); some()[0]; none(); _ = x + 1; _ = q + q; _ = one(); _ = may() catch 0; x += 1;",
+    ));
     ok(&with("match (x) { 1 => none(), else => { x = 2; } }"));
     for code in [
         "x == 5;",
@@ -550,6 +554,7 @@ fn unused_results() {
         "[1, 2];",
         "E.bad;",
         "two()[0];",
+        "one_q().v;",
         "defer x == 5;",
     ] {
         let code = code.replace("-x", "-1.5");
@@ -557,6 +562,54 @@ fn unused_results() {
     }
     // One mistake is one error.
     assert_eq!(snippet(&with("b + b;")), ["bool has no arithmetic"]);
+}
+
+/// An integer literal and a floating-point one have no type in common, but
+/// each takes the type that is expected.
+#[test]
+fn mixed_literals() {
+    let with = |code: &str| {
+        format!(
+            "import std.io; void stdout_write(in b8[] b) {{ }} mut bool y = true; mut u32 n = 0;
+             void g(f32 a) {{ }} void g(bool a) {{ }} void f() {{ {code} }}"
+        )
+    };
+    let float_first = ["1.5 + 2", "1.5 < 2", "if (y) 1.5 else 2", "[1.5, 2][n]", "match (n) { 0 => 1.5, else => 2 }"];
+    let int_first = [
+        "1 + 2.5",
+        "if (y) 1 else 2.5",
+        "[1, 2.5][n]",
+        "match (n) { 0 => 1, else => 2.5 }",
+        "(if (y) 1 else 2) + 2.5",
+        "[if (y) 1 else 2.5, 3][n]",
+        "if (y) (if (y) 1 else 2.5) else 3",
+    ];
+    let (int, float) = ("an integer literal", "a floating-point literal");
+    let float_first = float_first.map(|e| (e, format!("{float} and {int} are different types")));
+    let int_first = int_first.map(|e| (e, format!("{int} and {float} are different types")));
+    for (e, message) in float_first.into_iter().chain(int_first) {
+        assert_eq!(snippet(&with(&format!("io.stdout.print(f\"{{{e}}}\");"))), [message], "{e}");
+        if !e.contains('<') {
+            ok(&with(&format!("f32 a = {e}; f32 b = f32.from({e}); f32 c = ({e}) + a; f32 d = a + ({e}); g({e});")));
+        }
+    }
+}
+
+/// What literals are made of is asked at each level: it is found once, or this
+/// would never end.
+#[test]
+fn nested_literals() {
+    let nest = |inner: &str, before: &str, after: &str| format!("{}{inner}{}", before.repeat(20), after.repeat(20));
+    for e in [
+        format!("(if (y) 1 else 2){}", " + 1".repeat(20)),
+        nest("(if (y) 1 else 2)", "1 + (", ")"),
+        nest("1", "((if (y) ", " else 2) + 1)"),
+        nest("1", "[", ", 2][n]"),
+        nest("x", "[1, ", "][n]"),
+        nest("x", "(match (n) { 0 => 1, else => ", " })"),
+    ] {
+        ok(&format!("mut bool y = true; mut u32 n = 0; mut u8 x = 1; void f() {{ u8 a = {e}; bool b = x == {e}; }}"));
+    }
 }
 
 /// `T.from` of a number literal is that literal with the type `T`.

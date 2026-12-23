@@ -7,6 +7,7 @@ use super::comptime_vars::Order;
 use super::eval::is_undefined;
 use super::expr::{Builtin, Val};
 use super::flow::{Flow, LoopFlow};
+use super::literals::is_literal_type;
 use super::resolve::{ComptimeArgs, same};
 use super::ty::{self, Access, Const, Ty};
 use super::{Binding, Checker, Ctx, Item, LocalKind, TypeKind};
@@ -154,10 +155,7 @@ impl Checker<'_> {
             StmtKind::Assign { target, op, value } => {
                 let plain = self.with_plain_members(target);
                 let target = &plain;
-                if matches!(
-                    self.quietly(|c| c.val_of(target)),
-                    super::expr::Val::Func { .. } | super::expr::Val::Builtin(_)
-                ) {
+                if matches!(self.quietly(|c| c.val_of(target)), Val::Func { .. } | Val::Builtin(_)) {
                     let name = super::flow::render(target);
                     self.error(target.span, format!("{name} is a function: it cannot be assigned"));
                     self.expect(value, &Ty::Unknown);
@@ -465,7 +463,13 @@ impl Checker<'_> {
             ast::ExprKind::Name(_) | ast::ExprKind::Unary(ast::UnaryOp::Deref, _) => true,
             ast::ExprKind::Paren(inner) => self.is_read(inner),
             ast::ExprKind::Member(base, _) | ast::ExprKind::NamedMember(base, _) | ast::ExprKind::Index(base, _) => {
-                self.is_read(base) && !matches!(self.val_of(base), super::expr::Val::Type(_))
+                // What a function returns is a result, but not what it points to.
+                let through = |t: &Ty| matches!(t, Ty::Pointer(_) | Ty::Slice(_));
+                match self.aside(|c| c.check_expr(base, None)) {
+                    Val::Type(_) => false,
+                    Val::Value(v) if through(&v.ty) => true,
+                    _ => self.is_read(base),
+                }
             }
             _ => false,
         }
@@ -510,10 +514,11 @@ impl Checker<'_> {
         let entered = taken.is_none().then(|| self.enter(if speculative { Order::Undecided } else { Order::Runtime }));
         let before = self.flow.clone();
         let mut paths = Vec::new();
-        let mut result = expected.cloned().filter(|t| !matches!(t, Ty::IntLiteral));
+        let mut result = expected.cloned().filter(|t| !is_literal_type(t));
         // The type of the arms that are literals, and the first of these arms.
         let mut literals: Option<Ty> = None;
         let mut untyped = Vec::new();
+        let mut mixed = None;
         for (index, arm) in m.arms.iter().enumerate() {
             self.ctx.scopes.push(HashMap::new());
             self.flow = before.clone();
@@ -543,9 +548,12 @@ impl Checker<'_> {
                     if result.is_none() && !statement {
                         match v.ty {
                             Ty::Never => {}
-                            Ty::IntLiteral | Ty::FloatLiteral => {
+                            ty if is_literal_type(&ty) => {
                                 untyped.push(index);
-                                literals = literals.filter(|t| *t == Ty::FloatLiteral).or(Some(v.ty));
+                                let first = literals.get_or_insert_with(|| ty.clone());
+                                if *first != ty && mixed.is_none() {
+                                    mixed = Some((first.clone(), ty, e.span));
+                                }
                             }
                             ty => result = Some(ty),
                         }
@@ -577,6 +585,11 @@ impl Checker<'_> {
             self.path.pop();
             paths.push((std::mem::take(&mut self.flow), Some(shown)));
             self.pop_scope();
+        }
+        if result.is_none()
+            && let Some((first, second, span)) = mixed
+        {
+            literals = Some(self.mixed_literals(&first, &second, span));
         }
         // The literals take the type of an arm after them.
         if let Some(ty) = result.clone()
@@ -775,7 +788,7 @@ impl Checker<'_> {
                 }
                 (_, value) => self.declare_local(&f.element.1, declared.clone(), false, Some(value)),
             }
-            self.check_block(&f.body);
+            self.choosing_anew(|c| c.check_block(&f.body));
             self.pop_scope();
             // The next copy runs whatever this one skipped.
             self.join_continues();

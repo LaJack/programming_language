@@ -301,9 +301,8 @@ impl Checker<'_> {
     }
 
     /// The declarations of a type's body, by name.
-    pub fn namespace_entry(&self, id: TypeId, name: &str) -> Option<DeclId> {
-        let decl = self.types[id].decl?;
-        self.namespaces.get(&decl)?.get(name).copied()
+    pub fn namespace_entry(&mut self, id: TypeId, name: &str) -> Option<DeclId> {
+        self.namespace_entries(id, name).first().copied()
     }
 
     /// A function's signature; for a function in a generic type's body,
@@ -328,10 +327,7 @@ impl Checker<'_> {
     }
 
     pub fn resolve_signature(&mut self, id: DeclId, instance: Option<TypeId>, args: &ComptimeArgs) -> FnInfo {
-        let ctx = match instance {
-            Some(instance) => self.instance_ctx(instance),
-            None => self.decl_ctx(id),
-        };
+        let ctx = self.function_ctx(id, instance);
         let decl = self.decls[id].decl.clone();
         let DeclKind::Function { returns, params, .. } = &decl.kind else {
             return FnInfo { params: Vec::new(), returns: Ty::Unknown };

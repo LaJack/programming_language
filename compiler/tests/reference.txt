@@ -381,9 +381,11 @@ s in u8[] bytes ==> in u8[] same_bytes
 s str.from(bytes) ==> str.from(same_bytes)
 s u8[] wrong ==> u8[] wrong
 === functions/type_namespace.jack
-cut struct Timer { ... // The language's own
+cut struct Timer { ... // A type declares its own
+s public Celsius from(Fahrenheit f) { ==> public Celsius from(Fahrenheit f) { return Celsius { tenths = (f.tenths - 320) * 5 / 9 };
+s fails HeaderError { ==> fails HeaderError { fail HeaderError.short;
 s     ... ==> 
 s public Buffer init() { panic("left out"); } ==> u8 used; public Buffer init() { return Buffer { used = 0 }; }
-s     public Celsius from_fahrenheit(Fahrenheit f) { ==>     public Celsius from_fahrenheit(Fahrenheit f) { return Celsius { degrees = (f.degrees - 32.0) / 1.8 };
-struct Fahrenheit { f32 degrees; }
+struct Fahrenheit { i16 tenths; }
+errors HeaderError { short }
 struct Uart { u32 speed; Uart open(u32 speed) { return Uart { speed = speed }; } void close(in Uart* self) { } }

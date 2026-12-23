@@ -37,6 +37,16 @@ impl Checker<'_> {
             _ => {}
         }
         match self.check_expr(target, None) {
+            Val::Overloaded { .. } => {
+                self.error(target.span, super::overload::several(&super::flow::render(target)));
+                Val::Unknown
+            }
+            // A function value is the function it names.
+            Val::Value(super::expr::Value { ty: Ty::Function(_), .. }) | Val::Const(Ty::Function(_), _)
+                if let Const::Function(decl, _) = self.quietly(|c| c.fold(target, None)) =>
+            {
+                desc(Desc::Function(decl))
+            }
             Val::Type(t) => desc(Desc::Type(t)),
             Val::Func { decl, .. } => desc(Desc::Function(decl)),
             // A comptime variable holding a type, such as a comptime loop's.

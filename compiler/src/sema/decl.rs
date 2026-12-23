@@ -57,8 +57,17 @@ impl Checker<'_> {
                 }
             }
             DeclKind::Function { .. } => {
+                let instance = self.decls[id].owner.map(|owner| self.current_specialization(owner));
+                self.check_layers(id, instance);
+                let declared = self.is_declared(id, instance);
+                if declared == Some(false) {
+                    return;
+                }
                 self.check_signature(id);
+                // For each specialization, its condition says.
+                self.speculative += declared.is_none() as u32;
                 self.check_function_body(id);
+                self.speculative -= declared.is_none() as u32;
             }
             DeclKind::Struct { params, .. } | DeclKind::Union { params, .. } => {
                 let tid =
@@ -130,6 +139,37 @@ impl Checker<'_> {
                     }
                 }
             }
+        }
+    }
+
+    /// The `comptime` blocks around a function: the list of each loop, and
+    /// in the body of a type, each condition.
+    fn check_layers(&mut self, id: DeclId, instance: Option<super::ty::TypeId>) {
+        let layers = self.decls[id].layers.clone();
+        if layers.is_empty() {
+            return;
+        }
+        let ctx = match instance {
+            Some(instance) => self.instance_ctx(instance),
+            None => self.owner_ctx(id),
+        };
+        let ctx = self.with_layers(ctx, &layers);
+        if instance.is_none() {
+            return;
+        }
+        for layer in layers.iter() {
+            self.in_ctx(ctx.clone(), |c| match layer {
+                super::Layer::For { .. } => {}
+                super::Layer::If { condition, .. } => {
+                    c.expect(condition, &Ty::Bool);
+                }
+                super::Layer::Arm { of, .. } => {
+                    let scrutinee = c.value_of(&of.scrutinee, None);
+                    for pattern in of.arms.iter().flat_map(|arm| &arm.patterns) {
+                        c.check_pattern(pattern, &scrutinee.ty);
+                    }
+                }
+            });
         }
     }
 

@@ -135,6 +135,9 @@ impl Checker<'_> {
         if let Some(decl) = self.types[id].decl
             && let Some(space) = self.namespaces.get(&decl)
         {
+            if space.contains_key(name) {
+                return ": a comptime condition in the type leaves it out".into();
+            }
             let mut others: Vec<String> = space.keys().cloned().collect();
             others.sort();
             names.extend(others);
@@ -275,7 +278,7 @@ impl Checker<'_> {
             return None;
         }
         let name = super::flow::render(callee);
-        match self.val_of(callee) {
+        match self.callee_of(callee, args).0 {
             Val::Func { decl, .. } if matches!(self.fn_fails(decl), super::failures::Fails::Cannot) => {
                 Some(format!("{name} cannot fail: there is nothing to catch"))
             }

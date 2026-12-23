@@ -19,6 +19,7 @@ mod hints;
 mod layout;
 mod mutability;
 mod options;
+mod overload;
 mod program;
 mod reflect;
 mod resolve;
@@ -27,10 +28,10 @@ mod stmt;
 pub mod text;
 pub mod ty;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use crate::ast::{self, Decl, DeclKind, Module, Stmt, StmtKind};
+use crate::ast::{self, Decl, DeclKind, Expr, ExprKind, Module, Stmt, StmtKind};
 use crate::diag::Diagnostic;
 use crate::parser::{Mode, parse};
 use crate::source::{Source, Span};
@@ -53,6 +54,7 @@ const STD_MODULES: &[(&str, &str)] = &[
     ("std.prelude", PRELUDE),
     ("std.layout", include_str!("../../std/layout.jack")),
     ("std.math", include_str!("../../std/math.jack")),
+    ("std.atomic", include_str!("../../std/atomic.jack")),
     ("std.soft_float", include_str!("../../std/soft_float.jack")),
     ("std.collections", include_str!("../../std/collections.jack")),
     ("std.c", include_str!("../../std/c.jack")),
@@ -261,6 +263,31 @@ pub struct DeclEntry {
     pub owner: Option<DeclId>,
     /// For a snippet, the body that is read as a function.
     pub snippet_body: bool,
+    /// The `comptime` blocks of a type or of a module it is in, outermost
+    /// first.
+    pub layers: Rc<[Layer]>,
+    /// How many functions declared before it share its name.
+    pub twin: usize,
+}
+
+/// A `comptime` block around a function.
+#[derive(Clone)]
+pub enum Layer {
+    /// One round of a `comptime for`: its element is `source[at]`.
+    For {
+        of: Rc<ast::For>,
+        at: usize,
+    },
+    /// In a type's body, a condition can depend on the comptime parameters:
+    /// it is evaluated for each specialization.
+    If {
+        condition: Expr,
+        taken: bool,
+    },
+    Arm {
+        of: Rc<ast::Match>,
+        at: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -378,7 +405,24 @@ pub struct Checker<'d> {
     /// Per module: its top-level names.
     pub items: Vec<HashMap<String, Item>>,
     /// Per type declaration: the declarations of its body, by name.
-    pub namespaces: HashMap<DeclId, HashMap<String, DeclId>>,
+    /// Several functions can share one.
+    pub namespaces: HashMap<DeclId, HashMap<String, Vec<DeclId>>>,
+    /// The functions of a module that share a name, by the first of them.
+    pub overloads: HashMap<DeclId, Vec<DeclId>>,
+    /// Those a type's body declares on another type, by name.
+    pub foreign: HashMap<String, Vec<DeclId>>,
+    /// Every name that several functions share, or that a type declares
+    /// where the language has one: a call of another needs no choice.
+    pub shared_names: HashSet<String>,
+    /// Those that a call could confuse with another: an error says so.
+    pub clashing: HashSet<DeclId>,
+    /// What the calls inside the one being checked call, by callee.
+    choices: HashMap<(Span, usize), expr::Val>,
+    /// The depth of calls being checked, and of checks that do not report.
+    choosing: u32,
+    quiet: u32,
+    /// What the `comptime for` around a function gives its body.
+    pub loop_scopes: HashMap<(DeclId, Option<TypeId>), HashMap<String, Binding>>,
     pub types: Vec<TypeInfo>,
     pub type_names: Vec<String>,
     pub instances: HashMap<(DeclId, Vec<Const>), TypeId>,
@@ -455,9 +499,20 @@ pub struct Checker<'d> {
     held_by_c: Vec<DeclId>,
     /// Functions whose stack size an assertion reads, and where.
     pub measured: Vec<(DeclId, Span)>,
+    /// Loops in the bodies of types over a list that is not known yet.
+    late: Vec<(DeclId, Stmt, Vec<Layer>)>,
     /// Their sizes, by C name, once the code is generated.
     pub stack_sizes: HashMap<String, u64>,
     pub stack_facts: cgen::StackFacts,
+}
+
+/// What waits, at module level, for a condition or a list to be known.
+type Waiting = Vec<(usize, Stmt, Vec<Layer>)>;
+
+/// Whether a `comptime for` declares functions, in a snippet: otherwise, it
+/// is a statement.
+pub fn declares_functions(f: &ast::For) -> bool {
+    f.body.items.iter().any(|i| matches!(&i.kind, StmtKind::Decl(d) if matches!(d.kind, DeclKind::Function { .. })))
 }
 
 impl<'d> Checker<'d> {
@@ -470,6 +525,14 @@ impl<'d> Checker<'d> {
             decls: Vec::new(),
             items: vec![HashMap::new(); count],
             namespaces: HashMap::new(),
+            overloads: HashMap::new(),
+            foreign: HashMap::new(),
+            shared_names: HashSet::new(),
+            clashing: HashSet::new(),
+            choices: HashMap::new(),
+            choosing: 0,
+            quiet: 0,
+            loop_scopes: HashMap::new(),
             types: Vec::new(),
             type_names: Vec::new(),
             instances: HashMap::new(),
@@ -510,6 +573,7 @@ impl<'d> Checker<'d> {
             summaries: HashMap::new(),
             held_by_c: Vec::new(),
             measured: Vec::new(),
+            late: Vec::new(),
             stack_sizes: HashMap::new(),
             stack_facts: cgen::StackFacts::default(),
         }
@@ -548,46 +612,91 @@ impl<'d> Checker<'d> {
         for module in 0..self.modules.len() {
             let items = std::mem::take(&mut self.modules[module].ast.items);
             let snippet = self.modules[module].snippet;
-            self.collect_items(module, &items, snippet, &mut waiting);
+            self.collect_items(module, &items, snippet, &[], &mut waiting);
             self.modules[module].ast.items = items;
         }
         // One can wait for a name that another declares.
         let mut progress = true;
         while progress {
             progress = false;
-            for (module, item) in std::mem::take(&mut waiting) {
-                match self.taken_branch(module, &item) {
+            for (module, item, layers) in std::mem::take(&mut waiting) {
+                if let StmtKind::For(f) = &item.kind {
+                    match self.rounds(module, &layers, &f.source) {
+                        Some(count) => {
+                            progress = true;
+                            let of = Rc::new((**f).clone());
+                            for at in 0..count {
+                                let layers = [&layers[..], &[Layer::For { of: of.clone(), at }]].concat();
+                                self.collect_items(module, &f.body.items, false, &layers, &mut waiting);
+                            }
+                        }
+                        None => waiting.push((module, item, layers)),
+                    }
+                    continue;
+                }
+                match self.taken_branch(module, &layers, &item) {
                     Some(taken) => {
                         progress = true;
-                        self.collect_items(module, taken, false, &mut waiting);
+                        self.collect_items(module, taken, false, &layers, &mut waiting);
                     }
-                    None => waiting.push((module, item)),
+                    None => waiting.push((module, item, layers)),
                 }
             }
         }
-        for (module, item) in waiting {
-            self.report_undecided(module, &item);
+        for (module, item, layers) in waiting {
+            self.report_undecided(module, &layers, &item);
             // For fewer errors about the names it declares.
             if let StmtKind::ComptimeIf { then, .. } = &item.kind {
-                self.collect_items(module, &then.items, false, &mut Vec::new());
+                self.collect_items(module, &then.items, false, &layers, &mut Vec::new());
+            }
+        }
+        // The body of a type can go over a list that a module declares.
+        for (owner, item, layers) in std::mem::take(&mut self.late) {
+            let StmtKind::For(f) = &item.kind else { continue };
+            let module = self.decls[owner].module;
+            match self.rounds(module, &layers, &f.source) {
+                Some(count) => self.collect_rounds(owner, f, count, &layers),
+                None => self.report_undecided(module, &layers, &item),
             }
         }
     }
 
-    fn collect_items(&mut self, module: usize, items: &[Stmt], snippet: bool, waiting: &mut Vec<(usize, Stmt)>) {
+    /// How many elements the list of a `comptime for` has.
+    fn rounds(&mut self, module: usize, layers: &[Layer], source: &Expr) -> Option<usize> {
+        if let ExprKind::ArrayLiteral(items) = &source.kind {
+            return Some(items.len());
+        }
+        let errors = self.diags.len();
+        let ctx = self.with_layers(Ctx { module, ..Ctx::default() }, layers);
+        let list = self.in_ctx(ctx, |c| c.comptime_eval(source, None, ""));
+        self.diags.truncate(errors);
+        self.forget_evaluations();
+        match list {
+            Const::List(items) => Some(items.len()),
+            _ => None,
+        }
+    }
+
+    fn collect_items(&mut self, module: usize, items: &[Stmt], snippet: bool, layers: &[Layer], waiting: &mut Waiting) {
         for item in items {
             match &item.kind {
                 StmtKind::Decl(decl) => {
                     let hoisted =
                         !snippet || !matches!(decl.kind, DeclKind::Var { .. }) || decl.qualifiers.external.is_some();
                     if hoisted {
-                        self.declare(module, decl);
+                        self.declare(module, decl, layers);
                     }
                 }
                 // An `else`.
-                StmtKind::Block(block) if !snippet => self.collect_items(module, &block.items, snippet, waiting),
-                StmtKind::ComptimeIf { .. } if !snippet => waiting.push((module, item.clone())),
-                StmtKind::Match(m) if m.comptime && !snippet => waiting.push((module, item.clone())),
+                StmtKind::Block(block) if !snippet => {
+                    self.collect_items(module, &block.items, snippet, layers, waiting)
+                }
+                StmtKind::ComptimeIf { .. } if !snippet => waiting.push((module, item.clone(), layers.to_vec())),
+                StmtKind::Match(m) if m.comptime && !snippet => waiting.push((module, item.clone(), layers.to_vec())),
+                // In a snippet, one that declares functions is no loop.
+                StmtKind::For(f) if f.comptime && (!snippet || declares_functions(f)) => {
+                    waiting.push((module, item.clone(), layers.to_vec()))
+                }
                 _ => {}
             }
         }
@@ -595,9 +704,9 @@ impl<'d> Checker<'d> {
 
     /// The declarations of the branch that a module's `comptime if` or
     /// `comptime match` takes; None when its condition is not known yet.
-    fn taken_branch<'a>(&mut self, module: usize, item: &'a Stmt) -> Option<&'a [Stmt]> {
+    fn taken_branch<'a>(&mut self, module: usize, layers: &[Layer], item: &'a Stmt) -> Option<&'a [Stmt]> {
         let errors = self.diags.len();
-        let ctx = Ctx { module, ..Ctx::default() };
+        let ctx = self.with_layers(Ctx { module, ..Ctx::default() }, layers);
         let taken = self.in_ctx(ctx, |c| match &item.kind {
             StmtKind::ComptimeIf { condition, then, otherwise } => {
                 match c.comptime_eval(condition, Some(&Ty::Bool), "") {
@@ -618,9 +727,9 @@ impl<'d> Checker<'d> {
     }
 
     /// Why a condition at module level has no value.
-    fn report_undecided(&mut self, module: usize, item: &Stmt) {
+    fn report_undecided(&mut self, module: usize, layers: &[Layer], item: &Stmt) {
         let errors = self.diags.len();
-        let ctx = Ctx { module, ..Ctx::default() };
+        let ctx = self.with_layers(Ctx { module, ..Ctx::default() }, layers);
         let span = self.in_ctx(ctx, |c| match &item.kind {
             StmtKind::ComptimeIf { condition, .. } => {
                 c.comptime_condition(condition);
@@ -630,6 +739,10 @@ impl<'d> Checker<'d> {
                 c.value_of(&m.scrutinee, None);
                 c.comptime_arm(m);
                 m.scrutinee.span
+            }
+            StmtKind::For(f) => {
+                c.comptime_eval(&f.source, None, "");
+                f.source.span
             }
             _ => item.span,
         });
@@ -649,6 +762,7 @@ impl<'d> Checker<'d> {
         self.global_types.clear();
         self.global_values.clear();
         self.layouts.clear();
+        self.loop_scopes.clear();
         self.specializations.clear();
         self.generic_errors.clear();
         self.known_functions.clear();
@@ -661,9 +775,17 @@ impl<'d> Checker<'d> {
         self.flow = flow::Flow::default();
     }
 
-    fn declare(&mut self, module: usize, decl: &Decl) {
+    fn declare(&mut self, module: usize, decl: &Decl, layers: &[Layer]) {
         let id = self.decls.len();
-        self.decls.push(DeclEntry { module, decl: decl.clone(), owner: None, snippet_body: false });
+        self.decls.push(DeclEntry {
+            module,
+            decl: decl.clone(),
+            owner: None,
+            snippet_body: false,
+            layers: layers.into(),
+            twin: 0,
+        });
+        self.check_provided(module, decl);
         let (name, item) = match &decl.kind {
             DeclKind::Import { path, alias } => {
                 let name = alias.as_ref().unwrap_or(path.last().unwrap()).clone();
@@ -693,12 +815,23 @@ impl<'d> Checker<'d> {
                 if ty::target() == ty::HOST {
                     self.error(decl.span, "std.io.semihosting does not exist on this target: it needs a debugger");
                 }
-            } else if !matches!(&*path[1].name, "arch" | "atomic" | "io" | "reflect" | "target") {
+            } else if !matches!(&*path[1].name, "arch" | "io" | "reflect" | "target") {
                 self.diags.push(Diagnostic::undeclared(decl.span, format!("there is no module `{full}`")));
             }
         }
         if module > 0 && ty::is_language_name(&name.name) {
             self.error(name.span, format!("`{}` is provided by the language", name.name));
+        }
+        if let Some(Item::Decl(first)) = self.items[module].get(&name.name).copied()
+            && matches!(decl.kind, DeclKind::Function { .. })
+            && matches!(self.decls[first].decl.kind, DeclKind::Function { .. })
+            && !(module == self.root && (HOOKS.contains(&&*name.name) || name.name == "main"))
+        {
+            let set = self.overloads.entry(first).or_insert_with(|| vec![first]);
+            self.decls[id].twin = set.len();
+            set.push(id);
+            self.shared_names.insert(name.name);
+            return;
         }
         if self.items[module].contains_key(&name.name) {
             let at = self.declared_at(module, &name.name);
@@ -713,11 +846,10 @@ impl<'d> Checker<'d> {
     /// fields, members and functions have distinct names.
     fn collect_body(&mut self, owner: DeclId) {
         let decl = self.decls[owner].decl.clone();
-        let module = self.decls[owner].module;
         let type_name = decl_name(&decl).map(|n| n.name.clone()).unwrap_or_default();
         let mut names: HashMap<String, &'static str> = HashMap::new();
-        let mut namespace = HashMap::new();
         let mut inner: Vec<&Decl> = Vec::new();
+        let mut blocks: Vec<&Stmt> = Vec::new();
         let mut fields: Vec<(String, Span, &'static str)> = Vec::new();
         match &decl.kind {
             DeclKind::Struct { members: Some(members), .. } | DeclKind::Union { members, .. } => {
@@ -728,11 +860,13 @@ impl<'d> Checker<'d> {
                             fields.push((name.name.clone(), name.span, what))
                         }
                         ast::Member::Decl(d) => inner.push(d),
+                        ast::Member::Comptime(block) => blocks.push(block),
                         _ => {}
                     }
                 }
             }
-            DeclKind::Enum { members, decls, .. } => {
+            DeclKind::Enum { members, decls, comptime, .. } => {
+                blocks.extend(comptime);
                 for member in members {
                     fields.push((member.name.name.clone(), member.name.span, "member"));
                 }
@@ -752,25 +886,132 @@ impl<'d> Checker<'d> {
                 names.insert(name, what);
             }
         }
+        self.namespaces.insert(owner, HashMap::new());
         for d in inner {
-            let Some(name) = decl_name(d) else { continue };
-            if matches!(name.name.as_str(), "from" | "truncate") {
-                self.error(name.span, format!("{} is provided by the language", name.name));
-                continue;
-            }
-            if let Some(previous) = names.get(&name.name) {
-                self.error(name.span, format!("{type_name} already has a {previous} {}", name.name));
-                continue;
-            }
-            names.insert(
-                name.name.clone(),
-                if matches!(d.kind, DeclKind::Function { .. }) { "function" } else { "constant" },
-            );
-            let id = self.decls.len();
-            self.decls.push(DeclEntry { module, decl: d.clone(), owner: Some(owner), snippet_body: false });
-            namespace.insert(name.name.clone(), id);
+            self.declare_in_type(owner, d, &[]);
         }
-        self.namespaces.insert(owner, namespace);
+        for item in blocks {
+            self.collect_block(owner, item, &[]);
+        }
+    }
+
+    /// Registers a function or a constant of a type's body.
+    fn declare_in_type(&mut self, owner: DeclId, d: &Decl, layers: &[Layer]) {
+        let Some(name) = decl_name(d).cloned() else { return };
+        let module = self.decls[owner].module;
+        let type_name = decl_name(&self.decls[owner].decl).map(|n| n.name.clone()).unwrap_or_default();
+        self.check_provided(module, d);
+        let function = matches!(d.kind, DeclKind::Function { .. });
+        if name.name == "truncate" || name.name == "from" && !function {
+            self.error(name.span, format!("{} is provided by the language", name.name));
+            return;
+        }
+        let entry = |twin| DeclEntry {
+            module,
+            decl: d.clone(),
+            owner: Some(owner),
+            snippet_body: false,
+            layers: layers.into(),
+            twin,
+        };
+        let id = self.decls.len();
+        // Every function of this body with this name, for its C name.
+        let is_twin = |e: &DeclEntry| e.owner == Some(owner) && decl_name(&e.decl).is_some_and(|n| n.name == name.name);
+        let twin = self.decls.iter().filter(|e| is_twin(e)).count();
+        if let DeclKind::Function { on: Some(_), .. } = &d.kind {
+            self.decls.push(entry(twin));
+            self.shared_names.insert(name.name.clone());
+            self.foreign.entry(name.name).or_default().push(id);
+            return;
+        }
+        let previous = match self.body_member(owner, &name.name) {
+            Some(what) => Some(what),
+            None => match self.namespaces[&owner].get(&name.name).and_then(|ids| ids.first()) {
+                Some(&first) => match self.decls[first].decl.kind {
+                    DeclKind::Function { .. } if function => None,
+                    DeclKind::Function { .. } => Some("function"),
+                    _ => Some("constant"),
+                },
+                None => None,
+            },
+        };
+        if let Some(previous) = previous {
+            self.error(name.span, format!("{type_name} already has a {previous} {}", name.name));
+            return;
+        }
+        self.decls.push(entry(twin));
+        let set = self.namespaces.get_mut(&owner).unwrap().entry(name.name.clone()).or_default();
+        set.push(id);
+        if set.len() > 1 || name.name == "from" {
+            self.shared_names.insert(name.name);
+        }
+    }
+
+    /// The field or the member of a type with this name.
+    fn body_member(&self, owner: DeclId, name: &str) -> Option<&'static str> {
+        let has = |mut names: &mut dyn Iterator<Item = &ast::Ident>| Iterator::any(&mut names, |n| n.name == name);
+        let named = |members: &[ast::Member]| {
+            has(&mut members.iter().filter_map(|m| match m {
+                ast::Member::Field { name, .. } => name.as_ref(),
+                _ => None,
+            }))
+        };
+        match &self.decls[owner].decl.kind {
+            DeclKind::Struct { members: Some(members), .. } => named(members).then_some("field"),
+            DeclKind::Union { members, .. } => named(members).then_some("member"),
+            DeclKind::Enum { members, .. } => has(&mut members.iter().map(|m| &m.name)).then_some("member"),
+            _ => None,
+        }
+    }
+
+    /// Registers the functions of a `comptime` block of a type's body.
+    fn collect_block(&mut self, owner: DeclId, item: &Stmt, layers: &[Layer]) {
+        let with = |layer: Layer| [layers, &[layer]].concat();
+        match &item.kind {
+            StmtKind::Decl(d) => self.declare_in_type(owner, d, layers),
+            StmtKind::Block(block) => block.items.iter().for_each(|i| self.collect_block(owner, i, layers)),
+            StmtKind::ComptimeIf { condition, then, otherwise } => {
+                let layer = |taken| Layer::If { condition: condition.clone(), taken };
+                for item in &then.items {
+                    self.collect_block(owner, item, &with(layer(true)));
+                }
+                if let Some(otherwise) = otherwise {
+                    self.collect_block(owner, otherwise, &with(layer(false)));
+                }
+            }
+            StmtKind::Match(m) => {
+                let of = Rc::new(m.clone());
+                for (at, arm) in m.arms.iter().enumerate() {
+                    let ast::ArmBody::Block(block) = &arm.body else { continue };
+                    for item in &block.items {
+                        self.collect_block(owner, item, &with(Layer::Arm { of: of.clone(), at }));
+                    }
+                }
+            }
+            StmtKind::For(f) => match &f.source.kind {
+                ExprKind::ArrayLiteral(items) => self.collect_rounds(owner, f, items.len(), layers),
+                _ => self.late.push((owner, item.clone(), layers.to_vec())),
+            },
+            _ => {}
+        }
+    }
+
+    fn collect_rounds(&mut self, owner: DeclId, f: &ast::For, count: usize, layers: &[Layer]) {
+        let of = Rc::new(f.clone());
+        for at in 0..count {
+            let layers = [layers, &[Layer::For { of: of.clone(), at }]].concat();
+            for item in &f.body.items {
+                self.collect_block(owner, item, &layers);
+            }
+        }
+    }
+
+    /// Only the standard library declares what the compiler provides.
+    fn check_provided(&mut self, module: usize, d: &Decl) {
+        if d.qualifiers.builtin && module > 0 && !self.modules[module].name.starts_with("std.") {
+            let span = d.qualifiers.span.unwrap_or(d.span);
+            self.error(span, "builtin is for the standard library");
+        }
     }
 
     fn find_module(&self, path: &[ast::Ident]) -> ModRef {
@@ -798,7 +1039,7 @@ impl<'d> Checker<'d> {
     /// Runs `f` in another context, such as a declaration's module.
     pub fn in_ctx<T>(&mut self, ctx: Ctx, f: impl FnOnce(&mut Self) -> T) -> T {
         let saved = std::mem::replace(&mut self.ctx, ctx);
-        let result = f(self);
+        let result = self.choosing_anew(f);
         self.ctx = saved;
         result
     }
@@ -806,6 +1047,83 @@ impl<'d> Checker<'d> {
     /// The context of a declaration's own module, with its owner type's
     /// comptime parameters in scope.
     pub fn decl_ctx(&mut self, id: DeclId) -> Ctx {
+        let ctx = self.owner_ctx(id);
+        self.with_loops(id, None, ctx)
+    }
+
+    /// The context of a function: that of its declaration, or for one in
+    /// the body of a type, that of a specialization.
+    pub fn function_ctx(&mut self, id: DeclId, instance: Option<TypeId>) -> Ctx {
+        let Some(instance) = instance else { return self.decl_ctx(id) };
+        let ctx = self.instance_ctx(instance);
+        self.with_loops(id, Some(instance), ctx)
+    }
+
+    /// Adds what the `comptime for` around a function gives it.
+    fn with_loops(&mut self, id: DeclId, instance: Option<TypeId>, mut ctx: Ctx) -> Ctx {
+        let layers = self.decls[id].layers.clone();
+        if !layers.iter().any(|l| matches!(l, Layer::For { .. })) {
+            return ctx;
+        }
+        if let Some(scope) = self.loop_scopes.get(&(id, instance)) {
+            ctx.scopes.push(scope.clone());
+            return ctx;
+        }
+        let ctx = self.with_layers(ctx, &layers);
+        self.loop_scopes.insert((id, instance), ctx.scopes.last().unwrap().clone());
+        ctx
+    }
+
+    /// A context inside `comptime` blocks: the element of each loop.
+    fn with_layers(&mut self, mut ctx: Ctx, layers: &[Layer]) -> Ctx {
+        if layers.is_empty() {
+            return ctx;
+        }
+        ctx.scopes.push(HashMap::new());
+        for layer in layers {
+            let Layer::For { of, at } = layer else { continue };
+            let ast::For { element: (ty, name), index, source, .. } = &**of;
+            let (declared, element) = self.in_ctx(ctx.clone(), |c| {
+                let declared = c.resolve_type(ty);
+                // Only its own element: the others can be large.
+                let of = match &declared {
+                    Ty::Type | Ty::Unknown => None,
+                    of => Some(Ty::slice(of.clone(), ty::Access::In)),
+                };
+                let element = match &source.kind {
+                    ExprKind::ArrayLiteral(items) if declared == Ty::Type => match c.check_expr(&items[*at], None) {
+                        expr::Val::Type(t) => Const::Type(t),
+                        _ => {
+                            c.error(items[*at].span, "the list holds types");
+                            Const::Unknown
+                        }
+                    },
+                    ExprKind::ArrayLiteral(items) => {
+                        c.expect(&items[*at], &declared);
+                        c.comptime_eval(&items[*at], Some(&declared), "")
+                    }
+                    _ => match c.comptime_eval(source, of.as_ref(), "") {
+                        Const::List(items) => items.get(*at).cloned().unwrap_or(Const::Unknown),
+                        _ => Const::Unknown,
+                    },
+                };
+                (declared, element)
+            });
+            let binding = match element {
+                Const::Type(t) if declared == Ty::Type => Binding::TypeParam(t),
+                _ if declared == Ty::Type => Binding::TypeParam(Ty::Unknown),
+                value => Binding::ConstParam(declared, value),
+            };
+            let scope = ctx.scopes.last_mut().unwrap();
+            scope.insert(name.name.clone(), binding);
+            if let Some((_, index)) = index {
+                scope.insert(index.name.clone(), Binding::ConstParam(Ty::usize(), Const::Int(*at as i128)));
+            }
+        }
+        ctx
+    }
+
+    fn owner_ctx(&mut self, id: DeclId) -> Ctx {
         let module = self.decls[id].module;
         let mut ctx = Ctx { module, ..Ctx::default() };
         if let Some(owner) = self.decls[id].owner {
@@ -831,6 +1149,7 @@ impl<'d> Checker<'d> {
     // ------------------------------------------------------------- checking
 
     fn check_all(&mut self) {
+        self.check_overloads();
         for id in 0..self.decls.len() {
             if self.decls[id].module == 0 {
                 continue;

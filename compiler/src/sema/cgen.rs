@@ -490,7 +490,7 @@ impl Checker<'_> {
                     }
                     ast::Annotation::Calls(names) => {
                         for name in names {
-                            if let Some(Item::Decl(id)) = self.lookup_item(module, &name.name) {
+                            if let Ok(id) = self.called_back(module, name) {
                                 calls.push(self.plain_c_name(id));
                             }
                         }
@@ -821,7 +821,8 @@ impl Checker<'_> {
         }
         let module = mangle_module(&self.modules[decl.module].name);
         let owner = decl.owner.and_then(|o| decl_name(&self.decls[o].decl)).map(|n| format!("{}$", n.name));
-        format!("j_{module}${}{base}", owner.unwrap_or_default())
+        let twin = if decl.twin > 0 { format!("${}", decl.twin) } else { String::new() };
+        format!("j_{module}${}{base}{twin}", owner.unwrap_or_default())
     }
 
     /// The C attribute that places a function or a global in its region.
@@ -979,10 +980,7 @@ impl Checker<'_> {
         let fails = !matches!(self.fn_fails(key.decl), Fails::Cannot);
         let module = self.decls[key.decl].module;
         let ret = self.ctype(g, &returns, entry.span)?;
-        let mut ctx = match key.instance {
-            Some(instance) => self.instance_ctx(instance),
-            None => self.decl_ctx(key.decl),
-        };
+        let mut ctx = self.function_ctx(key.decl, key.instance);
         let mut scope = HashMap::new();
         let mut cparams = Vec::new();
         // What C passes, without its spare bits.
@@ -3254,7 +3252,7 @@ impl Checker<'_> {
         args: &[Expr],
         expected: Option<&Ty>,
     ) -> R<(String, bool)> {
-        let val = self.val_of(callee);
+        let (val, args) = self.callee_of(callee, args);
         let (decl, instance, receiver) = match val {
             Val::Func { decl, instance, receiver } => (decl, instance, receiver),
             Val::Builtin(b) => return self.gen_builtin(g, e, b, args, expected).map(|c| (c, false)),
@@ -3345,15 +3343,16 @@ impl Checker<'_> {
         match &e.kind {
             ExprKind::Paren(inner) => self.gen_fallible(g, inner, expected),
             ExprKind::Call(callee, args) => {
-                if let Val::Builtin(Builtin::From(target)) = self.val_of(callee) {
+                let (val, given) = self.callee_of(callee, args);
+                if let Val::Builtin(Builtin::From(target)) = val {
                     return self.gen_failing_conversion(g, &target, args, e.span);
                 }
-                if let Val::Builtin(Builtin::Math(f)) = self.val_of(callee) {
+                if let Val::Builtin(Builtin::Math(f)) = val {
                     let Some(errs) = self.math_errors(f) else {
                         return unsupported(e.span, "try or catch on a call that cannot fail");
                     };
                     let code = self.error_code(g, errs.items[0]);
-                    let (ct, a, b) = self.math_operands(g, &ty, args, e.span)?;
+                    let (ct, a, b) = self.math_operands(g, &ty, given, e.span)?;
                     let op = &f[..3];
                     let setup = format!(
                         "{ct} {value}; uint16_t {error}; {{ {ct} jack_x = {a}; {ct} jack_y = {b}; {error} = __builtin_{op}_overflow(jack_x, jack_y, &{value}) ? {code} : 0; }}"
@@ -3675,6 +3674,10 @@ impl Checker<'_> {
                 let from = self.ty_of(arg, literal.as_ref());
                 if self.conversion_errors(&to, &from).is_some() {
                     return unsupported(e.span, "a conversion that can fail outside catch");
+                }
+                // `f32.from(0.5)` gives a literal its type.
+                if let (Ty::Float { .. }, Ty::FloatLiteral) = (&to, &from) {
+                    return self.gen_expr(g, arg, Some(&to));
                 }
                 let ct = self.ctype(g, &to, e.span)?;
                 // Between bits and a float, the bits stay the same.

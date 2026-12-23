@@ -57,8 +57,8 @@ never main() {
     }
     std.arch.data_memory_barrier();
     std.io.stdout.print(f"lost {own + 20 - std.atomic.swap(&count, 0)}, count {count}, events {std.atomic.and(&events, 0x00)} {events}\n");
-    bool claimed = std.atomic.compare_exchange(&state, State.idle, State.busy);
-    bool again = std.atomic.compare_exchange(&state, State.idle, State.busy);
+    bool claimed = std.atomic.compare_exchange(State, &state, State.idle, State.busy);
+    bool again = std.atomic.compare_exchange(State, &state, State.idle, State.busy);
     std.io.stdout.print(f"{claimed} {again} {state}\n");
     u32 before = ticks;
     qemu_virt.virtual_timer_start(1_000_000);

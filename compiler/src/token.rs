@@ -6,6 +6,7 @@ use crate::source::Span;
 pub const KEYWORDS: &[&str] = &[
     "as",
     "break",
+    "builtin",
     "catch",
     "comptime",
     "continue",

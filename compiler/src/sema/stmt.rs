@@ -125,17 +125,15 @@ impl Checker<'_> {
                 // The previous value is easily dropped by accident, whatever
                 // its type is.
                 if let ast::ExprKind::Call(callee, _) = &e.kind
-                    && self
-                        .std_path(callee)
-                        .is_some_and(|p| p.len() == 3 && p[..2] == ["std", "atomic"] && p[2] != "store")
+                    && matches!(self.provided_name(callee), Some(super::expr::Builtin::Atomic(f)) if f != "store")
                 {
                     self.error(e.span, "the result is not used: use it, or discard it with `_ =`");
                     self.value_of(e, None);
                     return;
                 }
                 // A function the compiler does not know may never return.
-                if let ast::ExprKind::Call(callee, _) = &e.kind
-                    && self.callee_unknown(callee)
+                if let ast::ExprKind::Call(callee, args) = &e.kind
+                    && self.callee_unknown(callee, args)
                 {
                     let v = self.value_of(e, None);
                     let _ = v;
@@ -575,7 +573,7 @@ impl Checker<'_> {
         Some((span, previous))
     }
 
-    fn check_pattern(&mut self, pattern: &Pattern, scrutinee: &Ty) {
+    pub fn check_pattern(&mut self, pattern: &Pattern, scrutinee: &Ty) {
         match pattern {
             Pattern::Value(e) => {
                 if let Val::Builtin(Builtin::UnionMember { union, .. }) = self.check_expr(e, Some(scrutinee)) {
@@ -819,10 +817,7 @@ impl Checker<'_> {
         let decl = self.decls[id].decl.clone();
         let DeclKind::Function { params, body: Some(body), .. } = &decl.kind else { return };
         let info = self.signature_of(id, instance, args);
-        let ctx = match instance {
-            Some(instance) => self.instance_ctx(instance),
-            None => self.decl_ctx(id),
-        };
+        let ctx = self.function_ctx(id, instance);
         let fails = self.fn_fails(id);
         let fn_name = decl_name_of(&decl);
         let saved = self.enter_body();
@@ -924,6 +919,7 @@ impl Checker<'_> {
             for item in &items {
                 let hoisted = match &item.kind {
                     StmtKind::Decl(d) => !matches!(d.kind, DeclKind::Var { .. }) || d.qualifiers.external.is_some(),
+                    StmtKind::For(f) => f.comptime && super::declares_functions(f),
                     _ => false,
                 };
                 if !hoisted {

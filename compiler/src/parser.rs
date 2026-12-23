@@ -27,7 +27,7 @@ pub fn parse(text: &str, start: usize, end: usize, mode: Mode, diags: &mut Vec<D
     let line = |at: usize| text[..at.min(text.len())].bytes().filter(|b| *b == b'\n').count();
     let broken_lines: Vec<usize> = diags[first..].iter().map(|d| line(d.span.start)).collect();
     let lexed = diags.len();
-    let mut parser = Parser { text, tokens, pos: 0, diags, missing_semicolon: false };
+    let mut parser = Parser { text, tokens, pos: 0, diags, missing_semicolon: false, in_type: false };
     let items = parser.items(false);
     let module = Module { items };
     // What the lexer could not read is missing for the parser too: one
@@ -76,6 +76,7 @@ fn check_module_items(items: &[Stmt], diags: &mut Vec<Diagnostic>) {
                 }
             }
             StmtKind::Block(block) => check_module_items(&block.items, diags),
+            StmtKind::For(f) if f.comptime => check_functions_only(item, diags),
             StmtKind::Match(m) if m.comptime => {
                 for arm in &m.arms {
                     match &arm.body {
@@ -91,6 +92,53 @@ fn check_module_items(items: &[Stmt], diags: &mut Vec<Diagnostic>) {
             StmtKind::Expr(Expr { kind: ExprKind::Call(callee, _), .. }) if matches!(&callee.kind, ExprKind::Name(name) if name == "assert") =>
                 {}
             _ => diags.push(Diagnostic::error(item.span, "a module holds declarations only")),
+        }
+    }
+}
+
+/// Rejects what the `comptime` blocks of a type's body, and a `comptime for`
+/// at module level, cannot declare: anything but functions.
+fn check_functions_only(item: &Stmt, diags: &mut Vec<Diagnostic>) {
+    let (what, blocks): (_, Vec<&Block>) = match &item.kind {
+        StmtKind::For(f) => {
+            if f.range_end.is_some() {
+                diags.push(Diagnostic::error(f.source.span, "a comptime for that declares functions goes over a list"));
+            }
+            ("a comptime for", vec![&f.body])
+        }
+        StmtKind::ComptimeIf { then, otherwise, .. } => {
+            if let Some(otherwise) = otherwise {
+                match &otherwise.kind {
+                    StmtKind::Block(block) => return check_blocks("a comptime if in a type", &[then, block], diags),
+                    _ => check_functions_only(otherwise, diags),
+                }
+            }
+            ("a comptime if in a type", vec![then])
+        }
+        StmtKind::Match(m) => {
+            let blocks = m.arms.iter().filter_map(|arm| match &arm.body {
+                ArmBody::Block(block) => Some(block),
+                _ => {
+                    diags.push(Diagnostic::error(arm.span, "here, a comptime match arm is a block of functions"));
+                    None
+                }
+            });
+            ("a comptime match in a type", blocks.collect())
+        }
+        _ => return,
+    };
+    check_blocks(what, &blocks, diags);
+}
+
+fn check_blocks(what: &str, blocks: &[&Block], diags: &mut Vec<Diagnostic>) {
+    for item in blocks.iter().flat_map(|b| &b.items) {
+        match &item.kind {
+            StmtKind::Decl(d) if matches!(d.kind, DeclKind::Function { .. }) => {}
+            StmtKind::Elided => {}
+            StmtKind::ComptimeIf { .. } => check_functions_only(item, diags),
+            StmtKind::Match(m) if m.comptime => check_functions_only(item, diags),
+            StmtKind::For(f) if f.comptime => check_functions_only(item, diags),
+            _ => diags.push(Diagnostic::error(item.span, format!("{what} declares functions only"))),
         }
     }
 }
@@ -114,6 +162,8 @@ struct Parser<'a> {
     /// The last error was a `;` missing at the end of a line: the next
     /// statement is whole.
     missing_semicolon: bool,
+    /// In the body of a type, where a function can be one of another type.
+    in_type: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -706,6 +756,7 @@ impl<'a> Parser<'a> {
                 Tok::Kw("comptime") => Some(&mut q.comptime),
                 Tok::Kw("runtime") => Some(&mut q.runtime),
                 Tok::Kw("shared") => Some(&mut q.shared),
+                Tok::Kw("builtin") => Some(&mut q.builtin),
                 _ => None,
             };
             if let Some(flag) = flag {
@@ -830,7 +881,10 @@ impl<'a> Parser<'a> {
                         return Ok(None);
                     }
                 };
-                if let Some(failure) = self.almost_a_declaration(&ty) {
+                let on = self.other_type();
+                if on.is_none()
+                    && let Some(failure) = self.almost_a_declaration(&ty)
+                {
                     self.diags.truncate(cp.diags);
                     let (span, message) = failure;
                     return Err(self.error_at(span, message));
@@ -847,7 +901,7 @@ impl<'a> Parser<'a> {
                 }
                 self.report_duplicates(duplicates);
                 let name = self.ident()?;
-                let kind = self.declaration_after_name(ty, name)?;
+                let kind = self.declaration_after_name(ty, on, name)?;
                 self.check_extern_only(&qualifiers, &kind);
                 kind
             }
@@ -883,6 +937,18 @@ impl<'a> Parser<'a> {
                     }
                     Tok::P(",") => Some((next.span, "each variable has its own declaration".into())),
                     Tok::P(":") => None,
+                    // `u32 u32.clamp(...)`
+                    Tok::P(".") => {
+                        let mut at = 1;
+                        while self.peek_is_p(at, ".")
+                            && matches!(self.tokens.get(self.pos + at + 1).map(|t| &t.tok), Some(Tok::Ident(_)))
+                        {
+                            at += 2;
+                        }
+                        let named = Span::new(self.span().start, self.tokens[self.pos + at - 1].span.end);
+                        (at > 1 && self.peek_is_p(at, "("))
+                            .then(|| (named, "functions are declared in their type's body".into()))
+                    }
                     // A word on the next line: the `;` is missing.
                     Tok::Ident(_) | Tok::Kw(_) | Tok::P("}") | Tok::Eof => {
                         Some((after, "expected `;`, or `=` and a value".into()))
@@ -895,7 +961,7 @@ impl<'a> Parser<'a> {
     }
 
     /// A function or a variable, from its name on.
-    fn declaration_after_name(&mut self, ty: Type, name: Ident) -> PResult<DeclKind> {
+    fn declaration_after_name(&mut self, ty: Type, on: Option<Type>, name: Ident) -> PResult<DeclKind> {
         if self.is_p("(") {
             let params = self.parameters()?;
             let fails = if self.eat_kw("fails") {
@@ -917,7 +983,7 @@ impl<'a> Parser<'a> {
             if body.is_some() {
                 self.no_semicolon();
             }
-            Ok(DeclKind::Function { returns: ty, name, params, fails, body })
+            Ok(DeclKind::Function { returns: ty, on: on.map(Box::new), name, params, fails, body })
         } else {
             let init = if self.eat_p("=") { Some(self.expr()?) } else { None };
             self.expect_p(";")?;
@@ -932,6 +998,11 @@ impl<'a> Parser<'a> {
             return;
         }
         match kind {
+            DeclKind::Function { body: None, .. } if qualifiers.builtin => {}
+            DeclKind::Function { name, body: Some(_), .. } if qualifiers.builtin => {
+                let span = name.span;
+                self.error_at(span, "the compiler provides a `builtin` function: it has no body");
+            }
             DeclKind::Function { name, body: None, .. } => {
                 let span = name.span;
                 self.error_at(span, "a function without a body is declared `extern`");
@@ -1002,11 +1073,20 @@ impl<'a> Parser<'a> {
                 }
                 let mut decls = Vec::new();
                 let mut asserts = Vec::new();
+                let mut comptime = Vec::new();
+                let outer = std::mem::replace(&mut self.in_type, true);
                 while !self.is_p("}") && !matches!(self.tok(), Tok::Eof) {
                     let start = self.pos;
                     if self.is_assertion() {
                         match self.assertion() {
                             Ok(condition) => asserts.push(condition),
+                            Err(Fail) => self.recover(start),
+                        }
+                        continue;
+                    }
+                    if self.is_comptime_block() {
+                        match self.comptime_block() {
+                            Ok(block) => comptime.push(block),
                             Err(Fail) => self.recover(start),
                         }
                         continue;
@@ -1020,8 +1100,9 @@ impl<'a> Parser<'a> {
                         Err(Fail) => self.recover(start),
                     }
                 }
+                self.in_type = outer;
                 self.expect_p("}")?;
-                DeclKind::Enum { name, backing, members, decls, asserts }
+                DeclKind::Enum { name, backing, members, decls, asserts, comptime }
             }
             _ => {
                 let params = if self.is_p("(") { Some(self.parameters()?) } else { None };
@@ -1050,6 +1131,7 @@ impl<'a> Parser<'a> {
     fn members(&mut self) -> PResult<Vec<Member>> {
         let open = self.expect_p("{")?;
         let mut members = Vec::new();
+        let outer = std::mem::replace(&mut self.in_type, true);
         while !self.is_p("}") && !matches!(self.tok(), Tok::Eof) {
             if self.is_p("...") {
                 members.push(Member::Elided(self.span()));
@@ -1062,6 +1144,7 @@ impl<'a> Parser<'a> {
                 Err(Fail) => self.recover(start),
             }
         }
+        self.in_type = outer;
         self.expect_close(open)?;
         Ok(members)
     }
@@ -1080,7 +1163,68 @@ impl<'a> Parser<'a> {
         Ok(condition)
     }
 
+    fn is_comptime_block(&self) -> bool {
+        self.is_kw("comptime") && (self.peek_is_kw(1, "if") || self.peek_is_kw(1, "for") || self.peek_is_kw(1, "match"))
+    }
+
+    /// `comptime if`, `comptime match` or `comptime for` in the body of a
+    /// type: their blocks declare functions.
+    fn comptime_block(&mut self) -> PResult<Stmt> {
+        let block = self.statement()?;
+        check_functions_only(&block, self.diags);
+        Ok(block)
+    }
+
+    /// The type before the name of a function that another type's body
+    /// declares: `i32` in `i32 i32.from(Q16 x)`, `uint(8)` in
+    /// `uint(8) uint(8).from(Q16 x)`.
+    fn other_type(&mut self) -> Option<Type> {
+        let named = |p: &Self| matches!(p.tok(), Tok::Ident(_));
+        if !self.in_type || !named(self) || !(self.peek_is_p(1, ".") || self.peek_is_p(1, "(")) {
+            return None;
+        }
+        let cp = self.checkpoint();
+        let start = self.span().start;
+        let mut path = vec![self.ident().ok()?];
+        let mut arguments = None;
+        let mut end = self.pos;
+        while self.eat_p(".") && named(self) {
+            end = self.pos;
+            path.push(self.ident().ok()?);
+        }
+        if path.len() > 1 {
+            // The last name is the function's.
+            path.pop();
+        } else if self.eat_p("(") {
+            let mut given = Vec::new();
+            while !self.is_p(")") {
+                match self.expr() {
+                    Ok(e) => given.push(e),
+                    Err(Fail) => break,
+                }
+                if !self.eat_p(",") {
+                    break;
+                }
+            }
+            if !(self.eat_p(")") && self.eat_p(".") && named(self) && self.peek_is_p(1, "(")) {
+                self.restore(&cp);
+                return None;
+            }
+            end = self.pos;
+            arguments = Some(given);
+        } else {
+            self.restore(&cp);
+            return None;
+        }
+        self.pos = end;
+        let span = Span { start, end: self.tokens[end - 1].span.start };
+        Some(Type { qualifiers: Vec::new(), base: TypeBase::Named { path, arguments }, suffixes: Vec::new(), span })
+    }
+
     fn member(&mut self) -> PResult<Member> {
+        if self.is_comptime_block() {
+            return Ok(Member::Comptime(Box::new(self.comptime_block()?)));
+        }
         if self.is_assertion() {
             return Ok(Member::Assert(self.assertion()?));
         }
@@ -1110,6 +1254,7 @@ impl<'a> Parser<'a> {
         if let Some((span, message)) = self.array_after_name(&ty) {
             return Err(self.error_at(span, message));
         }
+        let on = self.other_type();
         let name = self.ident()?;
         if field_only && self.eat_p(";") {
             return Ok(Member::Field {
@@ -1120,7 +1265,7 @@ impl<'a> Parser<'a> {
                 span: self.since(start),
             });
         }
-        let kind = self.declaration_after_name(ty, name)?;
+        let kind = self.declaration_after_name(ty, on, name)?;
         self.check_extern_only(&qualifiers, &kind);
         Ok(Member::Decl(Decl { qualifiers, kind, span: self.since(start) }))
     }
@@ -1637,8 +1782,14 @@ impl<'a> Parser<'a> {
                 FormatPart::Text(text) => pieces.push(FormatPiece::Text(text)),
                 FormatPart::Placeholder { expr: span, options } => {
                     let tokens = lex(self.text, span.start, span.end, self.diags);
-                    let mut sub =
-                        Parser { text: self.text, tokens, pos: 0, diags: &mut *self.diags, missing_semicolon: false };
+                    let mut sub = Parser {
+                        text: self.text,
+                        tokens,
+                        pos: 0,
+                        diags: &mut *self.diags,
+                        missing_semicolon: false,
+                        in_type: false,
+                    };
                     let expr = match sub.expr() {
                         Ok(expr) => {
                             if !matches!(sub.tok(), Tok::Eof) {

@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::expr::{MATH, Val};
+use super::expr::{Builtin, Val};
 use super::resolve::int_value;
 use super::ty::{Const, Ty, TypeId, build};
 use super::{Binding, Checker, DeclId, Item, ModRef, TypeKind, decl_name};
@@ -458,6 +458,16 @@ impl Checker<'_> {
     // -------------------------------------------------------- expressions
 
     pub fn eval(&mut self, e: &Expr, expected: Option<&Ty>, mode: Mode) -> R<Tv> {
+        // A function type chooses among those that share a name.
+        if let Some(wanted @ Ty::Function(_)) = expected
+            && matches!(e.kind, ExprKind::Name(_) | ExprKind::Member(..))
+            && self.is_shared(e)
+            && !matches!(&e.kind, ExprKind::Name(name) if self.frame_slot(name).is_some())
+            && let Val::Overloaded { set, instance, .. } = self.quiet_check(e, None)
+        {
+            let decl = self.of_function_type(&set, instance, wanted).ok_or(Stop::Unknown)?;
+            return Ok(Tv::new(Const::Function(decl, instance), wanted.clone()));
+        }
         // An array that becomes a slice is used where it is.
         if matches!(expected, Some(Ty::Slice(_)))
             && matches!(e.kind, ExprKind::Name(_) | ExprKind::Member(..) | ExprKind::Index(..) | ExprKind::Paren(_))
@@ -1394,11 +1404,30 @@ impl Checker<'_> {
 
     fn eval_call(&mut self, e: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Ty>, mode: Mode) -> R<Tv> {
         // Like any call, evaluated only in a compile-time context.
-        if let Some(f) = self.math_function(callee) {
-            return if mode == Mode::Fold { Err(Stop::Unknown) } else { self.eval_math(f, args, expected, mode) };
-        }
         // A receiver is looked at several times.
         let callee = &*self.with_calls_done(callee, mode)?;
+        match self.chosen(callee, args) {
+            Some((Val::Builtin(Builtin::Math(f)), args)) => {
+                return if mode == Mode::Fold { Err(Stop::Unknown) } else { self.eval_math(f, args, expected, mode) };
+            }
+            Some((Val::Func { decl, instance, receiver: false }, args)) => {
+                let mut values = Vec::new();
+                self.eval_arguments(decl, instance, args, mode, &mut values)?;
+                if mode == Mode::Fold {
+                    return Err(Stop::Unknown);
+                }
+                return self.call(decl, instance, values, e.span, mode);
+            }
+            Some((Val::Func { decl, instance: Some(id), receiver: true }, args))
+                if let ExprKind::Member(base, _) = &callee.kind =>
+            {
+                let base_tv = self.eval(base, None, mode)?;
+                return self.call_on(base, base_tv, (decl, id), args, e.span, mode);
+            }
+            // None fits, or several do.
+            Some((Val::Unknown, _)) => return Err(Stop::Unknown),
+            _ => {}
+        }
         // Methods called on a value, and the conversions named on a type.
         if let ExprKind::Member(base, member) = &callee.kind {
             let name = member.name.as_str();
@@ -1486,47 +1515,7 @@ impl Checker<'_> {
                     if let Ty::Named(id) = receiver_type
                         && let Some(decl) = self.namespace_entry(id, name)
                     {
-                        let info = self.signature(decl, Some(id));
-                        if mode == Mode::Fold {
-                            return Err(Stop::Unknown);
-                        }
-                        // A constant is not in a local: it gets a place for
-                        // the call, which only reads it.
-                        let mut constant = None;
-                        let receiver = match info.params.first().map(|p| &p.ty) {
-                            Some(Ty::Pointer(p)) if !matches!(base_tv.ty, Ty::Pointer(_)) => {
-                                if !p.access.writes() && self.place(base, mode).is_err() {
-                                    let ty = Ty::pointer(base_tv.ty.clone(), super::ty::Access::In);
-                                    constant = Some(Slot { ty: base_tv.ty, value: base_tv.value, mutable: false });
-                                    let path = Rc::new(Vec::new());
-                                    Tv::new(Const::Ref(self.frames.len(), "a constant".into(), path), ty)
-                                } else {
-                                    self.address_of(base, mode)?
-                                }
-                            }
-                            // By value: what the pointer points to.
-                            Some(first) if !matches!(first, Ty::Pointer(_)) && matches!(base_tv.ty, Ty::Pointer(_)) => {
-                                self.eval(&deref(base), None, mode)?
-                            }
-                            _ => base_tv,
-                        };
-                        let mut values = vec![receiver];
-                        self.eval_arguments(decl, Some(id), args, mode, &mut values)?;
-                        let Some(constant) = constant else {
-                            return self.call(decl, Some(id), values, e.span, mode);
-                        };
-                        let frame = self.frames.len();
-                        self.frames.push(Frame { scopes: vec![HashMap::from([("a constant".to_string(), constant)])] });
-                        let result = self.call(decl, Some(id), values, e.span, mode).and_then(|tv| match &tv.value {
-                            // What points into the constant is constant too.
-                            Const::View(f, ..) if *f == frame => {
-                                Ok(Tv::new(Const::List(Rc::new(self.elements(&tv.value)?)), tv.ty))
-                            }
-                            Const::Ref(f, ..) if *f == frame => Err(Stop::Unknown),
-                            _ => Ok(tv),
-                        });
-                        self.frames.pop();
-                        return result;
+                        return self.call_on(base, base_tv, (decl, id), args, e.span, mode);
                     }
                     // A function in a field, as in a table's element.
                     if !matches!(self.eval(callee, None, mode), Ok(Tv { value: Const::Function(..), .. })) {
@@ -1591,6 +1580,84 @@ impl Checker<'_> {
             }
             _ => Err(Stop::Unknown),
         }
+    }
+
+    /// A call of a function of a type on a value of it.
+    fn call_on(
+        &mut self,
+        base: &Expr,
+        base_tv: Tv,
+        (decl, id): (DeclId, TypeId),
+        args: &[Expr],
+        span: Span,
+        mode: Mode,
+    ) -> R<Tv> {
+        if mode == Mode::Fold {
+            return Err(Stop::Unknown);
+        }
+        let info = self.signature(decl, Some(id));
+        // A constant is not in a local: it gets a place for
+        // the call, which only reads it.
+        let mut constant = None;
+        let receiver = match info.params.first().map(|p| &p.ty) {
+            Some(Ty::Pointer(p)) if !matches!(base_tv.ty, Ty::Pointer(_)) => {
+                if !p.access.writes() && self.place(base, mode).is_err() {
+                    let ty = Ty::pointer(base_tv.ty.clone(), super::ty::Access::In);
+                    constant = Some(Slot { ty: base_tv.ty, value: base_tv.value, mutable: false });
+                    let path = Rc::new(Vec::new());
+                    Tv::new(Const::Ref(self.frames.len(), "a constant".into(), path), ty)
+                } else {
+                    self.address_of(base, mode)?
+                }
+            }
+            // By value: what the pointer points to.
+            Some(first) if !matches!(first, Ty::Pointer(_)) && matches!(base_tv.ty, Ty::Pointer(_)) => {
+                self.eval(&deref(base), None, mode)?
+            }
+            _ => base_tv,
+        };
+        let mut values = vec![receiver];
+        self.eval_arguments(decl, Some(id), args, mode, &mut values)?;
+        let Some(constant) = constant else {
+            return self.call(decl, Some(id), values, span, mode);
+        };
+        let frame = self.frames.len();
+        self.frames.push(Frame { scopes: vec![HashMap::from([("a constant".to_string(), constant)])] });
+        let result = self.call(decl, Some(id), values, span, mode).and_then(|tv| match &tv.value {
+            // What points into the constant is constant too.
+            Const::View(f, ..) if *f == frame => Ok(Tv::new(Const::List(Rc::new(self.elements(&tv.value)?)), tv.ty)),
+            Const::Ref(f, ..) if *f == frame => Err(Stop::Unknown),
+            _ => Ok(tv),
+        });
+        self.frames.pop();
+        result
+    }
+
+    /// What a call calls when several functions have its name: the types of
+    /// the arguments choose, with those of this evaluation's locals.
+    fn chosen<'a>(&mut self, callee: &Expr, args: &'a [Expr]) -> Option<(Val, &'a [Expr])> {
+        if !self.is_shared(callee) {
+            return None;
+        }
+        let mut scope = HashMap::new();
+        for (name, slot) in self.frames.last().iter().flat_map(|f| f.scopes.iter().flatten()) {
+            let binding = match &slot.value {
+                Const::Type(t) => Binding::TypeParam(t.clone()),
+                value => Binding::Local {
+                    ty: slot.ty.clone(),
+                    mutable: slot.mutable,
+                    value: (!slot.mutable).then(|| value.clone()),
+                    span: callee.span,
+                    align: None,
+                    kind: super::LocalKind::Local,
+                },
+            };
+            scope.insert(name.clone(), binding);
+        }
+        self.ctx.scopes.push(scope);
+        let chosen = self.choosing_anew(|c| c.callee_of(callee, args));
+        self.ctx.scopes.pop();
+        Some(chosen)
     }
 
     /// `string(N).format(...)`: the text of its placeholders.
@@ -1715,10 +1782,7 @@ impl Checker<'_> {
             bound.push((param.name, arg.value.clone()));
             info = self.signature_of(decl, instance, &bound);
         }
-        let mut ctx = match instance {
-            Some(instance) => self.instance_ctx(instance),
-            None => self.decl_ctx(decl),
-        };
+        let mut ctx = self.function_ctx(decl, instance);
         let mut scope = HashMap::new();
         let mut frame = Frame { scopes: vec![HashMap::new()] };
         for ((param, pinfo), arg) in params.iter().zip(&info.params).zip(args) {
@@ -1868,15 +1932,6 @@ impl Checker<'_> {
     }
 
     // ------------------------------------------------------------ std.math
-
-    /// The function of `std.math` a callee names.
-    fn math_function(&self, callee: &Expr) -> Option<&'static str> {
-        let path = self.std_path(callee)?;
-        if path.len() != 3 || path[1] != "math" {
-            return None;
-        }
-        MATH.iter().copied().find(|f| *f == path[2])
-    }
 
     fn eval_math(&mut self, f: &str, args: &[Expr], expected: Option<&Ty>, mode: Mode) -> R<Tv> {
         if let [arg] = args {

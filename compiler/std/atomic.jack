@@ -1,0 +1,32 @@
+// std.atomic: single accesses to shared data, which the target guarantees to be
+// atomic (see "Atomic operations" in the reference). The compiler provides them,
+// or says that the target has none for a type
+
+comptime for (type T : [u8, u16, u32, u64, i8, i16, i32, i64, b8, b16, b32, b64, bool]) {
+    public builtin T load(in shared T* from);
+    public builtin void store(inout shared T* to, T value);
+
+    // The previous value
+    public builtin T swap(inout shared T* at, T value);
+
+    // Writes the new value if the current one is as expected; whether it did
+    public builtin bool compare_exchange(inout shared T* at, T expected, T value);
+}
+
+// They return the previous value too
+comptime for (type T : [u8, u16, u32, u64, i8, i16, i32, i64]) {
+    public builtin T add(inout shared T* at, T value);
+    public builtin T sub(inout shared T* at, T value);
+}
+
+comptime for (type T : [b8, b16, b32, b64]) {
+    public builtin T and(inout shared T* at, T value);
+    public builtin T or(inout shared T* at, T value);
+}
+
+// Any other type that the target reads in one access, such as an enum: the type
+// comes first
+public builtin T load(comptime type T, in shared T* from);
+public builtin void store(comptime type T, inout shared T* to, T value);
+public builtin T swap(comptime type T, inout shared T* at, T value);
+public builtin bool compare_exchange(comptime type T, inout shared T* at, T expected, T value);

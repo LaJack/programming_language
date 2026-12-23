@@ -684,13 +684,25 @@ Then, in order:
    (`check_specialized_types`), at the end of the check. Fixed on the way:
    conversions between structures, or from one to an enum or a number, were
    accepted without checking sizes or patterns, and are now errors; a union no
-   longer converts to an integer or bits, nor an enum to another. Grammar still
-   missing in the body of a type: `comptime if`, `comptime match` and
-   `comptime for`, with step 7.
-7. Overloading, with `std.math` and the signatures of `std.atomic` declared in Jack
-   as the test. The calls of `std.atomic` on enums state the type. Functions
-   declared on another type, such as `i32.from(Q16)`; `comptime for` and
-   `comptime if` in the body of a type.
+   longer converts to an integer or bits, nor an enum to another.
+7. Overloading. **Done** (2026-12-23), in `sema/overload.rs`. `callee` chooses what a
+   call calls and reports; `callee_of` is the same without reporting, for the
+   generator and the analyses, and the interpreter's `chosen` gives it the types of
+   its locals. A name alone is a `Val::Overloaded` until a function type chooses.
+   - `check_overloads` runs first: no call may fit two functions, so a call that
+     fits several is about a literal, or its declarations have an error already.
+   - `std/math.jack` and `std/atomic.jack` are declared with `comptime for`. Their
+     functions are `builtin`: the compiler keeps its code for them, so the machine
+     code is the same. `builtin` is a keyword, refused outside `std`.
+   - `comptime` blocks at module level and in the body of a type are the `layers` of
+     a declaration. In a type, a condition is evaluated for each specialization
+     (`is_declared`).
+   - The second function of a name has `$1` after its C name, and so on.
+   - Functions that are not public in the body of a type are now private to their
+     module, as modules/visibility.jack says; nothing checked it.
+   - A program changes when it gave two literals to `std.math`, as in
+     `add_saturate(200, 100)`, or an enum or another float to `std.atomic`.
+   - tests/programs/overloading compares compile time and runtime.
 8. Operators, then number literals of user types, with `Q16` as the test.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
    types, and floats last, which replaces `std/soft_float.jack`. With them,

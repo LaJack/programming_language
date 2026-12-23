@@ -323,6 +323,14 @@ impl Checker<'_> {
     /// A function as messages name it: `Samples.init`.
     fn shown(&self, key: &FnKey) -> String {
         match key.instance {
+            // `i32.from`, in the body of another type.
+            Some(_) if let DeclKind::Function { on: Some(on), .. } = &self.decls[key.decl].decl.kind => {
+                let on = match &on.base {
+                    ast::TypeBase::Named { path, .. } => path.last().map(|n| n.name.clone()),
+                    _ => None,
+                };
+                format!("{}.{}", on.unwrap_or_default(), self.name_of(key.decl))
+            }
             Some(i) => format!("{}.{}", self.types[i].name, self.name_of(key.decl)),
             None => self.name_of(key.decl),
         }
@@ -344,6 +352,9 @@ impl Checker<'_> {
                 continue;
             }
             let instance = entry.owner.map(|owner| self.current_specialization(owner));
+            if self.is_declared(id, instance) == Some(false) {
+                continue;
+            }
             out.push(FnKey { decl: id, instance, args: Vec::new() });
         }
         out
@@ -407,13 +418,16 @@ impl Checker<'_> {
                 }
                 Annotation::Calls(names) => {
                     for name in names {
-                        match self.lookup_item(module, &name.name) {
-                            Some(Item::Decl(id)) if matches!(self.decls[id].decl.kind, DeclKind::Function { .. }) => {
+                        if self.lookup_item(module, &name.name).is_none() {
+                            self.undeclared_name(name.span, &name.name, None);
+                            continue;
+                        }
+                        match self.called_back(module, name) {
+                            Ok(id) => {
                                 let to = FnKey { decl: id, instance: None, args: Vec::new() };
                                 summary.calls.push(Call { to, span: *span, critical: false });
                             }
-                            Some(_) => self.error(name.span, format!("{} is not a function", name.name)),
-                            None => self.undeclared_name(name.span, &name.name, None),
+                            Err(message) => self.error(name.span, message),
                         }
                     }
                 }
@@ -425,10 +439,7 @@ impl Checker<'_> {
 
     fn walk_function(&mut self, key: &FnKey, params: &[ast::Param], body: &Block) -> Summary {
         let info = self.signature_of(key.decl, key.instance, &key.args);
-        let mut ctx = match key.instance {
-            Some(instance) => self.instance_ctx(instance),
-            None => self.decl_ctx(key.decl),
-        };
+        let mut ctx = self.function_ctx(key.decl, key.instance);
         let returns = info.returns.clone();
         let mut walk = Walk {
             name: self.name_of(key.decl),
@@ -1302,7 +1313,8 @@ impl Checker<'_> {
             }
             return Vec::new();
         }
-        match self.val_of(callee) {
+        let (val, args) = self.callee_of(callee, args);
+        match val {
             Val::Func { decl, instance, receiver } => {
                 let base = match &callee.kind {
                     ExprKind::Member(base, _) if receiver => Some(&**base),
@@ -1936,18 +1948,15 @@ impl Checker<'_> {
     /// A Jack function whose address C holds is in some `calls`: otherwise
     /// C could call it from a context the compiler does not know.
     fn check_held_by_c(&mut self) {
-        let mut called = Vec::new();
+        let mut names = Vec::new();
         for entry in &self.decls {
             for (annotation, _) in &entry.decl.qualifiers.annotations {
-                if let Annotation::Calls(names) = annotation {
-                    for name in names {
-                        if let Some(Item::Decl(id)) = self.lookup_item(entry.module, &name.name) {
-                            called.push(id);
-                        }
-                    }
+                if let Annotation::Calls(given) = annotation {
+                    names.extend(given.iter().map(|name| (entry.module, name.clone())));
                 }
             }
         }
+        let called: Vec<DeclId> = names.iter().filter_map(|(m, name)| self.called_back(*m, name).ok()).collect();
         for id in 0..self.decls.len() {
             let entry = &self.decls[id].decl;
             let standard = self.modules[self.decls[id].module].name.starts_with("std.");

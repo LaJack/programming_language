@@ -40,6 +40,8 @@ pub struct Qualifiers {
     pub comptime: bool,
     pub runtime: bool,
     pub shared: bool,
+    /// Provided by the compiler: in the standard library only.
+    pub builtin: bool,
     /// `extern`, with its C symbol when given.
     pub external: Option<Option<Vec<u8>>>,
     /// `export`, with its C symbol when given.
@@ -383,6 +385,8 @@ pub enum Member {
     Decl(Decl),
     /// `assert(condition);`: the condition, checked for each specialization.
     Assert(Expr),
+    /// `comptime if`, `comptime match` or `comptime for`: functions.
+    Comptime(Box<Stmt>),
     Elided(Span),
 }
 
@@ -405,6 +409,8 @@ pub enum DeclKind {
     },
     Function {
         returns: Type,
+        /// The other type it is a function of: `i32` in `i32 i32.from(Q16 x)`.
+        on: Option<Box<Type>>,
         name: Ident,
         params: Vec<Param>,
         /// `fails` with its list; an empty list is an inferred set.
@@ -431,6 +437,8 @@ pub enum DeclKind {
         decls: Vec<Decl>,
         /// The conditions of its assertions.
         asserts: Vec<Expr>,
+        /// `comptime if`, `comptime match` and `comptime for`.
+        comptime: Vec<Stmt>,
     },
     Errors {
         name: Ident,

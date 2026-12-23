@@ -1,10 +1,28 @@
 // std.math: arithmetic that does not wrap, and rounding (see "Overflow" and
-// "Conversions" in the reference). The compiler provides the functions,
-// which work on every number type:
-//
-//     T add_saturate(T a, T b)      and sub_saturate, mul_saturate
-//     T add_checked(T a, T b) fails ArithmeticError.overflow
-//                                   and sub_checked, mul_checked
-//     F round(F x)                  and floor, ceil, trunc
+// "Conversions" in the reference). The compiler provides the functions
 
 public errors ArithmeticError { overflow }
+
+comptime for (type T : [u8, u16, u32, u64, i8, i16, i32, i64]) {
+    // The nearest value that the type holds
+    public builtin T add_saturate(T a, T b);
+    public builtin T sub_saturate(T a, T b);
+    public builtin T mul_saturate(T a, T b);
+
+    public builtin T add_checked(T a, T b) fails ArithmeticError;
+    public builtin T sub_checked(T a, T b) fails ArithmeticError;
+    public builtin T mul_checked(T a, T b) fails ArithmeticError;
+}
+
+comptime for (type T : [f16, f32, f64]) {
+    public builtin T round(T x);  // to the nearest, halves away from 0
+    public builtin T floor(T x);
+    public builtin T ceil(T x);
+    public builtin T trunc(T x);
+}
+
+// Any other format: the type comes first
+public builtin T round(comptime type T, T x);
+public builtin T floor(comptime type T, T x);
+public builtin T ceil(comptime type T, T x);
+public builtin T trunc(comptime type T, T x);

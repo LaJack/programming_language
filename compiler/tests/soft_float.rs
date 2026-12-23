@@ -148,7 +148,7 @@ string(300) work(brain a, tiny b, wide c, i32 n) {
     if (b >= small) { order += 16; }
     if (a == 0.75) { order += 32; }
     string(170) first = string(170).format(f"{sum} {running} {back} {small} {whole} {over} {counted} {unsigned}");
-    return string(300).format(f"{first} {raw} {order} {std.math.round(running)} {std.math.floor(-a)} {double} {b}");
+    return string(300).format(f"{first} {raw} {order} {std.math.round(brain, running)} {std.math.floor(brain, -a)} {double} {b}");
 }
 
 float(E, M) half(comptime usize E, comptime usize M, float(E, M) x) {
@@ -185,8 +185,8 @@ never main() {
     std.io.stdout.print(f"{word} {b32.from(packed)} {packed.low} {packed.high}\n");
     brain[3] values = [1.0, 0.1, 100.0];
     std.io.stdout.print(f"{total(values)} {comptime total([1.0, 0.1, 100.0])}\n");
-    std.atomic.store(&latest, 3.0);
-    std.io.stdout.print(f"{std.atomic.load(&latest)} {@build.soft_float}\n");
+    std.atomic.store(brain, &latest, 3.0);
+    std.io.stdout.print(f"{std.atomic.load(brain, &latest)} {@build.soft_float}\n");
     mut brain huge = 3.0e38;
     huge *= 10.0;
     brain none = huge - huge;

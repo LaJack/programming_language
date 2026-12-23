@@ -2,11 +2,6 @@
 # "Version 3"). One per line: the step, then its path under
 # documentation/language_references. An example that is complete leaves the list.
 9 comptime/target.jack
-7 concurrency/atomics.jack
-7 functions/comptime_functions.jack
 8 functions/number_literals.jack
 8 functions/operators.jack
-7 functions/overloading.jack
-7 functions/type_functions.jack
-7 functions/type_namespace.jack
 8 modules/visibility.jack

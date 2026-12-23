@@ -10,12 +10,12 @@ void stdout_write(in b8[] bytes) {
 
 shared u32 counter = 0;
 
-comptime u8 bright = std.math.add_saturate(200, 100);
-comptime i8 dark = math.mul_saturate(-100, 2);
-comptime u8 replaced = math.sub_checked(1, 2) catch 7;
+comptime u8 bright = std.math.add_saturate(u8.from(200), 100);
+comptime i8 dark = math.mul_saturate(i8.from(-100), 2);
+comptime u8 replaced = math.sub_checked(u8.from(1), 2) catch 7;
 comptime u64 most = math.mul_saturate(u64.from(0xFFFF_FFFF_FFFF_FFFF), 0xFFFF_FFFF_FFFF_FFFF);
-comptime f32 near = math.round(0.499_999_99);
-comptime f64 whole = math.floor(-0.5);
+comptime f32 near = math.round(f32.from(0.499_999_99));
+comptime f64 whole = math.floor(f64.from(-0.5));
 
 u32 area(u32 width, u32 height) fails math.ArithmeticError {
     u32 product = try math.mul_checked(width, height);

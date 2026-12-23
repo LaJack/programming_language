@@ -325,9 +325,10 @@ fn the_vector_table() {
 fn math() {
     ok("u8 a = 200; u8 b = std.math.add_saturate(a, 100); u8 c = std.math.sub_saturate(5, a);");
     ok("u8 a = 200; u8 b = std.math.add_checked(a, 100) catch 255;");
-    ok("u8 a = std.math.add_saturate(200, 100);");
+    rejects("u8 a = std.math.add_saturate(200, 100);", "both are literals");
+    ok("u8 a = std.math.add_saturate(u8.from(200), 100);");
     ok(
-        "f32 a = 2.5; f32 b = std.math.round(a); f64 c = std.math.floor(2.5); i32 d = i32.from(std.math.ceil(a)) catch 0;",
+        "f32 a = 2.5; f32 b = std.math.round(a); f64 c = std.math.floor(f64.from(2.5)); i32 d = i32.from(std.math.ceil(a)) catch 0;",
     );
     ok("import std.math; import std.math as m; u8 a = 1; u8 b = math.add_saturate(a, 1); u8 c = m.sub_saturate(a, 1);");
     ok(
@@ -349,6 +350,115 @@ fn math() {
     );
     rejects("void f(u8 a) { std.math.add_saturate(a, 1); }", "the result is not used");
     rejects("f32 a = std.math.sqrt(2.0);", "std.math has no declaration sqrt");
+}
+
+/// Functions that share a name (see "Overloading").
+#[test]
+fn overloading() {
+    let set = "void set(u32 x) { } void set(u8 x) { } ";
+    let with = |rest: &str| format!("{set}{rest}");
+    ok(&with("u8 a = 1; set(a); set(u32.from(a)); set(u8.from(1)); comptime fn void(u8) f = set; f(1);"));
+    rejects(&with("set(1);"), "set(u32) and set(u8) both fit");
+    rejects(&with("set(300);"), "set(u32) and set(u8) both fit");
+    rejects(&with("set(undefined);"), "both fit");
+    rejects(&with("set(true);"), "no set takes (bool): there are set(u32) and set(u8)");
+    rejects(&with("set(1, 2);"), "no set takes (an integer literal, an integer literal)");
+    rejects(&with("comptime usize n = @set.parameters.length;"), "set is several functions");
+    rejects(&with("comptime fn void(u64) f = set;"), "no set has the type fn void(u64)");
+    rejects(&with("extern stack(16) calls(set) void run();"), "set is several functions");
+    ok(&with("comptime fn void(u8) f = set; extern stack(16) calls(f) void run();"));
+    ok(&with("comptime fn void(u8) f = set; comptime str s = @f.parameters[0].type.name;"));
+    // The result does not count, nor does a name for a type.
+    rejects("u8 f(u8 a) { return 1; } u16 f(u8 b) { return 1; }", "f(u8) is already declared");
+    rejects("type Speed = u32; void f(u32 a) { } void f(Speed b) { }", "f(u32) is already declared");
+    // What converts by itself fits both.
+    rejects("void f(in u8[] a) { } void f(u8[4] a) { }", "a u8[4] fits f(in u8[]) too");
+    rejects("void f(in u8* a) { } void f(inout u8* a) { }", "fits f(in u8*) too");
+    ok("void f(in u8* a) { } void f(inout shared u8* a) { }");
+    ok("void f(in u8[] a) { } void f(in u16[] a) { } void f(str a) { } void f(b8 a) { }");
+    rejects("struct A { u8 x; void f(A self) { } void f(in A* self) { } }", "an A fits f(A) too");
+    // One that depends on a comptime parameter can be any type.
+    rejects("void f(comptime type T, T a) { } void f(comptime type T, u8 a) { }", "a u8 fits the other f too");
+    rejects(
+        "void f(comptime usize N, u8[N] a) { } void f(comptime usize N, u8[4] a) { }",
+        "a u8[4] fits the other f too",
+    );
+    ok("void f(comptime type T, T a) { } void f(u8 a) { } void f(u8 a, u8 b) { }");
+    // Each has its own errors.
+    let get =
+        "errors E { bad } u8 get(u8 a) fails E { fail E.bad; } u16 get(u16 a) { return a; } u16 b = 1; u8 c = 1; ";
+    ok(&format!("{get} u16 d = get(b); u8 e = get(c) catch 0;"));
+    rejects(&format!("{get} u8 e = get(c);"), "the error of get is not handled");
+    rejects(&format!("{get} u16 d = get(b) catch 0;"), "get cannot fail");
+    // The C symbol of each.
+    rejects("export void f(u8 a) { } export void f(u16 a) { }", "another f has the C symbol f");
+    let callbacks = "extern stack(8) calls(g) void run(); comptime fn void(u8) g = f;
+                     export(\"f8\") void f(u8 a) { } void f(u16 a) { } never main() { loop { } }";
+    assert_eq!(program(&[("main", callbacks)], false), [""; 0]);
+    let callbacks = callbacks.replace("calls(g)", "calls(f)");
+    let errors = program(&[("main", &callbacks)], false);
+    assert_eq!(errors, ["f is several functions; name one with a function type", "no external function calls f"]);
+}
+
+/// Choosing checks the arguments, which can be such calls too: each is chosen
+/// once, or this would never end.
+#[test]
+fn nested_overloads() {
+    let nested = (0..40).fold("a".to_string(), |inner, _| format!("std.math.add_saturate({inner}, 1)"));
+    ok(&format!("u8 a = 1; u8 b = {nested};"));
+    rejects(&format!("u8 a = 1; u8 b = {};", nested.replacen(", 1", ", true", 1)), "u8 and bool are different types");
+}
+
+/// `from`, functions of another type and `comptime` blocks in a type's body.
+#[test]
+fn functions_of_types() {
+    rejects("struct A : b8 { u8 x; A from(b8 b) { return A { x = 1 }; } }", "the language provides A.from(b8)");
+    rejects(
+        "struct A { u8 x; u8 y; A from(in b8[] b) { return A { x = 1, y = 1 }; } }",
+        "a b8[2] fits A.from(b8[2]) too",
+    );
+    ok("padded struct A { u8 x; u16 y; A from(in b8[] b) { return A { x = 1, y = 1 }; } }");
+    rejects("struct A { u8 x; A truncate(u8 b) { return A { x = b }; } }", "truncate is provided by the language");
+    let a = "struct A { u8 x; A from(u16 b) { return A { x = 1 }; } i32 i32.from(A a) { return 1; } u8 u8.half(in A* a) { return 1; } } ";
+    ok(&format!("{a} u16 b = 1; A c = A.from(b); i32 d = i32.from(c); u8 e = u8.half(&c); i32 f = i32.from(2);"));
+    rejects(&format!("{a} A c = A.from(true);"), "no A.from takes (bool): there are A.from(u16)");
+    rejects(&format!("{a} u8 c = u8.half(1);"), "u8 has no function half");
+    rejects("struct A { u8 x; i32 i32.from(u8 a) { return 1; } }", "a function of another type takes an A");
+    rejects(
+        "struct A { u8 x; i32 i32.from(A a) { return 1; } i32 i32.from(A b) { return 2; } }",
+        "i32.from(A) is already declared",
+    );
+    rejects("struct A : b8 { u8 x; b8 b8.from(A a) { return 0x1; } }", "the language provides b8.from(A)");
+    rejects("u32 u32.f(u32 a) { return a; }", "functions are declared in their type's body");
+    // A loop declares one function for each element, a condition some.
+    let m = "struct M { u32 v; comptime for (type T : [u8, u16]) { M from(T x) { return M { v = u32.from(x) }; } } } ";
+    ok(&format!("{m} M a = M.from(u8.from(1)); M b = M.from(u16.from(1));"));
+    rejects(&format!("{m} M a = M.from(1);"), "M.from(u8) and M.from(u16) both fit");
+    rejects("comptime for (type T : [u8, u8]) { void f(T x) { } }", "f(u8) is already declared");
+    rejects("comptime for (type T : [u8, 3]) { void f(T x) { } }", "the list holds types");
+    rejects("struct A { u8 x; comptime if (true) { u8 y; } }", "declares functions only");
+    let p = "struct P(comptime usize N) { u8 x; comptime if (N > 2) { u8 big(P self) { return 1; } } } ";
+    ok(&format!("{p} P(3) a = P(3) {{ x = 1 }}; u8 b = a.big();"));
+    rejects(
+        &format!("{p} P(1) a = P(1) {{ x = 1 }}; u8 b = a.big();"),
+        "P(1) has no function big: a comptime condition in the type leaves it out",
+    );
+    rejects("struct P(comptime usize N) { u8 x; comptime if (N) { u8 f() { return 1; } } }", "expected bool");
+}
+
+/// From another module, only the public functions count.
+#[test]
+fn overloading_across_modules() {
+    let other = "public void f(u8 a) { } void f(u16 a) { } void g(u8 a) { } void g(u16 a) { }
+                 public struct S { u8 x; public S make() { return S { x = 1 }; } void hidden(S self) { } }
+                 public builtin u8 b(u8 x);";
+    let main = "import other;
+                void run() { other.f(1); other.g(1); other.S s = other.S.make(); s.hidden(); }";
+    let errors = program(&[("main", main), ("other", other)], false);
+    for needle in ["g is private to other", "hidden is private to other", "builtin is for the standard library"] {
+        assert!(errors.iter().any(|e| e.contains(needle)), "expected {needle:?}, got {errors:?}");
+    }
+    assert_eq!(errors.len(), 3, "{errors:?}");
 }
 
 /// An imported module of `std` is the one its full path names.

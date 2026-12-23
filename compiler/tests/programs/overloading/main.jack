@@ -1,0 +1,128 @@
+// Functions that share a name: what each call chooses, at compile time and at
+// runtime
+import host;
+import std.atomic;
+import std.io;
+
+void stdout_write(in b8[] bytes) { host.write_bytes(bytes); }
+
+
+u32 kind(u8 x) { return 8; }
+u32 kind(u32 x) { return 32; }
+u32 kind(str s) { return 100 + u32.truncate(s.length); }
+u32 kind(in u8[] s) { return 200 + u32.truncate(s.length); }
+u32 kind(u8 a, u16 b) { return 300; }
+u32 kind(u8 a, u8 b) { return 301; }
+u32 kind(bool a) { return 1; }
+u32 kind(b8 a) { return 2; }
+u32 kind(comptime type T, T x) { return 400; }
+
+errors Bad { one, two }
+errors Worse { three }
+u8 get(u8 x) fails Bad { if (x > 5) { fail Bad.one; } return x; }
+u16 get(u16 x) fails Worse { if (x > 5) { fail Worse.three; } return x + 1; }
+u32 get(u32 x) { return x + 2; }
+
+struct Q16 {
+    i32 raw;
+    public i32 i32.from(Q16 x) { return x.raw >> 16; }
+    public u8 u8.from(in Q16* x) { return u8.truncate(u32.from(b32.from(x.raw)) >> 16); }
+    public Q16 from(i16 x) { return Q16 { raw = i32.from(x) << 16 }; }
+    public Q16 from(str s) { return Q16 { raw = i32.truncate(i64.from(b64.from(u64.from(s.length)))) }; }
+    public i32 scaled(Q16 self, i32 by) { return self.raw * by; }
+    public i32 scaled(Q16 self, i32 by, i32 plus) { return self.raw * by + plus; }
+    public void add(inout Q16* self, i32 by) { self.raw += by; }
+    public void add(inout Q16* self, u8 by) { self.raw += i32.from(by) * 1000; }
+}
+
+struct Meters {
+    u32 value;
+    comptime for (type T : [u8, u16, u32]) {
+        public Meters from(T x) { return Meters { value = u32.from(x) }; }
+        public u32 times(Meters self, T x) { return self.value * u32.from(x); }
+    }
+}
+
+struct Pick(comptime type T, comptime usize N) {
+    T x;
+    comptime if (N > 4) {
+        public u32 big(Pick self) { return 1; }
+        public u32 which() { return 11; }
+    } else {
+        public u32 small(Pick self) { return 2; }
+        public u32 which() { return 22; }
+    }
+    comptime match (@T) {
+        @u8 => { public u32 size() { return 1; } },
+        else => { public u32 size() { return 9; } },
+    }
+}
+
+comptime for (usize i, type T : [u8, u16, u32]) {
+    u32 at(T x) { return u32.truncate(i) * 100 + u32.from(x); }
+}
+comptime u32[3] sizes = [10, 20, 30];
+struct Thing {
+    u8 a;
+    comptime for (u32 n : sizes) {
+        public u32 sized(Thing self, u8[n] a) { return n + u32.from(a[0]); }
+    }
+}
+
+comptime fn u32(u8) k8 = kind;
+comptime fn u32(u32) k32 = kind;
+u32 through(comptime fn u32(u8) f) { return f(3); }
+
+string(700) all() {
+    u8 a = 1;
+    u32 b = 2;
+    u16 c = 3;
+    u8[3] d = [1, 2, 3];
+    string(120) kinds = string(120).format(f"{kind(a)} {kind(b)} {kind("abc")} {kind(d)} {kind(a, c)} {kind(a, a)} {kind(true)} {kind(b8.from(a))} {kind(u16, c)} {kind(u8.from(3))}");
+    u8 g = get(a) catch 77;
+    u16 h = get(u16.from(9)) catch 78;
+    mut Q16 q = Q16 { raw = 0x0003_8000 };
+    i32 whole = i32.from(q);
+    u8 low = u8.from(&q);
+    q.add(i32.from(5));
+    q.add(a);
+    Q16 r = Q16.from(i16.from(4));
+    Q16 s = Q16.from("four");
+    string(120) numbers = string(120).format(f"{g} {h} {get(b)} {whole} {low} {q.scaled(2)} {q.scaled(2, 1)} {q.raw} {r.raw} {s.raw} {i32.from(a)}");
+    Meters m = Meters.from(c);
+    Pick(u8, 5) big = Pick(u8, 5) { x = 1 };
+    Pick(u16, 3) small = Pick(u16, 3) { x = 1 };
+    Thing t = Thing { a = 1 };
+    u8[20] twenty = [2; 20];
+    string(120) types = string(120).format(f"{m.times(a)} {m.times(b)} {Meters.from(b).value} {big.big()} {small.small()} {Pick(u8, 5).which()} {Pick(u16, 3).which()} {Pick(u8, 5).size()} {Pick(u16, 3).size()}");
+    string(120) lists = string(120).format(f"{at(a)} {at(b)} {at(c)} {t.sized(twenty)} {t.sized([1; 10])}");
+    string(120) values = string(120).format(f"{k8(1)} {k32(1)} {through(kind)} {through(k8)} {table[0](a)} {table[1](a)}");
+    return string(700).format(f"{kinds}\n{numbers}\n{types}\n{lists}\n{values}\n");
+}
+
+u32 twice(u8 x) { return u32.from(x) * 2; }
+u32 twice(u16 x) { return 0; }
+comptime fn u32(u8)[2] table = [kind, twice];
+
+comptime string(700) known = all();
+comptime str first = @k8.parameters[0].type.name;
+
+shared u32 counter = 0;
+enum State : u8 { off = 0, on = 1 }
+shared State state = State.off;
+shared bool flag = false;
+shared b16 mask = 0x00f0;
+
+never main() {
+    string(700) found = all();
+    io.stdout.print(f"{known}{found}{first} {@k8.name}\n");
+    u32 old = atomic.add(&counter, 5);
+    atomic.store(&counter, atomic.load(&counter) + 1);
+    atomic.store(State, &state, State.on);
+    State was = atomic.swap(State, &state, State.off);
+    bool set = atomic.compare_exchange(&flag, false, true);
+    b16 before = atomic.or(&mask, 0x000f);
+    _ = atomic.and(&mask, 0x00ff);
+    io.stdout.print(f"{old} {atomic.load(&counter)} {was} {atomic.load(State, &state)} {set} {atomic.load(&flag)} {before} {atomic.load(&mask)}\n");
+    host.exit(0);
+}

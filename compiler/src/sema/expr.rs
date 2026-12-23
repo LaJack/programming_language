@@ -26,6 +26,13 @@ pub enum Val {
         instance: Option<TypeId>,
         receiver: bool,
     },
+    /// Several functions that share a name, before the arguments of a call,
+    /// or a function type, choose one.
+    Overloaded {
+        set: Rc<[DeclId]>,
+        instance: Option<TypeId>,
+        receiver: bool,
+    },
     Builtin(Builtin),
     /// A value known at compile time, with its type: reflection, a
     /// comptime constant named on a type, an array's length.
@@ -233,6 +240,20 @@ impl Checker<'_> {
                 let params = info.params.into_iter().map(|p| p.ty).collect();
                 Value::of(self.function_type(decl, params, info.returns))
             }
+            Val::Overloaded { set, instance, receiver: false } => match expected {
+                Some(wanted @ Ty::Function(_)) => match self.of_function_type(&set, instance, wanted) {
+                    Some(_) => Value::of(wanted.clone()),
+                    None => {
+                        let (name, shown) = (super::flow::render(e), self.show(wanted));
+                        self.error(e.span, format!("no {name} has the type {shown}"));
+                        Value::of(Ty::Unknown)
+                    }
+                },
+                _ => {
+                    self.error(e.span, super::overload::several(&super::flow::render(e)));
+                    Value::of(Ty::Unknown)
+                }
+            },
             _ => Value::of(Ty::Unknown),
         }
     }
@@ -629,7 +650,10 @@ impl Checker<'_> {
                 let ty = self.global_type(id);
                 Val::Value(Value { ty, place: Some(writable && !comptime) })
             }
-            DeclKind::Function { .. } => Val::Func { decl: id, instance: None, receiver: false },
+            DeclKind::Function { .. } => {
+                let set = self.functions_named(id);
+                self.function_val(set, None, false)
+            }
             DeclKind::Struct { params: Some(_), .. } | DeclKind::Union { params: Some(_), .. } => Val::Generic(id),
             DeclKind::Struct { .. } | DeclKind::Union { .. } | DeclKind::Enum { .. } | DeclKind::Errors { .. } => {
                 Val::Type(Ty::Named(self.instantiate(id, Vec::new())))
@@ -672,7 +696,7 @@ impl Checker<'_> {
             self.flow_read(span, None, e.span, |n, w| format!("{f} reads {n}, which is not assigned{w}"));
             return val;
         }
-        if let Val::Func { receiver: true, .. } = &val {
+        if let Val::Func { receiver: true, .. } | Val::Overloaded { receiver: true, .. } = &val {
             let receiver = self.receiver_of(base, tracked);
             self.receiver = Some(receiver);
         } else if let Some(span) = tracked {
@@ -812,18 +836,11 @@ impl Checker<'_> {
         {
             let find = |names: &[&'static str]| names.iter().copied().find(|f| *f == path[2]);
             let function = match path[1].as_str() {
-                "atomic" => find(ATOMICS).map(Builtin::Atomic),
                 "arch" => find(ARCH).map(Builtin::Arch),
-                "math" => find(MATH).map(Builtin::Math),
                 _ => None,
             };
             if let Some(builtin) = function {
                 return Val::Builtin(builtin);
-            }
-            // The compiler provides all of it.
-            if path[1] == "atomic" {
-                self.error(member.span, format!("std.atomic has no declaration {name}"));
-                return Val::Unknown;
             }
         }
         match self.check_expr(base, None) {
@@ -832,7 +849,7 @@ impl Checker<'_> {
                 _ => match self.modules.iter().position(|m| m.name == format!("std.{name}")) {
                     Some(i) => Val::Module(ModRef::Known(i)),
                     None => {
-                        if !matches!(name, "arch" | "atomic" | "io" | "reflect" | "target") {
+                        if !matches!(name, "arch" | "io" | "reflect" | "target") {
                             self.diags.push(Diagnostic::undeclared(member.span, format!("std has no module {name}")));
                         }
                         Val::Module(ModRef::Unknown)
@@ -844,7 +861,7 @@ impl Checker<'_> {
             | Val::Generic(_)
             | Val::BuiltinGeneric(_)
             | Val::Builtin(_) => Val::Unknown,
-            Val::Func { .. } => Val::Unknown,
+            Val::Func { .. } | Val::Overloaded { .. } => Val::Unknown,
             Val::Const(_, Const::Desc(d)) => self.describe_member(&d, member),
             Val::Const(_, Const::List(items)) if name == "length" => {
                 Val::Const(Ty::usize(), Const::Int(items.len() as i128))
@@ -866,7 +883,7 @@ impl Checker<'_> {
                 Some(item) => {
                     if let Item::Decl(id) = item
                         && m != self.ctx.module
-                        && !self.decls[id].decl.qualifiers.public
+                        && !self.functions_named(id).iter().any(|f| self.decls[*f].decl.qualifiers.public)
                     {
                         let module = self.module_name(m).to_string();
                         self.error(member.span, format!("{name} is private to {module}"));
@@ -933,9 +950,14 @@ impl Checker<'_> {
                 }
             };
         }
-        if let Some(decl) = self.namespace_entry(id, name) {
+        let entries = self.namespace_entries(id, name);
+        if let Some(&decl) = entries.first() {
+            let usable = self.usable(entries).unwrap_or_else(|message| {
+                self.error(member.span, message);
+                vec![decl]
+            });
             return match &self.decls[decl].decl.kind {
-                DeclKind::Function { .. } => Val::Func { decl, instance: Some(id), receiver: false },
+                DeclKind::Function { .. } => self.function_val(usable, Some(id), false),
                 _ => {
                     let ctx = self.instance_ctx(id);
                     let entry = self.decls[decl].decl.clone();
@@ -989,17 +1011,13 @@ impl Checker<'_> {
                         return Val::Value(Value { ty: m.ty.clone(), place: writable });
                     }
                 }
-                if let Some(decl) = self.namespace_entry(id, name)
+                let entries = self.namespace_entries(id, name);
+                if let Some(&decl) = entries.first()
                     && matches!(self.decls[decl].decl.kind, DeclKind::Function { .. })
                 {
                     // Without a receiver, it is called on the type.
-                    let first = self.signature(decl, Some(id)).params.first().map(|p| p.ty.clone());
-                    let receives = match &first {
-                        Some(Ty::Pointer(p)) => p.to == Ty::Named(id) || p.to.is_unknown(),
-                        Some(t) => *t == Ty::Named(id) || t.is_unknown(),
-                        None => false,
-                    };
-                    if !receives {
+                    let receiving: Vec<DeclId> = entries.into_iter().filter(|f| self.receives(*f, id)).collect();
+                    if receiving.is_empty() {
                         let path = self.type_path(id);
                         self.error(
                             member.span,
@@ -1007,7 +1025,11 @@ impl Checker<'_> {
                         );
                         return Val::Unknown;
                     }
-                    return Val::Func { decl, instance: Some(id), receiver: true };
+                    let usable = self.usable(receiving.clone()).unwrap_or_else(|message| {
+                        self.error(member.span, message);
+                        receiving
+                    });
+                    return self.function_val(usable, Some(id), true);
                 }
                 if kind == TypeKind::Opaque || self.types[id].elided {
                     return Val::Unknown;
@@ -1037,9 +1059,22 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether a function of a type can be called on a value of it.
+    fn receives(&mut self, decl: DeclId, id: TypeId) -> bool {
+        match self.signature(decl, Some(id)).params.first().map(|p| &p.ty) {
+            Some(Ty::Pointer(p)) => p.to == Ty::Named(id) || p.to.is_unknown(),
+            Some(t) => *t == Ty::Named(id) || t.is_unknown(),
+            None => false,
+        }
+    }
+
     // --------------------------------------------------------------- calls
 
     fn check_call(&mut self, e: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Ty>) -> Val {
+        self.choosing_once(|c| c.check_call_once(e, callee, args, expected))
+    }
+
+    fn check_call_once(&mut self, e: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Ty>) -> Val {
         // Output: one text, or a formatted string.
         if self.std_path(callee).is_some_and(|p| p == ["std", "io", "stdout", "print"]) {
             self.check_expr(callee, None);
@@ -1061,10 +1096,7 @@ impl Checker<'_> {
             }
             return Val::Value(Value::of(Ty::Void));
         }
-        self.calling = matches!(callee.kind, ExprKind::Member(..));
-        let checked = self.check_expr(callee, None);
-        self.calling = false;
-        match checked {
+        match self.callee(callee, args, e.span) {
             Val::Func { decl, instance, receiver } => self.call_function(e, decl, instance, receiver, args),
             Val::Generic(decl) => {
                 let values: Vec<Const> = args.iter().map(|a| self.comptime_argument(a)).collect();
@@ -1255,6 +1287,12 @@ impl Checker<'_> {
             }
         }
         self.check_specialization(decl, instance, &bound, e.span);
+        if let Some((Builtin::Atomic(_), typed)) = self.provided(decl)
+            && let Some(Ty::Pointer(p)) = info.params.get(typed as usize).map(|p| &p.ty)
+        {
+            let of = p.to.clone();
+            self.check_atomic_access(&of, e.span);
+        }
         if let Some(errs) = self.call_errors(decl) {
             self.register_failure(e.span, errs, Some(name));
         }
@@ -1267,11 +1305,11 @@ impl Checker<'_> {
 
     /// Whether a callee is a function the compiler does not know: left out
     /// of the example, or in the standard library.
-    pub fn callee_unknown(&mut self, callee: &Expr) -> bool {
+    pub fn callee_unknown(&mut self, callee: &Expr, args: &[Expr]) -> bool {
         let saved = self.diags.len();
         let flow = self.flow.clone();
         let receiver = self.receiver.take();
-        let val = self.check_expr(callee, None);
+        let (val, _) = self.callee_of(callee, args);
         self.diags.truncate(saved);
         self.flow = flow;
         self.receiver = receiver;
@@ -1403,8 +1441,8 @@ impl Checker<'_> {
                 Val::Value(Value::of(Ty::Bool))
             }
             Builtin::SliceInit(of) => self.check_slice_init(e, &of, args),
-            Builtin::Atomic(f) => self.check_atomic(e, f, args),
-            Builtin::Math(f) => self.check_math(e, f, args, expected),
+            // Declared in Jack, they are called as functions.
+            Builtin::Atomic(_) | Builtin::Math(_) => Val::Unknown,
             Builtin::Aarch64(f) => {
                 let params: &[Ty] = match f {
                     "read_register" => &[Ty::Str],
@@ -1635,58 +1673,63 @@ impl Checker<'_> {
         Val::Value(Value::of(ty))
     }
 
-    /// `std.atomic`: single accesses of shared data the target guarantees
-    /// to be atomic. Each but `store` gives the previous value, and
-    /// `compare_exchange` whether it exchanged.
-    fn check_atomic(&mut self, e: &Expr, f: &'static str, args: &[Expr]) -> Val {
+    /// Why no function of `std.atomic` takes these arguments.
+    pub fn atomic_error(&mut self, f: &str, args: &[Expr], span: Span) {
         let count = match f {
             "load" => 1,
             "compare_exchange" => 3,
             _ => 2,
         };
         if args.len() != count {
-            self.error(e.span, format!("{f} takes {count} arguments, found {}", args.len()));
+            self.error(span, format!("{f} takes {count} arguments, found {}", args.len()));
         }
-        let mut of = Ty::Unknown;
-        if let Some(pointer) = args.first() {
-            let v = self.value_of(pointer, None);
-            match &v.ty {
-                Ty::Pointer(p) => {
-                    of = p.to.clone();
-                    if !of.is_unknown() && !p.shared {
-                        self.error(pointer.span, "std.atomic takes a pointer to shared data");
-                    } else if !of.is_unknown() && f != "load" && !p.access.writes() {
-                        self.error(pointer.span, format!("{f} writes, and this pointer only reads"));
-                    }
+        let Some(pointer) = args.first() else { return };
+        let of = match self.value_of(pointer, None).ty {
+            Ty::Pointer(p) => {
+                if !p.to.is_unknown() && !p.shared {
+                    self.error(pointer.span, "std.atomic takes a pointer to shared data");
+                } else if !p.to.is_unknown() && f != "load" && !p.access.writes() {
+                    self.error(pointer.span, format!("{f} writes, and this pointer only reads"));
                 }
-                t if t.is_unknown() => {}
-                t => {
-                    let shown = self.show(t);
-                    self.error(pointer.span, format!("std.atomic takes a pointer to shared data, not {shown}"));
-                }
+                p.to.clone()
             }
+            t if t.is_unknown() => return,
+            t => {
+                let shown = self.show(&t);
+                self.error(pointer.span, format!("std.atomic takes a pointer to shared data, not {shown}"));
+                return;
+            }
+        };
+        if of.is_unknown() {
+            return;
         }
-        if !of.is_unknown() {
-            let shown = self.show(&of);
-            let wrong = match f {
-                "add" | "sub" if !matches!(of, Ty::Int { .. }) => Some("integers"),
-                "and" | "or" if !matches!(of, Ty::Bits(_)) => Some("bits"),
-                _ => None,
-            };
-            if let Some(wanted) = wrong {
-                self.error(e.span, format!("{f} works on {wanted}, not {shown}"));
-            } else if !self.is_single(&of) || matches!(of, Ty::Bits(n) if !n.is_power_of_two() || n < 8) {
-                self.error(e.span, format!("the target has no atomic access to {shown}"));
-            }
+        let shown = self.show(&of);
+        let wrong = match f {
+            "add" | "sub" if !matches!(of, Ty::Int { .. }) => Some("integers"),
+            "and" | "or" if !matches!(of, Ty::Bits(_)) => Some("bits"),
+            _ => None,
+        };
+        if let Some(wanted) = wrong {
+            self.error(span, format!("{f} works on {wanted}, not {shown}"));
+        } else if self.check_atomic_access(&of, span) && !matches!(of, Ty::Int { .. } | Ty::Bits(_) | Ty::Bool) {
+            self.error(span, format!("the type comes first for {shown}: `{f}({shown}, ...)`"));
         }
         for arg in args.iter().skip(1) {
             self.expect(arg, &of);
         }
-        Val::Value(Value::of(match f {
-            "store" => Ty::Void,
-            "compare_exchange" => Ty::Bool,
-            _ => of,
-        }))
+    }
+
+    /// Whether the target has atomic accesses to a type; reports that it
+    /// has not.
+    fn check_atomic_access(&mut self, of: &Ty, span: Span) -> bool {
+        let single = of.is_unknown()
+            || matches!(of, Ty::Param(_))
+            || self.is_single(of) && !matches!(of, Ty::Bits(n) if !n.is_power_of_two() || *n < 8);
+        if !single {
+            let shown = self.show(of);
+            self.error(span, format!("the target has no atomic access to {shown}"));
+        }
+        single
     }
 
     /// The name of a system register, which the instruction holds.
@@ -1700,54 +1743,46 @@ impl Checker<'_> {
         Some(String::from_utf8_lossy(&name).into_owned())
     }
 
-    /// `std.math`: integers of one type, a literal taking the type of the
-    /// other, or a float. The result has the type of the operands.
-    fn check_math(&mut self, e: &Expr, f: &'static str, args: &[Expr], expected: Option<&Ty>) -> Val {
-        if let Some(errs) = self.math_errors(f) {
-            self.register_failure(e.span, errs, Some(f.to_string()));
-        }
+    /// Why no function of `std.math` takes these arguments.
+    pub fn math_error(&mut self, f: &str, args: &[Expr], span: Span) {
         let rounds = !f.contains('_');
         let count = if rounds { 1 } else { 2 };
         if args.len() != count {
             let plural = if count == 1 { "argument" } else { "arguments" };
-            self.error(e.span, format!("{f} takes {count} {plural}, found {}", args.len()));
-            for arg in args {
-                self.value_of(arg, None);
-            }
-            return Val::Unknown;
+            self.error(span, format!("{f} takes {count} {plural}, found {}", args.len()));
+            return;
         }
         let ty = if rounds {
-            match self.value_of(&args[0], expected.filter(|t| t.is_float())).ty {
-                Ty::IntLiteral => Ty::FloatLiteral,
-                ty => ty,
-            }
+            self.value_of(&args[0], None).ty
         } else {
-            let (a, b) = self.operands(&args[0], &args[1], expected.filter(|t| t.is_integer()));
+            let (a, b) = self.operands(&args[0], &args[1], None);
             match (a.ty, b.ty) {
                 (Ty::IntLiteral, t) | (t, Ty::IntLiteral) => t,
-                (a, b) if a.is_unknown() || b.is_unknown() => Ty::Unknown,
+                (a, b) if a.is_unknown() || b.is_unknown() => return,
                 (a, b) if same(&a, &b) => a,
                 (a, b) => {
                     let (a, b) = (self.show(&a), self.show(&b));
-                    self.error(e.span, format!("{a} and {b} are different types"));
-                    return Val::Unknown;
+                    self.error(span, format!("{a} and {b} are different types"));
+                    return;
                 }
             }
         };
-        if ty.is_unknown() {
-            return Val::Unknown;
+        match ty {
+            Ty::IntLiteral | Ty::FloatLiteral => {
+                let what = if rounds { "it is a literal" } else { "both are literals" };
+                self.error(span, format!("{f} needs the type of an operand: {what}"));
+            }
+            _ if ty.is_unknown() || matches!(ty, Ty::Param(_)) => {}
+            Ty::Float { .. } if rounds => {
+                let shown = self.show(&ty);
+                self.error(span, format!("the type comes first for {shown}: `{f}({shown}, ...)`"));
+            }
+            _ => {
+                let shown = self.show(&ty);
+                let wanted = if rounds { "floats" } else { "integers" };
+                self.error(span, format!("{f} works on {wanted}, not {shown}"));
+            }
         }
-        if matches!(ty, Ty::IntLiteral) {
-            self.error(e.span, format!("{f} needs the type of an operand: both are literals"));
-            return Val::Unknown;
-        }
-        if !(if rounds { ty.is_float() } else { matches!(ty, Ty::Int { .. }) }) {
-            let shown = self.show(&ty);
-            let wanted = if rounds { "floats" } else { "integers" };
-            self.error(e.span, format!("{f} works on {wanted}, not {shown}"));
-            return Val::Unknown;
-        }
-        Val::Value(Value::of(ty))
     }
 
     /// Formatting into a `string(N)`: N covers the longest text the
@@ -1834,7 +1869,7 @@ impl Checker<'_> {
         match &e.kind {
             ExprKind::Call(callee, args) => {
                 let saved = self.diags.len();
-                let callee_val = self.check_expr(callee, None);
+                let (callee_val, _) = self.callee_of(callee, args);
                 self.diags.truncate(saved);
                 let receiver = match (&callee_val, &callee.kind) {
                     (Val::Func { receiver: true, .. } | Val::Builtin(_), ExprKind::Member(base, _)) => Some(&**base),

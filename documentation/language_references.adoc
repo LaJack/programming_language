@@ -836,10 +836,9 @@ the field to a variable first. They are:
 include::{ex}/data_types/alignment.jack[]
 ----
 
-A backed structure, `struct Name : B { ... }`, is one word: a register. `B` is
-`b8`, `b16`, `b32` or `b64`, one machine access, and the fields fill it
-exactly. The first field holds the most significant bits, and fields can have
-any width.
+A backed structure, `struct Name : B { ... }`, is one word, such as a register or
+a part of one. `B` is any `bits(N)`, and the fields fill it exactly. The first
+field holds the most significant bits, and fields can have any width.
 
 An array counts up from the lowest position: from the lowest address in a plain
 structure, and from the least significant bits in a backed structure or inside a
@@ -880,6 +879,17 @@ be a field there. An `Optional(T*)` can: it is stored as an address.
 
 Inside a backed structure, there are no bytes to order: the fields are bits of
 its word. A structure there must be backed too, and declares no byte order.
+
+The width `N` of a backed structure can depend on its comptime parameters. The
+structure is stored as `bits(N)` is (see <<Bits>>): `N` bits inside a backed
+structure, and whole bytes on its own, with spare bits if `N` is not a multiple
+of 8. As a field of a plain structure, it fits within one byte or takes whole
+bytes, like any other. Only a whole number of bytes can declare a byte order.
+
+[source]
+----
+include::{ex}/data_types/backed_widths.jack[]
+----
 
 `.from` also copies between a plain structure and a byte array of the same
 size, failing only on enum fields, as above. Which types can be made from
@@ -1401,10 +1411,15 @@ instance, each with its address as a constant.
 a `Moder` copied into a local is ordinary data. Every access through a
 volatile pointer is performed exactly as written: never merged, removed,
 reordered or split. It is as wide as the register: reading one field reads the
-whole register. A register is one machine access, of 1, 2, 4 or 8 bytes: a
-type of another size, such as a `b24`, cannot be one, like an `align(1)`
-structure. To use several fields from one read, copy the register into a
+whole register. To use several fields from one read, copy the register into a
 local.
+
+A register is one machine access, so its type has exactly 8, 16, 32 or 64 bits.
+A `b24` cannot be one, nor an `align(1)` structure, nor a type with spare bits
+(see <<Bits>>), such as a `b14` or an enum backed by a `b2`: writing it would
+clear bits of the register that no code names. A backed structure with a reserved
+field names them. In the same way, a register block has no field smaller than a
+byte: the byte is a backed structure.
 
 Through a volatile pointer, each field of a plain structure is a register, and
 a backed structure or a scalar is one. A register is written whole: writing

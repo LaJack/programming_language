@@ -1,0 +1,65 @@
+// A backed structure can have any width. This one names the parts of a 14-bit
+// floating-point format
+struct Sample : b14 {
+    b1 sign;
+    b5 exponent;
+    b8 fraction;
+}
+
+// Inside a register, it takes 14 bits
+//
+//   bit:   31..28    27 .. 14   13 .. 0
+//        [reserved][   left   ][ right ]
+struct Channels : b32 {
+    b4;
+    Sample left;
+    Sample right;
+}
+
+comptime Channels channels = Channels.from(0x03C0_0F80);
+comptime b5 exponent = channels.left.exponent;    // 0x0F
+comptime b14 right = b14.from(channels.right);    // 0x0F80
+
+// On its own, it takes whole bytes, with 2 spare bits, like a b14
+comptime usize size = @Sample.size;  // 2
+
+// In a plain structure, it is a field like any other: within one byte, or whole
+// bytes
+struct Pair : b4 {
+    b2 high;
+    b2 low;
+}
+
+struct Packed {
+    Pair first;   // bits 7 to 4
+    Pair second;  // bits 3 to 0
+}
+
+struct Loose {
+    Sample sample;  // error: sample is not whole bytes and does not fit in one
+    b2;
+}
+
+// The width can depend on comptime parameters
+struct Tagged(comptime usize N) : bits(N + 2) {
+    b2 tag;
+    bits(N) payload;
+}
+comptime usize tagged_width = @(Tagged(10)).backing.arguments.N;  // 12
+
+// The fields still fill the word exactly
+struct Short : b14 {
+    b1 sign;
+    b5 exponent;
+}  // error: the fields take 6 bits, not 14
+
+// Only whole bytes have an order
+byte_order(big) struct Address : b24 {
+    b4 bank;
+    b20 offset;
+}
+
+byte_order(big) struct Odd : b14 {  // error: a b14 is not whole bytes, so it has no byte order
+    b6 high;
+    b8 low;
+}

@@ -11,8 +11,25 @@ comptime volatile Ospeedr* ospeedr = volatile Ospeedr*.from(0x4800_0008);  // er
 // A reserved pattern becomes a member, and match handles it
 enum CheckedSpeed : b2 { low = 0b00, medium = 0b01, reserved = 0b10, high = 0b11 }
 
-// A register is one machine access: 1, 2, 4 or 8 bytes
-comptime volatile b24* odd = volatile b24*.from(0x4000_0000);  // error: a register is 1, 2, 4 or 8 bytes; b24 takes 3
+// A register is one machine access: exactly 8, 16, 32 or 64 bits
+comptime volatile b24* odd = volatile b24*.from(0x4000_0000);  // error: a register has 8, 16, 32 or 64 bits; b24 has 24
+
+// Spare bits are written as 0, which would clear bits that no code names
+comptime volatile b14* gain = volatile b14*.from(0x4000_0010);  // error: a register has 8, 16, 32 or 64 bits; b14 has 14
+comptime volatile CheckedSpeed* speed = volatile CheckedSpeed*.from(0x4000_0014);  // error: a register has 8, 16, 32 or 64 bits; CheckedSpeed has 2
+
+struct GainRegister : b16 {
+    b2;            // reserved: kept by a read-modify-write
+    b14 gain;
+}
+comptime volatile GainRegister* gain_register = volatile GainRegister*.from(0x4000_0010);  // ok
+
+struct Block {
+    b4 mode;
+    b4 channel;
+    u8 level;
+}
+comptime volatile Block* block = volatile Block*.from(0x4000_0020);  // error: mode is smaller than a byte; put it in a backed structure
 
 // Plain enums and unions are encoded by the compiler: they cannot be read
 // through a volatile pointer

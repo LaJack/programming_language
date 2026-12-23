@@ -1,7 +1,7 @@
 # Proposal for v3: types written in Jack
 
-Status: every decision is accepted. Nothing is implemented, or in the reference,
-yet. It builds on the specification tagged
+Status: every decision is accepted. Part 1 is in the reference, not in the
+compiler yet. The other parts are in neither. It builds on the specification tagged
 `spec-v2-draft`.
 
 ## Goal
@@ -97,8 +97,8 @@ equal to `0x3fff`. The rule applies to `bits(N)`, to floats and to these
 structures, so this decision is needed even without the rest.
 
 **Decision 3. Two limits stay.** A declared `byte_order` needs a whole number of
-bytes. A register accessed directly through a volatile pointer takes 1, 2, 4 or 8
-bytes.
+bytes. A register accessed directly through a volatile pointer has exactly 8, 16,
+32 or 64 bits: spare bits, written as 0, would clear bits that no code names.
 
 ## 2. Function overloading
 

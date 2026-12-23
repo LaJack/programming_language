@@ -510,6 +510,12 @@ time when known, the caller's job otherwise.
 On its own, `bits(N)` takes `N / 8` bytes, rounded up. Inside a structure, it
 takes `N` bits.
 
+On its own, a width that is not a whole number of bytes leaves spare bits: a
+`b14` takes 2 bytes, and its 2 spare bits are the most significant ones. They are
+not part of the value: they are ignored when it is read, and 0 when it is
+written. So bytes that come from elsewhere always give a valid `b14`. The same
+holds for a `float(E, M)` of such a width.
+
 [source]
 ----
 include::{ex}/data_types/bits.jack[]

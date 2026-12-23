@@ -29,3 +29,11 @@ b8 too_far = flags >> 8;  // error: shift amount 8 is not smaller than the width
 // On its own, bits(N) takes N / 8 bytes, rounded up. Inside a structure, it takes N bits
 comptime usize one = @b1.size;   // 1
 comptime usize two = @b12.size;  // 2
+
+// The spare bits of a b14 on its own are not part of its value: ignored when
+// read, 0 when written
+comptime b8[2] ones = [0xFF, 0xFF];
+comptime b14 fourteen = b14.from(ones);          // 0x3FFF
+comptime bool full = fourteen == 0x3FFF;         // true
+comptime b8[2] written = b8[2].from(fourteen);
+comptime b8 top = written[1];                    // 0x3F: the last byte, on a little-endian target

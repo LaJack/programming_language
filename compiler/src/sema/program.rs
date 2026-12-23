@@ -1410,10 +1410,8 @@ impl Checker<'_> {
                             let base = self.through_pointer(base);
                             return self.walk_borrow(w, &base, false, e.span);
                         }
-                        Builtin::Equals(_) => {
-                            if let Builtin::Equals(Ty::Slice(p)) = &builtin {
-                                self.walk_equality(w, BinaryOp::Eq, &p.to.clone(), e.span);
-                            }
+                        Builtin::Equals(ref of) => {
+                            self.walk_equality(w, BinaryOp::Eq, of, e.span);
                             self.walk_expr(w, base, None);
                             for arg in args {
                                 self.walk_expr(w, arg, Some(&Ty::slice(Ty::Unknown, super::ty::Access::In)));
@@ -1448,6 +1446,7 @@ impl Checker<'_> {
                     // `T[].from(array)` views the array.
                     let of = match (&target, self.ty_of(arg, None)) {
                         (Some(t @ Ty::Slice(_)), Ty::Array(..)) => Some(t.clone()),
+                        (Some(Ty::Str), Ty::Array(of, _)) => Some(Ty::slice((*of).clone(), super::ty::Access::In)),
                         (Some(t), _) if matches!(builtin, Builtin::UnionMember { .. }) => Some(t.clone()),
                         _ => None,
                     };

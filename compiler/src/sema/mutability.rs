@@ -158,7 +158,7 @@ impl Checker<'_> {
             },
             ExprKind::Member(base, member) => match self.quiet_value_type(base) {
                 Ty::Pointer(p) => self.through(p.access.writes(), base),
-                Ty::Slice(_) | Ty::Str if matches!(member.name.as_str(), "length" | "pointer") => {
+                Ty::Slice(_) | Ty::Str | Ty::StringN(_) if matches!(member.name.as_str(), "length" | "pointer") => {
                     Err(format!("{} cannot be written", member.name))
                 }
                 Ty::Array(..) if member.name == "length" => Err("length cannot be written".into()),

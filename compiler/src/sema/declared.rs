@@ -47,10 +47,13 @@ impl Checker<'_> {
             return None;
         }
         let width = match self.types[current].args.first() {
-            Some((_, Const::Int(bits))) => Some(*bits as u32),
+            Some((_, Const::Int(width))) => Some(*width as u64),
             _ => None,
         };
-        Some(match (super::decl_name(decl)?.name.as_str(), width) {
+        let bits = width.map(|w| w as u32);
+        Some(match (super::decl_name(decl)?.name.as_str(), bits) {
+            ("str", _) => Ty::Str,
+            ("string", Some(_)) => Ty::StringN(width?),
             ("bool", _) => Ty::Bool,
             ("char", _) => Ty::Char,
             ("uint", Some(bits)) => Ty::Int { signed: false, bits },
@@ -61,13 +64,15 @@ impl Checker<'_> {
     }
 
     /// The declaration of a type that `std/types.jack` declares, and its width.
-    fn declaration_of(&self, ty: &Ty) -> Option<(DeclId, Option<u32>)> {
+    fn declaration_of(&self, ty: &Ty) -> Option<(DeclId, Option<u64>)> {
         let (name, width) = match ty {
-            Ty::Int { signed: false, bits } => ("uint", Some(*bits)),
-            Ty::Int { signed: true, bits } => ("int", Some(*bits)),
-            Ty::Bits(bits) => ("bits", Some(*bits)),
+            Ty::Int { signed: false, bits } => ("uint", Some(*bits as u64)),
+            Ty::Int { signed: true, bits } => ("int", Some(*bits as u64)),
+            Ty::Bits(bits) => ("bits", Some(*bits as u64)),
             Ty::Bool => ("bool", None),
             Ty::Char => ("char", None),
+            Ty::Str => ("str", None),
+            Ty::StringN(capacity) => ("string", Some(*capacity)),
             _ => return None,
         };
         Some((self.builtin_declaration(name)?, width))
@@ -77,14 +82,23 @@ impl Checker<'_> {
     /// its body are functions of.
     pub fn declared_type(&mut self, ty: &Ty) -> Option<TypeId> {
         let (owner, width) = self.declaration_of(ty)?;
-        Some(self.instantiate(owner, width.map(|bits| Const::Int(bits as i128)).into_iter().collect()))
+        Some(self.instantiate(owner, width.map(|width| Const::Int(width as i128)).into_iter().collect()))
     }
 
-    /// A function with a body of a built-in type, such as `char.is_digit`.
+    /// A function of a built-in type, such as `char.is_digit`, other than its
+    /// conversions.
     pub fn function_of_builtin(&mut self, ty: &Ty, name: &str) -> Option<(TypeId, DeclId)> {
+        if matches!(name, "from" | "truncate") {
+            return None;
+        }
         let id = self.declared_type(ty)?;
-        let decl = self.namespace_entry(id, name)?;
-        (!self.decls[decl].decl.qualifiers.builtin).then_some((id, decl))
+        Some((id, self.namespace_entry(id, name)?))
+    }
+
+    /// The type of a field of a built-in type, such as `length`.
+    pub fn field_of_builtin(&mut self, ty: &Ty, name: &str) -> Option<Ty> {
+        let id = self.declared_type(ty)?;
+        self.members(id).into_iter().find(|m| m.name.as_deref() == Some(name)).map(|m| m.ty)
     }
 
     /// Whether a built-in type declares an operator of some operands.
@@ -136,7 +150,11 @@ impl Checker<'_> {
                 Fails::Declared(errs) => Some(errs),
                 _ => None,
             };
-            found.extend(info.params.first().map(|p| (p.ty.clone(), errs)));
+            found.extend(info.params.first().map(|p| match &p.ty {
+                // Its access alone matters, not where the declaration writes it.
+                Ty::Slice(p) => (Ty::slice(p.to.clone(), p.access), errs),
+                ty => (ty.clone(), errs),
+            }));
         }
         let found = Some(Rc::new(found));
         self.conversions_of.insert(key, found.clone());

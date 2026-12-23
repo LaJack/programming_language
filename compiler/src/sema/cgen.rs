@@ -3787,6 +3787,10 @@ impl Checker<'_> {
                     // The same bit: a bool is 0 or 1.
                     (Ty::Bool, Ty::Bool | Ty::Bits(1)) | (Ty::Bits(1), Ty::Bool) => format!("(({ct})({x}))"),
                     (Ty::Str, Ty::Slice(_) | Ty::Str) => x,
+                    (Ty::Str, Ty::Array(of, _)) => {
+                        let view = Ty::slice((**of).clone(), super::ty::Access::In);
+                        self.gen_slice(g, arg, &from, &view)?
+                    }
                     (Ty::Slice(p), Ty::Slice(_) | Ty::Str | Ty::Array(..)) => {
                         let from_es = match &from {
                             Ty::Slice(q) => self.layout(&q.to).map_or(1, |l| l.size),
@@ -3846,16 +3850,9 @@ impl Checker<'_> {
             Builtin::Equals(of) => {
                 let base = receiver(e)?;
                 let [arg] = args else { return unsupported(e.span, "this equals") };
-                let element = match &of {
-                    Ty::Slice(p) => p.to.clone(),
-                    _ => Ty::Char,
-                };
-                let equal = self.equal_function(g, &element, e.span)?;
-                let size = self.layout(&element).map_or(1, |l| l.size);
-                let of = match &of {
-                    Ty::Slice(p) => Ty::slice(p.to.clone(), super::ty::Access::In),
-                    t => t.clone(),
-                };
+                let equal = self.equal_function(g, &of, e.span)?;
+                let size = self.layout(&of).map_or(1, |l| l.size);
+                let of = Ty::slice(of, super::ty::Access::In);
                 let a = self.gen_expr(g, base, Some(&of))?;
                 let b = self.gen_expr(g, arg, Some(&of))?;
                 Ok(format!(

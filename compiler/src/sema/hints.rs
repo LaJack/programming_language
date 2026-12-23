@@ -292,7 +292,10 @@ impl Checker<'_> {
             Val::Builtin(super::expr::Builtin::From(to)) => {
                 let from = self.ty_of(args.first()?, None);
                 let known = |t: &Ty| matches!(t, Ty::Int { .. } | Ty::Float { .. } | Ty::Bits(_) | Ty::Char);
-                (known(&to) && known(&from) && self.conversion_errors(&to, &from).is_none())
+                // One that does not exist is another error.
+                let declared = self.declared_conversion(&to, "from", &from);
+                let cannot = known(&to) && known(&from) && self.conversion_errors(&to, &from).is_none();
+                (cannot || matches!(declared, Some(super::declared::Declared::Yes(None))))
                     .then(|| format!("{name} cannot fail here: there is nothing to catch"))
             }
             _ => None,

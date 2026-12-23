@@ -70,7 +70,7 @@ pub enum Builtin {
     Format(u64),
     /// `s.text()`, on a `string(N)`.
     Text,
-    /// `a.equals(b)`, on a `str` or a slice.
+    /// `a.equals(b)`, on slices of these elements.
     Equals(Ty),
     /// `T[].init(pointer, length)`
     SliceInit(Ty),
@@ -918,22 +918,20 @@ impl Checker<'_> {
             "from" => return Val::Builtin(Builtin::From(t.clone())),
             "truncate" => return Val::Builtin(Builtin::Truncate(t.clone())),
             "init" if matches!(t, Ty::Slice(_)) => return Val::Builtin(Builtin::SliceInit(t.clone())),
-            "format" if matches!(t, Ty::StringN(_)) => {
-                let Ty::StringN(n) = t else { unreachable!() };
-                return Val::Builtin(Builtin::Format(*n));
-            }
             _ => {}
         }
         let Ty::Named(id) = t else {
-            // Ordinary Jack, in std/c.jack.
-            if *t == Ty::Str
-                && name == "from_c"
-                && let Some(Item::Decl(decl)) = self.std_c().and_then(|m| self.items[m].get(name)).copied()
-            {
-                return Val::Func { decl, instance: None, receiver: false };
-            }
             if let Some((id, decl)) = self.function_of_builtin(t, name) {
-                return self.function_val(vec![decl], Some(id), false);
+                if !self.decls[decl].decl.qualifiers.builtin {
+                    return self.function_val(vec![decl], Some(id), false);
+                }
+                if let Ty::StringN(n) = t
+                    && name == "format"
+                {
+                    return Val::Builtin(Builtin::Format(*n));
+                }
+                self.error(member.span, format!("{name} is called on a value, as in `x.{name}()`"));
+                return Val::Unknown;
             }
             if !matches!(t, Ty::Unknown | Ty::Param(_) | Ty::Type) {
                 let shown = self.show(t);
@@ -1024,7 +1022,7 @@ impl Checker<'_> {
                     && matches!(self.decls[decl].decl.kind, DeclKind::Function { .. })
                 {
                     // Without a receiver, it is called on the type.
-                    let receiving: Vec<DeclId> = entries.into_iter().filter(|f| self.receives(*f, id)).collect();
+                    let receiving: Vec<DeclId> = entries.into_iter().filter(|f| self.receives(*f, id, &ty)).collect();
                     if receiving.is_empty() {
                         let path = self.type_path(id);
                         self.error(
@@ -1049,14 +1047,26 @@ impl Checker<'_> {
                 Val::Unknown
             }
             Ty::Array(_, n) if name == "length" => Val::Const(Ty::usize(), Const::Int(*n as i128)),
-            Ty::Slice(_) | Ty::Str if name == "length" => Val::Value(Value { ty: Ty::usize(), place: Some(false) }),
-            Ty::StringN(_) if name == "length" => Val::Value(Value { ty: Ty::usize(), place: Some(false) }),
-            Ty::StringN(_) if name == "text" => Val::Builtin(Builtin::Text),
-            Ty::Str | Ty::Slice(_) if name == "equals" => Val::Builtin(Builtin::Equals(ty.clone())),
+            Ty::Slice(_) if name == "length" => Val::Value(Value { ty: Ty::usize(), place: Some(false) }),
+            Ty::Slice(p) if name == "equals" => Val::Builtin(Builtin::Equals(p.to.clone())),
             Ty::Slice(p) if name == "pointer" => Val::Value(Value { ty: Ty::Pointer(p.clone()), place: Some(false) }),
             t if t.is_unknown() || matches!(t, Ty::Param(_) | Ty::Type) => Val::Unknown,
             t => {
+                if let Some(ty) = self.field_of_builtin(t, name) {
+                    return Val::Value(Value { ty, place: Some(false) });
+                }
                 if let Some((id, decl)) = self.function_of_builtin(t, name) {
+                    if !self.receives(decl, id, t) {
+                        let shown = self.show(t);
+                        self.error(
+                            member.span,
+                            format!("{name} has no receiver: it is called on the type, `{shown}.{name}`"),
+                        );
+                        return Val::Unknown;
+                    }
+                    if self.decls[decl].decl.qualifiers.builtin {
+                        return Val::Builtin(Builtin::Text);
+                    }
                     return self.function_val(vec![decl], Some(id), true);
                 }
                 let shown = self.show(t);
@@ -1068,10 +1078,10 @@ impl Checker<'_> {
     }
 
     /// Whether a function of a type can be called on a value of it.
-    fn receives(&mut self, decl: DeclId, id: TypeId) -> bool {
+    fn receives(&mut self, decl: DeclId, id: TypeId, of: &Ty) -> bool {
         match self.signature(decl, Some(id)).params.first().map(|p| &p.ty) {
-            Some(Ty::Pointer(p)) => p.to == Ty::Named(id) || p.to.is_unknown(),
-            Some(t) => *t == Ty::Named(id) || t.is_unknown(),
+            Some(Ty::Pointer(p)) => p.to == *of || p.to.is_unknown(),
+            Some(t) => t == of || t.is_unknown(),
             None => false,
         }
     }
@@ -1232,7 +1242,7 @@ impl Checker<'_> {
         let skip = receiver as usize;
         let count = info.params.len().saturating_sub(skip);
         if args.len() != count && !endless {
-            self.error(e.span, format!("{name} takes {count} arguments, found {}", args.len()));
+            self.error(e.span, format!("{name} takes {count} argument{}, found {}", plural(count), args.len()));
         }
         if receiver && let Some(r) = self.receiver.take() {
             let first = info.params.first().map(|p| p.ty.clone());
@@ -1437,21 +1447,15 @@ impl Checker<'_> {
                 Val::Value(Value::of(ty))
             }
             Builtin::Equals(of) => {
-                if let Ty::Slice(p) = &of {
-                    if let Some(message) = self.equality_error(&p.to) {
-                        self.error(e.span, message);
-                    } else {
-                        let called = self.equalities(&p.to);
-                        self.check_operators_called(called, e.span);
-                    }
+                if let Some(message) = self.equality_error(&of) {
+                    self.error(e.span, message);
+                } else {
+                    let called = self.equalities(&of);
+                    self.check_operators_called(called, e.span);
                 }
                 if let Some(arg) = one(self, "equals") {
                     // Only read: `in` is enough.
-                    let of = match &of {
-                        Ty::Slice(p) => Ty::slice(p.to.clone(), Access::In),
-                        t => t.clone(),
-                    };
-                    self.expect(&arg, &of);
+                    self.expect(&arg, &Ty::slice(of, Access::In));
                 }
                 Val::Value(Value::of(Ty::Bool))
             }
@@ -1509,7 +1513,7 @@ impl Checker<'_> {
                         // The literal has the type itself.
                         source = self.value_of(&arg, Some(&target));
                     }
-                    if matches!(target, Ty::Slice(_)) {
+                    if matches!(target, Ty::Slice(_) | Ty::Str) {
                         self.check_viewed(&arg, &source);
                     }
                     self.check_conversion(&target, &source.ty, arg.span);
@@ -1538,13 +1542,13 @@ impl Checker<'_> {
             Builtin::Truncate(target) => {
                 if let Some(arg) = one(self, "truncate") {
                     let source = self.value_of(&arg, None);
-                    if !source.ty.is_unknown() && !source.ty.is_integer() && !matches!(source.ty, Ty::Param(_)) {
-                        let shown = self.show(&source.ty);
-                        self.error(arg.span, format!("truncate takes an integer, not {shown}"));
-                    }
-                    if matches!(target, Ty::Bits(_) | Ty::Bool | Ty::Char | Ty::Float { .. }) {
+                    let other = matches!(target, Ty::Bits(_) | Ty::Bool | Ty::Char | Ty::Float { .. });
+                    if other || matches!(target, Ty::Str | Ty::StringN(_)) {
                         let shown = self.show(&target);
                         self.error(e.span, format!("truncate gives an integer, not {shown}"));
+                    } else if !source.ty.is_unknown() && !source.ty.is_integer() && !matches!(source.ty, Ty::Param(_)) {
+                        let shown = self.show(&source.ty);
+                        self.error(arg.span, format!("truncate takes an integer, not {shown}"));
                     } else if matches!(source.ty, Ty::Int { .. })
                         && matches!(self.declared_conversion(&target, "truncate", &source.ty), Some(Declared::No))
                     {
@@ -1602,19 +1606,42 @@ impl Checker<'_> {
             {
                 None
             }
-            Ty::Int { .. } | Ty::Bits(_) | Ty::Char | Ty::Bool | Ty::Float { .. } => {
+            Ty::Int { .. } | Ty::Bits(_) | Ty::Char | Ty::Bool | Ty::Float { .. } | Ty::Str | Ty::StringN(_) => {
                 self.declared_conversion(to, "from", from)
             }
+            // The text is only read, and an array is viewed.
+            Ty::Slice(_) | Ty::Array(..)
+                if *to == Ty::Str
+                    && let Some(of) = q_elem(from) =>
+            {
+                self.declared_conversion(to, "from", &Ty::slice(of, Access::In))
+            }
+            Ty::Pointer(_) if matches!(to, Ty::Str | Ty::StringN(_)) => Some(Declared::No),
+            _ if matches!(to, Ty::StringN(_)) => Some(Declared::No),
             _ => None,
         };
         match (to, from) {
             _ if matches!(declared, Some(Declared::Yes(_))) => {}
             (Ty::Bits(_), Ty::Int { .. } | Ty::Float { .. } | Ty::Char | Ty::Bool | Ty::Bits(_))
             | (Ty::Int { .. } | Ty::Float { .. } | Ty::Char | Ty::Bool, Ty::Bits(_)) => widths(self, from, to),
-            _ if declared.is_some() => {
-                let (from, to) = (self.show(from), self.show(to));
-                self.error(span, format!("{from} does not convert to {to}"));
+            (Ty::Str, Ty::Slice(_) | Ty::Array(..))
+                if let Some(of) = q_elem(from)
+                    && of.bit_width().is_some_and(|w| w != 8) =>
+            {
+                widths(self, &of, &Ty::Char)
             }
+            _ if declared.is_some() || matches!((to, from), (Ty::Slice(_), Ty::Pointer(_) | Ty::StringN(_))) => {
+                let hint = match (to, from) {
+                    (Ty::Str | Ty::Slice(_), Ty::StringN(_)) => ": `.text()` gives its text".to_string(),
+                    (Ty::StringN(_), Ty::Str) => format!(": `{}.format` builds it", self.show(to)),
+                    (Ty::Str, Ty::Pointer(p)) if p.to == Ty::Char => ": `str.from_c` reads text from C".into(),
+                    (Ty::Str, Ty::Slice(_) | Ty::Array(..)) => ": go through `b8[]`".into(),
+                    _ => String::new(),
+                };
+                let (from, to) = (self.show(from), self.show(to));
+                self.error(span, format!("{from} does not convert to {to}{hint}"));
+            }
+            (Ty::Slice(p), Ty::Str) => widths(self, &Ty::Char, &p.to),
             (Ty::Slice(p), Ty::Slice(_) | Ty::Array(_, _)) => {
                 if let Some(from_elem) = q_elem(from) {
                     widths(self, &from_elem, &p.to);
@@ -1752,7 +1779,7 @@ impl Checker<'_> {
             _ => 2,
         };
         if args.len() != count {
-            self.error(span, format!("{f} takes {count} arguments, found {}", args.len()));
+            self.error(span, format!("{f} takes {count} argument{}, found {}", plural(count), args.len()));
         }
         let Some(pointer) = args.first() else { return };
         let of = match self.value_of(pointer, None).ty {
@@ -2702,6 +2729,10 @@ fn mode_name(access: Access) -> &'static str {
 }
 
 /// The element type of a slice or an array.
+fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
 fn q_elem(t: &Ty) -> Option<Ty> {
     match t {
         Ty::Slice(p) => Some(p.to.clone()),

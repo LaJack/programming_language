@@ -144,7 +144,7 @@ From `compiler/`:
 ## Status
 
 - Specification tagged `spec-v2-draft`; version 3 is written in the reference, on
-  `v3_draft`, and in the compiler but for the `builtin` declarations of `str`, `string` and `float` in step 9: see "Version 3" below.
+  `v3_draft`, and in the compiler but for the `builtin` declaration of `float` in step 9: see "Version 3" below.
 - **Milestone 1 done** (2026-12-15): lexer and parser. Every example parses;
   the parser reports the grammar's own errors, and that only `extern` leaves
   out a function body or an initializer. A mutation check (deleting a `)` or
@@ -766,7 +766,20 @@ Then, in order:
        named without its call (`bool b = p.ok;`), for any type.
      - Now supported: `bool.from(b1)`, `b1.from(bool)`, `bool.from(bool)`, and
        `b8.from(char)` at compile time.
-   - `str`, `string` and `float`: to do.
+   - `str` and `string(N)`: **done** (2026-12-23), in the same file, with their `length`.
+     `equals` and `from_c` are ordinary Jack, the second moved from `std/c.jack`;
+     `text` and `format` are `builtin`. `equals` on slices is still the language's.
+     - The same C for 32 of the 36 test programs. The code of the other four is as
+       small at -O2 on the A72 or smaller (6% on `formats`), but for 16 bytes more on
+       `comptime_bytes`. Checking takes no more than 0.5 ms more, on 9 to 20 ms.
+     - Now errors, where the program was wrong or C was rejected: `str.from` of
+       elements that are not 8 bits wide, or of a `bool`, an enum or a structure (go
+       through `b8[]`), of a pointer and of a `string(N)`; `string(N).from` of anything
+       else; `T[].from` of a `string(N)`, or of a `str` for wider elements; writing to
+       the `length` of a `string(N)`.
+     - Now supported: `str.from` of an array, viewed where it is as by `T[].from`;
+       `str.equals(a, b)`; `equals` through a pointer.
+   - `float`: to do, to decide first: `std/soft_float.jack` would move into it.
 
 Step 9 is kept only if nothing gets worse. Otherwise, the declarations can stay as
 documentation, with a test that they agree with the compiler, or the reference goes

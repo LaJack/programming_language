@@ -173,3 +173,48 @@ public builtin struct char {
         return if (c >= 'A' && c <= 'Z') char.from(u8.from(c) +% 32) else c;
     }
 }
+
+// A read-only view of text: where its bytes are, and how many. Its characters
+// are read by index, or by a `for`
+public builtin struct str {
+    usize length;
+
+    public builtin str from(str x);
+    // The same bytes. An array is viewed where it is
+    comptime for (type T : [char, b8, u8, i8]) {
+        public builtin str from(in T[] x);
+    }
+
+    // The same bytes: a loop, so there is no ==
+    public bool equals(str a, str b) {
+        return char[].from(a).equals(char[].from(b));
+    }
+
+    // The text up to its terminating zero, where it is. Only C, or a c"..."
+    // literal, gives such a pointer, so the zero is there
+    public str from_c(in char* text) {
+        in char[] all = char[].init(text, longest_text);
+        mut usize length = 0;
+        while (all[length] != '\0') {
+            length += 1;
+        }
+        return str.from(all[0..length]);
+    }
+}
+
+// No text is longer, on a target of 32 bits
+comptime usize longest_text = 0x7FFF_FFFF;
+
+// Up to N bytes of text, held in the value itself
+public builtin struct string(comptime usize N) {
+    usize length;
+
+    public builtin string from(string x);
+
+    // A view of its first `length` bytes
+    public builtin str text(in string* s);
+
+    // Builds a text, which can be a f"...". It is an error when the longest one
+    // that its types allow does not fit
+    public builtin string format(str text);
+}

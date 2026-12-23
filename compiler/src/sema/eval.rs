@@ -1495,12 +1495,6 @@ impl Checker<'_> {
                         return Ok(Tv::new(Const::Member(id, i, Some(Rc::new(payload.value))), Ty::Named(id)));
                     }
                 }
-                (value, "equals") if base_tv.ty == Ty::Str => {
-                    let [arg] = args else { return Err(Stop::Unknown) };
-                    let other = self.eval(arg, Some(&Ty::Str), mode)?;
-                    let equal = self.text_of(value)? == self.text_of(&other.value)?;
-                    return Ok(Tv::new(Const::Bool(equal), Ty::Bool));
-                }
                 (Const::Str(_), "text") if matches!(base_tv.ty, Ty::StringN(_)) => {
                     return Ok(Tv::new(base_tv.value, Ty::Str));
                 }
@@ -1509,7 +1503,7 @@ impl Checker<'_> {
                     let capacity = *capacity;
                     return self.eval_format(arg, capacity, e.span, mode);
                 }
-                (Const::List(_) | Const::View(..), "equals") => {
+                (Const::List(_) | Const::View(..), "equals") if base_tv.ty != Ty::Str => {
                     let [arg] = args else { return Err(Stop::Unknown) };
                     let view = Ty::slice(Ty::Unknown, super::ty::Access::In);
                     let other = self.eval(arg, Some(&view), mode)?;
@@ -1857,7 +1851,7 @@ impl Checker<'_> {
         match (to, &arg.ty, &arg.value) {
             (_, _, Const::Unknown | Const::Undefined) => Err(Stop::Unknown),
             (Ty::Slice(_) | Ty::Str, _, _) => self.view_as(to, arg, span),
-            (Ty::Bits(_) | Ty::Bool, from, _) if from == to => Ok(arg),
+            (Ty::Bits(_) | Ty::Bool | Ty::StringN(_), from, _) if from == to => Ok(arg),
             (Ty::Bool, Ty::Bits(1), Const::Int(v)) => result(Const::Bool(*v != 0)),
             (Ty::Bits(1), Ty::Bool, Const::Bool(v)) => result(Const::Int(*v as i128)),
             (Ty::Int { .. } | Ty::Bits(_) | Ty::Char, Ty::Pointer(_), Const::Pointer(address)) => {

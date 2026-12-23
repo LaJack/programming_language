@@ -903,3 +903,44 @@ fn functions_of_char() {
     rejects("char c = 'a'; bool a = c.is_digit;", "c.is_digit is a function called on a value");
     rejects("struct P { u8 a; bool ok(P p) { return true; } } P p = P { a = 1 }; bool a = p.ok;", "write `p.ok(...)`");
 }
+
+/// What `str` and `string(N)` have, as `std/types.jack` declares.
+#[test]
+fn members_of_text() {
+    let with = |code: &str| format!("mut string(8) g = string(8).format(\"a\"); str s = \"abc\"; {code}");
+    ok(&with(
+        "bool a = s.equals(\"abc\"); bool b = str.equals(s, \"b\"); usize n = s.length + g.length; str t = g.text();",
+    ));
+    ok("str a = str.from_c(c\"abc\"); string(4) b = string(4).format(\"abc\"); string(4) c = string(4).from(b);");
+    rejects(&with("bool a = g.equals(\"a\");"), "string(8) has no function equals");
+    rejects(&with("bool a = s.equals();"), "equals takes 1 argument, found 0");
+    rejects(&with("g.length = 3;"), "length cannot be written");
+    rejects(&with("str a = s.from_c();"), "from_c has no receiver: it is called on the type, `str.from_c`");
+    rejects(&with("string(8) a = g.format(\"a\");"), "format has no receiver");
+    rejects(&with("str a = string(8).text(&g);"), "text is called on a value, as in `x.text()`");
+    rejects("str a = str.truncate(5);", "truncate gives an integer, not str");
+}
+
+#[test]
+fn conversions_of_text() {
+    ok("mut u8[2] a = [65, 66]; str b = str.from(a); str c = str.from(a[0..1]); str d = str.from([0x41]);");
+    ok("mut char[2] a = ['a', 'b']; str b = str.from(a); in b8[] c = b8[].from(b); str d = str.from(c);");
+    rejects("mut u16[2] a = [65, 66]; str b = str.from(a[..]);", "u16 and char have different widths");
+    rejects("str a = \"ab\"; in u16[] b = u16[].from(a);", "char and u16 have different widths");
+    rejects("bool[2] a = [true, false]; str b = str.from(a);", "bool[2] does not convert to str: go through `b8[]`");
+    rejects("mut u8 a = 1; str b = str.from(&a);", "u8* does not convert to str");
+    rejects("str a = str.from(c\"abc\");", "`str.from_c` reads text from C");
+    rejects("string(8) a = string(8).format(\"a\"); str b = str.from(a);", "`.text()` gives its text");
+    rejects("string(8) a = string(8).format(\"a\"); in u8[] b = u8[].from(a);", "`.text()` gives its text");
+    rejects("string(8) a = string(8).from(\"abc\");", "`string(8).format` builds it");
+    rejects("u32 n = 1; string(8) a = string(8).from(n);", "u32 does not convert to string(8)");
+    rejects("str a = \"b\"; str b = str.from(a) catch \"c\";", "cannot fail here");
+}
+
+/// One mistake in a conversion is one error.
+#[test]
+fn one_error_for_a_conversion() {
+    assert_eq!(snippet("str a = \"b\"; b8 b = b8.from(a) catch 0x1;"), ["str does not convert to b8"]);
+    assert_eq!(snippet("b8 a = 0x1; str b = str.truncate(a);"), ["truncate gives an integer, not str"]);
+    assert_eq!(snippet("f32 a = 1.0; b8 b = b8.truncate(a);"), ["truncate gives an integer, not b8"]);
+}

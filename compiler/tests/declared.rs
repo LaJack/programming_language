@@ -66,6 +66,8 @@ impl Cases {
         self.count += 1;
         let given: Vec<&str> = values.iter().map(|(x, _)| x.as_str()).collect();
         let given = given.join(", ");
+        // The code again, inside a text.
+        let shown = code.replace('"', "'");
         writeln!(
             self.declarations,
             "{to} one{i}({from} x) {{ return {code}; }}
@@ -74,14 +76,14 @@ impl Cases {
              comptime {to}[{n}] known{i} = all{i}([{given}]);
              void show{i}() {{
                  {to}[{n}] found = all{i}(given{i});
-                 std.io.stdout.print(f\"{to} {from} {code}:\");
+                 std.io.stdout.print(f\"{to} {from} {shown}:\");
                  for (usize i : 0..{n}) {{ std.io.stdout.print(f\" {{known{i}[i]}} {{found[i]}}\"); }}
                  std.io.stdout.print(f\"\\n\");
              }}"
         )
         .unwrap();
         writeln!(self.body, "    show{i}();").unwrap();
-        write!(self.expected, "{to} {from} {code}:").unwrap();
+        write!(self.expected, "{to} {from} {shown}:").unwrap();
         for (_, result) in values {
             write!(self.expected, " {result} {result}").unwrap();
         }
@@ -277,6 +279,34 @@ fn booleans_and_characters() {
     cases.run();
 }
 
+/// Text as `str` and in a `string(N)`: each value is a text and what it gives.
+#[test]
+fn text() {
+    if !has_clang() {
+        return;
+    }
+    let mut cases = Cases::default();
+    let texts = ["", "a", "jack", "jacK", "jack ", "caf\u{e9}"];
+    let mut each =
+        |to: &str, from: &str, code: &str, given: &dyn Fn(&str) -> String, result: &dyn Fn(&str) -> String| {
+            cases.add(to, from, code, &texts.map(|t| (given(t), result(t))));
+        };
+    let quoted = |t: &str| format!("\"{t}\"");
+    each("bool", "str", "x.equals(\"jack\")", &quoted, &|t| (t == "jack").to_string());
+    each("bool", "str", "str.equals(\"jack\", x)", &quoted, &|t| (t == "jack").to_string());
+    each("bool", "str", "x.equals(\"\")", &quoted, &|t| t.is_empty().to_string());
+    each("usize", "str", "x.length", &quoted, &|t| t.len().to_string());
+    each("str", "str", "str.from(x)", &quoted, &|t| t.into());
+    for element in ["char", "b8", "u8", "i8"] {
+        each("str", "str", &format!("str.from({element}[].from(x))"), &quoted, &|t| t.into());
+    }
+    let built = |t: &str| format!("string(8).format(\"{t}\")");
+    each("usize", "string(8)", "x.length", &built, &|t| t.len().to_string());
+    each("bool", "string(8)", "x.text().equals(\"jack\")", &built, &|t| (t == "jack").to_string());
+    each("bool", "string(8)", "string(8).from(x).text().equals(\"jack\")", &built, &|t| (t == "jack").to_string());
+    cases.run();
+}
+
 /// The name of a type and its operators: with two operands, those that
 /// compare, and with one.
 type Shape = (&'static str, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
@@ -286,12 +316,14 @@ type Shape = (&'static str, &'static [&'static str], &'static [&'static str], &'
 #[test]
 fn shapes() {
     const NUMBERS: &[&str] = &["+", "-", "*", "/", "%", "+%", "-%", "*%"];
-    let types: [Shape; 5] = [
+    let types: [Shape; 7] = [
         ("uint", NUMBERS, &["==", "<", "<="], &[]),
         ("int", NUMBERS, &["==", "<", "<="], &["-"]),
         ("bits", &["&", "|", "^"], &["=="], &["~"]),
         ("bool", &[], &["=="], &[]),
         ("char", &[], &["==", "<", "<="], &[]),
+        ("str", &[], &[], &[]),
+        ("string", &[], &[], &[]),
     ];
     for (name, binary, compared, unary) in types {
         let start = DECLARATIONS.find(&format!("public builtin struct {name}")).unwrap();

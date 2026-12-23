@@ -4,20 +4,6 @@
 
 public errors TextError { too_small }
 
-// No text is longer, on a target of 32 bits
-comptime usize longest = 0x7FFF_FFFF;
-
-// `str.from_c(text)`: the text up to its terminating zero, where it is. Only
-// C, or a c"..." literal, gives such a pointer, so the zero is there
-str from_c(in char* text) {
-    in char[] all = char[].init(text, longest);
-    mut usize length = 0;
-    while (all[length] != '\0') {
-        length += 1;
-    }
-    return str.from(all[0..length]);
-}
-
 // Copies a text into a buffer, with the zero that ends it for C. A zero
 // inside the text ends it there, for C
 public void terminate(in str text, out char[] buffer) fails TextError {

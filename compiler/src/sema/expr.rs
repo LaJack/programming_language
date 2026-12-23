@@ -1074,7 +1074,9 @@ impl Checker<'_> {
                     self.error(e.span, message);
                     return Val::Type(Ty::Unknown);
                 }
-                Val::Type(Ty::Named(self.instantiate(decl, values)))
+                let id = self.instantiate(decl, values);
+                self.uses_of_types.push((id, e.span));
+                Val::Type(Ty::Named(id))
             }
             Val::BuiltinGeneric(name) => {
                 let values: Vec<Const> = args.iter().map(|a| self.comptime_argument(a)).collect();
@@ -1488,6 +1490,19 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether a type is an enum or a union.
+    fn is_value(&self, id: TypeId) -> bool {
+        matches!(self.types[id].kind, TypeKind::Enum | TypeKind::Union)
+    }
+
+    fn is_struct(&self, ty: &Ty) -> bool {
+        matches!(ty, Ty::Named(id) if self.types[*id].kind == TypeKind::Struct)
+    }
+
+    fn backing_of(&self, ty: &Ty) -> Option<Ty> {
+        if let Ty::Named(id) = ty { self.types[*id].backing.clone() } else { None }
+    }
+
     /// `T.from(x)`: between numbers it keeps the value, between bits and
     /// other types it keeps the bits (see "Conversions").
     fn check_conversion(&mut self, to: &Ty, from: &Ty, span: Span) {
@@ -1532,6 +1547,39 @@ impl Checker<'_> {
                 Ty::Slice(_) | Ty::Str | Ty::StringN(_),
             )
             | (Ty::Int { .. } | Ty::Float { .. }, Ty::Bool) => {
+                let (from, to) = (self.show(from), self.show(to));
+                self.error(span, format!("{from} does not convert to {to}"));
+            }
+            (t, other) | (other, t) if self.is_struct(t) && !matches!(other, Ty::Array(..)) => {
+                // A structure converts to its bits, or to bytes.
+                let bits = match self.backing_of(t) {
+                    Some(word) => word.bit_width(),
+                    None => self.layout(t).map(|l| l.bits as u32),
+                };
+                match other {
+                    _ if same(to, from) => {}
+                    Ty::Bits(n) => {
+                        if let Some(bits) = bits
+                            && bits != *n
+                        {
+                            let (to, shown) = (self.show(to), self.show(from));
+                            self.error(span, format!("{shown} and {to} have different widths"));
+                        }
+                    }
+                    _ => {
+                        let (from, to) = (self.show(from), self.show(to));
+                        self.error(span, format!("{from} does not convert to {to}: go through bits or bytes"));
+                    }
+                }
+            }
+            // Nor does an enum convert to another, or a union to its bytes.
+            (Ty::Named(a), Ty::Named(b)) if !same(to, from) && (self.is_value(*a) && self.is_value(*b)) => {
+                let (from, to) = (self.show(from), self.show(to));
+                self.error(span, format!("{from} does not convert to {to}"));
+            }
+            (Ty::Named(id), Ty::Bits(_) | Ty::Int { .. }) | (Ty::Bits(_) | Ty::Int { .. }, Ty::Named(id))
+                if self.types[*id].kind == TypeKind::Union && !self.optional_pointer(*id) =>
+            {
                 let (from, to) = (self.show(from), self.show(to));
                 self.error(span, format!("{from} does not convert to {to}"));
             }
@@ -1778,7 +1826,7 @@ impl Checker<'_> {
 
     /// An assertion's condition has no side effects, so that removing the
     /// assertion does not change the program (see "Assertions").
-    fn check_assertion_effects(&mut self, e: &Expr) {
+    pub fn check_assertion_effects(&mut self, e: &Expr) {
         if self.reads_register(e) {
             self.error(e.span, "the condition reads a register: a condition has no side effects");
             return;

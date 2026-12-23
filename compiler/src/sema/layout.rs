@@ -283,10 +283,13 @@ impl Checker<'_> {
         self.layouts.insert(id, None);
         let mut errors = Vec::new();
         let computed = Rc::new(self.compute_layout(id, &mut errors));
+        // Those of a specialization are reported where it is used.
         if self.types[id].args.is_empty() {
             for (span, message) in errors {
                 self.error(span, message);
             }
+        } else if !errors.is_empty() {
+            self.layout_errors.insert(id, errors.into_iter().map(|(_, message)| message).collect());
         }
         self.layouts.insert(id, Some(computed.clone()));
         computed
@@ -320,6 +323,13 @@ impl Checker<'_> {
             TypeKind::Struct => self.struct_layout(id, errors).unwrap_or_else(TypeLayout::unknown),
             TypeKind::Union => self.union_layout(id, errors).unwrap_or_else(TypeLayout::unknown),
         }
+    }
+
+    /// The word of a backed structure on its own: its bytes, and its spare
+    /// bits, the most significant ones, before the first field.
+    pub fn backed_word(&mut self, id: TypeId) -> Option<(u64, u64)> {
+        let backing = self.types[id].backing.clone().filter(|_| self.types[id].kind == TypeKind::Struct)?;
+        self.layout(&backing).map(|l| (l.size, l.size * 8 - l.bits))
     }
 
     /// The fields of a structure or the members of a union, with their
@@ -393,10 +403,17 @@ impl Checker<'_> {
         // A backed structure: one word, which the fields fill exactly.
         if let Some(backing) = self.types[id].backing.clone() {
             let word = self.layout(&backing);
-            if !matches!(backing, Ty::Bits(8 | 16 | 32 | 64) | Ty::Unknown)
+            if !matches!(backing, Ty::Bits(_) | Ty::Unknown)
                 && let Some(t) = backing_type
             {
-                errors.push((t.span, "a backed structure is b8, b16, b32 or b64".into()));
+                errors.push((t.span, "a backed structure is backed by bits, such as b32 or bits(N)".into()));
+            }
+            if let Ty::Bits(n) = backing
+                && !n.is_multiple_of(8)
+                && let Some((_, span)) =
+                    entry.qualifiers.annotations.iter().find(|(a, _)| matches!(a, Annotation::ByteOrder(_)))
+            {
+                errors.push((*span, format!("a b{n} is not whole bytes, so it has no byte order")));
             }
             if self.types[id].elided {
                 return Some(TypeLayout { layout: word, fields: Vec::new() });

@@ -1,0 +1,238 @@
+// Backed structures of any width: on their own, with spare bits, and as bits of
+// something else. Each value is computed at compile time and in the program
+import host;
+
+void stdout_write(in b8[] bytes) { host.write_bytes(bytes); }
+
+struct Sample : b14 {
+    b1 sign;
+    b5 exponent;
+    b8 fraction;
+}
+
+struct Channels : b32 {
+    b4;
+    Sample left;
+    Sample right;
+}
+
+struct Pair : b4 {
+    b2 high;
+    b2 low;
+}
+
+struct Pairs : b12 {
+    Pair[3] all;
+}
+
+struct Packed {
+    Pair first;
+    Pair second;
+    Pair[2] more;
+}
+
+struct Tagged(comptime usize N) : bits(N + 2) {
+    b2 tag;
+    bits(N) payload;
+}
+
+byte_order(big) struct Address : b24 {
+    b4 bank;
+    b20 offset;
+}
+
+struct Little : b24 {
+    b4 bank;
+    b20 offset;
+}
+
+struct Wide : b61 {
+    b1 top;
+    b60 rest;
+}
+
+padded struct Kept {
+    Sample s;
+    b8 x;
+    Pair p;
+}
+
+struct OnePair {
+    Pair p;
+    b4;
+    Address a;
+}
+
+enum Two : b2 { a = 0b00, b = 0b01, c = 0b10 }
+
+struct Checked : b6 {
+    b4 x;
+    Two two;
+}
+
+struct Flags : b3 {
+    bool a;
+    bool b;
+    bool c;
+}
+
+union Either {
+    Pair p;
+    b3 q;
+}
+
+union Bigger {
+    Sample s;
+    u8 q;
+}
+
+padded struct R {
+    b14 r0;
+    b14 r1;
+    b5 r2;
+    b1 r3;
+    b5 r4;
+    b8 r5;
+    b14 r6;
+    b8 r7;
+    b8 r8;
+    b32 r9;
+    b5 r10;
+    b14 r11;
+    b12 r12;
+    b2 r13;
+    b8 r14;
+    b8 r15;
+    b8 r16;
+    b10 r17;
+    b2 r18;
+    b20 r19;
+    b24 r20;
+    b8 r21;
+    b20 r22;
+    b24 r23;
+    b1 r24;
+    b32 r25;
+    b5 r26;
+    b2 r27;
+    b8 r28;
+    b8 r29;
+    b6 r30;
+    b6 r31;
+    b3 r32;
+    b32 r33;
+    b2 r34;
+    b32 r35;
+    b5 r36;
+    b32 r37;
+    b14 r38;
+    b32 r39;
+    b32 r40;
+    b32 r41;
+}
+
+R all(b8[8] raw, b32 word) {
+    mut R r = undefined;
+    r.r30 = 0b000000;
+    r.r31 = 0b000000;
+    r.r32 = 0b000;
+    r.r33 = 0x0000_0000;
+    r.r34 = 0b00;
+    r.r35 = 0x0000_0000;
+    r.r36 = 0b00000;
+    r.r37 = 0x0000_0000;
+    r.r38 = 0b00000000000000;
+    r.r39 = 0x0000_0000;
+    r.r40 = 0x0000_0000;
+    r.r41 = 0x0000_0000;
+    Channels c = Channels.from(word);
+    r.r0 = b14.from(c.left);
+    r.r1 = b14.from(c.right);
+    r.r2 = c.left.exponent;
+    mut Sample s = Sample.from([raw[0], raw[1]]);
+    r.r3 = s.sign;
+    r.r4 = s.exponent;
+    r.r5 = s.fraction;
+    s.exponent = 0b10101;
+    r.r6 = b14.from(s);
+    b8[2] sb = b8[2].from(s);
+    r.r7 = sb[0];
+    r.r8 = sb[1];
+    mut Channels d = Channels { left = s, right = c.left };
+    d.left.fraction = 0x5A;
+    r.r9 = b32.from(b32.from(d));
+    Sample[2] two = Sample[2].from([raw[2], raw[3], raw[4], raw[5]]);
+    r.r10 = two[1].exponent;
+    r.r11 = b14.from(two[0]);
+    mut Pairs ps = Pairs.from([raw[6], raw[7]]);
+    ps.all[1] = Pair { high = 0b10, low = 0b01 };
+    r.r12 = b12.from(ps);
+    r.r13 = ps.all[2].high;
+    mut Packed pk = Packed.from([raw[1], raw[2]]);
+    pk.second.high = 0b01;
+    pk.more[1] = pk.first;
+    b8[2] pkb = b8[2].from(pk);
+    r.r14 = pkb[0];
+    r.r15 = pkb[1];
+    Pair alone = pk.second;
+    b8[1] ab = b8[1].from(alone);
+    r.r16 = ab[0];
+    Tagged(10) t = Tagged(10).from([raw[3], raw[4]]);
+    r.r17 = t.payload;
+    r.r18 = t.tag;
+    Address a = Address.from([raw[0], raw[1], raw[2]]);
+    r.r19 = a.offset;
+    r.r20 = b24.from(a);
+    Address a2 = Address.from(b24.from(0x123456));
+    b8[3] a2b = b8[3].from(a2);
+    r.r21 = a2b[0];
+    Little l = Little.from([raw[0], raw[1], raw[2]]);
+    r.r22 = l.offset;
+    r.r23 = b24.from(l);
+    Wide w = Wide.from(raw);
+    b8[8] w_ = b8[8].from(w);
+    r.r24 = w.top;
+    r.r25 = b32.from([w_[0],w_[1],w_[2],w_[3]]);
+    Kept k = Kept { s = s, x = 0x7F, p = alone };
+    r.r26 = k.s.exponent;
+    r.r27 = k.p.low;
+    OnePair op = OnePair { p = alone, a = a };
+    b8[4] opb = b8[4].from(op);
+    r.r28 = opb[0];
+    r.r29 = opb[1];
+    Checked ch = Checked.from([raw[0] & 0xFE]) catch Checked { x = 0x1, two = Two.b };
+    r.r30 = b6.from(ch);
+    Checked bad = Checked.from([raw[0] | 0x03]) catch Checked { x = 0x1, two = Two.b };
+    r.r31 = b6.from(bad);
+    Flags f = Flags { a = true, b = false, c = raw[0] == 0xFD };
+    r.r32 = b3.from(f);
+    if (f.a && !f.b && f == Flags.from(0b101)) { r.r33 = 0x0000004D; }
+    Either e = Either.p(alone);
+    match (e) { Either.p(Pair p) => { r.r34 = p.high; }, Either.q(b3 q) => { r.r35 = 0x00000003; } }
+    Bigger b = Bigger.s(s);
+    match (b) { Bigger.s(Sample p) => { r.r36 = p.exponent; }, Bigger.q(u8 q) => { r.r37 = 0x00000003; } }
+    Optional(Sample) o = Optional(Sample).some(s);
+    match (o) { Optional(Sample).some(Sample p) => { r.r38 = b14.from(p); }, Optional(Sample).none => { r.r39 = 0x00000003; } }
+    if (s == d.left) { r.r40 = 0x00000001; } else { r.r41 = 0x00000002; }
+    return r;
+}
+
+comptime b8[8] RAW = [0xFD, 0xF3, 0x9C, 0xE1, 0xFF, 0xB7, 0x6E, 0xF5];
+comptime R EXPECTED = all(RAW, 0xF3C0_5F81);
+comptime Sample FIXED = Sample { sign = 0b1, exponent = 0b01010, fraction = 0xC3 };
+Sample[2] fixed = [FIXED, FIXED];
+mut Tagged(5) held = Tagged(5) { tag = 0b10, payload = 0b10001 };
+
+never main() {
+    mut b8[8] raw = RAW;
+    mut b32 word = 0xF3C0_5F81;
+    R h = all(raw, word);
+    comptime for (std.reflect.Field f : @R.fields) {
+        if (h.@(f.name) != EXPECTED.@(f.name)) { std.io.stdout.print("DIFF "); }
+        std.io.stdout.print(f"{f.name} {h.@(f.name)} {EXPECTED.@(f.name)}\n");
+    }
+    std.io.stdout.print(f"{b14.from(fixed[1]) == b14.from(FIXED)} {fixed[1].fraction} {held.payload} {held.tag}\n");
+    held.payload = 0b01110;
+    std.io.stdout.print(f"{b7.from(held)}\n");
+    host.exit(0);
+}

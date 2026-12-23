@@ -381,6 +381,8 @@ pub enum Member {
         span: Span,
     },
     Decl(Decl),
+    /// `assert(condition);`: the condition, checked for each specialization.
+    Assert(Expr),
     Elided(Span),
 }
 
@@ -427,6 +429,8 @@ pub enum DeclKind {
         backing: Option<Type>,
         members: Vec<EnumMember>,
         decls: Vec<Decl>,
+        /// The conditions of its assertions.
+        asserts: Vec<Expr>,
     },
     Errors {
         name: Ident,

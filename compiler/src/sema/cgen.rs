@@ -997,7 +997,7 @@ impl Checker<'_> {
             }
             let ct = self.ctype(g, &ty, param.ty.span)?;
             cparams.push(format!("{ct} l_{pname}"));
-            if from_c && !self.is_blob(&ty) {
+            if from_c {
                 let (raw, name) = (format!("l_{pname}"), &param.name);
                 let value = self.without_spare(g, &ty, &raw, name.span)?;
                 if value != raw {
@@ -1881,11 +1881,10 @@ impl Checker<'_> {
         // A structure keeps its own order inside another one; inside a word,
         // the bits are the word's.
         let big = self.struct_big(id) || (container.sub.is_some() && container.big);
-        if let Some(word) = self.types[id].backing.clone() {
-            let bytes = self.layout(&word).map_or(1, |l| l.size);
+        if let Some((bytes, spare)) = self.backed_word(id) {
             let start = match &container.sub {
                 Some(sub) => format!("({} + {offset})", sub.start),
-                None => offset.to_string(),
+                None => (spare + offset).to_string(),
             };
             let container_bytes = container.sub.as_ref().map_or(bytes, |s| s.container);
             return Ok(Place {
@@ -2500,13 +2499,13 @@ impl Checker<'_> {
                 let layout = self.type_layout(id);
                 let members = self.members(id);
                 let big = self.struct_big(id) || (sub.is_some() && big);
-                let word = self.types[id].backing.clone().and_then(|b| self.layout(&b)).map(|l| l.size);
+                let word = self.backed_word(id);
                 for (i, field) in fields.iter().enumerate() {
                     let Some(&(offset, width)) = layout.fields.get(i) else { continue };
                     let fty = members[i].ty.clone();
                     match (word, sub) {
-                        (Some(bytes), None) => {
-                            self.encode(g, data, byte, Some((bytes, offset, width)), &fty, field, big, span)?
+                        (Some((bytes, spare)), None) => {
+                            self.encode(g, data, byte, Some((bytes, spare + offset, width)), &fty, field, big, span)?
                         }
                         (Some(_), Some((c, s, _))) => {
                             self.encode(g, data, byte, Some((c, s + offset, width)), &fty, field, big, span)?
@@ -2593,11 +2592,15 @@ impl Checker<'_> {
         }
     }
 
-    /// A scalar that comes from bytes or from C, without what its spare bits
+    /// A value that comes from bytes or from C, without what its spare bits
     /// hold.
     fn without_spare(&mut self, g: &mut Gen, ty: &Ty, code: &str, span: Span) -> R<String> {
         if self.is_blob(ty) {
-            return Ok(code.to_string());
+            let clear = self.clear_spare(ty, "jack_c.b", 0);
+            if clear.is_empty() {
+                return Ok(code.to_string());
+            }
+            return Ok(format!("({{ {} jack_c = {code}; {clear}jack_c; }})", self.ctype(g, ty, span)?));
         }
         match self.value_mask(ty) {
             Some(mask) => Ok(format!("(({})(({code}) & {mask:#x}u))", self.ctype(g, ty, span)?)),
@@ -2609,21 +2612,26 @@ impl Checker<'_> {
         }
     }
 
-    /// Clears the spare bits of each element of an array: the highest of its
-    /// last byte.
-    fn clear_elements(&mut self, ty: &Ty, bytes: &str) -> String {
-        let Some(mask) = self.value_mask(ty).filter(|_| matches!(ty, Ty::Array(..))) else { return String::new() };
-        let mut element = ty;
-        while let Ty::Array(of, _) = element {
-            element = of;
-        }
-        let each = self.layout(element).map_or(1, |l| l.size);
+    /// Clears the spare bits of what is at `at`, a pointer to bytes: the
+    /// highest of the last byte of a value. The fields of a plain structure
+    /// have none.
+    fn clear_spare(&mut self, ty: &Ty, at: &str, depth: usize) -> String {
         let size = self.layout(ty).map_or(0, |l| l.size);
-        format!(
-            "for (uintptr_t jack_i = {}; jack_i < {size}; jack_i += {each}) {bytes}[jack_i] &= {:#x}; ",
-            each - 1,
-            mask >> (8 * (each - 1))
-        )
+        match ty {
+            Ty::Array(of, _) => {
+                let i = format!("jack_i{depth}");
+                let inner = self.clear_spare(of, &format!("({at} + {i})"), depth + 1);
+                let each = self.layout(of).map_or(1, |l| l.size);
+                if inner.is_empty() || each == 0 {
+                    return String::new();
+                }
+                format!("for (uintptr_t {i} = 0; {i} < {size}; {i} += {each}) {{ {inner}}} ")
+            }
+            _ => match self.value_mask(ty) {
+                Some(mask) => format!("{at}[{}] &= {:#x}; ", size - 1, mask >> (8 * (size - 1))),
+                None => String::new(),
+            },
+        }
     }
 
     /// Whether C can call a function: it is exported, or its address is
@@ -3415,7 +3423,8 @@ impl Checker<'_> {
         let (sct, from) = match to {
             Ty::Named(id) if self.types[*id].kind == TypeKind::Enum && self.is_blob(&from) => {
                 let size = self.layout(&from).map_or(1, |l| l.size);
-                x = format!("({{ {sct} jack_b = {x}; ({ct})jack_ld(jack_b.b, {size}, 0, 1); }})");
+                let big = self.word_is_big(&from) as u8;
+                x = format!("({{ {sct} jack_b = {x}; ({ct})jack_ld(jack_b.b, {size}, {big}, 1); }})");
                 x = self.without_spare(g, to, &x, span)?;
                 let backing = self.types[*id].backing.clone().unwrap_or(from);
                 (self.ctype(g, &backing, span)?, backing)
@@ -3477,7 +3486,7 @@ impl Checker<'_> {
                 };
                 let mut tests = Vec::new();
                 self.enum_tests(g, &whole, &mut tests, span)?;
-                let clear = self.clear_elements(to, &format!("{value}.b"));
+                let clear = self.clear_spare(to, &format!("{value}.b"), 0);
                 let copy = if self.is_blob(&from) {
                     format!("{sct} jack_x = {x}; __builtin_memcpy(&{value}, &jack_x, sizeof {value}); {clear}")
                 } else {
@@ -3691,7 +3700,8 @@ impl Checker<'_> {
                 {
                     let n = to.bit_width().unwrap_or(64);
                     let bytes = self.ctype(g, &from, e.span)?;
-                    let raw = format!("({{ {bytes} jack_x = {x}; jack_ld(jack_x.b, {}, 0, 1); }})", n.div_ceil(8));
+                    let big = self.word_is_big(&from) as u8;
+                    let raw = format!("({{ {bytes} jack_x = {x}; jack_ld(jack_x.b, {}, {big}, 1); }})", n.div_ceil(8));
                     return Ok(if soft_format(&to).is_some() {
                         format!("(({ct})({raw} & {:#x}u))", u64::MAX >> (64 - n))
                     } else {
@@ -3703,8 +3713,9 @@ impl Checker<'_> {
                 {
                     let n = from.bit_width().unwrap_or(64);
                     let bits = if soft_format(&from).is_some() { x } else { format!("jack_f{n}_bits({x})") };
+                    let big = self.word_is_big(&to) as u8;
                     return Ok(format!(
-                        "({{ {ct} jack_r; jack_st(jack_r.b, {}, 0, 1, (uint64_t)({bits})); jack_r; }})",
+                        "({{ {ct} jack_r; jack_st(jack_r.b, {}, {big}, 1, (uint64_t)({bits})); jack_r; }})",
                         n.div_ceil(8)
                     ));
                 }
@@ -3763,13 +3774,13 @@ impl Checker<'_> {
                             format!(
                                 "({{ {} jack_x = {x}; {ct} jack_r; __builtin_memcpy(&jack_r, &jack_x, {size}); {}jack_r; }})",
                                 self.ctype(g, &from, e.span)?,
-                                self.clear_elements(&to, "jack_r.b")
+                                self.clear_spare(&to, "jack_r.b", 0)
                             )
                         } else if self.is_blob(&to) {
                             let big = self.word_is_big(&to) as u8;
                             format!(
                                 "({{ {ct} jack_r; jack_st(jack_r.b, {size}, {big}, 1, (uint64_t)({x})); {}jack_r; }})",
-                                self.clear_elements(&to, "jack_r.b")
+                                self.clear_spare(&to, "jack_r.b", 0)
                             )
                         } else {
                             let fsize = self.layout(&from).map_or(1, |l| l.size);

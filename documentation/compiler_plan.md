@@ -676,8 +676,17 @@ Then, in order:
      enums, and an enum with a missing member made from bytes gave C that clang
      rejects. An array of such enums can now fail, like a structure.
    - tests/programs/spare_bits, and the C side in tests/programs/interop.
-6. Backed structures of any width; `assert` in the body of a type. Registers of
-   exactly 8, 16, 32 or 64 bits are **done**, with step 5 (`register_error`).
+6. Backed structures of any width; `assert` in the body of a type. **Done**
+   (2026-12-23). On its own, the word of a backed structure starts after its spare
+   bits (`backed_word`); reflection still counts offsets from the word's first
+   bit. The assertions of a generic type, and the errors of its layout, which
+   were lost before, are reported where the program names the specialization
+   (`check_specialized_types`), at the end of the check. Fixed on the way:
+   conversions between structures, or from one to an enum or a number, were
+   accepted without checking sizes or patterns, and are now errors; a union no
+   longer converts to an integer or bits, nor an enum to another. Grammar still
+   missing in the body of a type: `comptime if`, `comptime match` and
+   `comptime for`, with step 7.
 7. Overloading, with `std.math` and the signatures of `std.atomic` declared in Jack
    as the test. The calls of `std.atomic` on enums state the type. Functions
    declared on another type, such as `i32.from(Q16)`; `comptime for` and

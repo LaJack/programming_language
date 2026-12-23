@@ -35,12 +35,15 @@ fn is_raw(ty: &Ty) -> bool {
 impl Checker<'_> {
     /// Whether `from` copies the bytes of a structure or an array.
     pub fn copies_bytes(&self, to: &Ty, from: &Ty) -> bool {
-        let several = |t: &Ty| match t {
+        self.has_parts(to) || self.has_parts(from)
+    }
+
+    fn has_parts(&self, ty: &Ty) -> bool {
+        match ty {
             Ty::Array(..) => true,
             Ty::Named(id) => self.types[*id].kind == TypeKind::Struct,
             _ => false,
-        };
-        several(to) || several(from)
+        }
     }
 
     pub fn copy_bytes(&mut self, to: &Ty, arg: &Tv, span: Span) -> R<Tv> {
@@ -49,9 +52,9 @@ impl Checker<'_> {
         if bytes.len() != size {
             return Err(Stop::Unknown);
         }
-        // Between a word and its bits, the value is kept, not the bytes.
-        let array = |t: &Ty| matches!(t, Ty::Array(..));
-        if self.word_is_big(to) && !array(&arg.ty) || self.word_is_big(&arg.ty) && !array(to) {
+        // Between a word and one value, such as its bits, the value is kept,
+        // not the bytes.
+        if self.word_is_big(to) && !self.has_parts(&arg.ty) || self.word_is_big(&arg.ty) && !self.has_parts(to) {
             bytes.reverse();
         }
         Ok(Tv { value: self.value_from(&bytes, 0, None, to, false, span)?, ty: to.clone() })
@@ -102,12 +105,12 @@ impl Checker<'_> {
                 let id = *id;
                 let layout = self.type_layout(id);
                 let big = self.struct_big(id) || (part.is_some() && big);
-                let word = self.types[id].backing.clone().and_then(|b| self.layout(&b)).map(|l| l.size);
+                let word = self.backed_word(id);
                 let mut fields = Vec::new();
                 for (i, member) in self.members(id).into_iter().enumerate() {
                     let &(offset, width) = layout.fields.get(i).ok_or(Stop::Unknown)?;
                     let (at, part) = match (word, part) {
-                        (Some(word), None) => (at, Some((word, offset, width))),
+                        (Some((word, spare)), None) => (at, Some((word, spare + offset, width))),
                         (Some(_), Some((word, start, _))) => (at, Some((word, start + offset, width))),
                         (None, _) if self.stored_whole(&member.ty, (offset, width)) => (at + offset as usize / 8, None),
                         (None, _) => (at + offset as usize / 8, Some((1, offset % 8, width))),

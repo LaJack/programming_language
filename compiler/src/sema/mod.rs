@@ -390,6 +390,10 @@ pub struct Checker<'d> {
     pub stdout_use: Option<(usize, Span)>,
     /// Per named type: its layout, once computed; None while it is.
     pub layouts: HashMap<TypeId, Option<Rc<layout::TypeLayout>>>,
+    /// What is wrong in the layout of a specialization, for its uses.
+    pub layout_errors: HashMap<TypeId, Vec<String>>,
+    /// The specializations of types that the program names, and where.
+    pub uses_of_types: Vec<(TypeId, Span)>,
     pub evaluated: Vec<Evaluated>,
     /// Whether the checker is in an assertion's condition, where
     /// `@f.stack_size` may be read.
@@ -474,6 +478,8 @@ impl<'d> Checker<'d> {
             ctx: Ctx::default(),
             stdout_use: None,
             layouts: HashMap::new(),
+            layout_errors: HashMap::new(),
+            uses_of_types: Vec::new(),
             evaluated: Vec::new(),
             in_assertion: false,
             frames: Vec::new(),
@@ -838,6 +844,7 @@ impl<'d> Checker<'d> {
                 self.check_module_statements(module);
             }
         }
+        self.check_specialized_types();
         self.check_stdout_hook();
         self.check_vectors();
         self.check_whole_program();

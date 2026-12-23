@@ -154,7 +154,7 @@ fn backed_structures() {
                   comptime usize size = @R.size; comptime usize reload = @R.fields[1].offset;";
     assert_eq!(ints(source), [2, 4]);
     rejects("struct R : b16 { b4 mode; b4 reload; }", "the fields take 8 bits, not 16");
-    rejects("struct R : b24 { b24 all; }", "a backed structure is b8, b16, b32 or b64");
+    rejects("struct R : u32 { b32 all; }", "a backed structure is backed by bits, such as b32 or bits(N)");
 }
 
 #[test]
@@ -274,4 +274,57 @@ fn spare_bits() {
     let three = "enum T : b2 { a = 0b00, b = 0b01, c = 0b10 } b8[2] raw = undefined;";
     rejects(&format!("{three} T[2] a = T[2].from(raw);"), "this conversion can fail");
     ints(&format!("{three} T[2] a = T[2].from(raw) catch [T.a; 2]; comptime usize n = 1;"));
+}
+
+#[test]
+fn structures_convert_to_bits_or_bytes() {
+    let types = "struct L : b32 { b16 x; b16 y; } struct P { b8 x; b8 y; } enum T : b2 { a = 0b00 } \
+                 enum V : b2 { a = 0b01 } union U { u8 a; b8 b; } mut P p = P { x = 0x00, y = 0x00 }; mut L l = L { x = 0x0000, y = 0x0000 }; \
+                 mut T t = T.a; mut U u = U.a(1);";
+    let rejects = |text: &str, needle: &str| rejects(&format!("{types} {text}"), needle);
+    rejects("P q = P.from(l);", "L does not convert to P: go through bits or bytes");
+    rejects("L m = L.from(p);", "P does not convert to L: go through bits or bytes");
+    rejects("f32 f = f32.from(l);", "L does not convert to f32: go through bits or bytes");
+    rejects("b32 b = b32.from(p);", "P and b32 have different widths");
+    rejects("b16 b = b16.from(l);", "L and b16 have different widths");
+    rejects("V v = V.from(t);", "T does not convert to V");
+    rejects("b16 b = b16.from(u);", "U does not convert to b16");
+    ints(&format!(
+        "{types} b32 a = b32.from(l); P q = P.from(b16.from(p)); L m = L.from(b8[4].from(l)); comptime usize n = 1;"
+    ));
+}
+
+#[test]
+fn backed_structures_of_any_width() {
+    let sample = "struct Sample : b14 { b1 sign; b5 exponent; b8 fraction; } struct Four : b4 { b4 all; }";
+    let sizes = "assert(@Sample.size == 2 && @Sample.fields[1].offset == 1 && @Four.size == 1); comptime usize n = 1;";
+    ints(&format!("{sample} struct Two {{ Four a; Four b; Four[2] more; }} assert(@Two.size == 2); {sizes}"));
+    let from = "comptime b14 word = b14.from(Sample { sign = 0b1, exponent = 0b00001, fraction = 0x80 }); \
+                comptime b8[2] bytes = b8[2].from(Sample.from(word)); assert(word == 0x2180 && bytes[1] == 0x21);";
+    ints(&format!("{sample} {from} comptime usize n = 1;"));
+    rejects(&format!("{sample} struct Loose {{ Sample s; b2; }}"), "s is not whole bytes and does not fit in one");
+    rejects("struct S : b14 { b1 a; b5 b; }", "the fields take 6 bits, not 14");
+    rejects("byte_order(big) struct S : b14 { b14 a; }", "a b14 is not whole bytes, so it has no byte order");
+    rejects(&format!("{sample} volatile Sample* p = volatile Sample*.from(0x4000_0000);"), "Sample has 14");
+    // A specialization's errors are where it is named.
+    let tagged = "struct Tagged(comptime usize N) : bits(N + 2) { b2 tag; b8 rest; } \
+                  byte_order(big) struct Big(comptime usize N) : bits(N) { bits(N) all; }";
+    ints(&format!("{tagged} Tagged(8) a = undefined; Big(24) b = undefined; comptime usize n = 1;"));
+    rejects(&format!("{tagged} Tagged(9) a = undefined;"), "the fields take 10 bits, not 11, in Tagged(9)");
+    rejects(&format!("{tagged} Big(12) a = undefined;"), "so it has no byte order, in Big(12)");
+}
+
+#[test]
+fn assertions_in_types() {
+    let ring = "struct Ring(comptime usize n) { assert(n > 0 && n % 2 == 0); assert(100 / n > 1); u8[n] items; }";
+    ints(&format!("{ring} Ring(16) even = undefined; comptime usize n = 1;"));
+    rejects(&format!("{ring} Ring(3) odd = undefined;"), "the assertion is false, in Ring(3)");
+    rejects(&format!("{ring} Ring(0) none = undefined;"), "the assertion is false, in Ring(0)");
+    rejects(&format!("{ring} comptime usize s = @(Ring(5)).size;"), "the assertion is false, in Ring(5)");
+    rejects(&format!("{ring} struct Outer(comptime usize m) {{ Ring(m) r; }} Outer(7) o = undefined;"), "in Ring(7)");
+    rejects("struct Small(comptime type T) { assert(@T.size <= 4); T x; } Small(u64) s = undefined;", "in Small(u64)");
+    rejects("struct P { u32 a; assert(@P.size == 8); }", "the assertion is false");
+    rejects("union U { u8 a; u16 b; assert(@U.size == 3); }", "the assertion is false");
+    rejects("enum E : u8 { a = 1, b = 2, assert(@E.members.length == 3); }", "the assertion is false");
+    rejects("struct P { u32 a; assert(3); }", "integers do not convert to bool");
 }

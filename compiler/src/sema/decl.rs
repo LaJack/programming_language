@@ -1,10 +1,13 @@
 //! Checking declarations: globals, functions and their signatures, types,
 //! program hooks and the entry point.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+
 use super::resolve::int_value;
 use super::ty::{Access, Const, Ty};
 use super::{Checker, DeclId, HOOKS, Item, TypeKind, decl_name};
-use crate::ast::{Annotation, DeclKind, TypeQualifier, TypeSuffix};
+use crate::ast::{Annotation, DeclKind, Expr, Member, TypeQualifier, TypeSuffix};
 
 impl Checker<'_> {
     pub fn check_decl(&mut self, id: DeclId) {
@@ -72,9 +75,11 @@ impl Checker<'_> {
                 }
                 // The layout reports its errors on the declaration.
                 self.type_layout(tid);
+                self.check_type_assertions(tid);
             }
             DeclKind::Enum { members, .. } => {
                 let tid = self.instantiate(id, Vec::new());
+                self.check_type_assertions(tid);
                 let Some(backing) = self.types[tid].backing.clone() else { return };
                 let mut seen: Vec<(i128, String)> = Vec::new();
                 let ctx = self.instance_ctx(tid);
@@ -124,6 +129,80 @@ impl Checker<'_> {
                         self.error(decl.span, format!("import names a module; use {shown}"));
                     }
                 }
+            }
+        }
+    }
+
+    /// The conditions of the assertions in a type's body.
+    fn type_assertions(&self, id: usize) -> Vec<Expr> {
+        let Some(decl) = self.types[id].decl else { return Vec::new() };
+        match &self.decls[decl].decl.kind {
+            DeclKind::Struct { members: Some(members), .. } | DeclKind::Union { members, .. } => members
+                .iter()
+                .filter_map(|m| if let Member::Assert(condition) = m { Some(condition.clone()) } else { None })
+                .collect(),
+            DeclKind::Enum { asserts, .. } => asserts.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Checks the assertions of a type's body where it is declared. Their
+    /// value is known there only without comptime parameters.
+    fn check_type_assertions(&mut self, id: usize) {
+        let ctx = self.instance_ctx(id);
+        let known = self.types[id].args.is_empty();
+        for condition in self.type_assertions(id) {
+            self.in_ctx(ctx.clone(), |c| {
+                c.expect(&condition, &Ty::Bool);
+                c.check_assertion_effects(&condition);
+            });
+            if known && let Some(message) = self.false_assertion(id, &condition) {
+                self.error(condition.span, message);
+            }
+        }
+    }
+
+    /// Why an assertion of a type's body does not hold; None too when the
+    /// condition itself has an error, which is reported.
+    fn false_assertion(&mut self, id: usize, condition: &Expr) -> Option<String> {
+        let inside = |at: crate::source::Span| at.start >= condition.span.start && at.end <= condition.span.end;
+        if self.diags.iter().any(|d| inside(d.span)) {
+            return None;
+        }
+        let ctx = self.instance_ctx(id);
+        let start = self.diags.len();
+        let value = self.in_ctx(ctx, |c| c.comptime_eval(condition, Some(&Ty::Bool), ""));
+        let failed = self.diags.drain(start..).next().map(|d| d.message);
+        match value {
+            _ if failed.is_some() => failed,
+            Const::Bool(false) => Some("the assertion is false".into()),
+            Const::Unknown => Some("the compiler cannot compute this condition yet".into()),
+            _ => None,
+        }
+    }
+
+    /// What is wrong in each specialization of a type, reported where the
+    /// program names it. Checking one can name others.
+    pub fn check_specialized_types(&mut self) {
+        let mut found: HashMap<usize, Vec<String>> = HashMap::new();
+        while let Some((id, span)) = self.uses_of_types.pop() {
+            if !self.is_concrete(&Ty::Named(id)) {
+                continue;
+            }
+            if let Entry::Vacant(entry) = found.entry(id) {
+                // An assertion that is false says why: what follows from it
+                // is not reported.
+                let failed = self.type_assertions(id).iter().find_map(|c| self.false_assertion(id, c));
+                self.type_layout(id);
+                let messages = match failed {
+                    Some(message) => vec![message],
+                    None => self.layout_errors.get(&id).cloned().unwrap_or_default(),
+                };
+                entry.insert(messages);
+            }
+            let name = self.types[id].name.clone();
+            for message in &found[&id] {
+                self.error(span, format!("{message}, in {name}"));
             }
         }
     }

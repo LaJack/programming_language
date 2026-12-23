@@ -1001,8 +1001,16 @@ impl<'a> Parser<'a> {
                     }
                 }
                 let mut decls = Vec::new();
+                let mut asserts = Vec::new();
                 while !self.is_p("}") && !matches!(self.tok(), Tok::Eof) {
                     let start = self.pos;
+                    if self.is_assertion() {
+                        match self.assertion() {
+                            Ok(condition) => asserts.push(condition),
+                            Err(Fail) => self.recover(start),
+                        }
+                        continue;
+                    }
                     match self.try_declaration() {
                         Ok(Some(decl)) => decls.push(decl),
                         Ok(None) => {
@@ -1013,7 +1021,7 @@ impl<'a> Parser<'a> {
                     }
                 }
                 self.expect_p("}")?;
-                DeclKind::Enum { name, backing, members, decls }
+                DeclKind::Enum { name, backing, members, decls, asserts }
             }
             _ => {
                 let params = if self.is_p("(") { Some(self.parameters()?) } else { None };
@@ -1058,7 +1066,24 @@ impl<'a> Parser<'a> {
         Ok(members)
     }
 
+    fn is_assertion(&self) -> bool {
+        matches!(self.tok(), Tok::Ident(name) if name == "assert") && self.peek_is_p(1, "(")
+    }
+
+    /// `assert(condition);` in the body of a type: its condition.
+    fn assertion(&mut self) -> PResult<Expr> {
+        self.advance();
+        self.expect_p("(")?;
+        let condition = self.expr()?;
+        self.expect_p(")")?;
+        self.expect_p(";")?;
+        Ok(condition)
+    }
+
     fn member(&mut self) -> PResult<Member> {
+        if self.is_assertion() {
+            return Ok(Member::Assert(self.assertion()?));
+        }
         let start = self.span().start;
         let (qualifiers, duplicates) = self.qualifiers()?;
         if matches!(self.tok(), Tok::Kw("struct" | "union" | "enum" | "errors")) {

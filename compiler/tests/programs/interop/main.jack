@@ -60,6 +60,25 @@ extern stack(16) b14 c_sample();
 extern stack(16) b24 c_address();
 extern stack(16) Mode c_mode();
 
+// A structure too
+struct Reading : b14 {
+    b2 channel;
+    b12 value;
+}
+extern stack(16) Reading c_reading();
+
+export("jack_reading") u32 on_reading(Reading reading) {
+    return if (b14.from(reading) == 0x1234 && reading.channel == 0b01) 1 else 0;
+}
+
+extern stack(64) calls(on_reading) u32 c_send_reading();
+
+void structures() {
+    Reading reading = c_reading();
+    b8[2] bytes = b8[2].from(reading);
+    std.io.stdout.print(f"{b14.from(reading)} {reading.channel} {bytes[1]} {c_send_reading()}\n");
+}
+
 export("jack_received") u32 received(bool flag, b14 sample, b24 address, Mode mode) {
     return if (flag == true && sample == 0x1234 && address == 0x00_0001 && mode == Mode.slow) 1 else 0;
 }
@@ -88,6 +107,7 @@ void spare_bits() {
 never main() {
     strings();
     spare_bits();
+    structures();
     c_counter += 2;
     c_notify(on_event, 3);
     std.io.stdout.print(f"{c_counter} {limits[1]} {calls} {c_apply(20)}\n");

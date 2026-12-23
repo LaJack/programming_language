@@ -100,6 +100,8 @@ mut Color color = Color.green;
 Record read_record() { return Record { kind = 1, timestamp = 7 }; }
 +++
 Record record_first = read_record();
+=== data_types/backed_widths.jack
+- Loose
 === data_types/byte_order.jack
 - Status
 - Route

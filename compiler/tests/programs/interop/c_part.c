@@ -29,3 +29,10 @@ extern uint32_t jack_received(uint8_t flag, uint16_t sample, uint32_t address, u
 uint32_t c_send(uint32_t (*handler)(uint16_t)) {
     return jack_received(0xFF, 0xD234, 0x99000001, 0xF1) * 10 + handler(0xC001);
 }
+
+typedef struct { uint16_t bits; } reading;
+
+reading c_reading(void) { return (reading){0xD234}; }
+
+extern uint32_t jack_reading(reading r);
+uint32_t c_send_reading(void) { return jack_reading((reading){0x9234}); }

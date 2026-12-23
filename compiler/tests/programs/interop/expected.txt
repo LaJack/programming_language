@@ -2,4 +2,5 @@ uart0 5 0 unknown
 7 7 chars ok
 too small
 true true true true 0x123456 fast 11
+0x1234 0x1 0x12 1
 42 20 6 41

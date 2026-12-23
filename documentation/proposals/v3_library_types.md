@@ -6,24 +6,19 @@ compiler yet. Part 5 is in neither. It builds on the specification tagged
 
 ## Goal
 
-A type is built in only if it cannot be written in Jack.
-
-| Built in | Written in Jack |
-|---|---|
-| `bits(N)`, `bool`, `char`, integers, pointers, arrays, slices | `Optional` (already), `float(E, M)` (part 5), later `str` and `string(N)` |
+Every type with a name has a declaration in Jack, in the standard library. It lists
+what the type can do. What Jack can express has a body there; the rest is marked
+`builtin`, and the compiler provides it.
 
 This serves two needs:
 
-- **Users can write number types as good as the built-in ones**: fixed point,
-  complex numbers, the custom formats of an ASIC.
-- **The library documents the language.** The definition of `==` on a float says
+- **Users can write number types as good as the library's**: fixed point, complex
+  numbers, the custom formats of an ASIC.
+- **The library documents the language.** The declaration of `==` on a float says
   what happens with NaN.
 
-Integers stay built in: an adder written with bit operations would explain
-nothing.
-
 There are five parts. Each is useful without the ones after it, except that
-literals (4) and the library `float` (5) need overloading (2).
+literals (4) and the declarations of built-in types (5) need overloading (2).
 
 ## The example
 
@@ -263,49 +258,117 @@ Declaring `from(str)` is enough to accept them: `Version v = 1.2;` becomes valid
 if `Version` parses text. The alternative is a mark on the function, which seems
 heavier than the problem.
 
-## 5. `float(E, M)` in the library
+## 5. Declarations for the built-in types
 
-With the four other parts, a float can be written in Jack:
+Today, what a `u32` or an `f32` can do is written in the reference only. The names
+do not change: `u32` stays an alias of `uint(32)`, and `f32` of `float(8, 23)`.
+
+**Decision 14. `builtin` marks a function or a type that the compiler provides.**
+Such a function has no body, like an `extern` one. Only the standard library can
+use it. It can declare operators that users cannot: `%`, `&`, `|`, `^`, `~`, the
+shifts, and `+%`, `-%` and `*%`.
 
 ```c
-struct float(comptime usize E, comptime usize M) : bits(1 + E + M) {
-    b1 sign;
-    bits(E) exponent;
-    bits(M) fraction;
+public type u32 = uint(32);
 
-    /// NaN is not equal to anything, itself included. Both zeros are equal.
-    public bool operator ==(float a, float b) { ... }
+/// Unsigned integers. An overflow of + - * is a bug: it wraps, and panics in a
+/// checked build.
+public builtin struct uint(comptime usize N) {
+    assert(N == 8 || N == 16 || N == 32 || N == 64);
+
+    public builtin uint operator +(uint a, uint b);
+    public builtin uint operator %(uint a, uint b);
+    public builtin bool operator <(uint a, uint b);
     ...
+
+    // From every integer, with an error when a value may not fit
+    comptime for (type T : integers) {
+        comptime if (holds_all_of(N, T)) {
+            public builtin uint from(T x);
+        } else {
+            public builtin uint from(T x) fails ConversionError;
+        }
+    }
 }
 ```
 
-Its `from` takes each integer type, `f16`, `f32`, `f64` and `str`. The other
-formats go through `f64`, which holds all their values exactly, so nothing is
-rounded twice: `f32.from(f64.from(x))`. A `comptime if` in the body leaves out
-what a format already has.
+**Decision 15. Every built-in type with a name is declared this way**: `bits(N)`,
+`uint(N)`, `int(N)`, `float(E, M)`, `bool`, `char`, `str` and `string(N)`. The
+compiler takes their members and operators from the declarations, so they cannot
+disagree with it. A function that Jack can express has a body, such as
+`char.is_digit` or `str.equals`.
 
-It is also the test of the other parts: a type this demanding shows what they
-miss.
+`T*`, `T[N]` and `T[]` are written with a suffix and have no name to declare. The
+reference stays their documentation.
 
-**Decision 14. The compiler can replace a function of the standard library by
-instructions, or by its own code, when every result is the same.** So `f32` still
-compiles to one instruction where the processor has it. The compiler can also
-convert literals and evaluate at compile time in its own way.
+These types refer to each other: `uint(N)` takes a `usize`, which is a `uint`. So
+the compiler knows that they exist before it reads their declarations.
 
-**Decision 15. `float` moves only if nothing gets worse:**
+**Decision 16. `float(E, M)` chooses between the processor and Jack:**
+
+```c
+public struct float(comptime usize E, comptime usize M) : bits(1 + E + M) {
+    assert(E >= 2 && E <= 11 && M >= 1 && M <= 52);
+
+    private b1 sign;
+    private bits(E) exponent;
+    private bits(M) fraction;
+
+    comptime if (@target.has_float(E, M)) {
+        public builtin float operator +(float a, float b);
+        ...
+    } else {
+        public float operator +(float a, float b) {
+            Number x = float.unpack(a);
+            Number y = float.unpack(b);
+            ...
+        }
+        ...
+    }
+}
+```
+
+`builtin` is what makes this possible: without it, `a + b` in the body of `+` would
+call itself. An integer division on a Cortex-M0, which has no instruction for it,
+can be written the same way.
+
+The software versions still need a build that allows them (`@build.soft_float`):
+they cost tens of cycles for each operation and several kilobytes, which `+` does
+not show.
+
+**Decision 17. `@target.has_float(E, M)` says whether the processor computes a
+format.** The `fpu` flag of today is not enough: a Cortex-M4F has instructions for
+`f32` and not for `f64`. Like `@build.has_option(name)`, it is a comptime function
+value.
+
+**Decision 18. The body of a type can contain `assert`**, checked for each
+specialization. A type can then refuse its arguments, as `uint(12)` is refused
+today.
+
+What stays special in the compiler: number literals of these types, which it
+converts itself; `f32` and `f64` as C's `float` and `double`; and the text of a
+value in `f"{x}"`. Formatting a user's type is a separate subject, listed under
+"Later" in the reference.
+
+### Conditions
+
+Part 5 is kept only if nothing gets worse:
 
 - the same results, compared as `tests/soft_float.rs` does;
-- the same machine code for `f32` and `f64` where the processor has them;
-- error messages that say `f32`, not `float(8, 23)`;
+- the same machine code for integers, and for `f32` and `f64` where the processor
+  has them;
+- error messages that still say `f32` and `u32`;
 - no noticeable increase in compile time, measured on the test programs and the
   shell.
 
-If one of these fails, `float(E, M)` stays built in. Users keep parts 1 to 4, and
-no program changes either way: the names stay `float`, `f16`, `f32` and `f64`.
+### Alternatives considered
 
-What stays in the compiler in any case: `f32` and `f64` are C's `float` and
-`double`, and `f"{x}"` formats a float. Formatting a user's type is a separate
-subject, listed under "Later" in the reference.
+- **`f16`, `f32` and `f64` built in, apart from a library `Float(E, M)`.** This is
+  simpler for the compiler. But the same format would have two types, and
+  `float(8, 7)` in existing programs would change.
+- **Everything in Jack, with the compiler replacing calls by instructions.** The
+  choice would be hidden in the compiler, and adding integers bit by bit in Jack
+  would explain nothing.
 
 ## A custom format
 
@@ -331,8 +394,6 @@ A real format would be a better test than this one.
 
 - **Mixed operands**, such as `Q16 * i32`. Overloading would allow them,
   but which conversion happens would no longer be written.
-- **`str` and `string(N)` in the library.** They fit the principle, but nothing in
-  v3 needs them.
 
 ## Order of work
 
@@ -340,10 +401,13 @@ A real format would be a better test than this one.
 2. Part 2, with `std.math` and the signatures of `std.atomic` declared in Jack as the
    test.
 3. Parts 3 and 4, with `Q16` as the test.
-4. Part 5, which rewrites `soft_float.jack` around the structure above.
+4. Part 5, integers first: they are the simplest test of `builtin`. Then `bits`,
+   `bool`, `char` and the text types. Floats come last, and replace
+   `soft_float.jack`.
 
 Decision 2 fixes a wrong value, so it can be done now, on its own.
 
 What changes in the reference: Reflection, Bits, Structures, Floating-point
 numbers, Operators, Equality, Conversions, Functions named on a type, Comptime
-loops, The call graph through C, and the grammar (`operator` becomes a keyword).
+loops, The call graph through C, Target and build, Integers, and the grammar
+(`operator` and `builtin` become keywords).

@@ -494,12 +494,15 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Catch { expr, binding, handler } => {
+                let errors = self.diags.len();
                 let v = self.value_of(expr, expected);
+                let mistaken = self.diags.len() > errors;
                 let ty =
                     if v.ty == Ty::IntLiteral { expected.cloned().unwrap_or(Ty::IntLiteral) } else { v.ty.clone() };
                 // catch handles the error of the expression it applies to.
                 let errs = self.take_failure(expr);
                 if errs.is_none()
+                    && !mistaken
                     && let Some(message) = self.cannot_fail(expr)
                 {
                     self.error(expr.span, message);
@@ -1516,6 +1519,13 @@ impl Checker<'_> {
                     if matches!(target, Ty::Slice(_) | Ty::Str) {
                         self.check_viewed(&arg, &source);
                     }
+                    // A literal is a character by its code.
+                    if (&target, &source.ty) == (&Ty::Char, &Ty::IntLiteral)
+                        && let Const::Int(n) = self.fold(&arg, None)
+                        && !(0..=255).contains(&n)
+                    {
+                        self.error(arg.span, format!("{n} does not fit in char"));
+                    }
                     self.check_conversion(&target, &source.ty, arg.span);
                     self.check_reinterpretation(&target, &source.ty, &arg, e.span);
                     if let Some(errs) = self.conversion_errors(&target, &source.ty) {
@@ -1535,7 +1545,11 @@ impl Checker<'_> {
             }
             Builtin::Literal(target) => {
                 if let Some(arg) = one(self, "from") {
-                    self.value_of(&arg, Some(&target));
+                    let source = self.value_of(&arg, Some(&target));
+                    if source.ty == Ty::FloatLiteral && target.is_integer() {
+                        let shown = self.show(&target);
+                        self.error(arg.span, format!("a floating-point literal does not convert to {shown}"));
+                    }
                 }
                 Val::Value(Value::of(target))
             }

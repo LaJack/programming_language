@@ -293,13 +293,16 @@ impl Checker<'_> {
             Val::Builtin(super::expr::Builtin::From(to)) => {
                 let from = self.ty_of(args.first()?, None);
                 let known = |t: &Ty| matches!(t, Ty::Int { .. } | Ty::Float { .. } | Ty::Bits(_) | Ty::Char);
-                let cannot = match self.declared_conversion(&to, "from", &from) {
-                    Some(Declared::Yes(errs)) => errs.is_none(),
-                    // One that does not exist is another error, but the
-                    // floats of other formats are not declared.
-                    Some(Declared::No) if ty::soft_format(&from).is_none() => false,
-                    _ => known(&to) && known(&from) && self.conversion_errors(&to, &from).is_none(),
-                };
+                let literal =
+                    matches!((&to, &from), (Ty::Bits(_) | Ty::Char, Ty::IntLiteral) | (Ty::Bits(_), Ty::FloatLiteral));
+                let cannot = literal
+                    || match self.declared_conversion(&to, "from", &from) {
+                        Some(Declared::Yes(errs)) => errs.is_none(),
+                        // One that does not exist is another error, but the
+                        // floats of other formats are not declared.
+                        Some(Declared::No) if ty::soft_format(&from).is_none() => false,
+                        _ => known(&to) && known(&from) && self.conversion_errors(&to, &from).is_none(),
+                    };
                 cannot.then(|| format!("{name} cannot fail here: there is nothing to catch"))
             }
             _ => None,

@@ -723,6 +723,11 @@ Then, in order:
      rejects, and on a `bool` or a float it passed; the reference allows none of
      them. `~` on what is not bits was not an error either.
    - Open: `1 catch 2`, where nothing can fail, is accepted.
+   - From the review (2026-12-23): `T.from` of a number literal is that literal with
+     the type `T`, everywhere: `f(u8.from(300))` passed 44. A `catch` on it is an error.
+     A private `from` of another module does not count when one is chosen.
+   - Open: `a + b;` drops its result, also where `+` is declared. The reference
+     speaks of calls only.
    - tests/programs/number_literals compares compile time and runtime.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
    types, and floats last, which replaced `std/soft_float.jack`.

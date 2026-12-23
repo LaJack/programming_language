@@ -462,6 +462,51 @@ fn overloading_across_modules() {
     assert_eq!(errors.len(), 3, "{errors:?}");
 }
 
+/// The private `from` of another module do not count either.
+#[test]
+fn conversions_across_modules() {
+    let other = "public struct T { u8 x; public T from(u8 a) { return T { x = 1 }; } T from(u16 a) { return T { x = 2 }; } }
+                 public struct M { u8 x; public M from(u8 a) { return M { x = 1 }; } M from(str t) { return M { x = 2 }; } }
+                 public struct L { u8 x; L from(str t) { return L { x = 1 }; } }
+                 public struct W : b32 { b32 x; W from(u8 a) { return W { x = 0x1 }; } }
+                 public u8 f(L a) { return 1; } public u8 f(u8 a) { return 2; }";
+    let main = |code: &str| format!("import other; void run() {{ {code} }}");
+    let errors = |code: &str| program(&[("main", &main(code)), ("other", other)], false);
+    let fine = "other.T a = other.T.from(5); other.M b = other.M.from(5); u8 c = other.f(1);
+                b32 raw = 0x1; other.W d = other.W.from(raw); other.W e = other.W.from(0x1);";
+    assert_eq!(errors(fine), Vec::<String>::new());
+    assert_eq!(errors("other.L a = other.L.from(5);"), ["from is private to other"]);
+    assert_eq!(errors("other.L a = 5;"), ["from(str) of L is private to other"]);
+    assert_eq!(errors("u8 x = 1; other.W a = other.W.from(x);"), ["from is private to other"]);
+    let wrong = errors("u16 x = 1; other.T a = other.T.from(x);");
+    assert!(wrong.len() == 1 && wrong[0].starts_with("no T.from takes (u16): there are T.from(u8), "), "{wrong:?}");
+}
+
+/// `T.from` of a number literal is that literal with the type `T`.
+#[test]
+fn a_literal_with_a_type() {
+    let with = |code: &str| {
+        format!("u8 f(u8 x) {{ return x; }} void g() {{ mut u8 y = 1; mut i8 i = 1; mut char c = 'a'; {code} }}")
+    };
+    ok(&with("y = u8.from(255); i = i8.from(-128); c = char.from(255); y = f(u8.from(0x10)); f32 r = f32.from(300);"));
+    ok(&with("comptime u32 n = 300; y = u8.from(n) catch 7;"));
+    for (code, message) in [
+        ("y = u8.from(-1);", "-1 does not fit in u8"),
+        ("y = f(u8.from(300));", "300 does not fit in u8"),
+        ("y = u8.from(300) catch 7;", "300 does not fit in u8"),
+        ("y = u8.from(200 + 100);", "300 does not fit in u8"),
+        ("y = u8.from(1.5) catch 7;", "a floating-point literal does not convert to u8"),
+        ("i = i8.from(128);", "128 does not fit in i8"),
+        ("c = char.from(300);", "300 does not fit in char"),
+        ("y = u8.from(1) catch 7;", "u8.from cannot fail here: there is nothing to catch"),
+        ("c = char.from(65) catch 'b';", "char.from cannot fail here: there is nothing to catch"),
+        ("b8 b = b8.from(0x1) catch 0x2;", "b8.from cannot fail here: there is nothing to catch"),
+    ] {
+        assert_eq!(snippet(&with(code)), [message], "{code}");
+    }
+    rejects("u8 f() { return u8.from(256); }", "256 does not fit in u8");
+}
+
 /// Number literals of a type that declares `from(str)` (see "Number literals
 /// of a type").
 #[test]

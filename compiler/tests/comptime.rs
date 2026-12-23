@@ -103,11 +103,16 @@ fn values_of_every_kind() {
 fn conversions_and_errors() {
     assert_eq!(int("comptime u8 a = u8.from(b8.from(0xF0));"), 240);
     assert_eq!(int("comptime i8 a = i8.from(b8.from(0xA0));"), -96);
-    assert_eq!(int("comptime u8 a = u8.from(300) catch 7;"), 7);
+    assert_eq!(int("comptime u32 n = 300; comptime u8 a = u8.from(n) catch 7;"), 7);
+    rejects("comptime u8 a = u8.from(300) catch 7;", "300 does not fit in u8");
     assert_eq!(int("enum S : b2 { a = 0b00, b = 0b01 } comptime b2 v = b2.from(S.b);"), 1);
     let source = "enum S : b2 { a = 0b00 } u8 f() { S s = S.from(0b11) catch S.a; return 1; } comptime u8 v = f();";
     assert_eq!(int(source), 1);
-    rejects("comptime u8 a = u8.from(300);", "the evaluation fails with ConversionError.out_of_range");
+    rejects("comptime u8 a = u8.from(300);", "300 does not fit in u8");
+    rejects(
+        "comptime u32 n = 300; comptime u8 a = u8.from(n);",
+        "the evaluation fails with ConversionError.out_of_range",
+    );
     let source = "errors E { bad } u8 f(bool b) fails E { if (b) { fail E.bad; } return 1; }
                   comptime u8 v = f(true) catch 5;";
     assert_eq!(int(source), 5);

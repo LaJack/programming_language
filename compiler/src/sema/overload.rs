@@ -258,6 +258,13 @@ impl Checker<'_> {
         match self.callee_named(callee) {
             Val::Overloaded { set, instance, receiver } => self.choose(&set, instance, receiver, args, span),
             Val::Builtin(Builtin::From(Ty::Named(id))) => self.declared_from(id, args, span),
+            // The literal has the type itself, as where it initializes one.
+            Val::Builtin(Builtin::From(to))
+                if matches!(to, Ty::Int { .. } | Ty::Float { .. })
+                    && matches!(args, [arg] if super::literals::is_literalish(arg)) =>
+            {
+                Val::Builtin(Builtin::Literal(to))
+            }
             val => val,
         }
     }
@@ -379,14 +386,33 @@ impl Checker<'_> {
     /// `T.from(x)`: a conversion that the type declares, or the language's.
     fn declared_from(&mut self, id: TypeId, args: &[Expr], span: Span) -> Val {
         let language = Val::Builtin(Builtin::From(Ty::Named(id)));
-        let set = self.namespace_entries(id, "from");
-        if set.is_empty() {
+        let declared = self.namespace_entries(id, "from");
+        if declared.is_empty() {
             return language;
         }
+        // Those of another module that are private do not count.
+        let set = match self.usable(declared) {
+            Ok(set) => set,
+            Err(message) => {
+                let shape = args.first().map(|a| self.shape(a));
+                let fits = match &shape {
+                    Some(Shape::Value(v)) if v.ty == Ty::Named(id) => true,
+                    Some(shape) => {
+                        shape.is_unknown() || self.provided_from(id).into_iter().any(|t| self.fits(shape, &param(t)))
+                    }
+                    None => false,
+                };
+                if fits {
+                    return language;
+                }
+                self.error(span, message);
+                return Val::Unknown;
+            }
+        };
         let shapes: Vec<Shape> = args.iter().map(|a| self.shape(a)).collect();
         let fits: Vec<DeclId> = set.iter().copied().filter(|f| self.all_fit(*f, Some(id), 0, args, &shapes)).collect();
         let literal = match args {
-            [arg] => self.taken_literal(arg, Some(&Ty::Named(id))),
+            [arg] => self.taken_literal(arg, Some(&Ty::Named(id))).filter(|(.., f)| set.contains(f)),
             _ => None,
         };
         let provided = match &shapes[..] {
@@ -409,12 +435,7 @@ impl Checker<'_> {
         let titles: Vec<String> = titles.into_iter().map(|t| format!("{name}.{t}")).collect();
         match (&fits[..], &provided[..]) {
             ([], [_, ..]) => language,
-            ([decl], []) => {
-                if let Err(message) = self.usable(vec![*decl]) {
-                    self.error(span, message);
-                }
-                Val::Func { decl: *decl, instance: Some(id), receiver: false }
-            }
+            ([decl], []) => Val::Func { decl: *decl, instance: Some(id), receiver: false },
             ([], []) => {
                 if !shapes.iter().any(Shape::is_unknown) {
                     let mut titles: Vec<String> =
@@ -562,7 +583,7 @@ impl Checker<'_> {
         }
         let item = |ty: &Ty| param(ty.clone());
         if let (Shape::Int { .. } | Shape::Float, Ty::Named(id)) = (shape, &to.ty) {
-            return self.from_str_of(*id).is_some();
+            return self.from_str_of(*id).is_some_and(|f| self.usable(vec![f]).is_ok());
         }
         match shape {
             Shape::Anything | Shape::Unknown => true,

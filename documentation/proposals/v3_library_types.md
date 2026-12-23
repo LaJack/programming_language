@@ -88,8 +88,12 @@ or takes whole bytes, so a `Sample` there is an error.
 a `b14` takes 2 bytes, with 2 spare bits: the most significant ones of the value.
 The specification says nothing about them, and the compiler gets it wrong today:
 `b14.from(bytes)`, with `b8[2] bytes` full of ones, gives `0xffff`, which is not
-equal to `0x3fff`. The rule applies to `bits(N)`, to floats and to these
+equal to `0x3fff`. The rule applies to `bits(N)`, floats, `bool`, backed enums and these
 structures, so this decision is needed even without the rest.
+
+To store such values, a `padded` structure gives each field its size on its own: a
+`b14` takes 2 bytes, and a `bool` takes 1, as in C. A union does the same for a
+payload that does not fit in the byte of its tag.
 
 **Decision 3. Two limits stay.** A declared `byte_order` needs a whole number of
 bytes. A register accessed directly through a volatile pointer has exactly 8, 16,
@@ -116,7 +120,8 @@ these rules:
 
 1. **Their parameters differ**, in number or in types. The type of the result
    does not count.
-2. **No argument could fit two of them.** This is checked where they are declared,
+2. **No call could fit two of them**: at least one parameter tells them apart, so
+   `f(u8, u8)` and `f(u8, u16)` are fine. This is checked where they are declared,
    with the implicit conversions: `u8[4]` and `in u8[]` cannot be told apart, nor
    can `T*` and `in T*`, a receiver by value and one by pointer, or a parameter of
    type `T` with `T` a comptime parameter and any other type. So adding a function
@@ -166,7 +171,8 @@ struct Q16 {
 ```
 
 A call finds it through the type of its argument, so no import can change what it
-means. If the other type declares the same one, it is an error. Declaring a
+means. It must not conflict with any function the call could find, also one that a
+third type declares. Declaring a
 function of another type anywhere else stays an error.
 
 **Decision 6. `comptime for`, `comptime if` and `comptime match` can declare
@@ -201,7 +207,8 @@ declared several times under one name.
 
 `!=`, `>` and `>=` come from these: `a > b` is `b < a`. `<` and `<=` are separate
 because with NaN, `a <= b` is not the opposite of `b < a`. Compound assignment
-follows too: `a += b` is `a = a + b`, with the place evaluated once.
+follows too: `a += b` is `a = a + b`, with the place evaluated once. In `a > b`, `a`
+is still evaluated first.
 
 The rest keep one meaning everywhere: `%`, the shifts, the bitwise and logical
 operators, `+%`, `-%` and `*%`, `=`, `[]`, `&` and unary `*`.
@@ -240,9 +247,11 @@ Q16 gain = 0.5;        // comptime Q16.from("0.5")
 Q16 twice = gain * 2;  // the literal takes the type of the other operand
 ```
 
-`T.from(literal)` means the same, for built-in types too: `u8.from(1)` is the
+`T.from(literal)` means the same, for built-in number types too: `u8.from(1)` is the
 literal 1, as a `u8`. It is how a literal states its type, for example to choose
-between overloaded functions.
+between overloaded functions. It is an error when another `from` takes the literal
+as well: for a type backed by `b14` that declares `from(str)`, `0x3C0` could be bits
+or text.
 
 If it fails, this is a compile error, as for any error that leaves compile-time
 evaluation. The same function converts text at runtime:
@@ -265,8 +274,9 @@ do not change: `u32` stays an alias of `uint(32)`, and `f32` of `float(8, 23)`.
 
 **Decision 14. `builtin` marks a function or a type that the compiler provides.**
 Such a function has no body, like an `extern` one. Only the standard library can
-use it. It can declare operators that users cannot: `%`, `&`, `|`, `^`, `~`, the
-shifts, and `+%`, `-%` and `*%`.
+use it. It can declare operators that users cannot: `%`, `&`, `|`, `^`, `~`, and
+`+%`, `-%` and `*%`. The shifts stay in the reference, since their amount can be any
+unsigned integer, and so do `&&`, `||` and `!`.
 
 ```c
 public type u32 = uint(32);
@@ -298,6 +308,10 @@ compiler takes their members and operators from the declarations, so they cannot
 disagree with it. A function that Jack can express has a body, such as
 `char.is_digit` or `str.equals`.
 
+The library cannot list the conversions from the types of a program, such as
+`u8.from(my_enum)` or `b32.from(my_register)`. The language gives them to each enum
+and structure, as if its body declared them (decision 5).
+
 `T*`, `T[N]` and `T[]` are written with a suffix and have no name to declare. The
 reference stays their documentation.
 
@@ -307,26 +321,31 @@ the compiler knows that they exist before it reads their declarations.
 **Decision 16. `float(E, M)` chooses between the processor and Jack:**
 
 ```c
-public struct float(comptime usize E, comptime usize M) : bits(1 + E + M) {
+public builtin struct float(comptime usize E, comptime usize M) {
     assert(E >= 2 && E <= 11 && M >= 1 && M <= 52);
-
-    private b1 sign;
-    private bits(E) exponent;
-    private bits(M) fraction;
 
     comptime if (@target.has_float(E, M)) {
         public builtin float operator +(float a, float b);
         ...
     } else {
         public float operator +(float a, float b) {
-            Number x = float.unpack(a);
-            Number y = float.unpack(b);
+            Parts(E, M) x = Parts(E, M).from(bits(1 + E + M).from(a));
             ...
         }
         ...
     }
 }
+
+// Private to the library
+struct Parts(comptime usize E, comptime usize M) : bits(1 + E + M) {
+    b1 sign;
+    bits(E) exponent;
+    bits(M) fraction;
+}
 ```
+
+A float has no fields, so code that goes through the fields of a type by reflection
+does not enter it.
 
 `builtin` is what makes this possible: without it, `a + b` in the body of `+` would
 call itself. An integer division on a Cortex-M0, which has no instruction for it,

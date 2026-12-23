@@ -40,3 +40,8 @@ struct GpioModes {
 // Reflection gives the backing type and each member's value
 comptime str backing = @Speed.backing.name;     // "bits(2)"
 comptime b2 high = @Speed.members[2].value;     // 0b11
+
+// On its own, an enum takes whole bytes. The spare bits are not part of its value
+comptime b8[1] byte = [0xFD];
+comptime PinMode stored = PinMode.from(byte);
+comptime bool is_output = stored == PinMode.output;  // true: 0xFD ends with 0b01

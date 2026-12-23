@@ -26,3 +26,20 @@ void greet() {
     uart.send("hello") catch ...;
     uart.wait_ready();           // error: wait_ready is private to drivers.uart
 }
+
+// drivers/counter.jack
+// An operator is private like any function
+public struct Ticks {
+    private u32 count;
+
+    bool operator ==(Ticks a, Ticks b) {
+        return a.count % 1000 == b.count % 1000;
+    }
+}
+
+// display.jack
+import drivers.counter;
+
+bool changed(counter.Ticks before, counter.Ticks now) {
+    return !(before == now);  // error: the == of Ticks is private to drivers.counter
+}

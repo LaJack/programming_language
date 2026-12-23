@@ -20,11 +20,15 @@ set(1);               // error: set(u32) and set(u8) both fit
 set(300);             // error: set(u32) and set(u8) both fit
 set(u8.from(1));      // ok: set(u8)
 
+// One parameter is enough to tell two functions apart
+void write(u8 address, u8 value) { ... }
+void write(u8 address, u16 value) { ... }  // ok
+
 // The result does not count
 u8 read(usize index) { ... }
 u16 read(usize index) { ... }  // error: read(usize) is already declared
 
-// No argument may fit two of them, implicit conversions included
+// No call may fit two of them, implicit conversions included
 void send(in u8[] data) { ... }
 void send(u8[4] data) { ... }  // error: a u8[4] fits send(in u8[]) too
 

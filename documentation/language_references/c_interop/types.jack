@@ -30,3 +30,12 @@ u32 word = u32.from(b32.from(w.raw));
 extern struct Handle;
 extern stack(64) Optional(Handle*) open_device(c.int id);
 Handle copy = undefined;  // error: Handle has no size
+
+// A bool of a padded structure takes a byte, as C's does
+// C: typedef struct { bool on; bool fault; uint16_t level; } Channel;
+padded struct Channel {
+    bool on;
+    bool fault;     // offset 1, as in C
+    u16 level;
+}
+comptime usize channel_size = @Channel.size;  // 4

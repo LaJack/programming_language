@@ -27,6 +27,19 @@ struct Celsius : b16 {
     public Celsius from(b16 raw) { ... }  // error: the language provides Celsius.from(b16)
 }
 
+// A structure and the bytes of its size: the language provides this conversion.
+// Reading a packet of any length is a named function
+struct Header {
+    u8 kind;
+    u8 length;
+
+    public Header from(in b8[] packet) { ... }  // error: a b8[2] fits Header.from(b8[2]) too
+
+    public Header parse(in b8[] packet) fails HeaderError {  // ok
+        ...
+    }
+}
+
 // init is only a convention: a type can have several builders
 struct Buffer {
     ...

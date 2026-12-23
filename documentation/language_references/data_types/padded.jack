@@ -14,6 +14,18 @@ padded struct Vector(comptime type T, comptime usize capacity) {
 comptime usize size = @(Vector(u8, 3)).size;                // 8
 comptime usize offset = @(Vector(u8, 3)).fields[1].offset;  // 32, in bits
 
+// Each field is stored as it is on its own, as in C: a bool takes a byte
+padded struct Flags {
+    bool ready;
+    bool done;
+    b14 gain;
+}
+comptime usize flags_size = @Flags.size;              // 4
+comptime usize done_offset = @Flags.fields[1].offset;  // 8, in bits
+
+// So a generic structure can hold any type
+comptime usize gains_size = @(Vector(b14, 3)).size;  // 12: 6 bytes, 2 of padding, then length
+
 // The size is a multiple of the alignment: arrays work
 padded struct Sample {
     u32 time;

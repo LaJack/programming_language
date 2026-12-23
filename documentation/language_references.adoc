@@ -24,7 +24,9 @@ These rules guide every decision in this reference.
 * *The caller validates.* A function assumes its parameters are valid. Checking
   them is the caller's job.
 * *No implicit conversions*, except from an array to a slice of it, and from
-  a pointer or a slice to a read-only one.
+  a pointer or a slice to a read-only one. A number literal is not converted: it
+  takes the type of its context, which a type can define (see
+  <<Number literals of a type>>).
 * *Comptime follows the target.* Code evaluated at compile time follows the
   target's rules, not the rules of the machine that builds the program: sizes,
   `usize`, layout, byte order and the widths at which arithmetic wraps are the
@@ -166,7 +168,8 @@ include::{ex}/comptime/external_functions.jack[]
 
 A function with a `comptime` parameter gets a specialized version for each
 distinct value it is called with. Calls with the same value share one
-specialization.
+specialization. Values are the same when all their parts are, whatever `==` their
+type declares.
 
 [source]
 ----
@@ -461,7 +464,8 @@ include::{ex}/data_types/bool.jack[]
 Code that needs C's skipping behaviour, for example to check a pointer before
 reading through it, nests two `if` statements.
 
-On its own, a `bool` takes one byte. Inside a structure, it takes one bit.
+On its own, a `bool` takes one byte. Inside a structure, it takes one bit, except
+in a `padded` one (see <<Structures>>).
 
 [source]
 ----
@@ -521,7 +525,9 @@ On its own, a width that is not a whole number of bytes leaves spare bits: a
 `b14` takes 2 bytes, and its 2 spare bits are the most significant ones. They are
 not part of the value: they are ignored when it is read, and 0 when it is
 written. So bytes that come from elsewhere always give a valid `b14`. The same
-holds for a `float(E, M)` of such a width.
+holds for every value stored in more bits than it has: a `float(E, M)` of such a
+width, a backed enum or structure, and a `bool`, which is the least significant bit
+of its byte. The byte `0xFD` is `0b01` for an enum backed by a `b2`.
 
 [source]
 ----
@@ -599,8 +605,9 @@ union is laid out like a plain structure of two fields: the tag first, then a
 payload area as wide as the largest member. The tag takes the fewest bits that
 number the members when every payload fits in the rest of its byte. Otherwise
 it takes whole bytes, at least the payload's alignment, so that the payload
-area starts aligned (see <<Structures>>). A union takes whole bytes: when the
-tag and the payload fit in less than a byte, its size is rounded up to one.
+area starts aligned (see <<Structures>>). There, a payload is stored as it is on
+its own: a `b14` takes 2 bytes. A union takes whole bytes: when the tag and the
+payload fit in less than a byte, its size is rounded up to one.
 
 [source]
 ----
@@ -914,6 +921,11 @@ reflection gives every offset. Generic structures need it, since their gaps
 depend on their arguments: no field order aligns `Vector(T, capacity)` for
 every `T`.
 
+In a `padded` structure, each field is stored as it is on its own: a `bool` takes a
+byte, a `b14` takes 2, and so does each element of a `b14[3]`. This is C's layout,
+and it lets a generic structure hold any type. To pack small fields, group them in
+a plain structure and make it a field.
+
 Padding has no defined content, so no code may observe it. A padded structure
 is program data, not a layout: it cannot be reinterpreted with `.from`, viewed
 in place, read through a volatile pointer, or given a `byte_order`. Exact
@@ -1101,9 +1113,11 @@ A conversion between numbers fails with `ConversionError.out_of_range` when the
 value does not fit. As for enums, when every value of the source fits in the
 target, it cannot fail and needs no handling.
 
-`T.from` of a number literal is that literal with the type `T`: `u8.from(1)` is a
-`u8`, and `u8.from(300)` a compile error. It says the type of a literal where the
-context does not, such as in a call to an overloaded function.
+For a number type, `T.from` of a number literal is that literal with the type `T`:
+`u8.from(1)` is a `u8`, and `u8.from(300)` a compile error. It says the type of a
+literal where the context does not, such as in a call to an overloaded function.
+For another type, the literal is an argument like any other: `Moder.from(0x0C00)`
+takes it as the bits of a `Moder`.
 
 A type can declare its own conversions (see <<Functions named on a type>>).
 
@@ -1440,7 +1454,8 @@ A `b24` cannot be one, nor an `align(1)` structure, nor a type with spare bits
 (see <<Bits>>), such as a `b14` or an enum backed by a `b2`: writing it would
 clear bits of the register that no code names. A backed structure with a reserved
 field names them. In the same way, a register block has no field smaller than a
-byte: the byte is a backed structure.
+byte, nor an array of elements smaller than a byte, such as a `b1[32]`: writing one
+would rewrite its neighbours. The register is a backed structure.
 
 Through a volatile pointer, each field of a plain structure is a register, and
 a backed structure or a scalar is one. A register is written whole: writing
@@ -1462,8 +1477,8 @@ include::{ex}/memory/registers.jack[]
 ----
 
 A type accepts every bit pattern when it is made only of bits, integers, `char`,
-floating-point numbers, `bool` inside a structure (one bit), backed enums that
-cover every pattern, and arrays and structures of those. This one definition
+floating-point numbers, `bool`, backed enums that cover every pattern, and arrays
+and structures of those. Spare bits do not count (see <<Bits>>). This one definition
 serves volatile reads, values made from bytes (see <<Conversions>>) and values
 received from C (see <<C types>>). Hardware can put any pattern in a register,
 so a type read through a volatile pointer must accept every bit pattern. A
@@ -1706,8 +1721,9 @@ contain other types or globals: modules provide those.
 The body of a type can also declare a function of another type, if one of its
 parameters is of the type being declared, or a pointer to it. This is how `Q16`
 says what `i32.from(q)` does: `public i32 i32.from(Q16 x) { ... }`. A call finds
-it through the type of its argument, so imports never change what a call means. If
-the other type declares the same function, it is an error.
+it through the type of its argument, so imports never change what a call means. It
+must not conflict with any function that the same call could find: one of the other
+type itself, or one that a third type declares there (see <<Overloading>>).
 
 Anywhere else, a module cannot add a function to a type: it writes an ordinary
 function. The functions of built-in types, such as `u32.from`, `char.to_upper`
@@ -1734,8 +1750,13 @@ include::{ex}/functions/value_calls.jack[]
 A type has one namespace: its fields, members, functions and constants cannot
 share a name, except functions with each other (see <<Overloading>>). A type
 declares its own conversions with `from`, but not those the language provides: a
-backed structure from its bits, or a plain one from its bytes. `init` is the
-convention for building a value, and a type can have several builders.
+backed structure or enum from its backing type, a structure from the bytes of its
+size, and the bits or bytes of these types. `init` is the convention for building
+a value, and a type can have several builders.
+
+A structure cannot declare a `from` that takes an `in b8[]`, since the array of its
+bytes converts to a slice, and would fit both. Reading a packet of any length is a
+named function, such as `Header.parse(packet)`.
 
 Nothing is called implicitly: no constructor runs on a declaration and no
 destructor at the end of a scope. Cleanup is written out, for example with
@@ -1752,21 +1773,23 @@ Functions of one module, or of one type, can share a name when their parameters
 differ, in number or in types. The type of the result does not count. A call uses
 the one its arguments fit.
 
-It is always clear which one that is, because no argument may fit two of them.
-This is checked where they are declared, implicit conversions included, so adding
-a function never changes silently what a call does. These cannot share a name:
+It is always clear which one that is, because no call may fit two of them: with as
+many parameters, at least one must tell them apart, by types that no argument fits
+both. So `f(u8, u8)` and `f(u8, u16)` can share a name. This is checked where they
+are declared, implicit conversions included, so adding a function never changes
+silently what a call does. These types do not tell functions apart:
 
 * `u8[4]` and `in u8[]`, or `T*` and `in T*`: one converts to the other;
 * a receiver by value and one by pointer: `x.f()` would fit both;
 * two aliases of one type. `usize` is `u32` on a 32-bit target, so a function
   cannot have a version for each there;
-* a parameter whose type depends on a comptime parameter, and any other type, when
-  the functions have as many parameters.
+* a type that depends on a comptime parameter, and any other type.
 
 A literal has no type of its own: it fits every type it could initialize, whatever
 its value, including a type that declares `from(str)` (see
-<<Number literals of a type>>). If that leaves several functions, the call is an error, which a typed
-literal such as `u8.from(1)` fixes (see <<Conversions>>).
+<<Number literals of a type>>). An array literal such as `[1, 2]` does the same,
+and `undefined` fits every type. If that leaves several functions, the call is an
+error, which a typed literal such as `u8.from(1)` fixes (see <<Conversions>>).
 
 Each function has its own `fails`: supporting a new type never makes the others
 fail. From another module, only the public ones count.
@@ -1803,9 +1826,13 @@ comparisons give a `bool`. It cannot fail. Mixed operands, such as a `Q16` times
 visible.
 
 Other operators follow: `a != b` is `!(a == b)`, `a > b` is `b < a`, `a >= b` is
-`b <= a`, and `a += b` is `a = a + b`, with the place evaluated once. `<` and `<=`
+`b <= a`, and `a += b` is `a = a + b`, with the place evaluated once. The operands
+are evaluated as they are written: in `a > b`, `a` comes first. `<` and `<=`
 are separate, because one is not always the opposite of the other: with a NaN, both
 are false. Every other operator keeps one meaning, and cannot be declared.
+
+Another module can use an operator only if it is `public`. Otherwise it is an
+error, never the comparison field by field for an `==`.
 
 An operator is otherwise an ordinary function: it counts for the stack bound and
 the race checks, runs at compile time, and an overflow inside it panics in a
@@ -1822,8 +1849,12 @@ include::{ex}/functions/operators.jack[]
 
 A structure or a union that declares `from(str)` accepts number literals, wherever
 the context gives the type: `Q16 gain = 0.5;` is `Q16.from("0.5")`, evaluated at
-compile time. `Q16.from(0.5)` means the same, whatever other `from` the type has.
-If the function fails, it is a compile error, so there is nothing to handle.
+compile time. If the function fails, it is a compile error, so there is nothing to
+handle. In another module, the function must be `public`.
+
+`Q16.from(0.5)` means the same, unless another `from` of the type takes the
+literal too: then it is an error, since the two could give different values. With a
+`from(i16)`, `Q16.from(2)` is one: write `Q16 x = 2;`, or `Q16.from(i16.from(2))`.
 
 The text is the literal as it is written, without its `_`, and with the `-`
 directly before it if there is one. `0x10` arrives as `"0x10"`: the type accepts it

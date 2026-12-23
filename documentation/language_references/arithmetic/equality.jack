@@ -21,9 +21,9 @@ in u8[] x = first[..];
 in u8[] y = second[..];
 bool views = x == y;  // error: slices have no ==; compare their contents with a call
 
-// Only where every field is visible: a type with private fields provides
-// equals
-bool lines = line_a == line_b;  // error: Vector has private fields
+// Only where every field is visible: a type with private fields can declare its
+// own ==
+bool lines = line_a == line_b;  // error: Vector has private fields, and declares no ==
 
-// Ordering stays on numbers and char
-bool before = a < b;  // error: structures have no ordering
+// Ordering is for numbers, char and the types that declare it
+bool before = a < b;  // error: Position does not declare <

@@ -65,3 +65,10 @@ union Level {
     b2 on;
 }
 comptime usize level_size = @Level.size;  // 1
+
+// A payload that does not fit in the tag's byte is stored as it is on its own
+union Gain {
+    void automatic;
+    b14 fixed;
+}
+comptime usize gain_size = @Gain.size;  // 4: a 2-byte tag, then 2 bytes

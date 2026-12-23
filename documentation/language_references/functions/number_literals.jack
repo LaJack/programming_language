@@ -8,6 +8,7 @@ struct Q16 {
     // The same function serves literals, at compile time, and text at runtime
     public Q16 from(str text) fails ParseError {
         mut bool negative = false;
+        mut bool empty = true;
         mut i64 digits = 0;
         mut i64 scale = 0;  // 0 before the point
         for (usize i, char c : text) {
@@ -15,12 +16,22 @@ struct Q16 {
                 negative = true;
             } else if (c == '.' && scale == 0) {
                 scale = 1;
-            } else if (c.is_digit() && digits < 1_000_000_000) {
-                digits = digits * 10 + i64.from(c.digit_value());
-                scale *= 10;
-            } else {
+            } else if (!c.is_digit()) {
                 fail ParseError.not_a_number;
+            } else {
+                empty = false;
+                // Decimals after the sixth are too small for a Q16: left out
+                if (scale < 1_000_000) {
+                    digits = digits * 10 + i64.from(c.digit_value());
+                    scale *= 10;
+                }
+                if (scale == 0 && digits > 32_768) {
+                    fail ParseError.out_of_range;
+                }
             }
+        }
+        if (empty) {
+            fail ParseError.not_a_number;
         }
         i64 raw = digits * 65_536 / (if (scale == 0) 1 else scale);
         return Q16 {
@@ -28,6 +39,10 @@ struct Q16 {
                 fail ParseError.out_of_range;
             },
         };
+    }
+
+    public Q16 from(i16 x) {
+        return Q16 { raw = i32.from(x) * 65_536 };
     }
 
     public Q16 operator *(Q16 a, Q16 b) {
@@ -43,6 +58,10 @@ comptime i32 product_raw = product.raw;  // -73_728
 // A literal that the function refuses is a compile error
 Q16 large = 40_000;  // error: ParseError.out_of_range: Q16 cannot hold 40000
 Q16 hexadecimal = 0x10;  // error: ParseError.not_a_number: Q16 cannot hold 0x10
+
+// from can take a literal too, unless two of them accept it
+Q16 quarter = Q16.from(0.25);  // ok: no i16 is 0.25
+Q16 two = Q16.from(2);         // error: from(str) and from(i16) both take 2; write Q16 two = 2
 
 // Text known only at runtime can fail, and the error is handled
 Q16 gain = Q16.from(read_line()) catch half;

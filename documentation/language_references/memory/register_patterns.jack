@@ -31,6 +31,11 @@ struct Block {
 }
 comptime volatile Block* block = volatile Block*.from(0x4000_0020);  // error: mode is smaller than a byte; put it in a backed structure
 
+struct Outputs {
+    b1[32] pins;
+}
+comptime volatile Outputs* outputs = volatile Outputs*.from(0x4000_0030);  // error: the elements of pins are smaller than a byte; put them in a backed structure
+
 // Plain enums and unions are encoded by the compiler: they cannot be read
 // through a volatile pointer
 enum Color { red, green, blue }

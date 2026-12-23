@@ -22,6 +22,11 @@ padded struct Flags {
 }
 comptime usize flags_size = @Flags.size;              // 4
 comptime usize done_offset = @Flags.fields[1].offset;  // 8, in bits
+comptime usize done_width = @Flags.fields[1].width;    // 8, the space it takes
+
+// So each field has an address, which it does not in a plain structure
+Flags flags = Flags { ready = true, done = false, gain = 0x0000 };
+in bool* done = &flags.done;  // ok
 
 // So a generic structure can hold any type
 comptime usize gains_size = @(Vector(b14, 3)).size;  // 12: 6 bytes, 2 of padding, then length

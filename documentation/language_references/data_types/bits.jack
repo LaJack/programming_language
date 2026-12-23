@@ -30,8 +30,8 @@ b8 too_far = flags >> 8;  // error: shift amount 8 is not smaller than the width
 comptime usize one = @b1.size;   // 1
 comptime usize two = @b12.size;  // 2
 
-// The spare bits of a b14 on its own are not part of its value: ignored when
-// read, 0 when written
+// The spare bits of a b14 on its own are not part of its value: they are always 0
+// in memory, and cleared when it is made from bytes
 comptime b8[2] ones = [0xFF, 0xFF];
 comptime b14 fourteen = b14.from(ones);          // 0x3FFF
 comptime bool full = fourteen == 0x3FFF;         // true

@@ -335,7 +335,8 @@ one too, but known only once the code is generated, so its use is restricted:
   comptime arguments by parameter name; `generic`, the generic type it
   specializes
 | a structure | `fields`, in declaration order, each with `name`, `type`,
-  `offset` (in bits from the start, in declaration order) and `width` (in bits);
+  `offset` (in bits from the start, in declaration order) and `width` (in bits,
+  the space it takes there: 8 for a `bool` of a `padded` structure);
   `backing`, the backing type of a backed structure
 | an error set | `errors`, each with `name`
 | an enum | `members`, each with `name`, and `value` if the enum is backed;
@@ -464,8 +465,8 @@ include::{ex}/data_types/bool.jack[]
 Code that needs C's skipping behaviour, for example to check a pointer before
 reading through it, nests two `if` statements.
 
-On its own, a `bool` takes one byte. Inside a structure, it takes one bit, except
-in a `padded` one (see <<Structures>>).
+On its own, a `bool` takes one byte, and so it does in a `padded` structure. Inside
+a plain or a backed one, it takes one bit (see <<Structures>>).
 
 [source]
 ----
@@ -478,7 +479,7 @@ include::{ex}/data_types/bool_in_struct.jack[]
 `float(E, M)` is a built-in floating-point type with a sign bit, `E` exponent
 bits and `M` mantissa bits, with `E` and `M` comptime `usize`: `E` from 2 to 11
 and `M` from 1 to 52, so that `f64` holds the values of every format. Like
-`bits(N)`, a format takes exactly its bits inside a structure. `f16`, `f32`
+`bits(N)`, a format takes exactly its bits inside a plain or a backed structure. `f16`, `f32`
 and `f64` are aliases for the IEEE 754 formats `float(5, 10)`,
 `float(8, 23)` and `float(11, 52)`.
 
@@ -518,16 +519,22 @@ widths. A shift is the exception: its amount is any unsigned integer, whatever
 the type of the value shifted, and smaller than the width: checked at compile
 time when known, the caller's job otherwise.
 
-On its own, `bits(N)` takes `N / 8` bytes, rounded up. Inside a structure, it
-takes `N` bits.
+On its own, `bits(N)` takes `N / 8` bytes, rounded up, and so it does in a `padded`
+structure. Inside a plain or a backed one, it takes `N` bits.
 
 On its own, a width that is not a whole number of bytes leaves spare bits: a
 `b14` takes 2 bytes, and its 2 spare bits are the most significant ones. They are
-not part of the value: they are ignored when it is read, and 0 when it is
-written. So bytes that come from elsewhere always give a valid `b14`. The same
-holds for every value stored in more bits than it has: a `float(E, M)` of such a
-width, a backed enum or structure, and a `bool`, which is the least significant bit
-of its byte. The byte `0xFD` is `0b01` for an enum backed by a `b2`.
+not part of the value, and are always 0 in memory, so reading a `b14` costs nothing
+more than reading a `b16`. The same holds for every value stored in more bits than
+it has: a `float(E, M)` of such a width, a backed enum or structure, and a `bool`,
+which is the least significant bit of its byte.
+
+They are cleared where a value is copied from elsewhere: made from bytes with
+`.from`, or received from C as a result or a parameter. The byte `0xFD` becomes
+`0b01` for an enum backed by a `b2`. Memory reached through a pointer from C or from
+a fixed address, and external globals, are trusted to hold zeros there, as their
+alignment is. C does so for its own `bool`. A view cannot clear them, so such a type
+has none (see <<Pointers>>).
 
 [source]
 ----
@@ -551,9 +558,9 @@ have no ordering and no arithmetic. `match` on an enum covers every member, or
 ends with `else`, as for errors. Formatting writes the member's name.
 
 A plain enum has no numeric values: the compiler numbers its members, and there
-is no conversion to or from integers. Inside a structure it takes the fewest
-bits that number its members (at least one); on its own, whole bytes, like
-`bool` and `bits(N)`.
+is no conversion to or from integers. Inside a plain or a backed structure it takes
+the fewest bits that number its members (at least one); on its own, or in a
+`padded` one, whole bytes, like `bool` and `bits(N)`.
 
 [source]
 ----
@@ -569,8 +576,8 @@ when the value matches no member, for example a reserved pattern read from
 hardware. That is the one place where raw data is checked: once a value is an
 enum, every `match` on it is safe without checks. When the members cover every
 pattern of `T`, the conversion cannot fail and needs no handling. Inside a
-structure, a backed enum takes the width of `T`, which makes register fields
-typed and named.
+plain or a backed structure, a backed enum takes the width of `T`, which makes
+register fields typed and named.
 
 [source]
 ----
@@ -842,7 +849,8 @@ the field to a variable first. They are:
   several bytes stored in that order: a number, bits, an enum or a pointer, or
   an array of them. A field of single bytes, such as `u8[6]`, has an address,
   and so does a structure, which has its own order;
-* a field smaller than a byte, and an array of elements smaller than a byte;
+* in a plain structure, a field smaller than a byte, and an array of elements
+  smaller than a byte. In a `padded` one, they take whole bytes and have an address;
 * any field of a backed structure, which is one word.
 
 [source]
@@ -856,9 +864,10 @@ field holds the most significant bits, and fields can have any width.
 
 An array counts up from the lowest position: from the lowest address in a plain
 structure, and from the least significant bits in a backed structure or inside a
-byte. Elements smaller than a byte share bytes: `b1[16]` takes two, the first
-one holding elements 0 to 7. Each element must fit in one byte: a `b3[8]` is an
-error. Fields follow the diagram's reading order, and arrays its numbering, so
+byte. In a plain structure, elements smaller than a byte share bytes: `b1[16]` takes
+two, the first one holding elements 0 to 7. Each element must fit in one byte: a
+`b3[8]` is an error there. On its own, or in a `padded` structure, each element
+takes whole bytes: `b1[16]` takes 16. Fields follow the diagram's reading order, and arrays its numbering, so
 `moder.pins[5]` is pin 5, as in the datasheet. An index known only at runtime is
 a shift, and the caller validates it, as for any array.
 
@@ -1113,8 +1122,9 @@ A conversion between numbers fails with `ConversionError.out_of_range` when the
 value does not fit. As for enums, when every value of the source fits in the
 target, it cannot fail and needs no handling.
 
-For a number type, `T.from` of a number literal is that literal with the type `T`:
-`u8.from(1)` is a `u8`, and `u8.from(300)` a compile error. It says the type of a
+For a number type or `bits(N)`, `T.from` of a number literal is that literal with
+the type `T`: `u8.from(1)` is a `u8`, `b8.from(0x10)` a `b8`, and `u8.from(300)` a
+compile error. It says the type of a
 literal where the context does not, such as in a call to an overloaded function.
 For another type, the literal is an argument like any other: `Moder.from(0x0C00)`
 takes it as the bits of a `Moder`.
@@ -1377,7 +1387,8 @@ flash.
 
 `T*.from(&array)` views an array as a structure in place, without a copy. The
 array has exactly `T`'s size and at least `T`'s alignment, both checked at
-compile time, and `T` accepts every bit pattern (see <<Conversions>>). The view
+compile time, and `T` accepts every bit pattern (see <<Conversions>>) and has no
+spare bits, which a view cannot clear (see <<Bits>>). The view
 keeps the access of the pointer it is made from: `in`, `volatile` and `shared`
 stay, as with `T[].from` and `T[].init`. Viewing a slice, whose length and
 address are known only at runtime, goes through a `.from` copy for now.
@@ -1478,7 +1489,8 @@ include::{ex}/memory/registers.jack[]
 
 A type accepts every bit pattern when it is made only of bits, integers, `char`,
 floating-point numbers, `bool`, backed enums that cover every pattern, and arrays
-and structures of those. Spare bits do not count (see <<Bits>>). This one definition
+and structures of those. Spare bits do not count: they are not part of the value
+(see <<Bits>>). This one definition
 serves volatile reads, values made from bytes (see <<Conversions>>) and values
 received from C (see <<C types>>). Hardware can put any pattern in a register,
 so a type read through a volatile pointer must accept every bit pattern. A
@@ -1723,7 +1735,9 @@ parameters is of the type being declared, or a pointer to it. This is how `Q16`
 says what `i32.from(q)` does: `public i32 i32.from(Q16 x) { ... }`. A call finds
 it through the type of its argument, so imports never change what a call means. It
 must not conflict with any function that the same call could find: one of the other
-type itself, or one that a third type declares there (see <<Overloading>>).
+type itself, or one that a third type declares there (see <<Overloading>>). A
+literal has no type of its own, so it never finds such a function: `Celsius.from(2)`
+means the same whatever other types declare.
 
 Anywhere else, a module cannot add a function to a type: it writes an ordinary
 function. The functions of built-in types, such as `u32.from`, `char.to_upper`

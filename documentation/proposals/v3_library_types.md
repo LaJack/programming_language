@@ -84,12 +84,16 @@ It is stored as `bits(N)` is: whole bytes on its own, `N` bits inside a backed
 structure. In a plain structure, the usual rule applies: a field fits in a byte
 or takes whole bytes, so a `Sample` there is an error.
 
-**Decision 2. Spare bits are ignored when read, and 0 when written.** On its own,
+**Decision 2. Spare bits are always 0 in memory.** On its own,
 a `b14` takes 2 bytes, with 2 spare bits: the most significant ones of the value.
 The specification says nothing about them, and the compiler gets it wrong today:
 `b14.from(bytes)`, with `b8[2] bytes` full of ones, gives `0xffff`, which is not
 equal to `0x3fff`. The rule applies to `bits(N)`, floats, `bool`, backed enums and these
 structures, so this decision is needed even without the rest.
+
+They are cleared once, where a value is made from bytes or received from C by copy,
+so reading memory stays free. Memory reached through a pointer from C or from a
+fixed address is trusted to hold zeros there. Types with spare bits have no view.
 
 To store such values, a `padded` structure gives each field its size on its own: a
 `b14` takes 2 bytes, and a `bool` takes 1, as in C. A union does the same for a
@@ -172,7 +176,7 @@ struct Q16 {
 
 A call finds it through the type of its argument, so no import can change what it
 means. It must not conflict with any function the call could find, also one that a
-third type declares. Declaring a
+third type declares. A literal never finds one, since it has no type. Declaring a
 function of another type anywhere else stays an error.
 
 **Decision 6. `comptime for`, `comptime if` and `comptime match` can declare
@@ -310,7 +314,8 @@ disagree with it. A function that Jack can express has a body, such as
 
 The library cannot list the conversions from the types of a program, such as
 `u8.from(my_enum)` or `b32.from(my_register)`. The language gives them to each enum
-and structure, as if its body declared them (decision 5).
+and structure, as if its body declared them (decision 5). `usize.from(pointer)` is
+the language's too: a pointer has no body to declare it.
 
 `T*`, `T[N]` and `T[]` are written with a suffix and have no name to declare. The
 reference stays their documentation.
@@ -365,8 +370,8 @@ specialization. A type can then refuse its arguments, as `uint(12)` is refused
 today.
 
 What stays special in the compiler: number literals of these types, which it
-converts itself; `f32` and `f64` as C's `float` and `double`; and the text of a
-value in `f"{x}"`. Formatting a user's type is a separate subject, listed under
+converts itself; the shifts, `&&`, `||` and `!`; `f32` and `f64` as C's `float` and
+`double`; and the text of a value in `f"{x}"`. Formatting a user's type is a separate subject, listed under
 "Later" in the reference.
 
 ### Conditions

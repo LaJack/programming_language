@@ -40,3 +40,8 @@ struct Link {
     Optional(in Link*) next;
 }
 Link link = Link.from(raw);     // error: Optional(in Link*) is a pointer: only C can pass one
+
+// A view cannot clear spare bits: a b14 has 2 in its 2 bytes. A copy does
+mut align(2) b8[2] pair = undefined;
+b14* sample = b14*.from(&pair);  // error: b14 has spare bits, which a view cannot clear; copy it with b14.from
+b14 copied = b14.from(pair);     // ok

@@ -58,6 +58,7 @@ struct Q16 {
 }
 Q16 level = Q16 { raw = 0x0003_8000 };  // 3.5
 i32 whole = i32.from(level);            // calls the function above
+i32 two = i32.from(2);                  // the literal 2: a literal never finds it
 
 // Anywhere else, a module cannot add a function to a type: it writes an
 // ordinary function

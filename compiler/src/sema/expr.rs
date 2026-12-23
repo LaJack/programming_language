@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
+use super::declared::Declared;
 use super::literals::{is_comparison, is_literalish};
 use super::resolve::{int_value, same};
 use super::ty::{self, Access, Const, Signature, Ty, TypeId};
@@ -608,7 +609,7 @@ impl Checker<'_> {
         if let Some((owner, current)) = self.ctx.owner
             && decl_name(&self.decls[owner].decl).is_some_and(|n| n.name == name)
         {
-            return Val::Type(Ty::Named(current));
+            return Val::Type(self.builtin_itself(owner, current).unwrap_or(Ty::Named(current)));
         }
         if let Some(item) = self.lookup_item(self.ctx.module, name) {
             return self.val_of_item(item);
@@ -645,6 +646,12 @@ impl Checker<'_> {
     fn val_of_decl(&mut self, id: DeclId) -> Val {
         let decl = &self.decls[id].decl;
         match &decl.kind {
+            DeclKind::Struct { name, .. } if decl.qualifiers.builtin => {
+                match ty::BUILTIN_GENERICS.iter().find(|g| **g == name.name) {
+                    Some(g) => Val::BuiltinGeneric(g),
+                    None => Val::Unknown,
+                }
+            }
             DeclKind::Var { .. } => {
                 let writable = decl.qualifiers.mutable || decl.qualifiers.shared;
                 let comptime = decl.qualifiers.comptime;
@@ -1536,8 +1543,8 @@ impl Checker<'_> {
                         let shown = self.show(&source.ty);
                         self.error(arg.span, format!("truncate takes an integer, not {shown}"));
                     }
-                    if let (Ty::Int { bits: to, .. }, Ty::Int { bits: from, .. }) = (&target, &source.ty)
-                        && to > from
+                    if matches!(source.ty, Ty::Int { .. })
+                        && matches!(self.declared_conversion(&target, "truncate", &source.ty), Some(Declared::No))
                     {
                         self.error(e.span, "truncate cannot widen, use from");
                     }
@@ -1584,9 +1591,22 @@ impl Checker<'_> {
                 c.error(span, format!("{a} and {b} have different widths"));
             }
         };
+        let declared = match from {
+            // The language converts the other formats.
+            Ty::Float { exponent, mantissa } if !ty::has_format(*exponent, *mantissa) => None,
+            Ty::Int { .. } | Ty::Bits(_) | Ty::Char | Ty::Bool | Ty::Float { .. } => {
+                self.declared_conversion(to, "from", from)
+            }
+            _ => None,
+        };
         match (to, from) {
+            _ if matches!(declared, Some(Declared::Yes(_))) => {}
             (Ty::Bits(_), Ty::Int { .. } | Ty::Float { .. } | Ty::Char | Ty::Bits(_))
             | (Ty::Int { .. } | Ty::Float { .. } | Ty::Char, Ty::Bits(_)) => widths(self, from, to),
+            _ if declared.is_some() => {
+                let (from, to) = (self.show(from), self.show(to));
+                self.error(span, format!("{from} does not convert to {to}"));
+            }
             (Ty::Slice(p), Ty::Slice(_) | Ty::Array(_, _)) => {
                 if let Some(from_elem) = q_elem(from) {
                     widths(self, &from_elem, &p.to);
@@ -2344,7 +2364,7 @@ impl Checker<'_> {
             UnaryOp::Negate => {
                 let v = self.value_of(inner, expected);
                 match &v.ty {
-                    Ty::Int { signed: false, .. } => {
+                    t @ Ty::Int { .. } if !self.integer_negation(t) => {
                         let shown = self.show(&v.ty);
                         self.error(e.span, format!("{shown} has no negation"));
                     }
@@ -2596,10 +2616,12 @@ impl Checker<'_> {
         let wrapping = matches!(op, MulWrap | AddWrap | SubWrap);
         match ty {
             t if t.is_unknown() => None,
+            Ty::Int { .. } if self.integer_operator(ty, op) => None,
             Ty::Int { .. } | Ty::IntLiteral if bitwise => {
                 Some("integers have no bitwise operators: bits have them, such as `b32.from(x)`".into())
             }
-            Ty::Int { .. } | Ty::IntLiteral => None,
+            Ty::Int { .. } => Some(format!("{shown} has no operator {}", super::operators::written(op))),
+            Ty::IntLiteral => None,
             Ty::Bits(_) if arithmetic || ordering => {
                 Some("bits have no arithmetic; convert to an integer first".into())
             }

@@ -11,6 +11,7 @@ pub mod cgen;
 mod comptime_vars;
 mod coverage;
 mod decl;
+mod declared;
 pub mod eval;
 mod expr;
 pub mod failures;
@@ -56,6 +57,7 @@ const PRELUDE: &str = include_str!("../../std/prelude.jack");
 const STD_MODULES: &[(&str, &str)] = &[
     ("std.prelude", PRELUDE),
     ("std.layout", include_str!("../../std/layout.jack")),
+    ("std.integers", include_str!("../../std/integers.jack")),
     ("std.math", include_str!("../../std/math.jack")),
     ("std.atomic", include_str!("../../std/atomic.jack")),
     ("std.soft_float", include_str!("../../std/soft_float.jack")),
@@ -284,7 +286,7 @@ pub enum Layer {
     /// In a type's body, a condition can depend on the comptime parameters:
     /// it is evaluated for each specialization.
     If {
-        condition: Expr,
+        condition: Rc<Expr>,
         taken: bool,
     },
     Arm {
@@ -442,6 +444,8 @@ pub struct Checker<'d> {
     /// The specializations of types that the program names, and where.
     pub uses_of_types: Vec<(TypeId, Span)>,
     pub evaluated: Vec<Evaluated>,
+    /// The conversions that `int` and `uint` declare, by signedness, width and name.
+    pub conversions_of: HashMap<((bool, u32), &'static str), Option<declared::Conversions>>,
     /// Whether the program names a floating-point format that the processor
     /// does not have.
     pub lacks_a_format: bool,
@@ -552,6 +556,7 @@ impl<'d> Checker<'d> {
             layout_errors: HashMap::new(),
             uses_of_types: Vec::new(),
             evaluated: Vec::new(),
+            conversions_of: HashMap::new(),
             lacks_a_format: false,
             literals: HashMap::new(),
             in_assertion: false,
@@ -781,6 +786,7 @@ impl<'d> Checker<'d> {
         self.failures.clear();
         self.evaluated.clear();
         self.literals.clear();
+        self.conversions_of.clear();
         self.measured.clear();
         self.stdout_use = None;
         self.flow = flow::Flow::default();
@@ -830,7 +836,7 @@ impl<'d> Checker<'d> {
                 self.diags.push(Diagnostic::undeclared(decl.span, format!("there is no module `{full}`")));
             }
         }
-        if module > 0 && ty::is_language_name(&name.name) {
+        if module > 0 && ty::is_language_name(&name.name) && !decl.qualifiers.builtin {
             self.error(name.span, format!("`{}` is provided by the language", name.name));
         }
         if let Some(Item::Decl(first)) = self.items[module].get(&name.name).copied()
@@ -913,7 +919,7 @@ impl<'d> Checker<'d> {
         let type_name = decl_name(&self.decls[owner].decl).map(|n| n.name.clone()).unwrap_or_default();
         self.check_provided(module, d);
         let function = matches!(d.kind, DeclKind::Function { .. });
-        if name.name == "truncate" || name.name == "from" && !function {
+        if name.name == "truncate" && !d.qualifiers.builtin || name.name == "from" && !function {
             self.error(name.span, format!("{} is provided by the language", name.name));
             return;
         }
@@ -928,7 +934,7 @@ impl<'d> Checker<'d> {
         let id = self.decls.len();
         // Every function of this body with this name, for its C name.
         let is_twin = |e: &DeclEntry| e.owner == Some(owner) && decl_name(&e.decl).is_some_and(|n| n.name == name.name);
-        let twin = self.decls.iter().filter(|e| is_twin(e)).count();
+        let twin = if d.qualifiers.builtin { 0 } else { self.decls.iter().filter(|e| is_twin(e)).count() };
         if let DeclKind::Function { on: Some(_), .. } = &d.kind {
             self.decls.push(entry(twin));
             self.shared_names.insert(name.name.clone());
@@ -953,7 +959,8 @@ impl<'d> Checker<'d> {
         self.decls.push(entry(twin));
         let set = self.namespaces.get_mut(&owner).unwrap().entry(name.name.clone()).or_default();
         set.push(id);
-        if set.len() > 1 || name.name == "from" {
+        // The compiler chooses among those of a built-in type on its own.
+        if (set.len() > 1 || name.name == "from") && !d.qualifiers.builtin {
             self.shared_names.insert(name.name);
         }
     }
@@ -982,6 +989,7 @@ impl<'d> Checker<'d> {
             StmtKind::Decl(d) => self.declare_in_type(owner, d, layers),
             StmtKind::Block(block) => block.items.iter().for_each(|i| self.collect_block(owner, i, layers)),
             StmtKind::ComptimeIf { condition, then, otherwise } => {
+                let condition = Rc::new(condition.clone());
                 let layer = |taken| Layer::If { condition: condition.clone(), taken };
                 for item in &then.items {
                     self.collect_block(owner, item, &with(layer(true)));
@@ -1162,7 +1170,7 @@ impl<'d> Checker<'d> {
     fn check_all(&mut self) {
         self.check_overloads();
         for id in 0..self.decls.len() {
-            if self.decls[id].module == 0 {
+            if self.decls[id].module == 0 || self.of_builtin_type(id) {
                 continue;
             }
             self.check_decl(id);

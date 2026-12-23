@@ -1,0 +1,100 @@
+// std.integers: what the built-in integers can do (see "Declarations of the
+// built-in types" in the reference). The compiler provides the functions, and
+// reads here which ones there are: an operator or a conversion that is not
+// declared does not exist.
+//
+// Declared by the language instead: the shifts, the text of a value, and the
+// conversions from pointers, enums, structures and the floats of other formats.
+
+// Unsigned integers. An overflow of + - * is a bug: it wraps, and panics in a
+// checked build
+public builtin struct uint(comptime usize N) {
+    assert(N == 8 || N == 16 || N == 32 || N == 64);
+
+    public builtin uint operator +(uint a, uint b);
+    public builtin uint operator -(uint a, uint b);
+    public builtin uint operator *(uint a, uint b);
+    // Rounds toward zero; a division by zero is a bug
+    public builtin uint operator /(uint a, uint b);
+    public builtin uint operator %(uint a, uint b);
+    // These wrap in every build
+    public builtin uint operator +%(uint a, uint b);
+    public builtin uint operator -%(uint a, uint b);
+    public builtin uint operator *%(uint a, uint b);
+    public builtin bool operator ==(uint a, uint b);
+    public builtin bool operator <(uint a, uint b);
+    public builtin bool operator <=(uint a, uint b);
+
+    // The same value, with an error when some values do not fit
+    comptime for (type T : [u8, u16, u32, u64]) {
+        comptime if (@T.size * 8 <= N) {
+            public builtin uint from(T x);
+        } else {
+            public builtin uint from(T x) fails ConversionError;
+        }
+    }
+    comptime for (type T : [i8, i16, i32, i64, f16, f32, f64]) {
+        public builtin uint from(T x) fails ConversionError;
+    }
+    public builtin uint from(char x);
+    // The same bits
+    public builtin uint from(bits(N) x);
+
+    // The low bits
+    comptime for (type T : [u8, u16, u32, u64, i8, i16, i32, i64]) {
+        comptime if (@T.size * 8 >= N) {
+            public builtin uint truncate(T x);
+        }
+    }
+}
+
+// Signed integers, in two's complement. An overflow of + - * is a bug: it
+// wraps, and panics in a checked build
+public builtin struct int(comptime usize N) {
+    assert(N == 8 || N == 16 || N == 32 || N == 64);
+
+    public builtin int operator +(int a, int b);
+    public builtin int operator -(int a, int b);
+    public builtin int operator -(int a);
+    public builtin int operator *(int a, int b);
+    // Rounds toward zero; a division by zero, or of the lowest value by -1, is
+    // a bug
+    public builtin int operator /(int a, int b);
+    // Takes the sign of a
+    public builtin int operator %(int a, int b);
+    // These wrap in every build
+    public builtin int operator +%(int a, int b);
+    public builtin int operator -%(int a, int b);
+    public builtin int operator *%(int a, int b);
+    public builtin bool operator ==(int a, int b);
+    public builtin bool operator <(int a, int b);
+    public builtin bool operator <=(int a, int b);
+
+    // The same value, with an error when some values do not fit
+    comptime for (type T : [i8, i16, i32, i64]) {
+        comptime if (@T.size * 8 <= N) {
+            public builtin int from(T x);
+        } else {
+            public builtin int from(T x) fails ConversionError;
+        }
+    }
+    comptime for (type T : [u8, u16, u32, u64, char]) {
+        comptime if (@T.size * 8 < N) {
+            public builtin int from(T x);
+        } else {
+            public builtin int from(T x) fails ConversionError;
+        }
+    }
+    comptime for (type T : [f16, f32, f64]) {
+        public builtin int from(T x) fails ConversionError;
+    }
+    // The same bits
+    public builtin int from(bits(N) x);
+
+    // The low bits
+    comptime for (type T : [u8, u16, u32, u64, i8, i16, i32, i64]) {
+        comptime if (@T.size * 8 >= N) {
+            public builtin int truncate(T x);
+        }
+    }
+}

@@ -302,7 +302,12 @@ impl Checker<'_> {
             return (strict.is_some() && checked.is_none()).then(|| self.prelude_errs("EnumError", "no_member"));
         }
         match (to, from) {
-            (Ty::Int { .. } | Ty::Char, Ty::Int { .. } | Ty::Char) => {
+            (Ty::Int { .. }, _)
+                if let Some(super::declared::Declared::Yes(errs)) = self.declared_conversion(to, "from", from) =>
+            {
+                errs
+            }
+            (Ty::Char, Ty::Int { .. } | Ty::Char) => {
                 let (Some((a, b)), Some((c, d))) = (range(to), range(from)) else { return None };
                 (c < a || d > b).then(|| self.prelude_errs("ConversionError", "out_of_range"))
             }

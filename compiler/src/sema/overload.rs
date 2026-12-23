@@ -655,6 +655,9 @@ impl Checker<'_> {
             sets.extend(names.values().map(|s| (Some(*owner), s.clone())));
         }
         for (owner, set) in sets {
+            if owner.is_some_and(|o| self.of_builtin_type(o)) {
+                continue;
+            }
             let instance = owner.map(|o| self.current_specialization(o));
             let is_function = |c: &Self, id: DeclId| matches!(c.decls[id].decl.kind, DeclKind::Function { .. });
             if !is_function(self, set[0]) {

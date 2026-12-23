@@ -144,7 +144,7 @@ From `compiler/`:
 ## Status
 
 - Specification tagged `spec-v2-draft`; version 3 is written in the reference, on
-  `v3_draft`, and in the compiler but for the `builtin` declarations of step 9: see "Version 3" below.
+  `v3_draft`, and in the compiler but for the `builtin` declarations of step 9 other than the integers: see "Version 3" below.
 - **Milestone 1 done** (2026-12-15): lexer and parser. Every example parses;
   the parser reports the grammar's own errors, and that only `extern` leaves
   out a function body or an initializer. A mutation check (deleting a `)` or
@@ -736,7 +736,20 @@ Then, in order:
      that run, once in each, and those of globals that are not `comptime`. A
      structure that holds such a format counts. A function that nothing calls, or
      that only compile time calls, is free to use them.
-   - The declarations: to do.
+   - Integers: **done** (2026-12-23). `std/integers.jack` declares `uint` and `int`, and
+     `sema/declared.rs` reads it: the operators, and what `from` and `truncate` take
+     and whether they fail. An integer has nothing that is not there. The type stays
+     `Ty::Int`, so the interpreter and the generator did not change, and the messages
+     are the compiler's own.
+     - Against the version before: the same C for the 36 test programs, and the same
+       messages for some 7000 functions, one for each operator and conversion between
+       each integer and every kind of type. Checking takes 0.4 to 0.9 ms more, on
+       7 to 14 ms.
+     - The declarations are not checked in each program, for the time it takes:
+       tests/declared.rs does it, and runs all of them against values computed apart.
+     - Conversions from the floats of other formats, such as `float(8, 7)`, are still
+       the language's: `float` can declare them.
+   - `bits`, `bool`, `char`, `str`, `string` and `float`: to do.
 
 Step 9 is kept only if nothing gets worse. Otherwise, the declarations can stay as
 documentation, with a test that they agree with the compiler, or the reference goes

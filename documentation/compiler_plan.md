@@ -144,7 +144,7 @@ From `compiler/`:
 ## Status
 
 - Specification tagged `spec-v2-draft`; version 3 is written in the reference, on
-  `v3_draft`, and in the compiler but for the `builtin` declarations of step 9 other than the integers: see "Version 3" below.
+  `v3_draft`, and in the compiler but for the `builtin` declarations of `str`, `string` and `float` in step 9: see "Version 3" below.
 - **Milestone 1 done** (2026-12-15): lexer and parser. Every example parses;
   the parser reports the grammar's own errors, and that only `extern` leaves
   out a function body or an initializer. A mutation check (deleting a `)` or
@@ -736,7 +736,7 @@ Then, in order:
      that run, once in each, and those of globals that are not `comptime`. A
      structure that holds such a format counts. A function that nothing calls, or
      that only compile time calls, is free to use them.
-   - Integers: **done** (2026-12-23). `std/integers.jack` declares `uint` and `int`, and
+   - Integers: **done** (2026-12-23). `std/types.jack` declares `uint` and `int`, and
      `sema/declared.rs` reads it: the operators, and what `from` and `truncate` take
      and whether they fail. An integer has nothing that is not there. The type stays
      `Ty::Int`, so the interpreter and the generator did not change, and the messages
@@ -749,7 +749,24 @@ Then, in order:
        tests/declared.rs does it, and runs all of them against values computed apart.
      - Conversions from the floats of other formats, such as `float(8, 7)`, are still
        the language's: `float` can declare them.
-   - `bits`, `bool`, `char`, `str`, `string` and `float`: to do.
+   - `bits`, `bool` and `char`: **done** (2026-12-23), in the same file. The functions
+     of `char` (`is_digit`, `to_upper`...) are ordinary Jack there, so the interpreter
+     and runtime/jack.h no longer have their own; `char.is_digit(c)` works too.
+     - The same C for 34 of the 36 test programs. The other two call these functions:
+       one has the same code size at -O2, the other 92 bytes more on the A72, because
+       `{'7'.digit_value()}` on a constant is no longer computed by the compiler, like
+       any call outside a compile-time context. Checking takes 0 to 1.4 ms more, on 10
+       to 18 ms.
+     - Now errors, where the compiler gave a wrong value or failed in the generator:
+       a literal that is not one of the type (`b8.from(300)`, `b8.from(5)`,
+       `char.from(1.5)`); `bool` and `char` from what they do not declare
+       (`char.from` of an `f32`); an enum member to what its backing type does not
+       convert to, or could fail to (`i8.from` of an `E : u8`); a pointer to anything
+       but `usize`; `truncate` to anything but an integer; a function of a value
+       named without its call (`bool b = p.ok;`), for any type.
+     - Now supported: `bool.from(b1)`, `b1.from(bool)`, `bool.from(bool)`, and
+       `b8.from(char)` at compile time.
+   - `str`, `string` and `float`: to do.
 
 Step 9 is kept only if nothing gets worse. Otherwise, the declarations can stay as
 documentation, with a test that they agree with the compiler, or the reference goes

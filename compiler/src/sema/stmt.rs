@@ -148,12 +148,17 @@ impl Checker<'_> {
             StmtKind::Assign { target, op, value } => {
                 let plain = self.with_plain_members(target);
                 let target = &plain;
-                let (ty, assigned) = self.check_target(target, *op != ast::AssignOp::Assign);
-                self.check_register_write(target);
-                if matches!(self.val_of(target), super::expr::Val::Func { .. } | super::expr::Val::Builtin(_)) {
+                if matches!(
+                    self.quietly(|c| c.val_of(target)),
+                    super::expr::Val::Func { .. } | super::expr::Val::Builtin(_)
+                ) {
                     let name = super::flow::render(target);
                     self.error(target.span, format!("{name} is a function: it cannot be assigned"));
+                    self.expect(value, &Ty::Unknown);
+                    return;
                 }
+                let (ty, assigned) = self.check_target(target, *op != ast::AssignOp::Assign);
+                self.check_register_write(target);
                 match op {
                     ast::AssignOp::Assign => {
                         self.expect(value, &ty);

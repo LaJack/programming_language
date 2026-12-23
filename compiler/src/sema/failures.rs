@@ -287,12 +287,6 @@ impl Checker<'_> {
     /// The errors `to.from(x)` can fail with, if it can (see
     /// "Conversions").
     pub fn conversion_errors(&mut self, to: &Ty, from: &Ty) -> Option<Errs> {
-        let range = |t: &Ty| match t {
-            Ty::Int { signed: true, bits } => Some((-(1i128 << (bits - 1)), (1i128 << (bits - 1)) - 1)),
-            Ty::Int { signed: false, bits } => Some((0, (1i128 << bits) - 1)),
-            Ty::Char => Some((0, 255)),
-            _ => None,
-        };
         // An array fails as its elements do.
         if let (Ty::Array(..), Ty::Int { .. } | Ty::Bits(_) | Ty::Array(..)) = (to, from)
             && to != from
@@ -302,14 +296,10 @@ impl Checker<'_> {
             return (strict.is_some() && checked.is_none()).then(|| self.prelude_errs("EnumError", "no_member"));
         }
         match (to, from) {
-            (Ty::Int { .. }, _)
+            (Ty::Int { .. } | Ty::Char, _)
                 if let Some(super::declared::Declared::Yes(errs)) = self.declared_conversion(to, "from", from) =>
             {
                 errs
-            }
-            (Ty::Char, Ty::Int { .. } | Ty::Char) => {
-                let (Some((a, b)), Some((c, d))) = (range(to), range(from)) else { return None };
-                (c < a || d > b).then(|| self.prelude_errs("ConversionError", "out_of_range"))
             }
             (Ty::Int { .. }, Ty::Float { .. } | Ty::FloatLiteral) => {
                 Some(self.prelude_errs("ConversionError", "out_of_range"))

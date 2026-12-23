@@ -853,3 +853,53 @@ fn address_of_a_small_field() {
     ok("padded struct F { bool a; b1[4] b; } mut F f = F { a = true, b = [0b0; 4] }; bool* p = &f.a; b1* q = &f.b[2];");
     rejects("struct F { bool a; b7; } mut F f = F { a = true }; bool* p = &f.a;", "f.a is bits inside a byte");
 }
+
+/// What `bits`, `bool` and `char` convert from, as `std/types.jack` declares.
+#[test]
+fn conversions_of_bits_bool_and_char() {
+    // A literal has the type itself, as in `b8 x = 0x10`.
+    ok("b8 a = b8.from(0x10); b1 b = b1.from(0b1); b32 c = b32.from(1.5); char d = char.from(65);");
+    rejects("b8 a = b8.from(0x1FF);", "0x1FF does not fit in 8 bits");
+    rejects("b8 a = b8.from(5);", "bits take binary or hexadecimal literals only");
+    rejects("b8 a = b8.from(-1);", "bits take binary or hexadecimal literals only");
+    rejects("char c = char.from(1.5);", "a floating-point literal does not convert to char");
+    // Between a bool and its bit, and nothing else.
+    ok("bool x = true; b1 a = b1.from(x); bool b = bool.from(a); bool c = bool.from(x);");
+    rejects("bool x = true; b8 a = b8.from(x);", "bool and b8 have different widths");
+    rejects("b8 x = 0x1; bool a = bool.from(x);", "b8 and bool have different widths");
+    rejects("u8 x = 1; bool a = bool.from(x);", "u8 does not convert to bool");
+    rejects("char x = 'a'; bool a = bool.from(x);", "char does not convert to bool");
+    rejects("f32 x = 1.0; char a = char.from(x);", "f32 does not convert to char");
+    rejects("float(8, 7) x = 1.0; bool a = bool.from(x);", "does not convert to bool");
+    rejects("bool x = true; char a = char.from(x);", "bool does not convert to char");
+    rejects("u16 x = 1; char a = char.from(x);", "not handled");
+    // `truncate` is only for integers.
+    rejects("u32 x = 1; b8 a = b8.truncate(x);", "truncate gives an integer, not b8");
+    rejects("u32 x = 1; char a = char.truncate(x);", "truncate gives an integer, not char");
+}
+
+/// A member converts as a value of its backing type does.
+#[test]
+fn conversions_of_members_and_addresses() {
+    let with = |code: &str| format!("enum E : u8 {{ a = 1, b = 200 }} E e = E.b; mut u32 n = 1; u32* p = &n; {code}");
+    ok(&with(
+        "u8 a = u8.from(e); b8 b = b8.from(e); u16 c = u16.from(e); char d = char.from(e); usize f = usize.from(p);",
+    ));
+    rejects(&with("i8 a = i8.from(e);"), "E does not convert to i8: go through u8, its backing type");
+    rejects(&with("b1 a = b1.from(e);"), "E does not convert to b1: go through u8, its backing type");
+    rejects(&with("bool a = bool.from(e);"), "E does not convert to bool");
+    rejects(&with("u8 a = u8.from(p);"), "u32* does not convert to u8: `usize.from` gives its address");
+    rejects(&with("bool a = bool.from(p);"), "u32* does not convert to bool");
+}
+
+/// The functions of `char` are ordinary functions of a type.
+#[test]
+fn functions_of_char() {
+    ok("mut char c = 'a'; char* p = &c; bool a = c.is_digit(); bool b = char.is_digit(c); bool d = p.is_alpha();");
+    rejects("char c = 'a'; bool a = c.is_digit(c);", "is_digit takes 0 arguments, found 1");
+    rejects("char c = 'a'; bool a = c.is_space();", "char has no function is_space");
+    rejects("char c = 'a'; bool a = char.is_space(c);", "char has no function is_space");
+    // Without its call, it is no value; nor is one of a program's own type.
+    rejects("char c = 'a'; bool a = c.is_digit;", "c.is_digit is a function called on a value");
+    rejects("struct P { u8 a; bool ok(P p) { return true; } } P p = P { a = 1 }; bool a = p.ok;", "write `p.ok(...)`");
+}

@@ -1,4 +1,4 @@
-//! std/integers.jack says what the built-in integers can do, and the compiler
+//! std/types.jack says what the built-in types can do, and the compiler
 //! reads it: every operator and conversion that it declares works, at compile
 //! time and in the program, and a conversion can fail when some value does not
 //! fit. What is expected is computed here, apart from the compiler.
@@ -9,7 +9,7 @@ use jackc::build::run_host_built;
 use jackc::sema::SourceFile;
 use jackc::sema::ty::Build;
 
-const DECLARATIONS: &str = include_str!("../std/integers.jack");
+const DECLARATIONS: &str = include_str!("../std/types.jack");
 
 const HEAD: &str = r#"
 import std.io;
@@ -187,23 +187,121 @@ fn operators() {
     cases.run();
 }
 
+/// A pattern, as `b8` is written and printed.
+fn pattern(x: u64) -> String {
+    format!("{x:#x}")
+}
+
+#[test]
+fn bits() {
+    if !has_clang() {
+        return;
+    }
+    let mut cases = Cases::default();
+    for width in [1, 7, 8, 16, 24, 32, 63, 64] {
+        let name = format!("b{width}");
+        let ones = u64::MAX >> (64 - width);
+        let given = [0, 1, ones, ones / 3];
+        let mask = ones / 5;
+        let mut each = |to: &str, code: &str, result: &dyn Fn(u64) -> String| {
+            cases.add(to, &name, code, &given.map(|x| (pattern(x), result(x))));
+        };
+        each(&name, &format!("x & {mask:#x}"), &|x| pattern(x & mask));
+        each(&name, &format!("x | {mask:#x}"), &|x| pattern(x | mask));
+        each(&name, &format!("x ^ {mask:#x}"), &|x| pattern(x ^ mask));
+        each(&name, "~x", &|x| pattern(!x & ones));
+        each("bool", "x == 0x1", &|x| (x == 1).to_string());
+        each("bool", "x != 0x1", &|x| (x != 1).to_string());
+        each(&name, &format!("{name}.from(x)"), &|x| pattern(x));
+    }
+    for int in Int::all() {
+        let name = format!("b{}", int.bits);
+        let given = [int.low(), int.high(), 1, int.high() / 3];
+        let given = given.map(|x| (x.to_string(), pattern(x.rem_euclid(1 << int.bits) as u64)));
+        cases.add(&name, &int.name(), &format!("{name}.from(x)"), &given);
+    }
+    let floats = [
+        (16, [("1.5", 0x3E00), ("-2.0", 0xC000)]),
+        (32, [("1.5", 0x3FC0_0000), ("-2.0", 0xC000_0000)]),
+        (64, [("1.5", 0x3FF8_0000_0000_0000), ("-2.0", 0xC000_0000_0000_0000)]),
+    ];
+    for (width, given) in floats {
+        let given = given.map(|(text, x)| (text.to_string(), pattern(x)));
+        cases.add(&format!("b{width}"), &format!("f{width}"), &format!("b{width}.from(x)"), &given);
+    }
+    cases.add("b8", "char", "b8.from(x)", &[("'a'".into(), pattern(0x61)), ("'\\xFF'".into(), pattern(0xFF))]);
+    cases.run();
+}
+
+#[test]
+fn booleans_and_characters() {
+    if !has_clang() {
+        return;
+    }
+    let mut cases = Cases::default();
+    let given =
+        |results: [&str; 2]| [("false".to_string(), results[0].into()), ("true".to_string(), results[1].into())];
+    cases.add("bool", "bool", "x == true", &given(["false", "true"]));
+    cases.add("bool", "bool", "x != true", &given(["true", "false"]));
+    cases.add("bool", "bool", "bool.from(x)", &given(["false", "true"]));
+    cases.add("b1", "bool", "b1.from(x)", &given(["0x0", "0x1"]));
+    let given = [("0x0".to_string(), "false".to_string()), ("0x1".to_string(), "true".to_string())];
+    cases.add("bool", "b1", "bool.from(x)", &given);
+
+    // Every character, seen as a number: not all of them print.
+    let mut each = |to: &str, code: &str, result: &dyn Fn(u8) -> String| {
+        let values: Vec<_> = (0..=255).map(|c: u8| (format!("'\\x{c:02X}'"), result(c))).collect();
+        cases.add(to, "char", code, &values);
+    };
+    each("bool", "x == 'M'", &|c| (c == b'M').to_string());
+    each("bool", "x != 'M'", &|c| (c != b'M').to_string());
+    each("bool", "x < 'M'", &|c| (c < b'M').to_string());
+    each("bool", "x <= 'M'", &|c| (c <= b'M').to_string());
+    each("bool", "x > 'M'", &|c| (c > b'M').to_string());
+    each("bool", "x >= 'M'", &|c| (c >= b'M').to_string());
+    each("bool", "x.is_digit()", &|c| c.is_ascii_digit().to_string());
+    each("bool", "x.is_alpha()", &|c| c.is_ascii_alphabetic().to_string());
+    each("u8", "x.digit_value()", &|c| c.wrapping_sub(b'0').to_string());
+    each("u8", "u8.from(x.to_upper())", &|c| c.to_ascii_uppercase().to_string());
+    each("u8", "u8.from(x.to_lower())", &|c| c.to_ascii_lowercase().to_string());
+    each("u8", "u8.from(char.from(x))", &|c| c.to_string());
+
+    for source in Int::all() {
+        let can_fail = source.low() < 0 || source.high() > 255;
+        let code = if can_fail { "u8.from(char.from(x) catch '!')" } else { "u8.from(char.from(x))" };
+        let result = |x: i128| if (0..=255).contains(&x) { x } else { b'!' as i128 };
+        let values = [source.low(), source.high(), 0, 65, 127].map(|x| (x.to_string(), result(x).to_string()));
+        cases.add("u8", &source.name(), code, &values);
+    }
+    cases.add("u8", "b8", "u8.from(char.from(x))", &[(pattern(0x41), "65".into()), (pattern(0xFF), "255".into())]);
+    cases.run();
+}
+
+/// The name of a type and its operators: with two operands, those that
+/// compare, and with one.
+type Shape = (&'static str, &'static [&'static str], &'static [&'static str], &'static [&'static str]);
+
 /// The compiler does not check these declarations in each program: their
 /// shape is checked here.
 #[test]
 fn shapes() {
-    for (name, unary) in [("uint", false), ("int", true)] {
-        let start = DECLARATIONS.find(&format!("public builtin struct {name}(comptime usize N) {{")).unwrap();
+    const NUMBERS: &[&str] = &["+", "-", "*", "/", "%", "+%", "-%", "*%"];
+    let types: [Shape; 5] = [
+        ("uint", NUMBERS, &["==", "<", "<="], &[]),
+        ("int", NUMBERS, &["==", "<", "<="], &["-"]),
+        ("bits", &["&", "|", "^"], &["=="], &["~"]),
+        ("bool", &[], &["=="], &[]),
+        ("char", &[], &["==", "<", "<="], &[]),
+    ];
+    for (name, binary, compared, unary) in types {
+        let start = DECLARATIONS.find(&format!("public builtin struct {name}")).unwrap();
         let body = &DECLARATIONS[start..start + DECLARATIONS[start..].find("\n}\n").unwrap()];
         let mut found: Vec<&str> =
             body.lines().map(str::trim).filter(|l| l.starts_with("public") && l.contains(" operator ")).collect();
-        let mut expected: Vec<String> = ["+", "-", "*", "/", "%", "+%", "-%", "*%"]
-            .iter()
-            .map(|op| format!("public builtin {name} operator {op}({name} a, {name} b);"))
-            .collect();
-        expected.extend(["==", "<", "<="].map(|op| format!("public builtin bool operator {op}({name} a, {name} b);")));
-        if unary {
-            expected.push(format!("public builtin {name} operator -({name} a);"));
-        }
+        let mut expected: Vec<String> =
+            binary.iter().map(|op| format!("public builtin {name} operator {op}({name} a, {name} b);")).collect();
+        expected.extend(compared.iter().map(|op| format!("public builtin bool operator {op}({name} a, {name} b);")));
+        expected.extend(unary.iter().map(|op| format!("public builtin {name} operator {op}({name} a);")));
         found.sort();
         expected.sort();
         assert_eq!(found, expected);

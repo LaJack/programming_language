@@ -199,19 +199,6 @@ fn calls(e: &Expr) -> bool {
     }
 }
 
-/// What a function of `char` gives, as in runtime/jack.h.
-fn char_function(c: u8, name: &str) -> Option<Tv> {
-    let char = |c: u8| Tv::new(Const::Int(c as i128), Ty::Char);
-    Some(match name {
-        "is_digit" => Tv::new(Const::Bool(c.is_ascii_digit()), Ty::Bool),
-        "is_alpha" => Tv::new(Const::Bool(c.is_ascii_alphabetic()), Ty::Bool),
-        "digit_value" => Tv::new(Const::Int(c.wrapping_sub(b'0') as i128), Ty::Int { signed: false, bits: 8 }),
-        "to_upper" => char(c.to_ascii_uppercase()),
-        "to_lower" => char(c.to_ascii_lowercase()),
-        _ => return None,
-    })
-}
-
 pub fn is_undefined(e: &Expr) -> bool {
     match &e.kind {
         ExprKind::Paren(inner) => is_undefined(inner),
@@ -1514,9 +1501,6 @@ impl Checker<'_> {
                     let equal = self.text_of(value)? == self.text_of(&other.value)?;
                     return Ok(Tv::new(Const::Bool(equal), Ty::Bool));
                 }
-                (Const::Int(c), _) if base_tv.ty == Ty::Char && args.is_empty() => {
-                    return char_function(*c as u8, name).ok_or(Stop::Unknown);
-                }
                 (Const::Str(_), "text") if matches!(base_tv.ty, Ty::StringN(_)) => {
                     return Ok(Tv::new(base_tv.value, Ty::Str));
                 }
@@ -1548,9 +1532,11 @@ impl Checker<'_> {
                         Ty::Pointer(p) => p.to.clone(),
                         other => other.clone(),
                     };
-                    if let Ty::Named(id) = receiver_type
-                        && let Some(decl) = self.namespace_entry(id, name)
-                    {
+                    let function = match receiver_type {
+                        Ty::Named(id) => self.namespace_entry(id, name).map(|decl| (id, decl)),
+                        other => self.function_of_builtin(&other, name),
+                    };
+                    if let Some((id, decl)) = function {
                         return self.call_on(base, base_tv, (decl, id), args, e.span, mode);
                     }
                     // A function in a field, as in a table's element.
@@ -1872,6 +1858,8 @@ impl Checker<'_> {
             (_, _, Const::Unknown | Const::Undefined) => Err(Stop::Unknown),
             (Ty::Slice(_) | Ty::Str, _, _) => self.view_as(to, arg, span),
             (Ty::Bits(_) | Ty::Bool, from, _) if from == to => Ok(arg),
+            (Ty::Bool, Ty::Bits(1), Const::Int(v)) => result(Const::Bool(*v != 0)),
+            (Ty::Bits(1), Ty::Bool, Const::Bool(v)) => result(Const::Int(*v as i128)),
             (Ty::Int { .. } | Ty::Bits(_) | Ty::Char, Ty::Pointer(_), Const::Pointer(address)) => {
                 result(Const::Int(*address as i128))
             }
@@ -1918,7 +1906,7 @@ impl Checker<'_> {
                 let v = if *signed && *v >= 1i128 << (bits - 1) { v - (1i128 << bits) } else { *v };
                 result(Const::Int(v))
             }
-            (Ty::Bits(bits), Ty::Int { .. } | Ty::IntLiteral, Const::Int(v)) => {
+            (Ty::Bits(bits), Ty::Int { .. } | Ty::IntLiteral | Ty::Char, Const::Int(v)) => {
                 result(Const::Int(v.rem_euclid(1i128 << bits)))
             }
             (Ty::Int { .. } | Ty::Char, _, Const::Int(v)) => {

@@ -245,6 +245,9 @@ impl Checker<'_> {
             {
                 format!("{name} takes comptime arguments: it can only be called")
             }
+            Val::Func { receiver: true, .. } | Val::Overloaded { receiver: true, .. } => {
+                format!("{name} is a function called on a value: write `{name}(...)`")
+            }
             Val::Builtin(_) => format!("{name} is a function of the language: it can only be called"),
             _ => return None,
         })

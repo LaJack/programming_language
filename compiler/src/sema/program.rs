@@ -1410,7 +1410,7 @@ impl Checker<'_> {
                             let base = self.through_pointer(base);
                             return self.walk_borrow(w, &base, false, e.span);
                         }
-                        Builtin::Equals(_) | Builtin::CharFn(_) => {
+                        Builtin::Equals(_) => {
                             if let Builtin::Equals(Ty::Slice(p)) = &builtin {
                                 self.walk_equality(w, BinaryOp::Eq, &p.to.clone(), e.span);
                             }

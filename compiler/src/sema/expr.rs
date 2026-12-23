@@ -72,8 +72,6 @@ pub enum Builtin {
     Text,
     /// `a.equals(b)`, on a `str` or a slice.
     Equals(Ty),
-    /// `c.is_digit()` and the like, on a `char`.
-    CharFn(&'static str),
     /// `T[].init(pointer, length)`
     SliceInit(Ty),
     /// `std.atomic.add` and the like.
@@ -126,7 +124,6 @@ pub const MATH: &[&str] = &[
     "ceil",
     "trunc",
 ];
-pub const CHAR_FUNCTIONS: &[&str] = &["is_digit", "digit_value", "is_alpha", "to_upper", "to_lower"];
 
 /// The names of a dotted path, such as `std.io.stdout`.
 pub fn path_of(e: &Expr) -> Option<Vec<&str>> {
@@ -649,7 +646,7 @@ impl Checker<'_> {
             DeclKind::Struct { name, .. } if decl.qualifiers.builtin => {
                 match ty::BUILTIN_GENERICS.iter().find(|g| **g == name.name) {
                     Some(g) => Val::BuiltinGeneric(g),
-                    None => Val::Unknown,
+                    None => ty::builtin_type(&name.name).map_or(Val::Unknown, Val::Type),
                 }
             }
             DeclKind::Var { .. } => {
@@ -935,6 +932,9 @@ impl Checker<'_> {
             {
                 return Val::Func { decl, instance: None, receiver: false };
             }
+            if let Some((id, decl)) = self.function_of_builtin(t, name) {
+                return self.function_val(vec![decl], Some(id), false);
+            }
             if !matches!(t, Ty::Unknown | Ty::Param(_) | Ty::Type) {
                 let shown = self.show(t);
                 let function = if calling { "function" } else { "member" };
@@ -1053,12 +1053,12 @@ impl Checker<'_> {
             Ty::StringN(_) if name == "length" => Val::Value(Value { ty: Ty::usize(), place: Some(false) }),
             Ty::StringN(_) if name == "text" => Val::Builtin(Builtin::Text),
             Ty::Str | Ty::Slice(_) if name == "equals" => Val::Builtin(Builtin::Equals(ty.clone())),
-            Ty::Char if CHAR_FUNCTIONS.contains(&name) => {
-                Val::Builtin(Builtin::CharFn(CHAR_FUNCTIONS.iter().find(|f| **f == name).unwrap()))
-            }
             Ty::Slice(p) if name == "pointer" => Val::Value(Value { ty: Ty::Pointer(p.clone()), place: Some(false) }),
             t if t.is_unknown() || matches!(t, Ty::Param(_) | Ty::Type) => Val::Unknown,
             t => {
+                if let Some((id, decl)) = self.function_of_builtin(t, name) {
+                    return self.function_val(vec![decl], Some(id), true);
+                }
                 let shown = self.show(t);
                 let what = if calling { "function" } else { "field" };
                 self.error(member.span, format!("{shown} has no {what} {name}"));
@@ -1425,14 +1425,9 @@ impl Checker<'_> {
                 }
                 Val::Value(Value::of(Ty::Void))
             }
-            Builtin::Text | Builtin::CharFn(_) | Builtin::Arch(_) => {
+            Builtin::Text | Builtin::Arch(_) => {
                 let (name, ty) = match builtin {
                     Builtin::Text => ("text", Ty::Str),
-                    Builtin::CharFn(f) => match f {
-                        "is_digit" | "is_alpha" => (f, Ty::Bool),
-                        "digit_value" => (f, Ty::Int { signed: false, bits: 8 }),
-                        _ => (f, Ty::Char),
-                    },
                     Builtin::Arch(f) => (f, Ty::Void),
                     _ => unreachable!(),
                 };
@@ -1509,7 +1504,11 @@ impl Checker<'_> {
             }
             Builtin::From(mut target) => {
                 if let Some(arg) = one(self, "from") {
-                    let source = self.value_of(&arg, literal_bytes(&arg).as_ref());
+                    let mut source = self.value_of(&arg, literal_bytes(&arg).as_ref());
+                    if source.ty == Ty::IntLiteral && matches!(target, Ty::Bits(_)) {
+                        // The literal has the type itself.
+                        source = self.value_of(&arg, Some(&target));
+                    }
                     if matches!(target, Ty::Slice(_)) {
                         self.check_viewed(&arg, &source);
                     }
@@ -1543,7 +1542,10 @@ impl Checker<'_> {
                         let shown = self.show(&source.ty);
                         self.error(arg.span, format!("truncate takes an integer, not {shown}"));
                     }
-                    if matches!(source.ty, Ty::Int { .. })
+                    if matches!(target, Ty::Bits(_) | Ty::Bool | Ty::Char | Ty::Float { .. }) {
+                        let shown = self.show(&target);
+                        self.error(e.span, format!("truncate gives an integer, not {shown}"));
+                    } else if matches!(source.ty, Ty::Int { .. })
                         && matches!(self.declared_conversion(&target, "truncate", &source.ty), Some(Declared::No))
                     {
                         self.error(e.span, "truncate cannot widen, use from");
@@ -1571,7 +1573,8 @@ impl Checker<'_> {
     /// other types it keeps the bits (see "Conversions").
     fn check_conversion(&mut self, to: &Ty, from: &Ty, span: Span) {
         let literal = matches!(from, Ty::IntLiteral | Ty::FloatLiteral);
-        if literal && matches!(to, Ty::Slice(_) | Ty::Str | Ty::Bool) {
+        if literal && (matches!(to, Ty::Slice(_) | Ty::Str | Ty::Bool) || (to, from) == (&Ty::Char, &Ty::FloatLiteral))
+        {
             let (from, to) = (self.show(from), self.show(to));
             self.error(span, format!("{from} does not convert to {to}"));
         }
@@ -1584,7 +1587,8 @@ impl Checker<'_> {
             return;
         }
         let widths = |c: &mut Self, a: &Ty, b: &Ty| {
-            if let (Some(x), Some(y)) = (a.bit_width(), b.bit_width())
+            let width = |t: &Ty| if *t == Ty::Bool { Some(1) } else { t.bit_width() };
+            if let (Some(x), Some(y)) = (width(a), width(b))
                 && x != y
             {
                 let (a, b) = (c.show(a), c.show(b));
@@ -1593,7 +1597,11 @@ impl Checker<'_> {
         };
         let declared = match from {
             // The language converts the other formats.
-            Ty::Float { exponent, mantissa } if !ty::has_format(*exponent, *mantissa) => None,
+            Ty::Float { exponent, mantissa }
+                if !ty::has_format(*exponent, *mantissa) && !matches!(to, Ty::Bool | Ty::Char) =>
+            {
+                None
+            }
             Ty::Int { .. } | Ty::Bits(_) | Ty::Char | Ty::Bool | Ty::Float { .. } => {
                 self.declared_conversion(to, "from", from)
             }
@@ -1601,8 +1609,8 @@ impl Checker<'_> {
         };
         match (to, from) {
             _ if matches!(declared, Some(Declared::Yes(_))) => {}
-            (Ty::Bits(_), Ty::Int { .. } | Ty::Float { .. } | Ty::Char | Ty::Bits(_))
-            | (Ty::Int { .. } | Ty::Float { .. } | Ty::Char, Ty::Bits(_)) => widths(self, from, to),
+            (Ty::Bits(_), Ty::Int { .. } | Ty::Float { .. } | Ty::Char | Ty::Bool | Ty::Bits(_))
+            | (Ty::Int { .. } | Ty::Float { .. } | Ty::Char | Ty::Bool, Ty::Bits(_)) => widths(self, from, to),
             _ if declared.is_some() => {
                 let (from, to) = (self.show(from), self.show(to));
                 self.error(span, format!("{from} does not convert to {to}"));
@@ -1659,6 +1667,30 @@ impl Checker<'_> {
             {
                 let (from, to) = (self.show(from), self.show(to));
                 self.error(span, format!("{from} does not convert to {to}"));
+            }
+            // A pointer gives its address, which only `usize` holds everywhere.
+            (Ty::Int { .. } | Ty::Bits(_) | Ty::Char | Ty::Bool | Ty::Float { .. }, Ty::Pointer(_))
+                if *to != Ty::usize() =>
+            {
+                let (from, to) = (self.show(from), self.show(to));
+                self.error(span, format!("{from} does not convert to {to}: `usize.from` gives its address"));
+            }
+            // The value of a member is a value of the backing type.
+            (Ty::Int { .. } | Ty::Bits(_) | Ty::Char | Ty::Bool | Ty::Float { .. }, Ty::Named(id))
+                if self.types[*id].kind == TypeKind::Enum
+                    && let Some(backing) = self.types[*id].backing.clone() =>
+            {
+                let same_type = same(to, &backing);
+                if !same_type
+                    && !matches!(self.declared_conversion(to, "from", &backing), Some(Declared::Yes(None)))
+                    && !backing.is_unknown()
+                {
+                    let (from, to, backing) = (self.show(from), self.show(to), self.show(&backing));
+                    self.error(
+                        span,
+                        format!("{from} does not convert to {to}: go through {backing}, its backing type"),
+                    );
+                }
             }
             (_, Ty::Named(id)) | (Ty::Named(id), _) => {
                 let id = *id;
@@ -2364,7 +2396,7 @@ impl Checker<'_> {
             UnaryOp::Negate => {
                 let v = self.value_of(inner, expected);
                 match &v.ty {
-                    t @ Ty::Int { .. } if !self.integer_negation(t) => {
+                    t @ Ty::Int { .. } if !self.builtin_prefix(t, "-") => {
                         let shown = self.show(&v.ty);
                         self.error(e.span, format!("{shown} has no negation"));
                     }
@@ -2394,7 +2426,10 @@ impl Checker<'_> {
                 let v = self.value_of(inner, expected);
                 if v.ty.is_integer() {
                     self.error(e.span, "integers have no bitwise operators: bits have them, such as `b32.from(x)`");
-                } else if !matches!(v.ty, Ty::Bits(_) | Ty::Param(_) | Ty::Never) && !v.ty.is_unknown() {
+                } else if !self.builtin_prefix(&v.ty, "~")
+                    && !matches!(v.ty, Ty::Param(_) | Ty::Never)
+                    && !v.ty.is_unknown()
+                {
                     let shown = self.show(&v.ty);
                     self.error(e.span, format!("{shown} has no operator ~"));
                 }
@@ -2616,7 +2651,7 @@ impl Checker<'_> {
         let wrapping = matches!(op, MulWrap | AddWrap | SubWrap);
         match ty {
             t if t.is_unknown() => None,
-            Ty::Int { .. } if self.integer_operator(ty, op) => None,
+            Ty::Int { .. } | Ty::Bits(_) | Ty::Bool | Ty::Char if self.builtin_operator(ty, op) => None,
             Ty::Int { .. } | Ty::IntLiteral if bitwise => {
                 Some("integers have no bitwise operators: bits have them, such as `b32.from(x)`".into())
             }
@@ -2625,15 +2660,12 @@ impl Checker<'_> {
             Ty::Bits(_) if arithmetic || ordering => {
                 Some("bits have no arithmetic; convert to an integer first".into())
             }
-            Ty::Bits(_) => None,
             Ty::Float { .. } | Ty::FloatLiteral if bitwise || wrapping || op == Rem => {
                 Some(format!("{shown} has no {op:?}"))
             }
             Ty::Float { .. } | Ty::FloatLiteral => None,
-            Ty::Bool if equality => None,
             Ty::Bool if arithmetic || ordering => Some("bool has no arithmetic".into()),
             Ty::Char if arithmetic || bitwise => Some("char has no arithmetic".into()),
-            Ty::Char => None,
             Ty::Pointer(_) if arithmetic => Some("pointers have no arithmetic".into()),
             Ty::Pointer(_) if equality => None,
             Ty::Slice(_) if equality => Some("slices have no ==; compare their contents with a call".into()),

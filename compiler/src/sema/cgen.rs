@@ -3784,6 +3784,8 @@ impl Checker<'_> {
                     {
                         format!("(({ct})({x}))")
                     }
+                    // The same bit: a bool is 0 or 1.
+                    (Ty::Bool, Ty::Bool | Ty::Bits(1)) | (Ty::Bits(1), Ty::Bool) => format!("(({ct})({x}))"),
                     (Ty::Str, Ty::Slice(_) | Ty::Str) => x,
                     (Ty::Slice(p), Ty::Slice(_) | Ty::Str | Ty::Array(..)) => {
                         let from_es = match &from {
@@ -3861,10 +3863,6 @@ impl Checker<'_> {
                      for (uintptr_t jack_i = 0; jack_q && jack_i < jack_x.len; jack_i++) \
                      jack_q = {equal}(jack_x.ptr + jack_i * {size}, jack_y.ptr + jack_i * {size}); jack_q; }})"
                 ))
-            }
-            Builtin::CharFn(f) => {
-                let c = self.gen_expr(g, receiver(e)?, Some(&Ty::Char))?;
-                Ok(format!("jack_char_{f}({c})"))
             }
             Builtin::SliceInit(_) => {
                 let [pointer, length] = args else { return unsupported(e.span, "this init") };

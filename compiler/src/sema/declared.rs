@@ -1,5 +1,5 @@
-//! What the built-in integers can do, read from their declarations in
-//! `std/integers.jack` (see "Declarations of the built-in types").
+//! What the built-in types can do, read from their declarations in
+//! `std/types.jack` (see "Declarations of the built-in types").
 
 use std::rc::Rc;
 
@@ -23,7 +23,7 @@ pub enum Declared {
 impl Checker<'_> {
     /// The declaration of a built-in type, such as `uint`.
     pub fn builtin_declaration(&self, name: &str) -> Option<DeclId> {
-        let module = self.modules.iter().position(|m| m.name == "std.integers")?;
+        let module = self.modules.iter().position(|m| m.name == "std.types")?;
         match self.items[module].get(name) {
             Some(Item::Decl(id)) => Some(*id),
             _ => None,
@@ -46,23 +46,56 @@ impl Checker<'_> {
         if !decl.qualifiers.builtin {
             return None;
         }
-        let signed = super::decl_name(decl).is_some_and(|n| n.name == "int");
-        Some(match self.types[current].args.first() {
-            Some((_, Const::Int(bits))) => Ty::Int { signed, bits: *bits as u32 },
+        let width = match self.types[current].args.first() {
+            Some((_, Const::Int(bits))) => Some(*bits as u32),
+            _ => None,
+        };
+        Some(match (super::decl_name(decl)?.name.as_str(), width) {
+            ("bool", _) => Ty::Bool,
+            ("char", _) => Ty::Char,
+            ("uint", Some(bits)) => Ty::Int { signed: false, bits },
+            ("int", Some(bits)) => Ty::Int { signed: true, bits },
+            ("bits", Some(bits)) => Ty::Bits(bits),
             _ => Ty::Unknown,
         })
     }
 
-    /// Whether an integer type declares an operator of some operands.
+    /// The declaration of a type that `std/types.jack` declares, and its width.
+    fn declaration_of(&self, ty: &Ty) -> Option<(DeclId, Option<u32>)> {
+        let (name, width) = match ty {
+            Ty::Int { signed: false, bits } => ("uint", Some(*bits)),
+            Ty::Int { signed: true, bits } => ("int", Some(*bits)),
+            Ty::Bits(bits) => ("bits", Some(*bits)),
+            Ty::Bool => ("bool", None),
+            Ty::Char => ("char", None),
+            _ => return None,
+        };
+        Some((self.builtin_declaration(name)?, width))
+    }
+
+    /// The declaration of a built-in type for its width: what the functions of
+    /// its body are functions of.
+    pub fn declared_type(&mut self, ty: &Ty) -> Option<TypeId> {
+        let (owner, width) = self.declaration_of(ty)?;
+        Some(self.instantiate(owner, width.map(|bits| Const::Int(bits as i128)).into_iter().collect()))
+    }
+
+    /// A function with a body of a built-in type, such as `char.is_digit`.
+    pub fn function_of_builtin(&mut self, ty: &Ty, name: &str) -> Option<(TypeId, DeclId)> {
+        let id = self.declared_type(ty)?;
+        let decl = self.namespace_entry(id, name)?;
+        (!self.decls[decl].decl.qualifiers.builtin).then_some((id, decl))
+    }
+
+    /// Whether a built-in type declares an operator of some operands.
     fn declares_operator(&self, ty: &Ty, symbol: &str, operands: usize) -> bool {
-        let Ty::Int { signed, .. } = ty else { return false };
-        let Some(owner) = self.builtin_declaration(if *signed { "int" } else { "uint" }) else { return true };
+        let Some((owner, _)) = self.declaration_of(ty) else { return false };
         let set = self.namespaces[&owner].get(&format!("operator {symbol}"));
         set.is_some_and(|set| set.iter().any(|d| super::decl_fn_params(&self.decls[*d].decl).len() == operands))
     }
 
-    /// Whether an integer type has an operator with two operands.
-    pub fn integer_operator(&self, ty: &Ty, op: BinaryOp) -> bool {
+    /// Whether a built-in type has an operator with two operands.
+    pub fn builtin_operator(&self, ty: &Ty, op: BinaryOp) -> bool {
         // The others follow from these.
         let symbol = match op {
             BinaryOp::Ne => "==",
@@ -73,16 +106,15 @@ impl Checker<'_> {
         self.declares_operator(ty, symbol, 2)
     }
 
-    /// Whether an integer type has the unary `-`.
-    pub fn integer_negation(&self, ty: &Ty) -> bool {
-        self.declares_operator(ty, "-", 1)
+    /// Whether a built-in type has the unary `-` or `~`.
+    pub fn builtin_prefix(&self, ty: &Ty, symbol: &str) -> bool {
+        self.declares_operator(ty, symbol, 1)
     }
 
-    /// Whether an integer type declares `from` or `truncate` of another type.
-    /// None when `to` is not an integer type.
+    /// Whether a built-in type declares `from` or `truncate` of another type.
+    /// None when `to` is not declared.
     pub fn declared_conversion(&mut self, to: &Ty, name: &'static str, from: &Ty) -> Option<Declared> {
-        let Ty::Int { signed, bits } = to else { return None };
-        let list = self.conversions((*signed, *bits), name)?;
+        let list = self.conversions(to, name)?;
         Some(match list.iter().find(|(t, _)| t == from) {
             Some((_, errs)) => Declared::Yes(errs.clone()),
             None => Declared::No,
@@ -90,13 +122,13 @@ impl Checker<'_> {
     }
 
     /// None while the declarations themselves are read.
-    fn conversions(&mut self, of: (bool, u32), name: &'static str) -> Option<Conversions> {
-        if let Some(known) = self.conversions_of.get(&(of, name)) {
+    fn conversions(&mut self, of: &Ty, name: &'static str) -> Option<Conversions> {
+        let key = (of.clone(), name);
+        if let Some(known) = self.conversions_of.get(&key) {
             return known.clone();
         }
-        let owner = self.builtin_declaration(if of.0 { "int" } else { "uint" })?;
-        self.conversions_of.insert((of, name), None);
-        let id = self.instantiate(owner, vec![Const::Int(of.1 as i128)]);
+        let id = self.declared_type(of)?;
+        self.conversions_of.insert(key.clone(), None);
         let mut found = Vec::new();
         for decl in self.namespace_entries(id, name) {
             let info = self.quietly(|c| c.signature(decl, Some(id)));
@@ -107,7 +139,7 @@ impl Checker<'_> {
             found.extend(info.params.first().map(|p| (p.ty.clone(), errs)));
         }
         let found = Some(Rc::new(found));
-        self.conversions_of.insert((of, name), found.clone());
+        self.conversions_of.insert(key, found.clone());
         found
     }
 }

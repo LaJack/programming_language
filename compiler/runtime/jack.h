@@ -477,17 +477,6 @@ static JACK_UNUSED uintptr_t jack_fmt_float(uint8_t *buf, uint64_t bits, unsigne
     return (uintptr_t)(p - buf);
 }
 
-/* ------------------------------------------------------------- char */
-
-static inline JACK_UNUSED uint8_t jack_char_is_digit(uint8_t c) { return c >= '0' && c <= '9'; }
-static inline JACK_UNUSED uint8_t jack_char_digit_value(uint8_t c) { return (uint8_t)(c - '0'); }
-static inline JACK_UNUSED uint8_t jack_char_to_upper(uint8_t c) { return c >= 'a' && c <= 'z' ? c - 32 : c; }
-static inline JACK_UNUSED uint8_t jack_char_to_lower(uint8_t c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
-static inline JACK_UNUSED uint8_t jack_char_is_alpha(uint8_t c) {
-    c = jack_char_to_lower(c);
-    return c >= 'a' && c <= 'z';
-}
-
 /* --------------------------------------------- barriers and waiting */
 
 #ifdef JACK_BARE_METAL

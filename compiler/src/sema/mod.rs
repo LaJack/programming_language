@@ -57,7 +57,7 @@ const PRELUDE: &str = include_str!("../../std/prelude.jack");
 const STD_MODULES: &[(&str, &str)] = &[
     ("std.prelude", PRELUDE),
     ("std.layout", include_str!("../../std/layout.jack")),
-    ("std.integers", include_str!("../../std/integers.jack")),
+    ("std.types", include_str!("../../std/types.jack")),
     ("std.math", include_str!("../../std/math.jack")),
     ("std.atomic", include_str!("../../std/atomic.jack")),
     ("std.soft_float", include_str!("../../std/soft_float.jack")),
@@ -444,8 +444,8 @@ pub struct Checker<'d> {
     /// The specializations of types that the program names, and where.
     pub uses_of_types: Vec<(TypeId, Span)>,
     pub evaluated: Vec<Evaluated>,
-    /// The conversions that `int` and `uint` declare, by signedness, width and name.
-    pub conversions_of: HashMap<((bool, u32), &'static str), Option<declared::Conversions>>,
+    /// The conversions that built-in types declare, by type and name.
+    pub conversions_of: HashMap<(Ty, &'static str), Option<declared::Conversions>>,
     /// Whether the program names a floating-point format that the processor
     /// does not have.
     pub lacks_a_format: bool,

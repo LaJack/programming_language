@@ -1,10 +1,11 @@
-// std.integers: what the built-in integers can do (see "Declarations of the
-// built-in types" in the reference). The compiler provides the functions, and
+// std.types: what the built-in types can do (see "Declarations of the built-in
+// types" in the reference). The compiler provides the `builtin` functions, and
 // reads here which ones there are: an operator or a conversion that is not
-// declared does not exist.
+// declared does not exist. The others are ordinary Jack.
 //
-// Declared by the language instead: the shifts, the text of a value, and the
-// conversions from pointers, enums, structures and the floats of other formats.
+// Declared by the language instead: the shifts, `&&`, `||` and `!`, the text of a
+// value, and the conversions from pointers, enums, structures, arrays and the
+// floats of other formats.
 
 // Unsigned integers. An overflow of + - * is a bug: it wraps, and panics in a
 // checked build
@@ -96,5 +97,79 @@ public builtin struct int(comptime usize N) {
         comptime if (@T.size * 8 >= N) {
             public builtin int truncate(T x);
         }
+    }
+}
+
+// Raw bits, without arithmetic
+public builtin struct bits(comptime usize N) {
+    assert(N >= 1 && N <= 64);
+
+    public builtin bits operator &(bits a, bits b);
+    public builtin bits operator |(bits a, bits b);
+    public builtin bits operator ^(bits a, bits b);
+    public builtin bits operator ~(bits a);
+    public builtin bool operator ==(bits a, bits b);
+
+    // The same bits: both sides have the same width
+    public builtin bits from(bits x);
+    comptime if (N == 8 || N == 16 || N == 32 || N == 64) {
+        public builtin bits from(uint(N) x);
+        public builtin bits from(int(N) x);
+    }
+    comptime if (N == 1) {
+        public builtin bits from(bool x);
+    }
+    comptime if (N == 8) {
+        public builtin bits from(char x);
+    }
+    comptime if (N == 16) {
+        public builtin bits from(f16 x);
+    }
+    comptime if (N == 32) {
+        public builtin bits from(f32 x);
+    }
+    comptime if (N == 64) {
+        public builtin bits from(f64 x);
+    }
+}
+
+public builtin struct bool {
+    public builtin bool operator ==(bool a, bool b);
+
+    public builtin bool from(bool x);
+    // The same bit
+    public builtin bool from(b1 x);
+}
+
+// One byte of text: a UTF-8 code unit. It compares, but has no arithmetic
+public builtin struct char {
+    public builtin bool operator ==(char a, char b);
+    public builtin bool operator <(char a, char b);
+    public builtin bool operator <=(char a, char b);
+
+    public builtin char from(char x);
+    // The same byte
+    public builtin char from(b8 x);
+    public builtin char from(u8 x);
+    comptime for (type T : [u16, u32, u64, i8, i16, i32, i64]) {
+        public builtin char from(T x) fails ConversionError;
+    }
+
+    public bool is_digit(char c) { return c >= '0' && c <= '9'; }
+
+    public bool is_alpha(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    // The value of a digit: 7 for '7'
+    public u8 digit_value(char c) { return u8.from(c) -% 48; }
+
+    // Only the letters of ASCII change
+    public char to_upper(char c) {
+        return if (c >= 'a' && c <= 'z') char.from(u8.from(c) -% 32) else c;
+    }
+
+    public char to_lower(char c) {
+        return if (c >= 'A' && c <= 'Z') char.from(u8.from(c) +% 32) else c;
     }
 }

@@ -90,6 +90,22 @@ impl Checker<'_> {
         ty
     }
 
+    /// The type that an index or a bound is read with. Any integer will do: only
+    /// a literal is a `usize`, so what a choice such as `if (a) b else 0` gives
+    /// keeps its own.
+    pub fn index_type(&mut self, index: &Expr) -> Ty {
+        let mut inner = index;
+        while let ExprKind::Paren(e) = &inner.kind {
+            inner = e;
+        }
+        if matches!(inner.kind, ExprKind::If { .. } | ExprKind::Match(_))
+            && let own @ Ty::Int { .. } = self.own_type(inner)
+        {
+            return own;
+        }
+        Ty::usize()
+    }
+
     /// Reports an integer literal and a floating-point literal that nothing
     /// gives a type, once for an expression, and returns the type of the two.
     /// They are still literals, which what comes after them can give a type.

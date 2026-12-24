@@ -2350,7 +2350,8 @@ impl Checker<'_> {
         let mut b = self.check_expr(base, array.as_ref());
         if let Val::Const(ty, c) = b {
             if let Const::List(items) = &c {
-                self.value_of(index, Some(&Ty::usize()));
+                let integer = self.index_type(index);
+                self.value_of(index, Some(&integer));
                 return match self.const_eval(index) {
                     Const::Int(i) if i >= 0 && (i as usize) < items.len() => match &items[i as usize] {
                         Const::Desc(_) | Const::List(_) => Val::Const(Ty::Unknown, items[i as usize].clone()),
@@ -2376,7 +2377,8 @@ impl Checker<'_> {
             self.value_of(index, None);
             return Val::Unknown;
         };
-        let i = self.value_of(index, Some(&Ty::usize()));
+        let integer = self.index_type(index);
+        let i = self.value_of(index, Some(&integer));
         if !i.ty.is_unknown() && !i.ty.is_integer() {
             let shown = self.show(&i.ty);
             self.error(index.span, format!("an index is an integer, not {shown}"));
@@ -2415,7 +2417,8 @@ impl Checker<'_> {
         let v = self.value_of(base, None);
         self.check_viewed(base, &v);
         for bound in [low, high].into_iter().flatten() {
-            let i = self.value_of(bound, Some(&Ty::usize()));
+            let integer = self.index_type(bound);
+            let i = self.value_of(bound, Some(&integer));
             if !i.ty.is_unknown() && !i.ty.is_integer() {
                 let shown = self.show(&i.ty);
                 self.error(bound.span, format!("a bound is an integer, not {shown}"));
@@ -2507,7 +2510,8 @@ impl Checker<'_> {
             let mut field_ty = members[position].ty.clone();
             let mut place = vec![position as i128];
             for index in &entry.indices {
-                self.value_of(index, Some(&Ty::usize()));
+                let integer = self.index_type(index);
+                self.value_of(index, Some(&integer));
                 let known = self.const_eval(index);
                 field_ty = match (field_ty, known) {
                     (Ty::Array(_, n), Const::Int(i)) if i < 0 || i >= n as i128 => {

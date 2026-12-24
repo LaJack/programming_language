@@ -1274,3 +1274,30 @@ fn one_error_for_a_conversion() {
     assert_eq!(snippet("b8 a = 0x1; str b = str.truncate(a);"), ["truncate gives an integer, not str"]);
     assert_eq!(snippet("f32 a = 1.0; b8 b = b8.truncate(a);"), ["truncate gives an integer, not b8"]);
 }
+
+/// Any integer is an index, or a bound: `usize` is only for a literal.
+#[test]
+fn a_choice_as_an_index() {
+    let with = |index: &str| {
+        format!("mut u8[4] a = [1; 4]; bool b = true; u8 c = 1; i32 i = 1; usize n = 1; u8 x = a[{index}]; u32 y = 0;")
+    };
+    for index in [
+        "if (b) c else 0",
+        "(if (b) c else 0)",
+        "if (b) 0 else c",
+        "if (b) i else 2",
+        "if (b) n else 0",
+        "if (b) 1 else 0",
+        "if (b) c else if (b) 2 else c",
+        "match (c) { 1 => 0, else => c }",
+        "match (c) { 1 => 0, else => 1 }",
+    ] {
+        ok(&with(index));
+        ok(&with(index).replace("u8 x = ", "in u8[] x = ").replace(&format!("[{index}]"), &format!("[..({index})]")));
+        ok(&with(index).replace("u8 x = ", "in u8[] x = ").replace(&format!("[{index}]"), &format!("[({index})..]")));
+        ok(&with(index).replace("u8 x = ", "a[1] = 2; ").replace("; u32 y", " = 3; u32 y"));
+    }
+    assert_eq!(snippet(&with("if (b) c else n")).len(), 1);
+    rejects(&with("if (b) b else b"), "an index is an integer, not bool");
+    rejects(&with("if (b) c else 300"), "300 does not fit in u8");
+}

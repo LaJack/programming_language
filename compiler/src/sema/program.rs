@@ -870,7 +870,8 @@ impl Checker<'_> {
                 }
             }
             ExprKind::Index(base, index) => {
-                self.walk_expr(w, index, Some(&Ty::usize()));
+                let integer = self.index_type(index);
+                self.walk_expr(w, index, Some(&integer));
                 match self.ty_of(base, None) {
                     Ty::Pointer(_) | Ty::Slice(_) | Ty::Str => through(self, w, base),
                     _ => self.walk_place(w, base),
@@ -1226,7 +1227,8 @@ impl Checker<'_> {
             ExprKind::Call(callee, args) => self.walk_call(w, e, callee, args),
             ExprKind::Slice(base, low, high) => {
                 for bound in [low, high].into_iter().flatten() {
-                    self.walk_expr(w, bound, Some(&Ty::usize()));
+                    let integer = self.index_type(bound);
+                    self.walk_expr(w, bound, Some(&integer));
                 }
                 match self.ty_of(base, None) {
                     Ty::Array(..) => self.walk_borrow(w, base, writes(expected), e.span),
@@ -1245,7 +1247,8 @@ impl Checker<'_> {
                 let members = id.map(|id| self.members(id)).unwrap_or_default();
                 for entry in entries {
                     for index in &entry.indices {
-                        self.walk_expr(w, index, Some(&Ty::usize()));
+                        let integer = self.index_type(index);
+                        self.walk_expr(w, index, Some(&integer));
                     }
                     let mut field =
                         members.iter().find(|m| m.name.as_deref() == Some(&entry.field.name)).map(|m| m.ty.clone());

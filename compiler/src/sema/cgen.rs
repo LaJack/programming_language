@@ -1799,7 +1799,8 @@ impl Checker<'_> {
             }
             ExprKind::Index(base, index) => {
                 let bty = self.ty_of(base, None);
-                let i = self.gen_expr(g, index, Some(&Ty::usize()))?;
+                let index_ty = self.index_type(index);
+                let i = self.gen_expr(g, index, Some(&index_ty))?;
                 match &bty {
                     Ty::Array(of, n) => {
                         let place = self.gen_base(g, base)?;
@@ -2844,7 +2845,8 @@ impl Checker<'_> {
             }
             ExprKind::Index(base, index) if let Some(array @ Ty::Array(..)) = self.array_read(base, expected) => {
                 let Ty::Array(of, n) = &array else { unreachable!() };
-                let i = self.gen_expr(g, index, Some(&Ty::usize()))?;
+                let index_ty = self.index_type(index);
+                let i = self.gen_expr(g, index, Some(&index_ty))?;
                 let value = self.gen_expr(g, base, Some(&array))?;
                 let base = Base::Mem(self.hold(g, &value, &array, base.span)?);
                 let align = self.align_of(&array);
@@ -2924,7 +2926,8 @@ impl Checker<'_> {
                     let mut place = self.field_place(g, &whole, id, &entry.field.name, false, entry.field.span)?;
                     for index in &entry.indices {
                         let Ty::Array(of, n) = place.ty.clone() else { return unsupported(index.span, "this index") };
-                        let i = self.gen_expr(g, index, Some(&Ty::usize()))?;
+                        let index_ty = self.index_type(index);
+                        let i = self.gen_expr(g, index, Some(&index_ty))?;
                         place = self.element_place(g, &place, &of, n, &i, index.span)?;
                     }
                     let fty = place.ty.clone();
@@ -3015,11 +3018,17 @@ impl Checker<'_> {
                     _ => return unsupported(e.span, "slicing this type"),
                 };
                 let lo = match low {
-                    Some(l) => self.gen_expr(g, l, Some(&Ty::usize()))?,
+                    Some(l) => {
+                        let bound = self.index_type(l);
+                        self.gen_expr(g, l, Some(&bound))?
+                    }
                     None => "0".into(),
                 };
                 let hi = match high {
-                    Some(h) => self.gen_expr(g, h, Some(&Ty::usize()))?,
+                    Some(h) => {
+                        let bound = self.index_type(h);
+                        self.gen_expr(g, h, Some(&bound))?
+                    }
                     None => len,
                 };
                 Ok(format!(

@@ -67,7 +67,7 @@ impl Checker<'_> {
 
     /// The declaration of a type that `std/types.jack` declares, and its
     /// arguments, such as its width.
-    fn declaration_of(&self, ty: &Ty) -> Option<(DeclId, [Option<u64>; 2])> {
+    pub fn declaration_of(&self, ty: &Ty) -> Option<(DeclId, [Option<u64>; 2])> {
         let (name, first) = match ty {
             Ty::Int { signed: false, bits } => ("uint", Some(*bits as u64)),
             Ty::Int { signed: true, bits } => ("int", Some(*bits as u64)),
@@ -141,6 +141,11 @@ impl Checker<'_> {
             Some((_, errs, _)) => Declared::Yes(errs.clone()),
             None => Declared::No,
         })
+    }
+
+    /// The declaration of that conversion.
+    pub fn conversion_declared(&mut self, to: &Ty, name: &'static str, from: &Ty) -> Option<DeclId> {
+        self.conversions(to, name)?.iter().find(|(t, ..)| t == from).map(|(.., id)| *id)
     }
 
     /// The function in Jack that computes an operator of a float, with one

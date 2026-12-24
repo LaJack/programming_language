@@ -1685,7 +1685,10 @@ impl Checker<'_> {
             scope.insert(name.clone(), binding);
         }
         self.ctx.scopes.push(scope);
+        // Those locals are not where the program declares them.
+        let recording = std::mem::replace(&mut self.index.on, false);
         let chosen = self.choosing_anew(|c| c.callee_of(callee, args));
+        self.index.on = recording;
         self.ctx.scopes.pop();
         Some(chosen)
     }

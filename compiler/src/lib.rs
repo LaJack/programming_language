@@ -12,6 +12,7 @@ pub mod json;
 pub mod lexer;
 pub mod link;
 pub mod lsp;
+pub mod names;
 pub mod parser;
 pub mod project;
 pub mod sema;

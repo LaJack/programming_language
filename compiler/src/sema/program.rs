@@ -430,10 +430,13 @@ impl Checker<'_> {
                 Annotation::Keeps(names) => {
                     for name in names {
                         match params.iter().position(|p| p.name.name == name.name) {
-                            Some(i) => summary.stores.push((
-                                Origin { root: Root::Param(i), through: Vec::new() },
-                                Dest::Kept(self.name_of(key.decl), name.name.clone()),
-                            )),
+                            Some(i) => {
+                                self.refers_from(module, name.span, (module, params[i].name.span));
+                                summary.stores.push((
+                                    Origin { root: Root::Param(i), through: Vec::new() },
+                                    Dest::Kept(self.name_of(key.decl), name.name.clone()),
+                                ))
+                            }
                             None => {
                                 let message = format!("{} has no parameter {}", self.name_of(key.decl), name.name);
                                 self.error(name.span, message);
@@ -449,6 +452,9 @@ impl Checker<'_> {
                         }
                         match self.called_back(module, name) {
                             Ok(id) => {
+                                if let Some(place) = self.place_of(id) {
+                                    self.refers_from(module, name.span, place);
+                                }
                                 let to = FnKey { decl: id, instance: None, args: Vec::new() };
                                 summary.calls.push(Call { to, span: *span, critical: false });
                             }

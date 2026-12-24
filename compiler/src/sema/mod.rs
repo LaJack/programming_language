@@ -18,6 +18,7 @@ pub mod failures;
 pub mod flow;
 mod formats;
 mod hints;
+mod index;
 mod layout;
 mod literals;
 mod mutability;
@@ -37,6 +38,7 @@ use std::rc::Rc;
 
 use crate::ast::{self, Decl, DeclKind, Expr, ExprKind, Module, Stmt, StmtKind};
 use crate::diag::Diagnostic;
+use crate::names::Names;
 use crate::parser::{Mode, parse};
 use crate::source::{Source, Span};
 pub use resolve::int_value;
@@ -102,6 +104,8 @@ pub struct BuildOutput {
     pub errors: Vec<String>,
     /// The same errors, for an editor.
     pub located: Vec<Located>,
+    /// What its names refer to, when it is only checked, and can be read.
+    pub names: Option<Names>,
     /// For the stack analysis: what the program declares, and the functions
     /// whose stack size its assertions read, by C name.
     pub stack_facts: cgen::StackFacts,
@@ -128,7 +132,7 @@ pub fn build_program(
     let files: Vec<(&str, String, &str)> = STD_MODULES
         .iter()
         .chain(target_modules)
-        .map(|(name, text)| (*name, format!("{}.jack", name.replace('.', "/")), *text))
+        .map(|(name, text)| (*name, library_path(name), *text))
         .chain(files.iter().map(|f| (f.name.as_str(), f.path.clone(), f.text.as_str())))
         .collect();
     let mut text = String::new();
@@ -150,17 +154,24 @@ pub fn build_program(
     let mut linker_script = None;
     let mut stack_facts = cgen::StackFacts::default();
     let mut measured = Vec::new();
+    let mut names = None;
     if diags.is_empty() {
         let root = root_of(&modules);
         let mut checker = Checker::new(modules, root, &mut diags);
         checker.source_text = text.clone().into();
         checker.module_starts = ranges.iter().map(|r| r.0).collect();
         checker.stack_sizes = stack_sizes.clone();
+        checker.index.on = !generate;
+        checker.index.starts = checker.module_starts.clone();
         checker.collect();
         checker.check_all();
         if !checker.items[root].contains_key("main") {
             let start = ranges[root].0;
             checker.error(Span { start, end: start }, "the root module declares no main: add `never main() { ... }`");
+        }
+        if !generate {
+            let files: Vec<_> = files.iter().zip(&ranges).map(|(f, r)| (f.1.clone(), f.2, r.0)).collect();
+            names = Some(checker.names(&files));
         }
         measured = checker.measured.iter().map(|(id, _)| checker.plain_c_name(*id)).collect();
         if generate
@@ -193,7 +204,7 @@ pub fn build_program(
             diag.render(source)
         })
         .collect();
-    BuildOutput { c, linker_script, errors, located, stack_facts, measured }
+    BuildOutput { c, linker_script, errors, located, names, stack_facts, measured }
 }
 
 /// An error with its place as editors count: lines and UTF-16 units from 0.
@@ -223,12 +234,28 @@ impl Located {
 
 /// The errors of a program, checked for a target.
 pub fn located_errors(files: &[SourceFile], setup: &ty::Setup) -> Vec<Located> {
-    build_program(files, setup, &HashMap::new(), false).located
+    examine(files, setup).0
+}
+
+/// The same, with what its names refer to: none when a file cannot be read.
+pub fn examine(files: &[SourceFile], setup: &ty::Setup) -> (Vec<Located>, Option<Names>) {
+    let output = build_program(files, setup, &HashMap::new(), false);
+    (output.located, output.names)
 }
 
 /// Checks a program. The root module is `main` when there is one, the first
 /// module otherwise.
 pub fn check_program(modules: Vec<ModuleInput>, diags: &mut Vec<Diagnostic>) -> Vec<Evaluated> {
+    check_example(modules, None, diags).0
+}
+
+/// The same, with what its names refer to, when the modules are parts of one
+/// file.
+pub fn check_example(
+    modules: Vec<ModuleInput>,
+    source: Option<&Source>,
+    diags: &mut Vec<Diagnostic>,
+) -> (Vec<Evaluated>, Names) {
     ty::set_target(ty::REFERENCE);
     ty::set_build(ty::Build::reference());
     let mut all = Vec::new();
@@ -239,9 +266,28 @@ pub fn check_program(modules: Vec<ModuleInput>, diags: &mut Vec<Diagnostic>) -> 
     all.extend(modules);
     let root = root_of(&all);
     let mut checker = Checker::new(all, root, diags);
+    // Each module of the library is a text of its own; a module of the example
+    // starts with its first declaration.
+    checker.index.on = source.is_some();
+    let start = |(i, m): (usize, &ModuleInput)| match m.ast.items.first() {
+        Some(item) if i >= STD_MODULES.len() => item.span.start,
+        _ => 0,
+    };
+    checker.index.starts = checker.modules.iter().enumerate().map(start).collect();
     checker.collect();
     checker.check_all();
-    checker.evaluated
+    let mut names = Names::default();
+    if let Some(source) = source {
+        let library = STD_MODULES.iter().map(|(name, text)| (library_path(name), *text, 0));
+        let own = (STD_MODULES.len()..checker.modules.len()).map(|_| (source.name.clone(), &*source.text, 0));
+        names = checker.names(&library.chain(own).collect::<Vec<_>>());
+    }
+    (checker.evaluated, names)
+}
+
+/// The name of a file of the standard library, which is in the compiler.
+fn library_path(module: &str) -> String {
+    format!("{}.jack", module.replace('.', "/"))
 }
 
 /// A module that an import names.
@@ -518,6 +564,8 @@ pub struct Checker<'d> {
     /// Their sizes, by C name, once the code is generated.
     pub stack_sizes: HashMap<String, u64>,
     pub stack_facts: cgen::StackFacts,
+    /// What each name refers to, for an editor.
+    index: index::Index,
 }
 
 /// What waits, at module level, for a condition or a list to be known.
@@ -594,6 +642,7 @@ impl<'d> Checker<'d> {
             late: Vec::new(),
             stack_sizes: HashMap::new(),
             stack_facts: cgen::StackFacts::default(),
+            index: index::Index::default(),
         }
     }
 
@@ -805,11 +854,16 @@ impl<'d> Checker<'d> {
             layers: layers.into(),
             twin: 0,
         });
+        self.declares_entry(module, None, decl);
         self.check_provided(module, decl);
         let (name, item) = match &decl.kind {
             DeclKind::Import { path, alias } => {
                 let name = alias.as_ref().unwrap_or(path.last().unwrap()).clone();
-                (name, Item::Module(self.find_module(path)))
+                let found = self.find_module(path);
+                for span in [path.last().unwrap().span, name.span] {
+                    self.refers_to_module(module, span, found);
+                }
+                (name, Item::Module(found))
             }
             _ => match decl_name(decl) {
                 Some(name) => (name.clone(), Item::Decl(id)),
@@ -920,6 +974,7 @@ impl<'d> Checker<'d> {
         let Some(name) = decl_name(d).cloned() else { return };
         let module = self.decls[owner].module;
         let type_name = decl_name(&self.decls[owner].decl).map(|n| n.name.clone()).unwrap_or_default();
+        self.declares_entry(module, Some(owner), d);
         self.check_provided(module, d);
         let function = matches!(d.kind, DeclKind::Function { .. });
         if name.name == "truncate" && !d.qualifiers.builtin || name.name == "from" && !function {
@@ -1107,6 +1162,7 @@ impl<'d> Checker<'d> {
             let ast::For { element: (ty, name), index, source, .. } = &**of;
             let (declared, element) = self.in_ctx(ctx.clone(), |c| {
                 let declared = c.resolve_type(ty);
+                c.refers_in_layer(of);
                 // Only its own element: the others can be large.
                 let of = match &declared {
                     Ty::Type | Ty::Unknown => None,

@@ -165,6 +165,115 @@ fn a_program() {
     editor.stop();
 }
 
+/// The place of `name` in a file, after `before`.
+fn place(content: &str, before: &str, name: &str) -> (usize, usize) {
+    let at = content.find(before).unwrap() + before.len();
+    let at = at + content[at..].find(name).unwrap();
+    let line = content[..at].matches('\n').count();
+    (line, content[content[..at].rfind('\n').map_or(0, |i| i + 1)..at].encode_utf16().count())
+}
+
+impl Editor {
+    fn ask(&mut self, method: &str, file: &Path, (line, character): (usize, usize)) -> Json {
+        let document = object([("uri", text(uri(file)))]);
+        let position = object([("line", number(line)), ("character", number(character))]);
+        self.request(method, object([("textDocument", document), ("position", position)]));
+        loop {
+            let message = self.messages.recv_timeout(Duration::from_secs(5)).unwrap();
+            if message.get("id") == &number(1) {
+                return message.get("result").clone();
+            }
+        }
+    }
+
+    /// Where a definition is: the end of its path, and what the place holds.
+    fn definition(&mut self, file: &Path, at: (usize, usize)) -> Vec<(String, String)> {
+        let answer = self.ask("textDocument/definition", file, at);
+        let one = |l: &Json| {
+            let path = l.get("uri").as_str().unwrap().strip_prefix("file://").unwrap().to_string();
+            let (start, end) = (l.get("range").get("start"), l.get("range").get("end"));
+            let line = load(Path::new(&path)).lines().nth(start.get("line").as_index().unwrap()).unwrap().to_string();
+            let columns = start.get("character").as_index().unwrap()..end.get("character").as_index().unwrap();
+            (path, line[columns].to_string())
+        };
+        answer.as_list().iter().map(one).collect()
+    }
+}
+
+/// Where names are declared, in this file, in another or in the library, and
+/// while the text cannot be read.
+#[test]
+fn definitions() {
+    let shell = root().join("examples/shell");
+    let commands = shell.join("commands.jack");
+    let content = load(&commands);
+    let mut editor = Editor::start(&root());
+    editor.open(&commands, &content);
+    // Before any check: the answer waits for one.
+    let at = place(&content, "return parse.", "number");
+    let number_of = (shell.join("parse.jack").display().to_string(), "number".to_string());
+    assert_eq!(editor.definition(&commands, at), std::slice::from_ref(&number_of));
+    // A module is the start of its file.
+    let at = place(&content, "return ", "parse");
+    assert_eq!(editor.definition(&commands, at), [(number_of.0.clone(), String::new())]);
+    // The library's source is there; elsewhere it is a copy.
+    let at = place(&content, "\n", "u64");
+    let library = root().join("std/types.jack").display().to_string();
+    assert_eq!(editor.definition(&commands, at), [(library, "uint".into())]);
+    // Lines above, and an error of syntax below: what was known is moved.
+    let typed = format!("// é\n\n{}\nu32 x = ;", content);
+    editor.change(&commands, &typed);
+    let at = place(&typed, "return parse.", "number");
+    // Both at once are one change, from the first to the last.
+    assert_eq!(editor.definition(&commands, at), []);
+    let typed = format!("{}\nu32 x = ;", content);
+    editor.change(&commands, &typed);
+    let at = place(&typed, "return parse.", "number");
+    assert_eq!(editor.definition(&commands, at), [number_of]);
+    let hover = editor.ask("textDocument/hover", &commands, at);
+    let shown = hover.get("contents").get("value").as_str().unwrap();
+    assert!(shown.contains("public u64 number(str text) fails"), "{shown}");
+    assert_eq!(hover.get("range").get("start").get("character").as_index(), Some(at.1));
+    // Nothing between two names, nor in a file nobody knows.
+    assert_eq!(editor.ask("textDocument/hover", &commands, (0, 0)), Json::Null);
+    assert_eq!(editor.ask("textDocument/definition", &shell.join("none.jack"), (0, 0)), Json::Null);
+    editor.stop();
+}
+
+/// The library is a copy to read when its source is not in the editor.
+#[test]
+fn a_copy_of_the_library() {
+    let dir = std::env::temp_dir().join(format!("jackc-copy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let main = dir.join("main.jack");
+    let content = "never main() {\n    u32 x = 1;\n    assert(x == 1);\n    loop { }\n}\n";
+    std::fs::write(&main, content).unwrap();
+    let mut editor = Editor::start(&dir);
+    editor.open(&main, content);
+    let found = editor.definition(&main, (1, 5));
+    let [(path, name)] = &found[..] else { panic!("{found:?}") };
+    assert!(path.ends_with("/std/types.jack") && path.contains("/jackc/") && name == "uint", "{found:?}");
+    let copy = Path::new(path);
+    assert!(std::fs::metadata(copy).unwrap().permissions().readonly());
+    editor.stop();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn an_outline() {
+    let file = root().join("drivers/pl011.jack");
+    let mut editor = Editor::start(&root());
+    editor.open(&file, "struct A {\n    u32 b;\n    u32 c() { return 1; }\n}\nu32 x = ;\nenum E { f, g }\n");
+    let outline = editor.ask("textDocument/documentSymbol", &file, (0, 0));
+    fn names(list: &Json) -> String {
+        let one = |s: &Json| format!("{}[{}]", s.get("name").as_str().unwrap(), names(s.get("children")));
+        list.as_list().iter().map(one).collect::<Vec<_>>().join(" ")
+    }
+    assert_eq!(names(&outline), "A[b[] c[]] E[f[] g[]]");
+    editor.stop();
+}
+
 /// A file outside a program is checked in one that uses it, or alone.
 #[test]
 fn libraries() {
@@ -208,7 +317,7 @@ fn flags_and_unknown_messages() {
     std::fs::write(&main, "never main() { loop { } }\n").unwrap();
     std::fs::write(dir.join("jack.flags"), "--wth ../board\n").unwrap();
     let mut editor = Editor::start(&dir);
-    editor.request("textDocument/hover", Json::Null);
+    editor.request("textDocument/rename", Json::Null);
     let answer = editor.messages.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(answer.get("error").get("code"), &Json::Number(-32601.0));
     editor.open(&main, &load(&main));

@@ -1,7 +1,8 @@
 //! `jackc lsp`: the compiler as a language server, which an editor starts and
 //! speaks to on its standard input and output. It checks the program an open
 //! file belongs to, with what is typed and not saved yet, and reports the
-//! errors where they are.
+//! errors where they are. It also says where a name is declared, what its
+//! declaration is, and what a file declares.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, Read, Write};
@@ -13,10 +14,11 @@ use crate::build::{distinct, sources};
 use crate::diag::Diagnostic;
 use crate::examples;
 use crate::json::{Json, number, object, text};
+use crate::names::{Names, Symbol, Target, outline};
 use crate::parser::{Mode, parse};
 use crate::project::{Flags, program_of};
-use crate::sema::{Located, located_errors};
-use crate::source::Source;
+use crate::sema::{Located, examine};
+use crate::source::{Source, Span};
 
 /// How long nothing must be typed before a check.
 const QUIET: Duration = Duration::from_millis(150);
@@ -76,6 +78,9 @@ struct Server<W> {
     programs: HashMap<PathBuf, HashSet<PathBuf>>,
     /// The files with errors shown, for each program or file checked alone.
     shown: HashMap<PathBuf, Vec<PathBuf>>,
+    /// What the names of each program refer to, or of each example, when it was
+    /// last read without a syntax error.
+    names: BTreeMap<PathBuf, Names>,
     /// The open files to check once nothing is typed.
     changed: Vec<PathBuf>,
     stopping: bool,
@@ -89,6 +94,7 @@ impl<W: Write> Server<W> {
             folders: Vec::new(),
             programs: HashMap::new(),
             shown: HashMap::new(),
+            names: BTreeMap::new(),
             changed: Vec::new(),
             stopping: false,
         }
@@ -137,7 +143,12 @@ impl<W: Write> Server<W> {
                     folders.chain([params.get("rootUri")]).filter_map(|uri| path_of_uri(uri.as_str()?)).collect();
                 self.folders.dedup();
                 // The whole text comes with each change.
-                let capabilities = object([("textDocumentSync", number(1))]);
+                let capabilities = object([
+                    ("textDocumentSync", number(1)),
+                    ("definitionProvider", Json::Bool(true)),
+                    ("hoverProvider", Json::Bool(true)),
+                    ("documentSymbolProvider", Json::Bool(true)),
+                ]);
                 let version = object([("name", text("jackc")), ("version", text(env!("CARGO_PKG_VERSION")))]);
                 result = Some(object([("capabilities", capabilities), ("serverInfo", version)]));
             }
@@ -165,6 +176,24 @@ impl<W: Write> Server<W> {
             "textDocument/didSave" | "workspace/didChangeWatchedFiles" => {
                 for file in self.open.keys().cloned().collect::<Vec<_>>() {
                     self.change(file);
+                }
+            }
+            "textDocument/definition" | "textDocument/hover" => {
+                // What is typed counts, even a moment ago.
+                self.check_changed();
+                let place = params.get("position");
+                let place = place.get("line").as_index().zip(place.get("character").as_index());
+                let hover = message.get("method").as_str() == Some("textDocument/hover");
+                if let (Some(file), Some(place)) = (file, place) {
+                    result = Some(self.answer(&file, place, hover).unwrap_or(Json::Null));
+                }
+            }
+            "textDocument/documentSymbol" => {
+                if let Some(content) = file.as_ref().and_then(|f| self.text_of(f)) {
+                    let flags = file.as_deref().and_then(Path::parent).and_then(|dir| Flags::near(dir).ok().flatten());
+                    let source = Source::new("", content);
+                    let symbols = outline(&source, flags.is_some_and(|f| f.examples));
+                    result = Some(Json::List(symbols.iter().map(|s| symbol(&source, s)).collect()));
                 }
             }
             _ => result = None,
@@ -196,6 +225,7 @@ impl<W: Write> Server<W> {
             Some(other) => self.change(other),
             None => {
                 self.programs.remove(&alone);
+                self.names.remove(&alone);
                 self.publish(alone, BTreeMap::new());
             }
         }
@@ -239,6 +269,7 @@ impl<W: Write> Server<W> {
             }
             let source = Source::new(file.display().to_string(), content);
             let report = examples::check(source);
+            self.names.insert(file.to_path_buf(), report.names);
             return only(locate(&report.source, &report.unexpected));
         }
         // A library's file is checked in the programs that use it.
@@ -303,7 +334,12 @@ impl<W: Write> Server<W> {
         }
         self.programs.insert(dir.to_path_buf(), files.iter().map(|f| PathBuf::from(&f.path)).collect());
         let mut out: Errors = BTreeMap::new();
-        for mut error in located_errors(&files, &flags.setup) {
+        let (errors, names) = examine(&files, &flags.setup);
+        // While the text cannot be read, what was known of it still helps.
+        if let Some(names) = names {
+            self.names.insert(dir.to_path_buf(), names);
+        }
+        for mut error in errors {
             // The standard library is in the compiler: no file to show.
             if !Path::new(&error.path).is_absolute() {
                 error = Located::start(&main, format!("in {}: {}", error.path, error.message));
@@ -311,6 +347,88 @@ impl<W: Write> Server<W> {
             out.entry(PathBuf::from(&error.path)).or_default().push(error);
         }
         out
+    }
+
+    /// A file's text: as the editor has it, or else as the disk does.
+    fn text_of(&self, file: &Path) -> Option<String> {
+        self.open.get(file).cloned().or_else(|| std::fs::read_to_string(file).ok())
+    }
+
+    /// Where the name at a place is declared, or what to show about it.
+    fn answer(&self, file: &Path, place: (usize, usize), hover: bool) -> Option<Json> {
+        let source = Source::new("", self.text_of(file)?);
+        let (names, number) = self.names_of(file, &source.text)?;
+        let known = &names.files[number].text;
+        // The text can have changed since: a name inside what is new has no
+        // answer.
+        let offset = moved(&source.text, known, source.offset(place))?;
+        let (span, targets) = names.at(number, offset)?;
+        if hover {
+            let shown: Vec<String> = targets.iter().map(|t| names.describe(*t)).filter(|t| !t.is_empty()).collect();
+            let span = Span::new(moved(known, &source.text, span.start)?, moved(known, &source.text, span.end)?);
+            let contents = object([("kind", text("markdown")), ("value", text(shown.join("\n\n---\n\n")))]);
+            return (!shown.is_empty()).then(|| object([("contents", contents), ("range", range(&source, span))]));
+        }
+        Some(Json::List(targets.iter().filter_map(|t| self.location(names, *t)).collect()))
+    }
+
+    /// What is known of a file's names, and its number there: from its own
+    /// program, or from another that uses it.
+    fn names_of(&self, file: &Path, content: &str) -> Option<(&Names, usize)> {
+        let find = |names: &Names| names.files.iter().position(|f| Path::new(&f.path) == file);
+        if let Some(own) = program_of(file).and_then(|p| self.names.get(&p))
+            && let Some(number) = find(own)
+        {
+            return Some((own, number));
+        }
+        // A file of the standard library is the compiler's: the one open is a
+        // copy of it, or its source.
+        let library = |names: &Names| {
+            names
+                .files
+                .iter()
+                .position(|f| file.ends_with(&f.path) && f.text == content && !Path::new(&f.path).has_root())
+        };
+        self.names.values().find_map(|names| Some((names, find(names).or_else(|| library(names))?)))
+    }
+
+    fn location(&self, names: &Names, target: Target) -> Option<Json> {
+        let file = &names.files[target.file];
+        let path = Path::new(&file.path);
+        let (path, now) = if path.has_root() {
+            (path.to_path_buf(), self.text_of(path)?)
+        } else {
+            (self.library_file(path, &file.text)?, file.text.clone())
+        };
+        let place = |at| moved(&file.text, &now, at);
+        let span = Span::new(place(target.span.start)?, place(target.span.end)?);
+        Some(object([("uri", text(uri_of_path(&path))), ("range", range(&Source::new("", now), span))]))
+    }
+
+    /// A file of the standard library, which is in the compiler: its source
+    /// when the editor has it open, or else a copy to read.
+    fn library_file(&self, path: &Path, content: &str) -> Option<PathBuf> {
+        let same = |file: &PathBuf| std::fs::read_to_string(file).is_ok_and(|t| t == content);
+        let sources = self.folders.iter().flat_map(|f| [f.join(path), f.join("compiler").join(path)]);
+        if let Some(source) = sources.into_iter().find(same) {
+            return Some(source);
+        }
+        let cache = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
+        let cache = cache.or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".cache")))?;
+        // Another version of the compiler has other files.
+        let mut hasher = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(content, &mut hasher);
+        let version = format!("{:016x}", std::hash::Hasher::finish(&hasher));
+        let file = cache.join("jackc").join(version).join(path);
+        if !same(&file) {
+            std::fs::create_dir_all(file.parent()?).ok()?;
+            std::fs::write(&file, content).ok()?;
+            // A change to it would do nothing.
+            let mut permissions = std::fs::metadata(&file).ok()?.permissions();
+            permissions.set_readonly(true);
+            let _ = std::fs::set_permissions(&file, permissions);
+        }
+        Some(file)
     }
 
     /// A program of the editor's directories that uses a library's file.
@@ -351,8 +469,6 @@ impl<W: Write> Server<W> {
             self.shown.insert(owner, with_errors);
         }
         for (file, list) in errors.into_iter().chain(gone.into_iter().map(|file| (file, Vec::new()))) {
-            let position =
-                |(line, character): (usize, usize)| object([("line", number(line)), ("character", number(character))]);
             let diagnostics = list.into_iter().map(|error| {
                 object([
                     ("range", object([("start", position(error.start)), ("end", position(error.end))])),
@@ -370,6 +486,37 @@ impl<W: Write> Server<W> {
             ]));
         }
     }
+}
+
+fn position((line, character): (usize, usize)) -> Json {
+    object([("line", number(line)), ("character", number(character))])
+}
+
+fn range(source: &Source, span: Span) -> Json {
+    object([("start", position(source.position(span.start))), ("end", position(source.position(span.end)))])
+}
+
+fn symbol(source: &Source, s: &Symbol) -> Json {
+    object([
+        ("name", text(&s.name)),
+        ("detail", text(&s.detail)),
+        ("kind", number(s.kind as usize)),
+        ("range", range(source, s.span)),
+        ("selectionRange", range(source, s.at)),
+        ("children", Json::List(s.children.iter().map(|c| symbol(source, c)).collect())),
+    ])
+}
+
+/// Where an offset of a text is in another version of it: none inside what
+/// changed, taken as one piece.
+fn moved(from: &str, to: &str, offset: usize) -> Option<usize> {
+    let same = |a: &mut dyn Iterator<Item = (u8, u8)>| a.take_while(|(x, y)| x == y).count();
+    let before = same(&mut from.bytes().zip(to.bytes()));
+    if offset <= before {
+        return Some(offset);
+    }
+    let after = same(&mut from.bytes().rev().zip(to.bytes().rev())).min(from.len().min(to.len()) - before);
+    (offset >= from.len() - after).then(|| offset + to.len() - from.len())
 }
 
 type Errors = BTreeMap<PathBuf, Vec<Located>>;
@@ -414,6 +561,17 @@ fn uri_of_path(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offsets_in_another_version() {
+        let (old, new) = ("u32 a = 1; b", "u32 a = 100; b");
+        assert_eq!(moved(old, new, 4), Some(4));
+        assert_eq!(moved(old, new, 11), Some(13));
+        assert_eq!(moved(new, old, 13), Some(11));
+        assert_eq!(moved(new, old, 10), None);
+        assert_eq!(moved("aa", "aaa", 2), Some(2));
+        assert_eq!(moved("", "a", 0), Some(0));
+    }
 
     #[test]
     fn uris() {

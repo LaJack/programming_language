@@ -40,6 +40,13 @@ impl Json {
         }
     }
 
+    pub fn as_index(&self) -> Option<usize> {
+        match self {
+            Json::Number(n) if *n >= 0.0 => Some(*n as usize),
+            _ => None,
+        }
+    }
+
     pub fn as_list(&self) -> &[Json] {
         match self {
             Json::List(items) => items,

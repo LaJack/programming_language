@@ -518,6 +518,9 @@ impl Checker<'_> {
                     });
                     self.declare_local(binding, set.unwrap_or(Ty::Unknown), false, None);
                     self.set_kind(&binding.name, super::LocalKind::Binding);
+                    if let Some(errs) = &errs {
+                        self.note_errors(binding.span, errs);
+                    }
                     self.caught.insert(binding.span, errs.clone().unwrap_or_else(super::failures::Errs::unknown));
                 }
                 let entered = self.enter(super::comptime_vars::Order::Runtime);
@@ -651,6 +654,10 @@ impl Checker<'_> {
 
     fn check_name(&mut self, name: &str, span: Span, expected: Option<&Ty>) -> Val {
         if let Some(binding) = self.lookup_binding(name).cloned() {
+            match &binding {
+                Binding::Local { span: declared, .. } => self.refers(span, (self.ctx.module, *declared)),
+                Binding::TypeParam(_) | Binding::ConstParam(..) => self.refers_to_parameter(span, name),
+            }
             return match binding {
                 Binding::Local { ty, mutable, span: declared, .. } => {
                     if self.no_read == 0 && self.tracked.get(&declared).is_some_and(|t| !t.out) {
@@ -665,17 +672,23 @@ impl Checker<'_> {
         if let Some((owner, current)) = self.ctx.owner
             && decl_name(&self.decls[owner].decl).is_some_and(|n| n.name == name)
         {
+            self.refers_to_any(span, &[owner]);
             return Val::Type(self.builtin_itself(owner, current).unwrap_or(Ty::Named(current)));
         }
         if let Some(item) = self.lookup_item(self.ctx.module, name) {
+            self.refers_to_item(span, item);
             return self.val_of_item(item);
         }
         if let Some(t) = ty::builtin_type(name) {
+            self.refers_to_builtin(span, &t);
             self.lacks_a_format |=
                 matches!(t, Ty::Float { exponent, mantissa } if !ty::processor_has(exponent, mantissa));
             return Val::Type(t);
         }
         if let Some(g) = ty::BUILTIN_GENERICS.iter().find(|g| **g == name) {
+            if let Some(id) = self.builtin_declaration(name) {
+                self.refers_to_any(span, &[id]);
+            }
             return Val::BuiltinGeneric(g);
         }
         match name {
@@ -909,9 +922,15 @@ impl Checker<'_> {
         }
         match self.check_expr(base, None) {
             Val::Module(ModRef::Std) => match name {
-                "c" => Val::Module(ModRef::StdC),
+                "c" => {
+                    self.refers_to_module(self.ctx.module, member.span, ModRef::StdC);
+                    Val::Module(ModRef::StdC)
+                }
                 _ => match self.modules.iter().position(|m| m.name == format!("std.{name}")) {
-                    Some(i) => Val::Module(ModRef::Known(i)),
+                    Some(i) => {
+                        self.refers_to_module(self.ctx.module, member.span, ModRef::Known(i));
+                        Val::Module(ModRef::Known(i))
+                    }
                     None => {
                         if !matches!(name, "arch" | "io" | "reflect" | "target") {
                             self.diags.push(Diagnostic::undeclared(member.span, format!("std has no module {name}")));
@@ -936,7 +955,10 @@ impl Checker<'_> {
                     return Val::Type(t);
                 }
                 match self.std_c().and_then(|m| self.items[m].get(name)).copied() {
-                    Some(Item::Decl(id)) if self.decls[id].decl.qualifiers.public => self.val_of_item(Item::Decl(id)),
+                    Some(Item::Decl(id)) if self.decls[id].decl.qualifiers.public => {
+                        self.refers_to_item(member.span, Item::Decl(id));
+                        self.val_of_item(Item::Decl(id))
+                    }
                     _ => {
                         self.error(member.span, format!("std.c has no declaration {name}"));
                         Val::Unknown
@@ -952,6 +974,7 @@ impl Checker<'_> {
                         let module = self.module_name(m).to_string();
                         self.error(member.span, format!("{name} is private to {module}"));
                     }
+                    self.refers_to_item(member.span, item);
                     self.val_of_item(item)
                 }
                 None => {
@@ -973,6 +996,9 @@ impl Checker<'_> {
     /// `T.name`: a member, a function or a constant of a type.
     fn type_member(&mut self, t: &Ty, member: &ast::Ident, calling: bool) -> Val {
         let name = member.name.as_str();
+        if let Some(name) = ["from", "truncate"].into_iter().find(|n| *n == name) {
+            self.refers_to_conversions(member.span, t, name);
+        }
         match name {
             "from" => return Val::Builtin(Builtin::From(t.clone())),
             "truncate" => return Val::Builtin(Builtin::Truncate(t.clone())),
@@ -981,6 +1007,7 @@ impl Checker<'_> {
         }
         let Ty::Named(id) = t else {
             if let Some((id, decl)) = self.function_of_builtin(t, name) {
+                self.refers_to_any(member.span, &[decl]);
                 if !self.decls[decl].decl.qualifiers.builtin {
                     return self.function_val(vec![decl], Some(id), false);
                 }
@@ -1003,6 +1030,7 @@ impl Checker<'_> {
         let kind = self.types[id].kind;
         let members = self.members(id);
         if let Some(m) = members.iter().find(|m| m.name.as_deref() == Some(name)) {
+            self.refers_to_member(member.span, id, name);
             return match kind {
                 TypeKind::Union if m.ty != Ty::Void => {
                     Val::Builtin(Builtin::UnionMember { union: id, payload: m.ty.clone() })
@@ -1021,6 +1049,7 @@ impl Checker<'_> {
                 self.error(member.span, message);
                 vec![decl]
             });
+            self.refers_to_any(member.span, &usable);
             return match &self.decls[decl].decl.kind {
                 DeclKind::Function { .. } => self.function_val(usable, Some(id), false),
                 _ => {
@@ -1063,6 +1092,7 @@ impl Checker<'_> {
                 let kind = self.types[id].kind;
                 let members = self.members(id);
                 if let Some(m) = members.iter().find(|m| m.name.as_deref() == Some(name)) {
+                    self.refers_to_member(member.span, id, name);
                     if kind == TypeKind::Union {
                         self.error(member.span, "a union payload is read through match");
                         return Val::Unknown;
@@ -1094,6 +1124,7 @@ impl Checker<'_> {
                         self.error(member.span, message);
                         receiving
                     });
+                    self.refers_to_any(member.span, &usable);
                     return self.function_val(usable, Some(id), true);
                 }
                 if kind == TypeKind::Opaque || self.types[id].elided {
@@ -1112,9 +1143,13 @@ impl Checker<'_> {
             t if t.is_unknown() || matches!(t, Ty::Param(_) | Ty::Type) => Val::Unknown,
             t => {
                 if let Some(ty) = self.field_of_builtin(t, name) {
+                    if let Some(id) = self.declared_type(t) {
+                        self.refers_to_member(member.span, id, name);
+                    }
                     return Val::Value(Value { ty, place: Some(false) });
                 }
                 if let Some((id, decl)) = self.function_of_builtin(t, name) {
+                    self.refers_to_any(member.span, &[decl]);
                     if !self.receives(decl, id, t) {
                         let shown = self.show(t);
                         self.error(
@@ -1173,7 +1208,9 @@ impl Checker<'_> {
             }
             return Val::Value(Value::of(Ty::Void));
         }
-        match self.callee(callee, args, e.span) {
+        let called = self.callee(callee, args, e.span);
+        self.refers_to_callee(callee, &called);
+        match called {
             Val::Func { decl, instance, receiver } => self.call_function(e, decl, instance, receiver, args),
             Val::Generic(decl) => {
                 let values: Vec<Const> = args.iter().map(|a| self.comptime_argument(a)).collect();
@@ -1585,6 +1622,9 @@ impl Checker<'_> {
                             diag.message = diag.message.replace("does not fit in u8", "does not fit in char");
                         }
                     }
+                    if let ExprKind::Call(callee, _) = &e.kind {
+                        self.refers_to_conversion(callee, &target, "from", &source.ty);
+                    }
                     self.check_conversion(&target, &source.ty, arg.span);
                     self.check_reinterpretation(&target, &source.ty, &arg, e.span);
                     if let Some(errs) = self.conversion_errors(&target, &source.ty) {
@@ -1615,6 +1655,9 @@ impl Checker<'_> {
             Builtin::Truncate(target) => {
                 if let Some(arg) = one(self, "truncate") {
                     let source = self.value_of(&arg, None);
+                    if let ExprKind::Call(callee, _) = &e.kind {
+                        self.refers_to_conversion(callee, &target, "truncate", &source.ty);
+                    }
                     let other = matches!(target, Ty::Bits(_) | Ty::Bool | Ty::Char | Ty::Float { .. });
                     if other || matches!(target, Ty::Str | Ty::StringN(_)) {
                         let shown = self.show(&target);
@@ -2423,6 +2466,7 @@ impl Checker<'_> {
                 continue;
             };
             let name = &entry.field.name;
+            self.refers_to_member(entry.field.span, id, name);
             if let Some((previous, previous_name)) = &last
                 && position < *previous
             {

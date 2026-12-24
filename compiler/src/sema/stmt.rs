@@ -43,6 +43,7 @@ impl Checker<'_> {
 
     /// Declares a local, rejecting a name that is already visible.
     pub fn declare_local(&mut self, name: &ast::Ident, ty: Ty, mutable: bool, value: Option<Const>) {
+        self.refers(name.span, (self.ctx.module, name.span));
         let n = name.name.as_str();
         if self.lookup_binding(n).is_some() {
             self.error(name.span, format!("{n} is already declared"));
@@ -785,6 +786,7 @@ impl Checker<'_> {
             Const::List(items) => (*items).clone(),
             _ => return false,
         };
+        self.declares_loop(f);
         for (i, element) in elements.into_iter().enumerate() {
             self.ctx.scopes.push(HashMap::new());
             if let Some((ty, name)) = &f.index {

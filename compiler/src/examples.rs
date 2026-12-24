@@ -6,9 +6,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::diag::Diagnostic;
+use crate::names::Names;
 use crate::parser::{Mode, parse};
 use crate::sema::ty::Const;
-use crate::sema::{Evaluated, ModuleInput, check_program, int_value};
+use crate::sema::{Evaluated, ModuleInput, check_example, int_value};
 use crate::source::Source;
 
 /// What an example says about a line.
@@ -36,6 +37,8 @@ pub struct Report {
     /// The values the example states in comments, with what the compiler
     /// computed, when it could.
     pub values: Vec<ValueCheck>,
+    /// What its names refer to.
+    pub names: Names,
 }
 
 impl Report {
@@ -188,7 +191,8 @@ fn module_name(marker: &str) -> String {
 /// Compiles an example as far as the compiler goes, and returns its
 /// diagnostics. A module example may hold several programs: a module whose
 /// name repeats, such as `// main.jack, another version`, starts a new one.
-pub fn diagnose(source: &Source) -> (Vec<Diagnostic>, Vec<Evaluated>) {
+pub fn diagnose(source: &Source) -> (Vec<Diagnostic>, Vec<Evaluated>, Names) {
+    let mut names = Names::default();
     let mut diags = Vec::new();
     let mut evaluated = Vec::new();
     let mut programs: Vec<Vec<ModuleInput>> = Vec::new();
@@ -212,16 +216,18 @@ pub fn diagnose(source: &Source) -> (Vec<Diagnostic>, Vec<Evaluated>) {
         }
     }
     for program in programs {
-        evaluated.extend(check_program(program, &mut diags));
+        let (values, found) = check_example(program, Some(source), &mut diags);
+        evaluated.extend(values);
+        names.merge(found);
     }
-    (diags, evaluated)
+    (diags, evaluated, names)
 }
 
 /// Checks an example: every diagnostic must fall on a marked line, and each
 /// required line is either covered or pending.
 pub fn check(source: Source) -> Report {
     let marks = marked_lines(&source);
-    let (diags, evaluated) = diagnose(&source);
+    let (diags, evaluated, names) = diagnose(&source);
     let mut covered = std::collections::BTreeSet::new();
     let mut unexpected = Vec::new();
     let mut undeclared = Vec::new();
@@ -251,7 +257,7 @@ pub fn check(source: Source) -> Report {
         let computed = evaluated.iter().find(|e| source.line_of(e.span.start) == line).map(|e| e.value.clone());
         values.push(ValueCheck { line, stated, computed });
     }
-    Report { source, unexpected, pending, covered: covered_lines, undeclared, reported, values }
+    Report { source, unexpected, pending, covered: covered_lines, undeclared, reported, values, names }
 }
 
 /// Reads and checks one example; its name is relative to `root`.

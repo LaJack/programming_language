@@ -60,6 +60,20 @@ impl Source {
         (line - 1, String::from_utf8_lossy(before).encode_utf16().count())
     }
 
+    /// The byte offset of a place as editors count: the end of the line when it
+    /// is past it.
+    pub fn offset(&self, (line, character): (usize, usize)) -> usize {
+        let Some(&start) = self.line_starts.get(line) else { return self.text.len() };
+        let mut units = 0;
+        for (i, c) in self.line_text(line + 1).char_indices() {
+            if units >= character {
+                return start + i;
+            }
+            units += c.len_utf16();
+        }
+        start + self.line_text(line + 1).len()
+    }
+
     /// The lines a span covers, 1-based and inclusive.
     pub fn lines_of(&self, span: Span) -> (usize, usize) {
         let last = if span.end > span.start { span.end - 1 } else { span.start };

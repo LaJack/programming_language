@@ -147,7 +147,12 @@ pub fn read_with(
             path: f.path.clone(),
             text: if i == file { text.clone() } else { f.text.clone() },
         });
-        let tried = Unit { path: unit.path.clone(), files: files.collect(), setup: unit.setup.clone() };
+        let tried = Unit {
+            path: unit.path.clone(),
+            files: files.collect(),
+            setup: unit.setup.clone(),
+            with: unit.with.clone(),
+        };
         if let Some(names) = tried.read().0.filter(&done) {
             return Some(names);
         }

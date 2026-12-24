@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use jackc::build::{files_to_c, sources};
 use jackc::project::Flags;
-use jackc::rename::{Edits, Unit, apply, rename};
+use jackc::rename::{Change, Edits, Unit, apply, relocate, rename};
 use jackc::sema::SourceFile;
 use jackc::sema::ty;
 
@@ -18,11 +18,11 @@ fn unit(dir: &Path) -> Unit {
     let flags = Flags::near(dir).unwrap().unwrap_or_default();
     let mut files = sources(dir).unwrap();
     files.extend(flags.modules().unwrap());
-    Unit { path: dir.to_path_buf(), files, setup: Some(flags.setup) }
+    Unit { path: dir.to_path_buf(), files, setup: Some(flags.setup), with: flags.with }
 }
 
-fn with(files: &[SourceFile], edits: &Edits, name: &str) -> Vec<SourceFile> {
-    let text = |f: &SourceFile| edits.get(&f.path).map_or(f.text.clone(), |e| apply(&f.text, e, name));
+fn with(files: &[SourceFile], edits: &Edits) -> Vec<SourceFile> {
+    let text = |f: &SourceFile| edits.get(&f.path).map_or(f.text.clone(), |e| apply(&f.text, e));
     files.iter().map(|f| SourceFile { name: f.name.clone(), path: f.path.clone(), text: text(f) }).collect()
 }
 
@@ -51,8 +51,8 @@ fn declarations(dir: &Path, every: usize) -> (usize, Vec<String>) {
             let new = format!("{first}{}", "z".repeat(old.len().max(2) - 1));
             match rename(&units, &file.path, *start, &new) {
                 Err(message) => refused.push(format!("{old}: {message}")),
-                Ok((edits, _)) => {
-                    let after = c(&with(&units[0].files, &edits, &new));
+                Ok(Change { edits, .. }) => {
+                    let after = c(&with(&units[0].files, &edits));
                     let after = after.unwrap_or_else(|e| panic!("{}: {old}: {e:?}", dir.display()));
                     // One of several functions leaves the others their numbers.
                     let same = after.replace(&new, old) == before || dir.ends_with("overloading");
@@ -109,13 +109,13 @@ fn change(programs: &[&[(&str, &str)]], new: &str) -> Result<Vec<String>, String
             let name = Path::new(path).file_stem().unwrap().to_string_lossy().into_owned();
             own.push(SourceFile { name, path: path.to_string(), text: text.replacen('|', "", 1) });
         }
-        units.push(Unit { path: format!("/{i}").into(), files: own, setup: Some(ty::HOST.into()) });
+        units.push(Unit { path: format!("/{i}").into(), files: own, setup: Some(ty::HOST.into()), with: Vec::new() });
     }
     let (path, at) = asked.unwrap();
-    let (edits, _) = rename(&units, &path, at, new)?;
+    let edits = rename(&units, &path, at, new)?.edits;
     let mut changed: Vec<(String, String)> = units
         .iter()
-        .flat_map(|u| with(&u.files, &edits, new))
+        .flat_map(|u| with(&u.files, &edits))
         .filter(|f| edits.contains_key(&f.path))
         .map(|f| (f.path, f.text))
         .collect();
@@ -210,4 +210,126 @@ fn several_programs() {
         "{message}"
     );
     assert_eq!(change(&[&first], "light").unwrap().len(), 2);
+}
+
+/// Moves files of a program: gives its files after, or why not.
+fn moving(files: &[(&str, &str)], with: &[&str], moves: &[(&str, &str)]) -> Result<Vec<(String, String)>, String> {
+    let files = files.iter().map(|(name, text)| {
+        let path = if name.contains('/') { format!("/{name}") } else { format!("/p/{name}") };
+        let module = path.trim_start_matches("/p/").trim_start_matches("/lib/").trim_end_matches(".jack");
+        SourceFile { name: module.replace('/', "."), path: path.clone(), text: text.to_string() }
+    });
+    let with = with.iter().map(PathBuf::from).collect();
+    let unit = Unit { path: "/p".into(), files: files.collect(), setup: Some(ty::HOST.into()), with };
+    let moves: Vec<_> = moves.iter().map(|(a, b)| (PathBuf::from(a), PathBuf::from(b))).collect();
+    let edits = relocate(std::slice::from_ref(&unit), &moves)?;
+    Ok(unit.changed(&edits, &moves).files.into_iter().map(|f| (f.name, f.text)).collect())
+}
+
+const UART: &str = "public void send(u8 x) { u8 y = x; }\n";
+
+#[test]
+fn modules() {
+    let program = |text: &str| format!("{text}\nnever main() {{ loop {{ }} }}\n");
+    // From its import, or from a use: the import, the uses, and nothing else.
+    let main = "import uart;\n// uart\nvoid f() { u8 uart_x = 1; uart.send(uart_x); }";
+    for asked in [main.replacen("uart", "ua|rt", 1), main.replace(" uart.", " |uart.")] {
+        let changed = change(&[&[("/p/main.jack", &program(&asked)), ("/p/uart.jack", UART)]], "serial").unwrap();
+        let expected = "import serial;\n// uart\nvoid f() { u8 uart_x = 1; serial.send(uart_x); }";
+        assert_eq!(changed, [program(expected)]);
+    }
+    // What `as` gives is this file's own: the module keeps its name.
+    let main = "import uart as |port;\nvoid f() { port.send(1); }";
+    let files = |main: &str| change(&[&[("/p/main.jack", &program(main)), ("/p/uart.jack", UART)]], "tx");
+    let expected = [program("import uart as tx;\nvoid f() { tx.send(1); }")];
+    assert_eq!(files(main).unwrap(), expected);
+    assert_eq!(files("import uart as port;\nvoid f() { po|rt.send(1); }").unwrap(), expected);
+    let expected = [program("import tx as port;\nvoid f() { port.send(1); }")];
+    assert_eq!(files("import ua|rt as port;\nvoid f() { port.send(1); }").unwrap(), expected);
+    let std = files("import std.math as |m;\nimport uart;\nvoid f() { u32 a = m.min(1, 2); }").unwrap();
+    assert_eq!(std, [program("import std.math as tx;\nimport uart;\nvoid f() { u32 a = tx.min(1, 2); }")]);
+    // Refused.
+    let refused = |main: &str| files(main).unwrap_err();
+    let clash = "import ua|rt;\nu8 tx = 1;\nvoid f() { uart.send(tx); }";
+    assert!(refused(clash).contains("already declared"), "{}", refused(clash));
+    let hidden = "import ua|rt;\nvoid f(u8 tx) { uart.send(tx); }";
+    assert!(!refused(hidden).is_empty());
+    assert!(refused("import std.ma|th;").contains("standard library"));
+    assert!(refused("import std.math;\nvoid f() { u32 a = ma|th.min(1, 2); }").contains("standard library"));
+    assert!(refused("import no|ne;").contains("no module `none`"));
+    let untaken = "import ua|rt;\ncomptime if (@usize.size == 1) { void g() { uart.send(1); } }";
+    assert!(refused(untaken).contains("does not know"), "{}", refused(untaken));
+    let named =
+        |new| change(&[&[("/p/main.jack", &program("import ua|rt;")), ("/p/uart.jack", UART), ("/p/b.jack", "")]], new);
+    assert!(named("b").unwrap_err().contains("a module b already"));
+    assert!(named("std").unwrap_err().contains("standard library"));
+    assert!(named("main").unwrap_err().contains("where a program starts"));
+    assert!(named("if").unwrap_err().contains("is not a name"));
+}
+
+#[test]
+fn moved_files() {
+    let end = "\nnever main() { loop { } }\n";
+    let main =
+        format!("import drivers.uart;\nimport drivers.uart.fast as f;\nvoid g() {{ uart.send(1); f.send(2); }}{end}");
+    let files = [("main.jack", &*main), ("p/drivers/uart.jack", UART), ("p/drivers/uart/fast.jack", UART)];
+    let text = |moves: &[(&str, &str)]| moving(&files, &[], moves).map(|f| f[0].1.replace(end, ""));
+    // The file alone: a directory of the same name has nothing to do with it.
+    assert_eq!(
+        text(&[("/p/drivers/uart.jack", "/p/drivers/serial.jack")]).unwrap(),
+        "import drivers.serial;\nimport drivers.uart.fast as f;\nvoid g() { serial.send(1); f.send(2); }"
+    );
+    // A directory, and both at once.
+    assert_eq!(
+        text(&[("/p/drivers", "/p/bus")]).unwrap(),
+        "import bus.uart;\nimport bus.uart.fast as f;\nvoid g() { uart.send(1); f.send(2); }"
+    );
+    assert_eq!(
+        text(&[("/p/drivers/uart.jack", "/p/uart.jack"), ("/p/drivers/uart", "/p/drivers/quick")]).unwrap(),
+        "import uart;\nimport drivers.quick.fast as f;\nvoid g() { uart.send(1); f.send(2); }"
+    );
+    let refused = |moves: &[(&str, &str)]| text(moves).unwrap_err();
+    assert!(refused(&[("/p/drivers/uart.jack", "/q/uart.jack")]).contains("would not be in /p any more"));
+    assert!(refused(&[("/p/drivers/uart.jack", "/p/drivers/my-uart.jack")]).contains("`my-uart` cannot name"));
+    assert!(refused(&[("/p/main.jack", "/p/start.jack")]).contains("because it has a main.jack"));
+    // The whole program changes nothing in it.
+    assert_eq!(text(&[("/p", "/q")]).unwrap(), main.replace(end, ""));
+    // A file that jack.flags names has its own name anywhere; those of a
+    // directory count from it.
+    let main = format!("import board;\nvoid g() {{ board.send(1); }}{end}");
+    let files = [("main.jack", &*main), ("lib/board.jack", UART)];
+    let moves = [("/lib/board.jack", "/lib/sub/host.jack")];
+    let alone = moving(&files, &["/lib/board.jack"], &moves).unwrap();
+    assert!(alone[1].0 == "host" && alone[0].1.starts_with("import host;"), "{alone:?}");
+    let within = moving(&files, &["/lib"], &moves).unwrap();
+    assert!(within[1].0 == "sub.host" && within[0].1.starts_with("import sub.host;"), "{within:?}");
+}
+
+/// Every module of the programs, but the roots: the C is the same but for its
+/// name.
+#[test]
+fn every_module() {
+    let entries = ["examples", "examples/guide", "tests/programs", "tests/qemu"]
+        .into_iter()
+        .flat_map(|dir| std::fs::read_dir(root().join(dir)).unwrap().flatten());
+    let dirs = entries.map(|e| e.path()).filter(|p| p.join("main.jack").is_file());
+    let mut renamed = 0;
+    for unit in dirs.map(|dir| unit(&dir)) {
+        let setup = unit.setup.clone().unwrap();
+        let c = |files: &[SourceFile]| files_to_c(files, setup.clone()).map(|g| g.c);
+        let before = c(&unit.files).unwrap();
+        for file in unit.files.iter().filter(|f| f.name != "main") {
+            let new = "q".repeat(file.name.len());
+            let moves = [(PathBuf::from(&file.path), Path::new(&file.path).with_file_name(format!("{new}.jack")))];
+            let edits = relocate(std::slice::from_ref(&unit), &moves).unwrap_or_else(|e| panic!("{}: {e}", file.path));
+            let after = c(&unit.changed(&edits, &moves).files).unwrap_or_else(|e| panic!("{}: {e:?}", file.path));
+            // Text of the program can have the name, which stays.
+            let plain = |c: &str| c.replace(&new, "?").replace(&file.name, "?");
+            let (after, before) = (plain(&after), plain(&before));
+            let other = after.lines().zip(before.lines()).find(|(a, b)| a != b);
+            assert!(other.is_none() && after.len() == before.len(), "{}: {other:?}", file.path);
+            renamed += 1;
+        }
+    }
+    assert!(renamed > 40, "{renamed}");
 }

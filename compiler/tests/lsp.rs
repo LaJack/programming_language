@@ -53,7 +53,10 @@ impl Editor {
         let input = child.stdin.take().unwrap();
         let mut editor = Editor { child, input, messages, shown: BTreeMap::new(), version: 0 };
         let folder = object([("uri", text(uri(folder))), ("name", text("test"))]);
-        editor.request("initialize", object([("workspaceFolders", Json::List(vec![folder]))]));
+        let operations = object([("resourceOperations", Json::List(vec![text("rename")]))]);
+        let capabilities = object([("workspace", object([("workspaceEdit", operations)]))]);
+        let params = [("workspaceFolders", Json::List(vec![folder])), ("capabilities", capabilities)];
+        editor.request("initialize", object(params));
         let answer = editor.messages.recv_timeout(Duration::from_secs(5)).unwrap();
         assert_eq!(answer.get("result").get("capabilities").get("textDocumentSync"), &number(1));
         editor.notify("initialized", object([]));
@@ -428,4 +431,98 @@ fn flags_and_unknown_messages() {
     assert_eq!(editor.settle(), NOTHING);
     editor.stop();
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The name of a module is that of its file: either changes the other, and the
+/// jack.flags that has its path.
+#[test]
+fn modules() {
+    let dir = std::env::temp_dir().join(format!("jackc-modules-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    std::fs::create_dir_all(dir.join("boards/one")).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let content = "import board;\nimport led;\nnever main() { board.on(); led.on(); loop { } }\n";
+    let flags = "# the board\n--with ../boards/one # é\n--with ../led.jack\n";
+    let files = [
+        ("app/main.jack", content),
+        ("app/jack.flags", flags),
+        ("boards/one/board.jack", "public void on() { }\n"),
+        ("led.jack", "public void on() { }\n"),
+        ("spare.jack", "import board;\n"),
+    ];
+    for (path, content) in files {
+        std::fs::write(dir.join(path), content).unwrap();
+    }
+    let main = dir.join("app/main.jack");
+    let mut editor = Editor::start(&dir);
+    editor.open(&main, content);
+    // Each edit as `file:line:character-character text`.
+    let shown = |uri: &Json, edits: &Json| {
+        let file = uri.as_str().unwrap().rsplit('/').next().unwrap().to_string();
+        let edit = |e: &Json| {
+            let (start, end) = (e.get("range").get("start"), e.get("range").get("end"));
+            let (line, from, to) = (start.get("line"), start.get("character"), end.get("character"));
+            format!("{file}:{line}:{from}-{to} {}", e.get("newText").as_str().unwrap())
+        };
+        edits.as_list().iter().map(edit).collect::<Vec<_>>()
+    };
+    let at = place(content, "import ", "led");
+    let mut rename = |name: &str| {
+        let position = object([("line", number(at.0)), ("character", number(at.1))]);
+        let document = object([("uri", text(uri(&main)))]);
+        let params = [("textDocument", document), ("position", position), ("newName", text(name))];
+        editor.request("textDocument/rename", object(params));
+        loop {
+            let answer = editor.messages.recv_timeout(Duration::from_secs(20)).unwrap();
+            if answer.get("id") == &number(1) {
+                return answer;
+            }
+        }
+    };
+    let answer = rename("lamp");
+    let [first, second, last] = answer.get("result").get("documentChanges").as_list() else { panic!("{answer}") };
+    let edits = |c: &Json| shown(c.get("textDocument").get("uri"), c.get("edits"));
+    assert_eq!(edits(first), ["jack.flags:2:7-18 ../lamp.jack"]);
+    assert_eq!(edits(second), ["main.jack:1:7-10 lamp", "main.jack:2:27-30 lamp"]);
+    assert_eq!(last.get("kind").as_str(), Some("rename"));
+    assert_eq!(last.get("newUri").as_str(), Some(&*uri(&dir.join("lamp.jack"))));
+    let answer = rename("board");
+    assert!(answer.get("error").get("message").as_str().unwrap().contains("a module board already"), "{answer}");
+    // Files and directories that the editor is about to move.
+    let mut moving = |from: &str, to: &str| {
+        let file = object([("oldUri", text(uri(&dir.join(from)))), ("newUri", text(uri(&dir.join(to))))]);
+        editor.request("workspace/willRenameFiles", object([("files", Json::List(vec![file]))]));
+        let mut warning = None;
+        loop {
+            let message = editor.messages.recv_timeout(Duration::from_secs(20)).unwrap();
+            if message.get("method").as_str() == Some("window/showMessage") {
+                warning = message.get("params").get("message").as_str().map(String::from);
+            } else if message.get("id") == &number(1) {
+                let changes = match message.get("result").get("changes") {
+                    Json::Object(changes) => changes.clone(),
+                    _ => Vec::new(),
+                };
+                return (changes.iter().flat_map(|(uri, edits)| shown(&text(uri), edits)).collect::<Vec<_>>(), warning);
+            }
+        }
+    };
+    let expected = ["jack.flags:1:7-20 ../boards/two"].map(String::from).to_vec();
+    assert_eq!(moving("boards/one", "boards/two"), (expected, None));
+    let expected = ["main.jack:0:7-12 panel", "main.jack:2:15-20 panel"].map(String::from).to_vec();
+    let (edits, warning) = moving("boards/one/board.jack", "boards/one/panel.jack");
+    assert_eq!(edits, expected);
+    assert!(warning.as_ref().is_some_and(|w| w.ends_with("not changed: spare.jack:1")), "{warning:?}");
+    let expected =
+        ["jack.flags:1:7-20 ../../boards/one", "jack.flags:2:7-18 ../../led.jack"].map(String::from).to_vec();
+    assert_eq!(moving("app", "apps/first"), (expected, None));
+    assert_eq!(moving("notes.txt", "other.txt"), (Vec::new(), None));
+    let (none, warning) = moving("led.jack", "my-led.jack");
+    assert!(none.is_empty() && warning.unwrap().contains("the imports are not changed: `my-led` cannot name"));
+    editor.stop();
+    for (path, _) in files {
+        std::fs::remove_file(dir.join(path)).unwrap();
+    }
+    for path in ["boards/one", "boards", "app", ""] {
+        std::fs::remove_dir(dir.join(path)).unwrap();
+    }
 }

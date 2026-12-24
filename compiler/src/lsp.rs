@@ -18,8 +18,8 @@ use crate::examples;
 use crate::json::{Json, number, object, text};
 use crate::names::{Names, Proposal, Signature, Symbol, Target, identifiers, outline};
 use crate::parser::{Mode, parse};
-use crate::project::{Flags, program_of};
-use crate::rename::{self, Place, Unit};
+use crate::project::{Flags, Move, moved_flags, moved_path, program_of};
+use crate::rename::{self, Change, Edits, Place, Unit};
 use crate::sema::{Located, SourceFile, examine, is_library};
 use crate::signature::called;
 use crate::source::{Source, Span};
@@ -87,6 +87,8 @@ struct Server<W> {
     names: BTreeMap<PathBuf, Names>,
     /// The open files to check once nothing is typed.
     changed: Vec<PathBuf>,
+    /// Whether the editor can rename a file when the server asks.
+    moves_files: bool,
     stopping: bool,
 }
 
@@ -100,6 +102,7 @@ impl<W: Write> Server<W> {
             shown: HashMap::new(),
             names: BTreeMap::new(),
             changed: Vec::new(),
+            moves_files: false,
             stopping: false,
         }
     }
@@ -147,6 +150,15 @@ impl<W: Write> Server<W> {
                 self.folders =
                     folders.chain([params.get("rootUri")]).filter_map(|uri| path_of_uri(uri.as_str()?)).collect();
                 self.folders.dedup();
+                let operations =
+                    params.get("capabilities").get("workspace").get("workspaceEdit").get("resourceOperations");
+                self.moves_files = operations.as_list().iter().any(|o| o.as_str() == Some("rename"));
+                let of = |glob: &str, kind: &str| {
+                    let pattern = object([("glob", text(glob)), ("matches", text(kind))]);
+                    object([("scheme", text("file")), ("pattern", pattern)])
+                };
+                let filters = Json::List(vec![of("**/*.jack", "file"), of("**", "folder")]);
+                let files = object([("willRename", object([("filters", filters)]))]);
                 // The whole text comes with each change.
                 let capabilities = object([
                     ("textDocumentSync", number(1)),
@@ -157,6 +169,7 @@ impl<W: Write> Server<W> {
                     ("signatureHelpProvider", object([("triggerCharacters", Json::List(vec![text("("), text(",")]))])),
                     ("completionProvider", object([("triggerCharacters", Json::List(vec![text("."), text("@")]))])),
                     ("renameProvider", object([("prepareProvider", Json::Bool(true))])),
+                    ("workspace", object([("fileOperations", files)])),
                 ]);
                 let version = object([("name", text("jackc")), ("version", text(env!("CARGO_PKG_VERSION")))]);
                 result = Some(object([("capabilities", capabilities), ("serverInfo", version)]));
@@ -228,6 +241,21 @@ impl<W: Write> Server<W> {
                         Ok(answer) => result = Some(answer),
                         Err(message) => refused = Some(message),
                     }
+                }
+            }
+            // The editor renames files in any case: it is told when what uses
+            // them stays as it was.
+            "workspace/willRenameFiles" => {
+                let path = |f: &Json, key: &str| path_of_uri(f.get(key).as_str()?);
+                let files = params.get("files").as_list().iter();
+                let moves: Vec<Move> = files.filter_map(|f| Some((path(f, "oldUri")?, path(f, "newUri")?))).collect();
+                let mut said = Vec::new();
+                match guarded(|| self.moving(&moves, &mut said)) {
+                    Ok(answer) => {
+                        result = Some(answer);
+                        said.into_iter().for_each(|message| self.warn(message));
+                    }
+                    Err(message) => self.warn(format!("the imports are not changed: {message}")),
                 }
             }
             "textDocument/documentSymbol" => {
@@ -410,7 +438,11 @@ impl<W: Write> Server<W> {
             && let Some(content) = self.text_of(file)
         {
             let source = SourceFile { name: "main".into(), path: file.display().to_string(), text: content };
-            return (vec![Unit { path: file.to_path_buf(), files: vec![source], setup: None }], Vec::new(), wrong);
+            return (
+                vec![Unit { path: file.to_path_buf(), files: vec![source], setup: None, with: Vec::new() }],
+                Vec::new(),
+                wrong,
+            );
         }
         let (mut dirs, mut loose, whole) = self.walk();
         if !whole {
@@ -422,8 +454,8 @@ impl<W: Write> Server<W> {
         let mut units = Vec::new();
         for dir in dirs {
             let flags = Flags::near(&dir).map(Option::unwrap_or_default);
-            match flags.and_then(|flags| Ok((self.files_of(&dir, &flags)?, flags.setup))) {
-                Ok((files, setup)) => units.push(Unit { path: dir, files, setup: Some(setup) }),
+            match flags.and_then(|flags| Ok((self.files_of(&dir, &flags)?, flags))) {
+                Ok((files, flags)) => units.push(Unit { path: dir, files, setup: Some(flags.setup), with: flags.with }),
                 Err(message) => wrong.push(format!("{} cannot be read: {message}", dir.display())),
             }
         }
@@ -439,12 +471,12 @@ impl<W: Write> Server<W> {
         if flags.examples {
             let source =
                 SourceFile { name: "main".into(), path: file.display().to_string(), text: self.text_of(file)? };
-            return Some(Unit { path: file.to_path_buf(), files: vec![source], setup: None });
+            return Some(Unit { path: file.to_path_buf(), files: vec![source], setup: None, with: Vec::new() });
         }
         let known = || self.programs.iter().find(|(_, files)| files.contains(file)).map(|(program, _)| program.clone());
         let dir = program_of(file).or_else(known).or_else(|| self.user_of(file))?;
         let flags = Flags::near(&dir).ok()?.unwrap_or_default();
-        Some(Unit { files: self.files_of(&dir, &flags).ok()?, path: dir, setup: Some(flags.setup) })
+        Some(Unit { files: self.files_of(&dir, &flags).ok()?, path: dir, setup: Some(flags.setup), with: flags.with })
     }
 
     /// What the function called around a place takes.
@@ -557,42 +589,111 @@ impl<W: Write> Server<W> {
         self.renamed(file, at)?;
         let source = Source::new("", self.text_of(file).unwrap_or_default());
         let (units, loose, wrong) = self.units(file);
-        let (edits, of) = rename::rename(&units, &file.display().to_string(), source.offset(at), new)?;
+        let Change { mut edits, of, moved } =
+            rename::rename(&units, &file.display().to_string(), source.offset(at), new)?;
         // Another program could have it.
         if let Some(message) = wrong.first().filter(|_| !of.local) {
             return Err(message.clone());
         }
-        let mut changes = Vec::new();
-        for (path, places) in &edits {
-            let source = Source::new("", self.text_of(Path::new(path)).unwrap_or_default());
-            let edit = |(start, end): &(usize, usize)| {
-                object([("range", range(&source, Span::new(*start, *end))), ("newText", text(new))])
-            };
-            changes.push((uri_of_path(Path::new(path)), Json::List(places.iter().map(edit).collect())));
+        if let Some((from, to)) = &moved {
+            if !self.moves_files {
+                return Err(format!("this editor does not rename files: rename {}", self.short(from)));
+            }
+            if to.exists() {
+                return Err(format!("{} exists already", self.short(to)));
+            }
+            edits.extend(self.flags_edits(&units, &[(from.clone(), to.clone())]));
         }
-        if !of.local && !edits.is_empty() {
-            let has = |f: &PathBuf| {
-                let content = self.text_of(f).filter(|t| !is_library(t))?;
-                let (_, span) = identifiers(&content).into_iter().find(|(n, _)| *n == of.name)?;
-                let place = Source::new("", content).line_of(span.start);
-                Some(format!("{}:{place}", self.short(f)))
-            };
-            let others: Vec<String> = loose.iter().filter_map(has).collect();
-            if !others.is_empty() {
-                let message = format!(
-                    "{} is also in files that no program with a jack.flags has, which are not changed: {}",
-                    of.name,
-                    others.join(", ")
-                );
-                let params = object([("type", number(2)), ("message", text(message))]);
-                self.send(object([
-                    ("jsonrpc", text("2.0")),
-                    ("method", text("window/showMessage")),
-                    ("params", params),
-                ]));
+        if !of.local && (!edits.is_empty() || moved.is_some()) {
+            let moves: Vec<Move> = moved.iter().cloned().collect();
+            if let Some(message) = self.elsewhere(&loose, &of.name, &moves) {
+                self.warn(message);
             }
         }
-        Ok(object([("changes", Json::Object(changes))]))
+        let changes = self.changes(&edits);
+        let Some((from, to)) = moved else { return Ok(object([("changes", Json::Object(changes))])) };
+        // The texts first: they are known by their paths before the move.
+        let edit = |(uri, edits): (String, Json)| {
+            let document = object([("uri", text(uri)), ("version", Json::Null)]);
+            object([("textDocument", document), ("edits", edits)])
+        };
+        let moves = object([
+            ("kind", text("rename")),
+            ("oldUri", text(uri_of_path(&from))),
+            ("newUri", text(uri_of_path(&to))),
+        ]);
+        let all = changes.into_iter().map(edit).chain([moves]).collect();
+        Ok(object([("documentChanges", Json::List(all))]))
+    }
+
+    /// Says where files that no program has contain a name: in their imports,
+    /// for a module that moves.
+    fn elsewhere(&self, loose: &[PathBuf], name: &str, moves: &[Move]) -> Option<String> {
+        let has = |f: &PathBuf| {
+            let content = self.text_of(f).filter(|t| !is_library(t) && moved_path(f, moves).is_none())?;
+            if !moves.is_empty() && !rename::imports_one(&content, name) {
+                return None;
+            }
+            let (_, span) = identifiers(&content).into_iter().find(|(n, _)| n == name)?;
+            let place = Source::new("", content).line_of(span.start);
+            Some(format!("{}:{place}", self.short(f)))
+        };
+        let others: Vec<String> = loose.iter().filter_map(has).collect();
+        (!others.is_empty()).then(|| {
+            format!(
+                "{name} is also in files that no program with a jack.flags has, which are not changed: {}",
+                others.join(", ")
+            )
+        })
+    }
+
+    /// What to change before the editor moves files or directories: nothing
+    /// for those that no program has.
+    fn moving(&self, moves: &[Move], said: &mut Vec<String>) -> Result<Json, String> {
+        let Some((first, _)) =
+            moves.iter().find(|(from, _)| from.is_dir() || from.extension().is_some_and(|e| e == "jack"))
+        else {
+            return Ok(Json::Null);
+        };
+        let (units, loose, wrong) = self.units(first);
+        said.extend(wrong.into_iter().map(|why| format!("a program is not changed: {why}")));
+        let mut edits = rename::relocate(&units, moves)?;
+        edits.extend(self.flags_edits(&units, moves));
+        let names = moves.iter().filter_map(|(from, _)| from.file_stem()?.to_str());
+        said.extend(names.filter_map(|name| self.elsewhere(&loose, name, moves)));
+        Ok(if edits.is_empty() { Json::Null } else { object([("changes", Json::Object(self.changes(&edits)))]) })
+    }
+
+    /// The changes to the jack.flags of the programs, whose paths can be those
+    /// that move.
+    fn flags_edits(&self, units: &[Unit], moves: &[Move]) -> Edits {
+        let mut edits = Edits::new();
+        for (file, content) in units.iter().filter_map(|unit| Flags::file_near(&unit.path)) {
+            let places = moved_flags(&content, file.parent().unwrap_or(&file), moves);
+            if !places.is_empty() {
+                let places = places.into_iter().map(|(span, new)| ((span.start, span.end), new)).collect();
+                edits.insert(file.display().to_string(), places);
+            }
+        }
+        edits
+    }
+
+    /// Edits as the protocol has them, by file.
+    fn changes(&self, edits: &Edits) -> Vec<(String, Json)> {
+        let of_file = |(path, places): (&String, &rename::Places)| {
+            let path = Path::new(path);
+            let source = Source::new("", self.text_of(path).unwrap_or_default());
+            let edit = |((start, end), new): (&(usize, usize), &String)| {
+                object([("range", range(&source, Span::new(*start, *end))), ("newText", text(new))])
+            };
+            (uri_of_path(path), Json::List(places.iter().map(edit).collect()))
+        };
+        edits.iter().map(of_file).collect()
+    }
+
+    fn warn(&mut self, message: String) {
+        let params = object([("type", number(2)), ("message", text(message))]);
+        self.send(object([("jsonrpc", text("2.0")), ("method", text("window/showMessage")), ("params", params)]));
     }
 
     /// A path as the editor shows it.

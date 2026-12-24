@@ -19,7 +19,7 @@ fn unit(dir: &Path) -> Unit {
     let flags = Flags::near(dir).unwrap().unwrap_or_default();
     let mut files = sources(dir).unwrap();
     files.extend(flags.modules().unwrap());
-    Unit { path: dir.to_path_buf(), files, setup: Some(flags.setup) }
+    Unit { path: dir.to_path_buf(), files, setup: Some(flags.setup), with: flags.with }
 }
 
 /// The names proposed at `|` in the last file.
@@ -32,7 +32,7 @@ fn at(files: &[(&str, &str)]) -> Vec<String> {
         }
         SourceFile { name: name.to_string(), path, text: text.replacen('|', "", 1) }
     });
-    let unit = Unit { path: "/".into(), files: files.collect(), setup: Some(ty::HOST.into()) };
+    let unit = Unit { path: "/".into(), files: files.collect(), setup: Some(ty::HOST.into()), with: Vec::new() };
     let (path, offset) = place.unwrap();
     complete(&unit, &path, offset).into_iter().map(|(p, _)| p.name).collect()
 }

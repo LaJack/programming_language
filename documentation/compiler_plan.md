@@ -516,7 +516,12 @@ From `compiler/`:
     the compiler provides without a declaration (`panic`, `length`, `@T.size`).
     sema/provided.rs has a sentence for each: a new one needs its own, and
     tests/names.rs fails when a program uses a name that has none.
-  - Not there yet: renaming a module.
+  - 0.9.0 (2026-12-24): renaming a module, which has the name of its file: from
+    the name, or by moving a file or a directory in the explorer
+    (`workspace/willRenameFiles`). `rename::relocate` finds the imports in the
+    tokens, so in the branches that are not taken too, and proves itself like any
+    rename; `project::moved_flags` changes the paths of jack.flags.
+    tests/rename.rs renames every module of the programs and compares the C.
 - **Audit against the specification** (2026-12-21): about 150 small programs,
   one per rule, run on the host and on QEMU. The bugs it found are fixed:
   - `from` between bits and floats keeps the bits, in the program and at

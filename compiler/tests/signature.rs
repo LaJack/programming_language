@@ -18,7 +18,7 @@ fn unit(dir: &Path) -> Unit {
     let flags = Flags::near(dir).unwrap().unwrap_or_default();
     let mut files = sources(dir).unwrap();
     files.extend(flags.modules().unwrap());
-    Unit { path: dir.to_path_buf(), files, setup: Some(flags.setup) }
+    Unit { path: dir.to_path_buf(), files, setup: Some(flags.setup), with: flags.with }
 }
 
 /// The signatures at `|`, each with the parameter there between `<` and `>`; the
@@ -26,7 +26,7 @@ fn unit(dir: &Path) -> Unit {
 fn at(text: &str) -> Vec<String> {
     let offset = text.find('|').unwrap();
     let file = SourceFile { name: "main".into(), path: "/main.jack".into(), text: text.replacen('|', "", 1) };
-    let unit = Unit { path: "/".into(), files: vec![file], setup: Some(ty::HOST.into()) };
+    let unit = Unit { path: "/".into(), files: vec![file], setup: Some(ty::HOST.into()), with: Vec::new() };
     let Some(mut found) = called(&unit, "/main.jack", offset) else { return Vec::new() };
     let chosen = found.signatures.remove(found.chosen);
     found.signatures.insert(0, chosen);

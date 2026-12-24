@@ -12,6 +12,7 @@ use crate::build::{c_files, modules, target};
 use crate::link::is_object;
 use crate::sema::SourceFile;
 use crate::sema::ty::{self, Build, Setup};
+use crate::source::Span;
 use crate::token::KEYWORDS;
 
 pub const FLAGS: &str = "jack.flags";
@@ -42,14 +43,16 @@ impl Flags {
     /// The options of the nearest `jack.flags`: in this directory, or in one
     /// above. None without such a file.
     pub fn near(dir: &Path) -> Result<Option<Flags>, String> {
+        let Some((file, text)) = Flags::file_near(dir) else { return Ok(None) };
+        let above = file.parent().unwrap_or(dir);
+        Flags::parse(&text, above).map(Some).map_err(|e| format!("{}:{e}", file.display()))
+    }
+
+    /// The nearest `jack.flags`, and its text.
+    pub fn file_near(dir: &Path) -> Option<(PathBuf, String)> {
         let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-        for above in dir.ancestors() {
-            let file = above.join(FLAGS);
-            if let Ok(text) = std::fs::read_to_string(&file) {
-                return Flags::parse(&text, above).map(Some).map_err(|e| format!("{}:{e}", file.display()));
-            }
-        }
-        Ok(None)
+        let files = dir.ancestors().map(|above| above.join(FLAGS));
+        files.into_iter().find_map(|file| std::fs::read_to_string(&file).ok().map(|text| (file, text)))
     }
 
     fn parse(text: &str, dir: &Path) -> Result<Flags, String> {
@@ -190,6 +193,46 @@ fn normal(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+/// A file or a directory that gets another path: the old one, the new one.
+pub type Move = (PathBuf, PathBuf);
+
+/// The new path of what is moved, or is in a directory that is.
+pub fn moved_path(path: &Path, moves: &[Move]) -> Option<PathBuf> {
+    moves.iter().find_map(|(from, to)| {
+        let rest = path.strip_prefix(from).ok()?;
+        Some(if rest.as_os_str().is_empty() { to.clone() } else { to.join(rest) })
+    })
+}
+
+/// The paths of a jack.flags to change when files or directories move, itself
+/// among them: where they are in its text, and their new text.
+pub fn moved_flags(text: &str, dir: &Path, moves: &[Move]) -> Vec<(Span, String)> {
+    let new_dir = moved_path(dir, moves).unwrap_or_else(|| dir.to_path_buf());
+    let mut out = Vec::new();
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let at = start;
+        start += line.len();
+        let Some(value) = without_comment(line).trim().strip_prefix("--with").map(str::trim) else { continue };
+        let old = normal(&dir.join(value));
+        let new = moved_path(&old, moves).unwrap_or_else(|| old.clone());
+        let written = if Path::new(value).is_absolute() { new } else { relative(&new_dir, &new) };
+        if normal(Path::new(value)) != written && !value.is_empty() {
+            let at = at + line.find(value).unwrap_or(0);
+            out.push((Span::new(at, at + value.len()), written.display().to_string()));
+        }
+    }
+    out
+}
+
+/// A path from a directory: `../boards/host`.
+fn relative(dir: &Path, path: &Path) -> PathBuf {
+    let same = dir.components().zip(path.components()).take_while(|(a, b)| a == b).count();
+    let up = dir.components().skip(same).map(|_| std::path::Component::ParentDir);
+    let out: PathBuf = up.chain(path.components().skip(same)).collect();
+    if out.as_os_str().is_empty() { ".".into() } else { out }
 }
 
 /// The directory of the program a file belongs to: the nearest one, from the

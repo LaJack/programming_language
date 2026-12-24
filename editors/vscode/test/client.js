@@ -33,6 +33,7 @@ const vscode = {
   Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
   DiagnosticSeverity: { Error: 0 },
   Location: class { constructor(at, range) { Object.assign(this, { uri: at, range }); } },
+  CompletionItem: class { constructor(label, kind) { Object.assign(this, { label, kind }); } },
   WorkspaceEdit: class {
     constructor() { this.edits = []; }
     replace(at, range, text) { this.edits.push([at.fsPath, range.start.line, range.start.character, text]); }
@@ -49,6 +50,7 @@ const vscode = {
   ProcessExecution: class { constructor(command, args) { Object.assign(this, { command, args }); } },
   languages: {
     registerDefinitionProvider: provider('definition'),
+    registerCompletionItemProvider: provider('completion'),
     registerReferenceProvider: provider('references'),
     registerRenameProvider: provider('rename'),
     registerHoverProvider: provider('hover'),
@@ -123,6 +125,17 @@ const type = (text) => {
   // 11: a function, for the editor.
   assert.deepStrictEqual([main.name, main.kind, main.children], ['main', 11, []]);
 
+  // What is being typed counts at once, though it is not correct yet.
+  type(good.replace('loop', 'std.\n    loop'));
+  const members = await providers.completion.provideCompletionItems(document, { line: 3, character: 8 });
+  // 8: a module, for the editor.
+  assert.strictEqual(members.find((item) => item.label === 'math').kind, 8);
+  type(good.replace('x == 1', ''));
+  const names = await providers.completion.provideCompletionItems(document, { line: 2, character: 11 });
+  const local = names.find((item) => item.label === 'x');
+  assert.deepStrictEqual([local.kind, local.detail], [5, 'u32']);
+  assert(local.documentation.value.includes('u32 x = 1'), local.documentation.value);
+
   type(bad);
   await until('the error is back', () => errors().length === 1);
   await commands['jack.restart']();
@@ -141,5 +154,5 @@ const type = (text) => {
   context.subscriptions.forEach((each) => each.dispose());
   fs.unlinkSync(file);
   fs.rmdirSync(dir);
-  console.log('errors shown and cleared, definition, references, rename, hover, outline, restart, run, missing compiler: ok');
+  console.log('errors shown and cleared, definition, references, rename, completion, hover, outline, restart, run, missing compiler: ok');
 })().catch((error) => { console.error(error); process.exit(1); });

@@ -136,6 +136,17 @@ class Client {
     return edit;
   }
 
+  async completion(document, position) {
+    const items = await this.ask('textDocument/completion', at(document, position));
+    return (items || []).map(({ label, kind, detail, documentation, sortText }) => {
+      // The protocol counts the kinds from 1, and the editor from 0.
+      const item = new vscode.CompletionItem(label, kind - 1);
+      Object.assign(item, { detail, sortText });
+      if (documentation) item.documentation = new vscode.MarkdownString(documentation.value);
+      return item;
+    });
+  }
+
   async hover(document, position) {
     const hover = await this.ask('textDocument/hover', at(document, position));
     return hover ? new vscode.Hover(new vscode.MarkdownString(hover.contents.value), toRange(hover.range)) : undefined;
@@ -282,6 +293,9 @@ function activate(context) {
     vscode.languages.registerDefinitionProvider(jack, {
       provideDefinition: (document, position) => client.definition(document, position),
     }),
+    vscode.languages.registerCompletionItemProvider(jack, {
+      provideCompletionItems: (document, position) => client.completion(document, position),
+    }, '.', '@'),
     vscode.languages.registerReferenceProvider(jack, {
       provideReferences: (document, position, context) => client.references(document, position, context),
     }),

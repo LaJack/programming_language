@@ -2,6 +2,8 @@
 
 - Colours for `.jack` files.
 - The compiler's errors, underlined as you type.
+- **Completion**: what can follow a `.`, the names in scope, the members of the enum
+  that is expected, and the modules after `import`. Ctrl+Space asks for it.
 - **Go to Definition** (F12, or Ctrl and a click), also into the standard
   library: into `compiler/std` when it is in the folder that is open, or else into
   a copy that can only be read.
@@ -65,9 +67,17 @@ Comments keep the old name, and so does text, but for `x.@("name")`. A program i
 known by its `main.jack` and its `jack.flags`: when a file that no program has
 contains the name, a message says where.
 
+## What completion proposes
+
+The program is checked with each name that could be there, and those that would be
+an error are left out: what is private to another module, or a function without a
+receiver after a value. So it knows only what the compiler reads: there is nothing
+in a branch of a `comptime if` that is not taken, nor in a file that no program
+uses. It proposes the names of a module that is imported, not those of the others.
+
 ## What has no answer
 
-- What the compiler provides without a declaration, such as `panic`,
+- For a definition, what the compiler provides without a declaration, such as `panic`,
   `std.io.stdout.print` or the `length` of a slice.
 - The branches of a `comptime if` that the program does not take.
 - The insides of `std/types.jack`, which the compiler does not check again for

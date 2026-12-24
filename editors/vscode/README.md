@@ -2,6 +2,12 @@
 
 - Colours for `.jack` files.
 - The compiler's errors, underlined as you type.
+- **Go to Definition** (F12, or Ctrl and a click), also into the standard
+  library: into `compiler/std` when it is in the folder that is open, or else into
+  a copy that can only be read.
+- On hover, the declaration of a name and the comment above it, with the size of a
+  type, the offset of a field, or the value of a constant.
+- The outline of a file, also as Go to Symbol (Ctrl+Shift+O).
 - **Jack: Run Program**, also the triangle above the editor: runs the program
   of the open file in a terminal.
 
@@ -38,6 +44,17 @@ arguments lists them.
 
 A library's file is checked in a program that uses it. Without one, only its
 syntax is checked.
+
+## What has no answer
+
+- What the compiler provides without a declaration, such as `panic`,
+  `std.io.stdout.print` or the `length` of a slice.
+- The branches of a `comptime if` that the program does not take.
+- The insides of `std/types.jack`, which the compiler does not check again for
+  each program.
+
+While a file has a syntax error, the answers are those of its last version
+without one, for the names outside what changed since.
 
 ## Tests
 

@@ -150,7 +150,9 @@ $ jackc run . --option version=13 --unchecked
 === In VS Code
 
 The extension in `editors/vscode` colours Jack code, underlines the compiler's
-errors as you type, and adds a button that runs the program of the open file:
+errors as you type, and adds a button that runs the program of the open file.
+F12 goes to where a name is declared, and resting the pointer on it shows the
+declaration:
 
 [source,console]
 ----

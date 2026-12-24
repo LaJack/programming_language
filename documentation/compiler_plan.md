@@ -474,7 +474,7 @@ From `compiler/`:
     without it, "below 18" had to be `else`.
 - **VS Code** (2026-12-21): `jackc lsp` (src/lsp.rs, src/json.rs) is a language
   server that gives the errors of the programs open in an editor, with the text
-  not saved yet. It has errors only: no completion, no going to a declaration.
+  not saved yet.
   - A `jack.flags` file (src/project.rs) holds the `--with` and `--target` of
     the programs below it, for the editor and the command line. Its format is
     provisional.
@@ -487,6 +487,13 @@ From `compiler/`:
     `cargo test` does not run them: editors/vscode/test.
   - 0.3.0 (2026-12-24) colours what version 3 adds: `builtin`, operators
     declared with `operator +`, and `uint` or `float` without arguments.
+  - 0.4.0 (2026-12-24): go to definition, hover and the outline. The checker
+    records what each name refers to while it resolves it (sema/index.rs), when
+    a program is checked and not built. src/names.rs answers from that and from
+    the text, since a declaration in Jack says its whole type. tests/names.rs
+    checks that every name of the programs leads to a declaration of that name.
+  - Not there yet: completion, references, rename, labels, and what the compiler
+    provides without a declaration (`panic`, `length`).
 - **Audit against the specification** (2026-12-21): about 150 small programs,
   one per rule, run on the host and on QEMU. The bugs it found are fixed:
   - `from` between bits and floats keeps the bits, in the program and at

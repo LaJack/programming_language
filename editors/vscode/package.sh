@@ -18,7 +18,7 @@ cat > "$dir/extension.vsixmanifest" <<XML
   <Metadata>
     <Identity Language="en-US" Id="jack-lang" Version="$version" Publisher="jack-lang"/>
     <DisplayName>Jack Language</DisplayName>
-    <Description xml:space="preserve">Jack: colours, and the compiler's errors as you type.</Description>
+    <Description xml:space="preserve">Jack: colours, the compiler's errors as you type, and where names are declared.</Description>
     <Categories>Programming Languages</Categories>
     <Properties>
       <Property Id="Microsoft.VisualStudio.Code.Engine" Value="$(node -p 'require("./package.json").engines.vscode')"/>

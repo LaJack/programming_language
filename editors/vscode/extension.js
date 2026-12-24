@@ -1,6 +1,6 @@
 // The client of `jackc lsp`, the compiler's language server: it sends it the
-// Jack files open in the editor, and shows the errors it answers with. No
-// dependency: the protocol is a few messages.
+// Jack files open in the editor, shows the errors it answers with, and passes
+// it the editor's questions. No dependency: the protocol is a few messages.
 
 const cp = require('child_process');
 const fs = require('fs');
@@ -19,10 +19,14 @@ class Client {
     const command = compiler();
     const folders = vscode.workspace.workspaceFolders || [];
     this.received = Buffer.alloc(0);
+    // What waits for an answer, by the number of its request.
+    this.waiting = new Map();
+    this.requests = 2;
     const server = cp.spawn(command, ['lsp'], { cwd: folders.length ? folders[0].uri.fsPath : undefined });
     this.server = server;
     server.on('error', (error) => {
       this.server = undefined;
+      this.abandon();
       const missing = error.code === 'ENOENT';
       const message = missing
         ? `${command} is not found: install it with \`cargo install --path compiler\`, or set jack.path.`
@@ -33,6 +37,7 @@ class Client {
     server.on('exit', (code) => {
       if (this.server !== server) return;
       this.server = undefined;
+      this.abandon();
       this.diagnostics.clear();
       if (!this.stopped) {
         this.output.appendLine(`the language server stopped, with status ${code}`);
@@ -68,6 +73,7 @@ class Client {
   restart() {
     this.stop();
     this.server = undefined;
+    this.abandon();
     this.diagnostics.clear();
     this.stopped = false;
     this.start();
@@ -85,6 +91,38 @@ class Client {
     this.server.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
   }
 
+  // Asks the server; null when it cannot answer.
+  ask(method, params) {
+    if (!this.server || !this.server.stdin.writable) return Promise.resolve(null);
+    this.requests += 1;
+    const id = this.requests;
+    return new Promise((answer) => {
+      this.waiting.set(id, answer);
+      this.send({ id, method, params });
+    });
+  }
+
+  // No answer comes from a server that stopped.
+  abandon() {
+    this.waiting.forEach((answer) => answer(null));
+    this.waiting.clear();
+  }
+
+  async definition(document, position) {
+    const places = await this.ask('textDocument/definition', at(document, position));
+    return (places || []).map((place) => new vscode.Location(vscode.Uri.parse(place.uri), toRange(place.range)));
+  }
+
+  async hover(document, position) {
+    const hover = await this.ask('textDocument/hover', at(document, position));
+    return hover ? new vscode.Hover(new vscode.MarkdownString(hover.contents.value), toRange(hover.range)) : undefined;
+  }
+
+  async outline(document) {
+    const symbols = await this.ask('textDocument/documentSymbol', at(document));
+    return (symbols || []).map(toSymbol);
+  }
+
   receive(data) {
     this.received = Buffer.concat([this.received, data]);
     for (;;) {
@@ -95,21 +133,20 @@ class Client {
       if (this.received.length < from + length) return;
       const message = JSON.parse(this.received.subarray(from, from + length).toString());
       this.received = this.received.subarray(from + length);
+      if (message.method === undefined && this.waiting.has(message.id)) {
+        this.waiting.get(message.id)(message.result);
+        this.waiting.delete(message.id);
+      }
       if (message.method === 'textDocument/publishDiagnostics') this.show(message.params);
       if (message.method === 'window/logMessage') this.output.appendLine(message.params.message);
     }
   }
 
   show({ uri, diagnostics }) {
-    const position = ({ line, character }) => new vscode.Position(line, character);
     this.diagnostics.set(
       vscode.Uri.parse(uri),
       diagnostics.map(({ range, message, source }) => {
-        const shown = new vscode.Diagnostic(
-          new vscode.Range(position(range.start), position(range.end)),
-          message,
-          vscode.DiagnosticSeverity.Error,
-        );
+        const shown = new vscode.Diagnostic(toRange(range), message, vscode.DiagnosticSeverity.Error);
         shown.source = source;
         return shown;
       }),
@@ -145,6 +182,22 @@ class Client {
   touched() {
     this.send({ method: 'workspace/didChangeWatchedFiles', params: { changes: [] } });
   }
+}
+
+function at(document, position) {
+  const textDocument = { uri: document.uri.toString() };
+  return position ? { textDocument, position: { line: position.line, character: position.character } } : { textDocument };
+}
+
+function toRange({ start, end }) {
+  return new vscode.Range(new vscode.Position(start.line, start.character), new vscode.Position(end.line, end.character));
+}
+
+function toSymbol({ name, detail, kind, range, selectionRange, children }) {
+  // The protocol counts the kinds from 1, and the editor from 0.
+  const symbol = new vscode.DocumentSymbol(name, detail, kind - 1, toRange(range), toRange(selectionRange));
+  symbol.children = children.map(toSymbol);
+  return symbol;
 }
 
 function compiler() {
@@ -186,6 +239,7 @@ async function run() {
 
 function activate(context) {
   const client = new Client();
+  const jack = { language: 'jack', scheme: 'file' };
   const files = vscode.workspace.createFileSystemWatcher('**/{*.jack,jack.flags}');
   context.subscriptions.push(
     client,
@@ -198,6 +252,15 @@ function activate(context) {
     vscode.workspace.onDidCloseTextDocument((document) => client.closed(document)),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('jack')) client.restart();
+    }),
+    vscode.languages.registerDefinitionProvider(jack, {
+      provideDefinition: (document, position) => client.definition(document, position),
+    }),
+    vscode.languages.registerHoverProvider(jack, {
+      provideHover: (document, position) => client.hover(document, position),
+    }),
+    vscode.languages.registerDocumentSymbolProvider(jack, {
+      provideDocumentSymbols: (document) => client.outline(document),
     }),
     vscode.commands.registerCommand('jack.restart', () => client.restart()),
     vscode.commands.registerCommand('jack.run', run),

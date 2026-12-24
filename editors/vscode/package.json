@@ -1,8 +1,8 @@
 {
   "name": "jack-lang",
   "displayName": "Jack Language",
-  "description": "Jack: colours, and the compiler's errors as you type.",
-  "version": "0.3.0",
+  "description": "Jack: colours, the compiler's errors as you type, and where names are declared.",
+  "version": "0.4.0",
   "publisher": "jack-lang",
   "license": "MIT",
   "private": true,

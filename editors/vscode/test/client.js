@@ -21,6 +21,8 @@ const shown = new Map();
 const warnings = [];
 const tasks = [];
 const logged = [];
+const providers = {};
+const provider = (name) => (selector, given) => { providers[name] = given; return { dispose() {} }; };
 let settings = jackc;
 const on = (name) => (handler) => { handlers[name] = handler; return { dispose() {} }; };
 const uri = (at) => ({ scheme: 'file', fsPath: at, toString: () => `file://${at}` });
@@ -30,12 +32,21 @@ const vscode = {
   Range: class { constructor(start, end) { Object.assign(this, { start, end }); } },
   Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
   DiagnosticSeverity: { Error: 0 },
+  Location: class { constructor(at, range) { Object.assign(this, { uri: at, range }); } },
+  Hover: class { constructor(contents, range) { Object.assign(this, { contents, range }); } },
+  MarkdownString: class { constructor(value) { this.value = value; } },
+  DocumentSymbol: class {
+    constructor(name, detail, kind, range, at) { Object.assign(this, { name, detail, kind, range, selectionRange: at }); }
+  },
   Uri: { parse: (text) => uri(text.replace('file://', '')) },
   Task: class { constructor(...parts) { this.parts = parts; } },
   TaskScope: { Workspace: 2 },
   TaskPanelKind: { Dedicated: 2 },
   ProcessExecution: class { constructor(command, args) { Object.assign(this, { command, args }); } },
   languages: {
+    registerDefinitionProvider: provider('definition'),
+    registerHoverProvider: provider('hover'),
+    registerDocumentSymbolProvider: provider('outline'),
     createDiagnosticCollection: () => ({
       set: (at, list) => shown.set(at.fsPath, list), clear: () => shown.clear(), dispose() {},
     }),
@@ -88,6 +99,17 @@ const type = (text) => {
   type(good);
   await until('the error is gone', () => errors().length === 0);
 
+  // The x of the assertion is the one declared on the line above.
+  const x = { line: 2, character: 11 };
+  const [found] = await providers.definition.provideDefinition(document, x);
+  assert.deepStrictEqual([found.uri.fsPath, { ...found.range.start }], [file, { line: 1, character: 8 }]);
+  const hover = await providers.hover.provideHover(document, x);
+  assert(hover.contents.value.includes('u32 x = 1'), hover.contents.value);
+  assert.strictEqual(await providers.hover.provideHover(document, { line: 1, character: 0 }), undefined);
+  const [main] = await providers.outline.provideDocumentSymbols(document);
+  // 11: a function, for the editor.
+  assert.deepStrictEqual([main.name, main.kind, main.children], ['main', 11, []]);
+
   type(bad);
   await until('the error is back', () => errors().length === 1);
   await commands['jack.restart']();
@@ -102,8 +124,9 @@ const type = (text) => {
   handlers.settings({ affectsConfiguration: () => true });
   await until('a missing compiler is said', () => warnings.length === 1);
   assert(warnings[0].includes('cargo install --path compiler'));
+  assert.deepStrictEqual(await providers.definition.provideDefinition(document, x), []);
   context.subscriptions.forEach((each) => each.dispose());
   fs.unlinkSync(file);
   fs.rmdirSync(dir);
-  console.log('errors shown and cleared, restart, run, missing compiler: ok');
+  console.log('errors shown and cleared, definition, hover, outline, restart, run, missing compiler: ok');
 })().catch((error) => { console.error(error); process.exit(1); });

@@ -749,6 +749,11 @@ Then, in order:
      `v` as assigned after it. `Checker::check_condition` gives two states, where a
      condition holds and where it does not, to `if`, `while` and `if` expressions.
      Each turn of a `while` goes through its condition too, before it leaves.
+     Fifth pass (2026-12-24): when the first branch of an `if` is not of the type
+     expected, the second one is still compared with that type, not with the first.
+     `_ = [1];` passed the check only: a discarded constant generates nothing, and other
+     literals that nothing gives a type are `i64` or `f64` in C. `_ = [];` is an error.
+     Open: an element of a slice of such an array, `_ = [1, 2][..][n];`.
    - tests/programs/number_literals compares compile time and runtime.
 9. `builtin` declarations: integers first, then `bits`, `bool`, `char` and the text
    types, and floats last, which replaced `std/soft_float.jack`.

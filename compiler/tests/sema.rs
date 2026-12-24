@@ -646,6 +646,23 @@ fn branches_of_an_if() {
     ] {
         assert_eq!(snippet(&main(code)), [message], "{code}");
     }
+    // Each branch is compared with that type, not with the other one.
+    let numbers = |code: &str| snippet(&format!("void f(bool y, u32 b, u8 c, u16 h) {{ {code} }}"));
+    let widen = "expected u32, found u8: convert it with `u32.from`";
+    let narrow = |from: &str| {
+        format!(
+            "expected u8, found {from}: convert it with `u8.from`, which can fail, or keep its low bits with `u8.truncate`"
+        )
+    };
+    assert_eq!(numbers("u32 x = if (y) c else b;"), [widen]);
+    assert_eq!(numbers("u32 x = if (y) b else c;"), [widen]);
+    assert_eq!(numbers("u32 x = if (y) (if (y) c else c) else b;"), [widen]);
+    assert_eq!(numbers("u8 x = if (y) h else b;"), [narrow("u16"), narrow("u32")]);
+    assert_eq!(numbers("u8 x = if (y) h else h;"), [narrow("u16")]);
+    assert_eq!(numbers("u8 x = if (y) h else 1;"), [narrow("u16")]);
+    // Nothing gives a type to an empty array.
+    assert_eq!(numbers("_ = [];"), ["nothing gives the type of []"]);
+    assert_eq!(numbers("u8[0] a = []; in u8[] s = [];"), [""; 0]);
     // What one branch assigns is not assigned after the `if`.
     let assigns = |code: &str| {
         let put = "bool put(out u8* v) { *v = 1; return true; }";

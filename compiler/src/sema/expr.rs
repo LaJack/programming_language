@@ -571,19 +571,31 @@ impl Checker<'_> {
                 Some(t.clone())
             }
             None if is_literal_type(&a) || a == Ty::Never => None,
-            // What is around the `if` says that the type is another.
             _ => Some(a.clone()),
         };
+        let misfit = expected.filter(|t| !t.is_unknown() && target.as_ref() != Some(*t));
         // What the literals of the first one lack can come from the second.
         let found = if target.is_none() { self.diags.split_off(start) } else { Vec::new() };
         self.path.push(fails.clone());
-        let second = match &target {
-            Some(t) => self.expect(otherwise, t),
-            None => self.value_of(otherwise, None),
+        let second = match (&target, misfit) {
+            (_, Some(t)) => self.value_of(otherwise, Some(t)),
+            (Some(t), _) => self.expect(otherwise, t),
+            (None, None) => self.value_of(otherwise, None),
         };
         self.path.pop();
         let after_else = std::mem::take(&mut self.flow);
-        let ty = match (target, second.ty) {
+        let ty = match (target, second.ty.clone()) {
+            // The first one is not of the type expected. When the second one is
+            // like it, what is around the `if` says so, once.
+            (Some(a), b) if let Some(t) = misfit => {
+                if same(&a, &b) {
+                    a
+                } else {
+                    self.coerce(&first, t, then.span);
+                    self.coerce(&second, t, otherwise.span);
+                    t.clone()
+                }
+            }
             (Some(t), _) => t,
             (None, b) if is_literal_type(&a) && !is_literal_type(&b) && b != Ty::Never => {
                 self.flow = goes;
@@ -2491,6 +2503,9 @@ impl Checker<'_> {
             }
             let ty = Ty::Array(Rc::new(of), elements.len() as u64);
             return Val::Value(Value { ty, place: Some(false) });
+        }
+        if expected.is_none() && elements.is_empty() {
+            self.error(e.span, "nothing gives the type of []");
         }
         Val::Value(Value::of(expected.cloned().unwrap_or(Ty::Unknown)))
     }

@@ -312,6 +312,24 @@ fn fixed(code: &str) -> bool {
         || code.chars().all(|c| c.is_ascii_digit())
 }
 
+/// The type in memory of literals that nothing gives a type: that of a literal
+/// alone in C.
+fn literal_storage(ty: &Ty) -> Ty {
+    match ty {
+        Ty::IntLiteral => Ty::Int { signed: true, bits: 64 },
+        Ty::FloatLiteral => Ty::Float { exponent: 11, mantissa: 52 },
+        Ty::Array(of, n) => Ty::Array(literal_storage(of).into(), *n),
+        Ty::Slice(p) => Ty::Slice(super::ty::Pointer { to: literal_storage(&p.to), ..(**p).clone() }.into()),
+        other => other.clone(),
+    }
+}
+
+/// The same for arrays and slices only: a literal alone takes the type of what
+/// it meets.
+fn of_literals(ty: Ty) -> Ty {
+    if matches!(ty, Ty::Array(..) | Ty::Slice(_)) { literal_storage(&ty) } else { ty }
+}
+
 impl Checker<'_> {
     /// Generates the program's C, and for a bare-metal target its linker
     /// script; None after reporting what is not supported. The program
@@ -929,6 +947,11 @@ impl Checker<'_> {
 
     /// The type of an expression, as the checker sees it here.
     pub fn ty_of(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
+        let ty = self.quiet_type_as(e, expected);
+        if expected.is_none() { of_literals(ty) } else { ty }
+    }
+
+    fn quiet_type_as(&mut self, e: &Expr, expected: Option<&Ty>) -> Ty {
         let saved = self.diags.len();
         let flow = std::mem::take(&mut self.flow);
         let failures = self.failures.len();
@@ -938,6 +961,20 @@ impl Checker<'_> {
         self.failures.truncate(failures);
         self.receiver = None;
         ty
+    }
+
+    /// Whether a value is known here, so that finding it does nothing.
+    fn is_constant(&mut self, e: &Expr) -> bool {
+        if matches!(e.kind, ExprKind::Call(..) | ExprKind::Catch { .. } | ExprKind::Try(_)) {
+            return false;
+        }
+        let saved = self.diags.len();
+        let folded = self.eval(e, None, Mode::Fold);
+        self.diags.truncate(saved);
+        folded.is_ok_and(|tv| {
+            matches!(tv.ty, Ty::Array(..) | Ty::Slice(_) | Ty::IntLiteral | Ty::FloatLiteral)
+                && !matches!(tv.value, Const::Unknown | Const::Undefined)
+        })
     }
 
     /// What a callee or a name denotes, without reporting.
@@ -1166,8 +1203,13 @@ impl Checker<'_> {
                 self.bind_local(name, t, mutable, None, LocalKind::Local);
                 code
             }
+            // A constant does nothing.
+            StmtKind::Discard(e) if self.is_constant(e) => String::new(),
             StmtKind::Expr(e) | StmtKind::Discard(e) => {
-                let code = self.gen_expr(g, e, None)?;
+                // Nothing gives a type to literals.
+                let own = self.quiet_type_as(e, None);
+                let ty = Some(literal_storage(&own)).filter(|t| *t != own);
+                let code = self.gen_expr(g, e, ty.as_ref())?;
                 format!("{pad}(void)({code});\n")
             }
             StmtKind::Assign { target, op, value } => match self.assign_comptime(stmt, target) {
@@ -2338,6 +2380,7 @@ impl Checker<'_> {
     /// A comptime value in read-only memory, once per value; returns its
     /// address.
     fn constant(&mut self, g: &mut Gen, value: &Const, ty: &Ty, span: Span) -> R<String> {
+        let ty = &of_literals(ty.clone());
         let key = (value.clone(), ty.clone());
         if let Some(name) = g.constants.get(&key) {
             return Ok(format!("((uint8_t *){name})"));

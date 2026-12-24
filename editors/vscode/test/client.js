@@ -118,6 +118,8 @@ const type = (text) => {
   const hover = await providers.hover.provideHover(document, x);
   assert(hover.contents.value.includes('u32 x = 1'), hover.contents.value);
   assert.strictEqual(await providers.hover.provideHover(document, { line: 1, character: 0 }), undefined);
+  const provided = await providers.hover.provideHover(document, { line: 2, character: 6 });
+  assert(provided.contents.value.includes('void assert(bool condition)'), provided.contents.value);
   const uses = await providers.references.provideReferences(document, x, { includeDeclaration: false });
   assert.deepStrictEqual(uses.map((use) => use.range.start.line), [2]);
   assert.strictEqual((await providers.rename.prepareRename(document, x)).placeholder, 'x');

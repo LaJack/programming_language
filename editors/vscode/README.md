@@ -3,7 +3,8 @@
 - Colours for `.jack` files.
 - The compiler's errors, underlined as you type.
 - **Completion**: what can follow a `.`, the names in scope, the members of the enum
-  that is expected, and the modules after `import`. Ctrl+Space asks for it.
+  that is expected, the labels after `break` or `continue`, and the modules after
+  `import`. Ctrl+Space asks for it.
 - **Signature help**: what a function takes, and the errors it can fail with, as
   its arguments are typed. Ctrl+Shift+Space asks for it.
 - **Go to Definition** (F12, or Ctrl and a click), also into the standard
@@ -14,7 +15,9 @@
 - **Rename Symbol** (F2), in all of them too. It is refused, with the reason, when
   something else would change.
 - On hover, the declaration of a name and the comment above it, with the size of a
-  type, the offset of a field, or the value of a constant.
+  type, the offset of a field, or the value of a constant. What the compiler provides,
+  such as `panic`, `length` or `@T.size`, says what it is, and its value when it has
+  only one.
 - The outline of a file, also as Go to Symbol (Ctrl+Shift+O).
 - **Jack: Run Program**, also the triangle above the editor: runs the program
   of the open file in a terminal.
@@ -79,7 +82,7 @@ uses. It proposes the names of a module that is imported, not those of the other
 
 ## What has no answer
 
-- For a definition, what the compiler provides without a declaration, such as `panic`,
+- For a definition or a rename, what the compiler provides without a declaration, such as `panic`,
   `std.io.stdout.print` or the `length` of a slice.
 - The branches of a `comptime if` that the program does not take.
 - The insides of `std/types.jack`, which the compiler does not check again for

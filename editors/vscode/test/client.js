@@ -33,6 +33,10 @@ const vscode = {
   Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
   DiagnosticSeverity: { Error: 0 },
   Location: class { constructor(at, range) { Object.assign(this, { uri: at, range }); } },
+  WorkspaceEdit: class {
+    constructor() { this.edits = []; }
+    replace(at, range, text) { this.edits.push([at.fsPath, range.start.line, range.start.character, text]); }
+  },
   Hover: class { constructor(contents, range) { Object.assign(this, { contents, range }); } },
   MarkdownString: class { constructor(value) { this.value = value; } },
   DocumentSymbol: class {
@@ -45,6 +49,8 @@ const vscode = {
   ProcessExecution: class { constructor(command, args) { Object.assign(this, { command, args }); } },
   languages: {
     registerDefinitionProvider: provider('definition'),
+    registerReferenceProvider: provider('references'),
+    registerRenameProvider: provider('rename'),
     registerHoverProvider: provider('hover'),
     registerDocumentSymbolProvider: provider('outline'),
     createDiagnosticCollection: () => ({
@@ -106,6 +112,13 @@ const type = (text) => {
   const hover = await providers.hover.provideHover(document, x);
   assert(hover.contents.value.includes('u32 x = 1'), hover.contents.value);
   assert.strictEqual(await providers.hover.provideHover(document, { line: 1, character: 0 }), undefined);
+  const uses = await providers.references.provideReferences(document, x, { includeDeclaration: false });
+  assert.deepStrictEqual(uses.map((use) => use.range.start.line), [2]);
+  assert.strictEqual((await providers.rename.prepareRename(document, x)).placeholder, 'x');
+  const { edits } = await providers.rename.provideRenameEdits(document, x, 'total');
+  assert.deepStrictEqual(edits, [[file, 1, 8, 'total'], [file, 2, 11, 'total']]);
+  await assert.rejects(providers.rename.provideRenameEdits(document, x, 'if'), /is not a name/);
+  await assert.rejects(providers.rename.prepareRename(document, { line: 0, character: 7 }), /looks for main/);
   const [main] = await providers.outline.provideDocumentSymbols(document);
   // 11: a function, for the editor.
   assert.deepStrictEqual([main.name, main.kind, main.children], ['main', 11, []]);
@@ -128,5 +141,5 @@ const type = (text) => {
   context.subscriptions.forEach((each) => each.dispose());
   fs.unlinkSync(file);
   fs.rmdirSync(dir);
-  console.log('errors shown and cleared, definition, hover, outline, restart, run, missing compiler: ok');
+  console.log('errors shown and cleared, definition, references, rename, hover, outline, restart, run, missing compiler: ok');
 })().catch((error) => { console.error(error); process.exit(1); });

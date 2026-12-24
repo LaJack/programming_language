@@ -91,26 +91,49 @@ class Client {
     this.server.stdin.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
   }
 
-  // Asks the server; null when it cannot answer.
+  // Asks the server; null when it cannot answer. What it refuses is an error,
+  // with the reason, which the editor shows for a rename.
   ask(method, params) {
     if (!this.server || !this.server.stdin.writable) return Promise.resolve(null);
     this.requests += 1;
     const id = this.requests;
-    return new Promise((answer) => {
-      this.waiting.set(id, answer);
+    return new Promise((answer, refuse) => {
+      this.waiting.set(id, { answer, refuse });
       this.send({ id, method, params });
     });
   }
 
   // No answer comes from a server that stopped.
   abandon() {
-    this.waiting.forEach((answer) => answer(null));
+    this.waiting.forEach(({ answer }) => answer(null));
     this.waiting.clear();
   }
 
   async definition(document, position) {
     const places = await this.ask('textDocument/definition', at(document, position));
     return (places || []).map((place) => new vscode.Location(vscode.Uri.parse(place.uri), toRange(place.range)));
+  }
+
+  async references(document, position, { includeDeclaration }) {
+    const params = { ...at(document, position), context: { includeDeclaration } };
+    const places = await this.ask('textDocument/references', params);
+    return (places || []).map((place) => new vscode.Location(vscode.Uri.parse(place.uri), toRange(place.range)));
+  }
+
+  // The name that would change, before the editor asks for the new one.
+  async renamed(document, position) {
+    const name = await this.ask('textDocument/prepareRename', at(document, position));
+    if (!name) throw new Error('the language server is not running');
+    return { range: toRange(name.range), placeholder: name.placeholder };
+  }
+
+  async rename(document, position, newName) {
+    const answer = await this.ask('textDocument/rename', { ...at(document, position), newName });
+    const edit = new vscode.WorkspaceEdit();
+    Object.entries((answer && answer.changes) || {}).forEach(([uri, changes]) => {
+      changes.forEach(({ range, newText }) => edit.replace(vscode.Uri.parse(uri), toRange(range), newText));
+    });
+    return edit;
   }
 
   async hover(document, position) {
@@ -134,10 +157,13 @@ class Client {
       const message = JSON.parse(this.received.subarray(from, from + length).toString());
       this.received = this.received.subarray(from + length);
       if (message.method === undefined && this.waiting.has(message.id)) {
-        this.waiting.get(message.id)(message.result);
+        const { answer, refuse } = this.waiting.get(message.id);
+        if (message.error) refuse(new Error(message.error.message));
+        else answer(message.result);
         this.waiting.delete(message.id);
       }
       if (message.method === 'textDocument/publishDiagnostics') this.show(message.params);
+      if (message.method === 'window/showMessage') vscode.window.showWarningMessage(`Jack: ${message.params.message}`);
       if (message.method === 'window/logMessage') this.output.appendLine(message.params.message);
     }
   }
@@ -255,6 +281,13 @@ function activate(context) {
     }),
     vscode.languages.registerDefinitionProvider(jack, {
       provideDefinition: (document, position) => client.definition(document, position),
+    }),
+    vscode.languages.registerReferenceProvider(jack, {
+      provideReferences: (document, position, context) => client.references(document, position, context),
+    }),
+    vscode.languages.registerRenameProvider(jack, {
+      prepareRename: (document, position) => client.renamed(document, position),
+      provideRenameEdits: (document, position, name) => client.rename(document, position, name),
     }),
     vscode.languages.registerHoverProvider(jack, {
       provideHover: (document, position) => client.hover(document, position),

@@ -5,6 +5,10 @@
 - **Go to Definition** (F12, or Ctrl and a click), also into the standard
   library: into `compiler/std` when it is in the folder that is open, or else into
   a copy that can only be read.
+- **Find All References** (Shift+F12), in all the programs of the folders that are
+  open.
+- **Rename Symbol** (F2), in all of them too. It is refused, with the reason, when
+  something else would change.
 - On hover, the declaration of a name and the comment above it, with the size of a
   type, the offset of a field, or the value of a constant.
 - The outline of a file, also as Go to Symbol (Ctrl+Shift+O).
@@ -44,6 +48,22 @@ arguments lists them.
 
 A library's file is checked in a program that uses it. Without one, only its
 syntax is checked.
+
+## What a rename does
+
+The programs that have the name are checked again with the new one, before any
+file changes. Each name must refer to the same declaration as before, and there
+must be no new error. It is refused too when:
+
+- the program has an error of syntax;
+- the same name is where the compiler does not look, such as a branch of a
+  `comptime if` that is not taken;
+- something else looks for the name: `main`, the program hooks, or C, unless the
+  declaration gives the symbol, as in `extern("name")`.
+
+Comments keep the old name, and so does text, but for `x.@("name")`. A program is
+known by its `main.jack` and its `jack.flags`: when a file that no program has
+contains the name, a message says where.
 
 ## What has no answer
 

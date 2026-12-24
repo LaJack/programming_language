@@ -485,6 +485,8 @@ From `compiler/`:
     the reboot (0.1.0), which it replaces.
   - tests/lsp.rs drives the server. The extension's own tests need node, and
     `cargo test` does not run them: editors/vscode/test.
+  - 0.3.0 (2026-12-24) colours what version 3 adds: `builtin`, operators
+    declared with `operator +`, and `uint` or `float` without arguments.
 - **Audit against the specification** (2026-12-21): about 150 small programs,
   one per rule, run on the host and on QEMU. The bugs it found are fixed:
   - `from` between bits and floats keeps the bits, in the program and at

@@ -26,6 +26,13 @@ const cases = [
   ['x = 1..0x1F; y = 2.5e-3; ..18 => a', { '..': 'range', '0x1F': 'numeric', '2.5e-3': 'numeric', '=>': 'arrow' }],
   ['fn void(u8) fails E run;', { fn: 'storage.type', fails: 'modifier', E: 'name.type' }],
   ['"unclosed', { unclosed: 'string' }],
+  ['public builtin uint operator +%(uint a, uint b);', { builtin: 'storage.modifier', operator: 'storage.type.function.operator', '+%': 'entity.name.function.operator', uint: 'primitive' }],
+  ['public Q16 operator -(Q16 a) {', { operator: 'storage.type.function.operator', '-': 'entity.name.function.operator', Q16: 'name.type' }],
+  ['bool operator ==(Angle a, Angle b) {', { '==': 'entity.name.function.operator', Angle: 'name.type' }],
+  ['Word bits;', { Word: 'name.type', bits: 'source.jack' }],
+  ['bits(4) b = float.zero(false);', { bits: 'primitive', float: 'primitive', zero: 'function' }],
+  ['public i32 i32.from(Q16 x) {', { i32: 'primitive', from: 'function' }],
+  ['comptime Q16 product = half * -2.25;', { '*': 'keyword.operator', '2.25': 'numeric' }],
 ];
 
 (async () => {

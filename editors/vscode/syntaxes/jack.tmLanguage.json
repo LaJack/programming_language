@@ -10,6 +10,7 @@
         { "include": "#imports" },
         { "include": "#annotations" },
         { "include": "#declarations" },
+        { "include": "#operator_declarations" },
         { "include": "#keywords" },
         { "include": "#types" },
         { "include": "#numbers" },
@@ -90,6 +91,13 @@
         }
       ]
     },
+    "operator_declarations": {
+      "match": "\\b(operator)\\s*(==|<=|[-+*]%|[-+*/%<>]|[^\\s\\w(]+)\\s*(?=\\()",
+      "captures": {
+        "1": { "name": "storage.type.function.operator.jack" },
+        "2": { "name": "entity.name.function.operator.jack" }
+      }
+    },
     "keywords": {
       "patterns": [
         {
@@ -98,11 +106,11 @@
         },
         {
           "name": "storage.modifier.jack",
-          "match": "\\b(?:comptime|export|extern|fails|in|inout|mut|out|private|public|runtime|shared|volatile)\\b"
+          "match": "\\b(?:builtin|comptime|export|extern|fails|in|inout|mut|out|private|public|runtime|shared|volatile)\\b"
         },
         { "name": "storage.type.jack", "match": "\\b(?:enum|errors|fn|never|struct|type|union|void)\\b" },
         { "name": "constant.language.jack", "match": "\\b(?:false|true|undefined)\\b" },
-        { "name": "keyword.other.jack", "match": "\\b(?:as|import)\\b" }
+        { "name": "keyword.other.jack", "match": "\\b(?:as|import|operator)\\b" }
       ]
     },
     "types": {
@@ -113,7 +121,7 @@
         },
         {
           "name": "support.type.primitive.jack",
-          "match": "(?<!\\.)\\b(?:bits|float|int|string|uint)(?=\\()"
+          "match": "(?<!\\.)\\b(?:float|int|string|uint)\\b|(?<!\\.)\\bbits(?=\\()"
         },
         { "name": "entity.name.type.jack", "match": "\\b[A-Z]\\w*\\b" }
       ]

@@ -2,7 +2,7 @@
   "name": "jack-lang",
   "displayName": "Jack Language",
   "description": "Jack: colours, and the compiler's errors as you type.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "jack-lang",
   "license": "MIT",
   "private": true,

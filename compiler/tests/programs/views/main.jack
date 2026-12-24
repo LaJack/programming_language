@@ -55,6 +55,11 @@ u8 nth(i32 n) {
     return list[match (n) { 9 => 0, else => n }];
 }
 
+u8 after(bool two, u8 n) {
+    u8[4] list = [10, 20, 30, 40];
+    return list[(if (two) n else 0) + 1] + list[..(if (two) n else 0) + 1][0];
+}
+
 never main() {
     mut u8[6] buffer = [0; 6];
     fill(buffer[2..], 9);
@@ -66,6 +71,6 @@ never main() {
     str text = str.from(u8[].from("hello")[1..4]);
     std.io.stdout.print(f"{text} {describe(0x0C)} {describe(0x01)} {describe(0x08)}\n");
     // Any integer is an index or a bound, whatever gives it.
-    std.io.stdout.print(f"{pick(true, 2)} {pick(false, 2)} {part(1)} {part(3)} {nth(2)} {nth(9)}\n");
+    std.io.stdout.print(f"{pick(true, 2)} {pick(false, 2)} {part(1)} {part(3)} {nth(2)} {nth(9)} {after(true, 2)} {after(false, 2)}\n");
     host.exit(0);
 }

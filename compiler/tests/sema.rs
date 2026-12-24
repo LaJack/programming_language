@@ -1291,6 +1291,15 @@ fn a_choice_as_an_index() {
         "if (b) c else if (b) 2 else c",
         "match (c) { 1 => 0, else => c }",
         "match (c) { 1 => 0, else => 1 }",
+        "(if (b) c else 0) + 1",
+        "1 + (if (b) c else 0)",
+        "(if (b) c else 0) << 1",
+        "(if (b) c else 0) + c",
+        "-(if (b) i else 0)",
+        "((if (b) c else 0) + 1) * 2",
+        "(match (c) { 1 => c, else => 0 }) + 1",
+        "(if (b) 1 else 0) + n",
+        "a[(if (b) c else 0) + 1] + 1",
     ] {
         ok(&with(index));
         ok(&with(index).replace("u8 x = ", "in u8[] x = ").replace(&format!("[{index}]"), &format!("[..({index})]")));
@@ -1300,4 +1309,10 @@ fn a_choice_as_an_index() {
     assert_eq!(snippet(&with("if (b) c else n")).len(), 1);
     rejects(&with("if (b) b else b"), "an index is an integer, not bool");
     rejects(&with("if (b) c else 300"), "300 does not fit in u8");
+    rejects(&with("(if (b) c else 0) + n"), "u8");
+    for size in ["n", "if (y) n else 1", "(if (y) n else 1) + 0", "match (n) { 3 => n, else => 1 }"] {
+        let constants = "comptime u8 n = 3; comptime bool y = true;";
+        ok(&format!("{constants} mut u8[({size})] a = [0; 3]; mut u8[3] b = [0; {size}];"));
+        rejects(&format!("{constants} mut u8[({size})] a = [0; 4];"), "4 elements");
+    }
 }

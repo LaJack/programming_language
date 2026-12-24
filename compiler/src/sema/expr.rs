@@ -460,7 +460,8 @@ impl Checker<'_> {
                     None => self.value_of(element, None).ty,
                 };
                 let count_value = self.const_eval(count);
-                self.value_of(count, Some(&Ty::usize()));
+                let integer = self.index_type(count);
+                self.value_of(count, Some(&integer));
                 match (count_value, n) {
                     (Const::Int(c), Some(n)) if c as u64 != n => {
                         self.error(count.span, format!("{c} elements for an array of {n}"));

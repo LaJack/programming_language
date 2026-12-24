@@ -56,7 +56,8 @@ impl Checker<'_> {
                 TypeSuffix::Slice => Ty::Slice(Rc::new(pointer(qualifiers, ty))),
                 TypeSuffix::Array(length) => {
                     // What it names is declared, and is a value.
-                    let size = self.value_of(length, Some(&Ty::usize())).ty;
+                    let integer = self.index_type(length);
+                    let size = self.value_of(length, Some(&integer)).ty;
                     if !size.is_unknown() && !size.is_integer() && size != Ty::Type {
                         let shown = self.show(&size);
                         self.error(length.span, format!("an array's size is an integer, not {shown}"));

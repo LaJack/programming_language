@@ -220,7 +220,7 @@ pub fn build_program(
 }
 
 /// An error with its place as editors count: lines and UTF-16 units from 0.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Located {
     pub path: String,
     pub start: (usize, usize),

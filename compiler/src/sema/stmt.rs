@@ -335,7 +335,7 @@ impl Checker<'_> {
         leaves: Option<(Flow, String)>,
         check: impl FnOnce(&mut Self),
     ) {
-        let label = label.map(|l| l.name.clone());
+        let label = self.labels(label);
         let scope = self.ctx.scopes.len();
         self.loops.push(LoopFlow { label, exits: Vec::new(), again: Vec::new(), scope });
         check(self);
@@ -358,10 +358,19 @@ impl Checker<'_> {
         self.flow = Flow::merge(paths);
     }
 
+    /// The label of a loop, which refers to itself.
+    fn labels(&mut self, label: Option<&ast::Ident>) -> Option<ast::Ident> {
+        if let Some(l) = label {
+            self.refers(l.span, (self.ctx.module, l.span));
+            self.declares_here(&l.name);
+        }
+        label.cloned()
+    }
+
     /// A `comptime for`: its copies run one after the other, each once.
     fn check_comptime_loop(&mut self, f: &ast::For) {
         let before = self.flow.clone();
-        let label = f.label.as_ref().map(|l| l.name.clone());
+        let label = self.labels(f.label.as_ref());
         let scope = self.ctx.scopes.len();
         self.loops.push(LoopFlow { label, exits: Vec::new(), again: Vec::new(), scope });
         let known = self.check_comptime_for(f);

@@ -65,7 +65,7 @@ pub struct Tracked {
 
 /// A loop being checked, with the states that leave it.
 pub struct LoopFlow {
-    pub label: Option<String>,
+    pub label: Option<ast::Ident>,
     pub exits: Vec<Flow>,
     /// The states of each `continue`: the loop can run again from them.
     pub again: Vec<Flow>,
@@ -509,18 +509,25 @@ impl Checker<'_> {
     /// A `break` or a `continue`: the state leaves through the loop.
     pub fn flow_jump(&mut self, label: Option<&ast::Ident>, is_break: bool, span: Span) {
         let word = if is_break { "break" } else { "continue" };
+        // The innermost loop that it can mean.
+        let meant = |l: &LoopFlow| label.is_none_or(|wanted| l.label.as_ref().is_some_and(|n| n.name == wanted.name));
+        if let Some(l) = label {
+            if self.is_here(&l.name) {
+                self.proposes_labels();
+            }
+            if let Some(at) = self.loops.iter().rev().find(|at| meant(at)).and_then(|at| at.label.as_ref()) {
+                self.refers(l.span, (self.ctx.module, at.span));
+            }
+        }
         match label {
             None if self.loops.is_empty() => self.error(span, format!("{word} is not inside a loop")),
-            Some(l) if !self.loops.iter().any(|at| at.label.as_deref() == Some(l.name.as_str())) => {
+            Some(l) if !self.loops.iter().any(meant) => {
                 self.error(l.span, format!("no loop around this has the label {}", l.name));
             }
             _ => {}
         }
         if self.flow_live() {
-            let target = self
-                .loops
-                .iter()
-                .rposition(|l| label.is_none() || l.label.as_deref() == label.map(|l| l.name.as_str()));
+            let target = self.loops.iter().rposition(meant);
             if let Some(i) = target {
                 let state = self.flow.clone();
                 let target = &mut self.loops[i];
@@ -528,7 +535,7 @@ impl Checker<'_> {
             }
         }
         let mut loops = self.loops.iter().rev();
-        if let Some(target) = loops.find(|l| label.is_none() || l.label.as_deref() == label.map(|l| l.name.as_str())) {
+        if let Some(target) = loops.find(|l| meant(l)) {
             let order = if is_break { Order::Break } else { Order::Continue };
             self.ctx.order.push(Point { scope: target.scope, order });
         }

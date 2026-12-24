@@ -175,6 +175,15 @@ fn around_itself() {
 }
 
 #[test]
+fn labels() {
+    let loops = |last: &str| format!("rows: for (u8 r : bytes) {{ cells: loop {{ {last} }} }}");
+    assert_eq!(inside(&loops("break |")), ["cells", "rows"]);
+    assert_eq!(inside(&loops("continue r|;")), ["cells", "rows"]);
+    let none: [String; 0] = [];
+    assert_eq!(inside("done: loop { break; } loop { break |; }"), none);
+}
+
+#[test]
 fn nothing() {
     let none: [String; 0] = [];
     for text in ["u32 a|", "// point.|", "str s = \"point.|\";", "u32 a = 1|", "for (u32 i|"] {

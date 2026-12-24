@@ -32,8 +32,11 @@ impl Checker<'_> {
     /// `@target`, where the target is a name, a path or a type.
     pub fn describe(&mut self, target: &Expr) -> Val {
         match &target.kind {
-            ExprKind::Name(n) if n == "target" => return desc(Desc::Target),
-            ExprKind::Name(n) if n == "build" => return desc(Desc::Build),
+            ExprKind::Name(n) if n == "target" || n == "build" => {
+                let val = desc(if n == "target" { Desc::Target } else { Desc::Build });
+                self.is_provided(target.span, &format!("@{n}"), &val, None);
+                return val;
+            }
             ExprKind::Name(n) if self.is_here(n) => self.proposes_descriptions(),
             _ => {}
         }

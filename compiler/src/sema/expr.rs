@@ -695,14 +695,15 @@ impl Checker<'_> {
             }
             return Val::BuiltinGeneric(g);
         }
-        if matches!(name, "assert" | "panic" | "std") {
-            self.is_provided(span);
-        }
-        match name {
-            "assert" => return Val::Builtin(Builtin::Assert),
-            "panic" => return Val::Builtin(Builtin::Panic),
-            "std" => return Val::Module(ModRef::Std),
-            _ => {}
+        let provided = match name {
+            "assert" => Some(Val::Builtin(Builtin::Assert)),
+            "panic" => Some(Val::Builtin(Builtin::Panic)),
+            "std" => Some(Val::Module(ModRef::Std)),
+            _ => None,
+        };
+        if let Some(val) = provided {
+            self.is_provided(span, name, &val, None);
+            return val;
         }
         if self.ctx.ended.iter().any(|(n, _)| n == name) {
             self.error(span, format!("`{name}` is declared in a block that has ended"));
@@ -770,7 +771,11 @@ impl Checker<'_> {
         let val = self.check_member_inner(e, base, member, calling);
         self.no_read -= 1;
         if !matches!(val, Val::Unknown) || self.index_on() && self.std_path(e).is_some() {
-            self.is_provided(member.span);
+            self.is_provided(member.span, &member.name, &val, Some(e));
+            // A path of `std` is known as a whole: its start is only named.
+            if self.index_on() && matches!(base.kind, ExprKind::Member(..)) && self.std_path(e).is_some() {
+                self.aside(|c| c.check_expr(base, None));
+            }
         }
         // A function the compiler does not know, called on a tracked local:
         // it reads its receiver.

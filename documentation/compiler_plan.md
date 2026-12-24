@@ -512,8 +512,11 @@ From `compiler/`:
     compiler provides take is written there. tests/signature.rs asks at one call
     in 20 of every program, all with `JACKC_EVERY=1`. All the overloads are
     shown: the arguments already typed choose none.
-  - Not there yet: labels, renaming a module, and what the compiler
-    provides without a declaration (`panic`, `length`).
+  - 0.8.0 (2026-12-24): the labels of loops, for all of these, and on hover what
+    the compiler provides without a declaration (`panic`, `length`, `@T.size`).
+    sema/provided.rs has a sentence for each: a new one needs its own, and
+    tests/names.rs fails when a program uses a name that has none.
+  - Not there yet: renaming a module.
 - **Audit against the specification** (2026-12-21): about 150 small programs,
   one per rule, run on the host and on QEMU. The bugs it found are fixed:
   - `from` between bits and floats keeps the bits, in the program and at

@@ -43,7 +43,19 @@ impl Checker<'_> {
         if self.std_path(callee).is_some_and(|p| p == ["std", "io", "stdout", "print"]) {
             return self.shows(signature("void print", &["str text".into()], ""), None);
         }
-        match val {
+        self.shows_val(&val, &name);
+    }
+
+    /// The signatures of what a name is, as text.
+    pub fn signatures_of(&mut self, val: &Val, name: &str) -> Vec<String> {
+        let saved = std::mem::take(&mut self.completing.signatures);
+        self.shows_val(val, name);
+        let found = std::mem::replace(&mut self.completing.signatures, saved);
+        found.into_iter().map(|(s, _)| s.label).collect()
+    }
+
+    fn shows_val(&mut self, val: &Val, name: &str) {
+        match val.clone() {
             Val::Func { decl, instance, receiver } => self.shows_function(decl, instance, receiver),
             Val::Overloaded { set, instance, receiver } => {
                 set.iter().for_each(|decl| self.shows_function(*decl, instance, receiver));
@@ -66,7 +78,7 @@ impl Checker<'_> {
             Val::Const(_, Const::Symbol(s)) if &*s == "@build.has_option" => {
                 self.shows(signature("bool has_option", &["str name".into()], ""), None);
             }
-            Val::Builtin(builtin) => self.shows_builtin(builtin, &name),
+            Val::Builtin(builtin) => self.shows_builtin(builtin, name),
             _ => {}
         }
     }

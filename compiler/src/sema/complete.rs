@@ -416,6 +416,15 @@ impl Checker<'_> {
         }
     }
 
+    /// The labels of the loops around, the innermost first.
+    pub fn proposes_labels(&mut self) {
+        let labels: Vec<Ident> = self.loops.iter().rev().filter_map(|l| l.label.clone()).collect();
+        for (i, label) in labels.into_iter().enumerate() {
+            let place = Some((self.ctx.module, label.span));
+            self.proposes(&label.name, Proposed::Label, String::new(), i.min(99) as u8, place);
+        }
+    }
+
     /// What `@` can describe besides what is in scope.
     pub fn proposes_descriptions(&mut self) {
         for name in ["target", "build"] {

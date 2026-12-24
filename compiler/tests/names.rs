@@ -61,7 +61,7 @@ fn every_name() {
     // Provided by the language, or by the compiler under `std`.
     let provided = "std io stdout print arch aarch64 target reflect Arch Field host assert panic init length pointer \
                     int long size_t has_option options config fields parameters type size stack_size name offset width \
-                    stack align region byte_order big little calls keeps interrupt padded unmaskable outer build \
+                    stack align region byte_order big little calls keeps interrupt padded unmaskable build \
                     features member members value returns alignment variants";
     let provided: Vec<&str> = provided.split_whitespace().collect();
     let mut unknown = Vec::new();
@@ -128,8 +128,10 @@ fn shown(text: &str) -> String {
     let source = Source::new("example.jack", text.replacen('|', "", 1));
     let names = examples::check(source).names;
     let file = names.files.iter().position(|f| f.path == "example.jack").unwrap();
-    let Some((_, targets)) = names.at(file, at) else { return "nothing".into() };
-    targets.iter().map(|t| names.describe(*t)).collect::<Vec<_>>().join("\n---\n").replace("```jack", "```")
+    if names.at(file, at).is_none() {
+        return "nothing".into();
+    }
+    names.about(file, at).join("\n---\n").replace("```jack", "```")
 }
 
 #[test]
@@ -182,4 +184,67 @@ fn descriptions() {
     let from = shown("i32 y = 1;\nu32 x = u32.fr|om(y) catch 0;");
     assert!(from.contains("from(T x) fails ConversionError") && !from.contains("---"), "{from}");
     assert_eq!(shown("|undeclared();"), "nothing");
+}
+
+#[test]
+fn labels() {
+    let loops = "u32[3] list = [1, 2, 3];\n// Each row\nouter: for (u32 x : list) {\n    loop { break out|er; }\n}\n";
+    let header = "```\nouter: for (u32 x : list)\n```\n\nEach row";
+    assert_eq!(shown(loops), header);
+    assert_eq!(shown(&loops.replace('|', "").replace("outer: ", "ou|ter: ")), header);
+}
+
+/// What nothing declares.
+#[test]
+fn provided() {
+    let code = |text: &str| shown(text).split("```").nth(1).unwrap_or("").trim().to_string();
+    assert_eq!(code("pan|ic(\"no\");"), "never panic(str message)");
+    assert_eq!(code("assert|(true);"), "void assert(bool condition)");
+    assert_eq!(code("std.io.stdout.pri|nt(\"a\");"), "void print(str text)");
+    let module = shown("std.i|o.stdout.print(\"a\");");
+    assert!(module.starts_with("module `std.io`"), "{module}");
+    assert!(shown("st|d.io.stdout.print(\"a\");").starts_with("module `std`"));
+    assert_eq!(code("u8[4] a = [0; 4];\nusize n = a.len|gth;"), "u32 length = 4");
+    assert_eq!(code("void f(in u8[] a) { usize n = a.len|gth; }"), "u32 length");
+    assert_eq!(code("void f(in u8[] a) { in u8* p = a.point|er; }"), "in u8* pointer");
+    assert_eq!(code("void f(in u8[] a) { bool same = a.equ|als(a); }"), "bool equals(in u8[] other)");
+    assert_eq!(code("string(9) s = string(9).form|at(f\"{1}\");"), "public builtin string format(str text)");
+    assert_eq!(code("comptime usize n = @u32.si|ze;"), "u32 size = 4");
+    assert_eq!(code("comptime str n = @u32.na|me;"), "str name = \"uint(32)\"");
+    assert_eq!(code("std.arch.wait_for|_interrupt();"), "void wait_for_interrupt()");
+    assert_eq!(code("comptime bool c = @build.che|cked;"), "bool checked = true");
+    assert_eq!(code("comptime bool c = @target.has_|float(8, 23);"), "bool has_float(usize exponent, usize mantissa)");
+    assert!(shown("comptime bool c = @bui|ld.checked;").contains("how the program is built"));
+    assert_eq!(
+        code("enum Mode : b1 { off = 0, on = 1 }\nb1 raw = 0;\nMode m = Mode.fr|om(raw);"),
+        "Mode from(b1 bits)"
+    );
+    // Another value for each type: none is shown.
+    let sizes = "comptime for (type T : [u8, u16]) { u32 n = @T.si|ze; }";
+    assert_eq!(code(sizes), "u32 size");
+    // What the program declares comes first.
+    assert_eq!(code("struct Line { u32 length; }\nLine l = Line { length = 1 };\nu32 n = l.len|gth;"), "u32 length");
+}
+
+/// Everything that the compiler provides to the programs says what it is.
+#[test]
+fn every_provided_name() {
+    let mut silent = Vec::new();
+    let mut said = 0;
+    for dir in programs() {
+        let names = program(&dir);
+        for (i, file) in names.files.iter().enumerate().filter(|(_, f)| f.path.starts_with('/')) {
+            for ((start, end), _) in file.uses.iter().filter(|(_, targets)| targets.is_empty()) {
+                if names.about(i, *start).is_empty() {
+                    silent.push(format!("{} in {}", &file.text[*start..*end], dir.display()));
+                } else {
+                    said += 1;
+                }
+            }
+        }
+    }
+    silent.sort();
+    silent.dedup();
+    assert!(silent.is_empty(), "{}", silent.join("\n"));
+    assert!(said > 500, "{said}");
 }

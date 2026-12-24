@@ -144,6 +144,11 @@ fn everywhere_in_a_program() {
     let text = "struct P { u32 a; u32 b; }\nu32 f(in P* p) { P q = P { a = 1, b = 2 }; return p.|a + q.@(\"a\"); }";
     let expected = "struct P { u32 x; u32 b; }\nu32 f(in P* p) { P q = P { x = 1, b = 2 }; return p.x + q.@(\"x\"); }";
     assert_eq!(one(text, "x").unwrap(), expected);
+    // A label, and not what has its name elsewhere.
+    let text = "u32 rows = 1;\nvoid f() { |rows: loop { cells: while (true) { continue rows; break cells; } } }";
+    let expected = "u32 rows = 1;\nvoid f() { lines: loop { cells: while (true) { continue lines; break cells; } } }";
+    assert_eq!(one(text, "lines").unwrap(), expected);
+    assert!(refused(text, "cells").contains("would refer to something else"));
     // In a formatted string.
     let text = "string(40) f(u32 |v) { return string(40).format(f\"v {v} {v + 1:4}\"); }";
     let expected = "string(40) f(u32 w) { return string(40).format(f\"v {w} {w + 1:4}\"); }";

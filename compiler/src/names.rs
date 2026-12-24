@@ -71,6 +71,7 @@ pub enum Proposed {
     EnumMember = 20,
     Constant = 21,
     Struct = 22,
+    Label = 18,
 }
 
 pub struct File {
@@ -88,6 +89,9 @@ pub struct File {
     pub notes: BTreeMap<usize, String>,
     /// And why it cannot have another name, when it cannot.
     pub fixed: BTreeMap<usize, String>,
+    /// By the start of a name that nothing declares: what the compiler provides
+    /// there, in Markdown.
+    pub provided: BTreeMap<usize, String>,
 }
 
 impl Names {
@@ -104,6 +108,7 @@ impl Names {
             paths: BTreeMap::new(),
             notes: BTreeMap::new(),
             fixed: BTreeMap::new(),
+            provided: BTreeMap::new(),
         });
         self.files.len() - 1
     }
@@ -138,6 +143,7 @@ impl Names {
             own.paths.extend(file.paths);
             own.notes.extend(file.notes);
             own.fixed.extend(file.fixed);
+            own.provided.extend(file.provided);
         }
     }
 
@@ -150,6 +156,15 @@ impl Names {
             .filter(|((_, end), _)| offset <= *end)
             .min_by_key(|((start, end), _)| (offset == *end, end - start))
             .map(|((start, end), targets)| (Span::new(*start, *end), &targets[..]))
+    }
+
+    /// What to show about the name at an offset: each of its declarations, or
+    /// what the compiler provides.
+    pub fn about(&self, file: usize, offset: usize) -> Vec<String> {
+        let Some((span, targets)) = self.at(file, offset) else { return Vec::new() };
+        let shown = targets.iter().map(|t| self.describe(*t));
+        let provided = self.files[file].provided.get(&span.start).filter(|_| targets.is_empty()).cloned();
+        shown.chain(provided).filter(|t| !t.is_empty()).collect()
     }
 
     /// What to show about a place, in Markdown.
@@ -265,6 +280,10 @@ impl<'a> Text<'a> {
         }
         let is_type = at > first && matches!(self.tokens[at - 1].tok, Tok::Kw("struct" | "union" | "enum" | "errors"));
         let operator = matches!(self.tokens[at].tok, Tok::Kw("operator"));
+        // A label names a loop, which is shown up to its body.
+        let is_loop = |t: &Token| matches!(t.tok, Tok::Kw("for" | "while" | "loop" | "comptime"));
+        let labels =
+            self.tokens.get(at + 1).is_some_and(|t| is(t, &[":"])) && self.tokens.get(at + 2).is_some_and(is_loop);
         let mut body = String::new();
         // One past the last token shown, and where the declaration ends.
         let (last, end) = if is_type {
@@ -279,6 +298,9 @@ impl<'a> Text<'a> {
                 body = " { ... }".into();
                 (open, close)
             }
+        } else if labels {
+            let open = self.find(at, &["{"]);
+            (open, open)
         } else if operator || self.tokens.get(at + 1).is_some_and(|t| is(t, &["("])) {
             // The errors it fails with are separated by commas.
             let open = if operator { self.find(at, &["("]) } else { at + 1 };

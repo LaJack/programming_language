@@ -5,9 +5,10 @@
 //! reference's examples, the modules of the standard library and those of the
 //! example start at 0 each.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use super::expr::Val;
+use super::provided::Provided;
 use super::ty::{Const, Ty, TypeId};
 use super::{Checker, DeclId, HOOKS, Item, Layer, ModRef, decl_fn_params, decl_name, decl_params};
 use crate::ast::{self, DeclKind, Expr, ExprKind};
@@ -32,7 +33,7 @@ pub struct Index {
     /// Where a declaration is, such as `drivers.uart.Flags`.
     paths: HashMap<Place, String>,
     /// Names that the compiler provides: nothing declares them.
-    provided: HashSet<Place>,
+    pub provided: HashMap<Place, Provided>,
     /// Why a declaration cannot have another name.
     fixed: HashMap<Place, String>,
     /// What the compiler knows of a declaration, besides its text.
@@ -83,13 +84,6 @@ impl Checker<'_> {
 
     pub fn place_of(&self, id: DeclId) -> Option<Place> {
         decl_name(&self.decls[id].decl).map(|name| (self.decls[id].module, name.span))
-    }
-
-    /// A name that is known, whatever declares it, if anything does.
-    pub fn is_provided(&mut self, span: Span) {
-        if self.index.on {
-            self.index.provided.insert((self.ctx.module, span));
-        }
     }
 
     /// `N` in `@T.arguments.N`.
@@ -369,7 +363,11 @@ impl Checker<'_> {
     /// module's, and where the module's spans count from.
     pub fn names(&mut self, files: &[(String, &str, usize)]) -> Names {
         self.note_values();
-        let index = std::mem::take(&mut self.index);
+        let mut index = std::mem::take(&mut self.index);
+        // A conversion, for example, can have a declaration.
+        let declared =
+            |of: &HashMap<Place, Vec<Place>>, at: &Place| of.get(at).is_some_and(|places| !places.is_empty());
+        index.provided.retain(|at, _| !declared(&index.uses, at) && !declared(&index.possible, at));
         let mut names = Names::default();
         let numbers: Vec<usize> = files.iter().map(|(path, text, _)| names.file(path, text)).collect();
         let local = |(module, span): Place| {
@@ -389,9 +387,11 @@ impl Checker<'_> {
         names.in_function = completing.in_function;
         let signatures = completing.signatures.into_iter();
         names.signatures = signatures.map(|(s, at)| Signature { target: at.map(local), ..s }).collect();
-        for at in index.provided {
+        for (at, provided) in index.provided {
+            let about = self.explains(at.0, &provided);
             let at = local(at);
             names.files[at.file].uses.insert((at.span.start, at.span.end), Vec::new());
+            names.files[at.file].provided.insert(at.span.start, about);
         }
         // Those that a call chose come first.
         let possible = index.possible.into_iter().filter(|(at, _)| !index.uses.contains_key(at));

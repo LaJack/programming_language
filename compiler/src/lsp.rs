@@ -616,7 +616,7 @@ impl<W: Write> Server<W> {
         let offset = moved(&source.text, known, source.offset(place))?;
         let (span, targets) = names.at(number, offset)?;
         if hover {
-            let shown: Vec<String> = targets.iter().map(|t| names.describe(*t)).filter(|t| !t.is_empty()).collect();
+            let shown = names.about(number, offset);
             let span = Span::new(moved(known, &source.text, span.start)?, moved(known, &source.text, span.end)?);
             let contents = object([("kind", text("markdown")), ("value", text(shown.join("\n\n---\n\n")))]);
             return (!shown.is_empty()).then(|| object([("contents", contents), ("range", range(&source, span))]));

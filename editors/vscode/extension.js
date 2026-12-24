@@ -53,7 +53,7 @@ class Client {
       method: 'initialize',
       params: {
         processId: process.pid,
-        capabilities: {},
+        capabilities: { workspace: { workspaceEdit: { documentChanges: true, resourceOperations: ['rename'] } } },
         rootUri: folders.length ? folders[0].uri.toString() : null,
         workspaceFolders: folders.map((folder) => ({ uri: folder.uri.toString(), name: folder.name })),
       },
@@ -129,11 +129,24 @@ class Client {
 
   async rename(document, position, newName) {
     const answer = await this.ask('textDocument/rename', { ...at(document, position), newName });
-    const edit = new vscode.WorkspaceEdit();
-    Object.entries((answer && answer.changes) || {}).forEach(([uri, changes]) => {
-      changes.forEach(({ range, newText }) => edit.replace(vscode.Uri.parse(uri), toRange(range), newText));
-    });
+    const edit = toEdit(answer);
+    // A module: its file moves too, after the changes to the texts.
+    this.moving = ((answer && answer.documentChanges) || []).find((change) => change.kind === 'rename');
+    if (this.moving) edit.renameFile(vscode.Uri.parse(this.moving.oldUri), vscode.Uri.parse(this.moving.newUri));
     return edit;
+  }
+
+  // Before files or directories move: the imports of the modules follow.
+  async moves(files) {
+    const moving = files.map(({ oldUri, newUri }) => ({ oldUri: oldUri.toString(), newUri: newUri.toString() }));
+    // The editor says it for a rename of a module too, which has all its changes.
+    const own = this.moving;
+    this.moving = undefined;
+    const same = (uri, other) => uri === vscode.Uri.parse(other).toString();
+    if (own && moving.length === 1 && same(moving[0].oldUri, own.oldUri) && same(moving[0].newUri, own.newUri)) {
+      return new vscode.WorkspaceEdit();
+    }
+    return toEdit(await this.ask('workspace/willRenameFiles', { files: moving }));
   }
 
   async completion(document, position) {
@@ -244,6 +257,17 @@ function toRange({ start, end }) {
   return new vscode.Range(new vscode.Position(start.line, start.character), new vscode.Position(end.line, end.character));
 }
 
+// The changes to texts, by file.
+function toEdit(answer) {
+  const edit = new vscode.WorkspaceEdit();
+  const { changes = {}, documentChanges = [] } = answer || {};
+  const files = documentChanges.filter((change) => change.textDocument);
+  [...Object.entries(changes), ...files.map(({ textDocument, edits }) => [textDocument.uri, edits])].forEach(([uri, edits]) => {
+    edits.forEach(({ range, newText }) => edit.replace(vscode.Uri.parse(uri), toRange(range), newText));
+  });
+  return edit;
+}
+
 function toSymbol({ name, detail, kind, range, selectionRange, children }) {
   // The protocol counts the kinds from 1, and the editor from 0.
   const symbol = new vscode.DocumentSymbol(name, detail, kind - 1, toRange(range), toRange(selectionRange));
@@ -301,6 +325,7 @@ function activate(context) {
     vscode.workspace.onDidOpenTextDocument((document) => client.opened(document)),
     vscode.workspace.onDidChangeTextDocument((event) => client.changed(event.document)),
     vscode.workspace.onDidCloseTextDocument((document) => client.closed(document)),
+    vscode.workspace.onWillRenameFiles((event) => event.waitUntil(client.moves(event.files))),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('jack')) client.restart();
     }),

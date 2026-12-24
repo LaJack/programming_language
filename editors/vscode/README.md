@@ -13,7 +13,9 @@
 - **Find All References** (Shift+F12), in all the programs of the folders that are
   open.
 - **Rename Symbol** (F2), in all of them too. It is refused, with the reason, when
-  something else would change.
+  something else would change. On a module, it renames the file, and in an import, a
+  directory before it. A file or a directory that is renamed or moved in the explorer
+  changes the imports in the same way.
 - On hover, the declaration of a name and the comment above it, with the size of a
   type, the offset of a field, or the value of a constant. What the compiler provides,
   such as `panic`, `length` or `@T.size`, says what it is, and its value when it has
@@ -67,6 +69,10 @@ must be no new error. It is refused too when:
   `comptime if` that is not taken;
 - something else looks for the name: `main`, the program hooks, or C, unless the
   declaration gives the symbol, as in `extern("name")`.
+
+A module has the name of its file, so both change together, with the imports, the
+uses and the paths of the `jack.flags` files. A name given by `as` changes alone. The
+explorer moves a file in any case: when the imports cannot follow, a message says why.
 
 Comments keep the old name, and so does text, but for `x.@("name")`. A program is
 known by its `main.jack` and its `jack.flags`: when a file that no program has

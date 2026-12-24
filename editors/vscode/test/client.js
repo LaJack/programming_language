@@ -39,6 +39,7 @@ const vscode = {
   ParameterInformation: class { constructor(label) { this.label = label; } },
   WorkspaceEdit: class {
     constructor() { this.edits = []; }
+    renameFile(from, to) { this.edits.push([from.fsPath, to.fsPath]); }
     replace(at, range, text) { this.edits.push([at.fsPath, range.start.line, range.start.character, text]); }
   },
   Hover: class { constructor(contents, range) { Object.assign(this, { contents, range }); } },
@@ -76,6 +77,7 @@ const vscode = {
     onDidOpenTextDocument: on('open'),
     onDidChangeTextDocument: on('change'),
     onDidCloseTextDocument: on('close'),
+    onWillRenameFiles: on('rename'),
     onDidChangeConfiguration: on('settings'),
     saveAll: async () => true,
   },
@@ -131,6 +133,23 @@ const type = (text) => {
   // 11: a function, for the editor.
   assert.deepStrictEqual([main.name, main.kind, main.children], ['main', 11, []]);
 
+  // A module and its file, from either.
+  const [led, lamp] = ['led.jack', 'lamp.jack'].map((name) => path.join(dir, name));
+  fs.writeFileSync(led, 'public void on() { }\n');
+  type(`import led;\n${good.replace('loop', 'led.on();\n    loop')}`);
+  const texts = [[file, 0, 7, 'lamp'], [file, 4, 4, 'lamp']];
+  const moved = await providers.rename.provideRenameEdits(document, { line: 4, character: 5 }, 'lamp');
+  assert.deepStrictEqual(moved.edits, [...texts, [led, lamp]]);
+  const move = async () => {
+    let edit;
+    handlers.rename({ files: [{ oldUri: uri(led), newUri: uri(lamp) }], waitUntil: (given) => { edit = given; } });
+    return (await edit).edits;
+  };
+  // The first is the editor's own report of the rename above.
+  assert.deepStrictEqual(await move(), []);
+  assert.deepStrictEqual(await move(), texts);
+  fs.unlinkSync(led);
+
   // What is being typed counts at once, though it is not correct yet.
   type(good.replace('loop', 'std.\n    loop'));
   const members = await providers.completion.provideCompletionItems(document, { line: 3, character: 8 });
@@ -167,5 +186,5 @@ const type = (text) => {
   context.subscriptions.forEach((each) => each.dispose());
   fs.unlinkSync(file);
   fs.rmdirSync(dir);
-  console.log('errors shown and cleared, definition, references, rename, completion, signatures, hover, outline, restart, run, missing compiler: ok');
+  console.log('errors shown and cleared, definition, references, rename, modules, completion, signatures, hover, outline, restart, run, missing compiler: ok');
 })().catch((error) => { console.error(error); process.exit(1); });

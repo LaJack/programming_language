@@ -26,6 +26,40 @@ pub struct Target {
 #[derive(Default)]
 pub struct Names {
     pub files: Vec<File>,
+    /// What can be written where the text has `sema::HERE`; whether that is a
+    /// name being declared; and whether it is one on its own, not after a `.`.
+    pub proposals: Vec<Proposal>,
+    pub declared: bool,
+    pub alone: bool,
+    /// Whether it is in a function's body.
+    pub in_function: bool,
+}
+
+/// A name that can be written at a place.
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    pub name: String,
+    pub kind: Proposed,
+    /// Its type, or what a function takes.
+    pub detail: String,
+    /// The nearest come first, from 0.
+    pub rank: u8,
+    pub target: Option<Target>,
+}
+
+/// What a proposal is, as the protocol numbers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proposed {
+    Method = 2,
+    Function = 3,
+    Field = 5,
+    Variable = 6,
+    Module = 9,
+    Enum = 13,
+    Keyword = 14,
+    EnumMember = 20,
+    Constant = 21,
+    Struct = 22,
 }
 
 pub struct File {
@@ -66,6 +100,11 @@ impl Names {
     /// Adds those of another program with the same files.
     pub fn merge(&mut self, other: Names) {
         let numbers: Vec<usize> = other.files.iter().map(|f| self.file(&f.path, &f.text)).collect();
+        let renumbered = |t: Target| Target { file: numbers[t.file], ..t };
+        self.proposals.extend(other.proposals.into_iter().map(|p| Proposal { target: p.target.map(renumbered), ..p }));
+        self.declared |= other.declared;
+        self.alone |= other.alone;
+        self.in_function |= other.in_function;
         for (file, number) in other.files.into_iter().zip(&numbers) {
             let own = &mut self.files[*number];
             for module in file.modules {
@@ -102,10 +141,24 @@ impl Names {
 
     /// What to show about a place, in Markdown.
     pub fn describe(&self, target: Target) -> String {
+        self.describe_in(target, &Text::new(&self.files[target.file].text))
+    }
+
+    /// The same for each proposal: none for what nothing declares.
+    pub fn describe_proposals(&self) -> Vec<String> {
+        let mut texts: BTreeMap<usize, Text> = BTreeMap::new();
+        let describe = |target: Target| {
+            let text = texts.entry(target.file).or_insert_with(|| Text::new(&self.files[target.file].text));
+            self.describe_in(target, text)
+        };
+        let mut describe = describe;
+        self.proposals.iter().map(|p| p.target.map_or(String::new(), &mut describe)).collect()
+    }
+
+    fn describe_in(&self, target: Target, text: &Text) -> String {
         let file = &self.files[target.file];
         let start = target.span.start;
         let module = file.modules.iter().rev().find(|(at, _)| *at <= start).map_or("", |(_, name)| name);
-        let text = Text::new(&file.text);
         if target.span.start == target.span.end {
             return sections([format!("module `{module}`"), text.heading(start)]);
         }

@@ -243,6 +243,41 @@ fn definitions() {
 /// The uses of a driver's function are in the programs that have it, open or
 /// not; what no program has is said.
 #[test]
+fn completion() {
+    let mut editor = Editor::start(&root());
+    let labels = |list: &Json| -> Vec<String> {
+        list.as_list().iter().map(|i| i.get("label").as_str().unwrap().to_string()).collect()
+    };
+    // In a program, without waiting for its check.
+    let main = root().join("examples/shell/main.jack");
+    let content = load(&main);
+    let text_typed = content.replacen("never main() {", "never main() {\n    board.", 1);
+    let at = place(&text_typed, "    ", "board.\n");
+    let at = (at.0, at.1 + "board.".len());
+    editor.open(&main, &text_typed);
+    let list = editor.ask("textDocument/completion", &main, at);
+    assert!(labels(&list).contains(&"write".into()), "{list}");
+    let write = list.as_list().iter().find(|i| i.get("label").as_str() == Some("write")).unwrap();
+    assert_eq!(write.get("kind"), &number(3));
+    assert!(write.get("documentation").get("value").as_str().unwrap().contains("void write("), "{write}");
+    // In a library, by a program that uses it, and in an example.
+    let driver = root().join("drivers/pl011.jack");
+    let content = load(&driver);
+    editor.open(&driver, &content);
+    let list = editor.ask("textDocument/completion", &driver, place(&content, "public void ", "write("));
+    assert_eq!(list, Json::List(Vec::new()));
+    let at = place(&content, "public void write(", "Pl011*");
+    let list = editor.ask("textDocument/completion", &driver, at);
+    assert!(labels(&list).contains(&"Pl011".into()), "{list}");
+    let example =
+        root().join("../documentation/language_references/data_types/backed_enums.jack").canonicalize().unwrap();
+    let content = load(&example);
+    editor.open(&example, &content);
+    let list = editor.ask("textDocument/completion", &example, place(&content, "= PinMode.", "from(raw_mode)"));
+    assert!(labels(&list).contains(&"from".into()) && labels(&list).contains(&"output".into()), "{list}");
+}
+
+#[test]
 fn references_and_rename() {
     let driver = root().join("drivers/pl011.jack");
     let content = load(&driver);
@@ -373,7 +408,7 @@ fn flags_and_unknown_messages() {
     std::fs::write(&main, "never main() { loop { } }\n").unwrap();
     std::fs::write(dir.join("jack.flags"), "--wth ../board\n").unwrap();
     let mut editor = Editor::start(&dir);
-    editor.request("textDocument/completion", Json::Null);
+    editor.request("textDocument/signatureHelp", Json::Null);
     let answer = editor.messages.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(answer.get("error").get("code"), &Json::Number(-32601.0));
     editor.open(&main, &load(&main));

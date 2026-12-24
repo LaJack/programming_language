@@ -497,7 +497,15 @@ From `compiler/`:
     new name before it answers: each name must refer to the same declaration as
     before, without a new error. tests/rename.rs renames one declaration in six of
     every program, all with `JACKC_EVERY=1`, and compares the C.
-  - Not there yet: completion, labels, renaming a module, and what the compiler
+  - 0.6.0 (2026-12-24): completion. src/completion.rs puts a name of its own
+    (`sema::HERE`) where the cursor is, with the least after it that the parser
+    accepts. Where the checker meets it, sema/complete.rs checks each name that
+    could be there, and keeps those that are no error: a rule of the language is
+    not written twice. A new member of descriptions, or a new function of `std`
+    that the compiler provides, needs its name in the lists there.
+    tests/completion.rs removes one name in 40 from every program, all with
+    `JACKC_EVERY=1` (a minute), and looks for it in what is proposed.
+  - Not there yet: the parameters of the function being called, labels, renaming a module, and what the compiler
     provides without a declaration (`panic`, `length`).
 - **Audit against the specification** (2026-12-21): about 150 small programs,
   one per rule, run on the host and on QEMU. The bugs it found are fixed:

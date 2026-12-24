@@ -652,7 +652,11 @@ impl Checker<'_> {
 
     // --------------------------------------------------------------- names
 
-    fn check_name(&mut self, name: &str, span: Span, expected: Option<&Ty>) -> Val {
+    pub fn check_name(&mut self, name: &str, span: Span, expected: Option<&Ty>) -> Val {
+        if self.is_here(name) {
+            self.proposes_names(span, expected);
+            return Val::Unknown;
+        }
         if let Some(binding) = self.lookup_binding(name).cloned() {
             match &binding {
                 Binding::Local { span: declared, .. } => self.refers(span, (self.ctx.module, *declared)),
@@ -859,7 +863,11 @@ impl Checker<'_> {
         })
     }
 
-    fn check_member_inner(&mut self, e: &Expr, base: &Expr, member: &ast::Ident, calling: bool) -> Val {
+    pub fn check_member_inner(&mut self, e: &Expr, base: &Expr, member: &ast::Ident, calling: bool) -> Val {
+        if self.is_here(&member.name) {
+            self.proposes_members(e, base, member.span);
+            return Val::Unknown;
+        }
         let std_path = self.std_path(e);
         if std_path.as_ref().is_some_and(|p| *p == ["std", "io", "stdout"]) && self.stdout_use.is_none() {
             self.stdout_use = Some((self.ctx.module, e.span));
@@ -1000,7 +1008,7 @@ impl Checker<'_> {
     }
 
     /// `T.name`: a member, a function or a constant of a type.
-    fn type_member(&mut self, t: &Ty, member: &ast::Ident, calling: bool) -> Val {
+    pub fn type_member(&mut self, t: &Ty, member: &ast::Ident, calling: bool) -> Val {
         let name = member.name.as_str();
         if let Some(name) = ["from", "truncate"].into_iter().find(|n| *n == name) {
             self.refers_to_conversions(member.span, t, name);
@@ -2464,6 +2472,10 @@ impl Checker<'_> {
         let mut given = Vec::new();
         let mut places = Vec::new();
         for entry in entries {
+            if self.is_here(&entry.field.name) {
+                let given: Vec<&str> = entries.iter().map(|e| e.field.name.as_str()).collect();
+                self.proposes_fields(id, &given, entry.field.span);
+            }
             let Some(position) = members.iter().position(|m| m.name.as_deref() == Some(entry.field.name.as_str()))
             else {
                 let hint = self.members_meant(id, &entry.field.name, false);

@@ -5,6 +5,7 @@
 
 pub mod ast;
 pub mod build;
+pub mod completion;
 pub mod diag;
 pub mod elf;
 pub mod examples;

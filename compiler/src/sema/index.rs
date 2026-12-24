@@ -11,7 +11,7 @@ use super::expr::Val;
 use super::ty::{Const, Ty, TypeId};
 use super::{Checker, DeclId, HOOKS, Item, Layer, ModRef, decl_fn_params, decl_name, decl_params};
 use crate::ast::{self, DeclKind, Expr, ExprKind};
-use crate::names::{Names, Target};
+use crate::names::{Names, Proposal, Target};
 use crate::source::Span;
 
 /// The module and the span of a name where it is declared. A module's own is
@@ -37,6 +37,14 @@ pub struct Index {
     fixed: HashMap<Place, String>,
     /// What the compiler knows of a declaration, besides its text.
     notes: HashMap<Place, String>,
+}
+
+impl Index {
+    /// Removes what a name refers to, and returns the first.
+    pub fn forgets(&mut self, at: Place) -> Option<Place> {
+        let (chosen, possible) = (self.uses.remove(&at), self.possible.remove(&at));
+        chosen.or(possible)?.first().copied()
+    }
 }
 
 fn add(to: &mut HashMap<Place, Vec<Place>>, at: Place, places: Vec<Place>) {
@@ -226,6 +234,9 @@ impl Checker<'_> {
     pub fn refers_in_layer(&mut self, f: &ast::For) {
         self.refers(f.element.1.span, (self.ctx.module, f.element.1.span));
         if let Some((ty, name)) = &f.index {
+            if self.completing.on {
+                self.resolve_type(ty);
+            }
             self.refers_to_builtin(ty.span, &Ty::usize());
             self.refers(name.span, (self.ctx.module, name.span));
         }
@@ -253,14 +264,17 @@ impl Checker<'_> {
             path = format!("{path}.{}", owner.name);
         }
         self.declares(module, name.span, Some(path.clone()));
+        self.declares_here(&name.name);
         if let Some(why) = self.why_fixed(module, owner, decl, &name.name) {
             self.index.fixed.insert((module, name.span), why);
         }
         for param in decl_fn_params(decl).iter().chain(decl_params(decl).into_iter().flatten()) {
             self.declares(module, param.name.span, None);
+            self.declares_here(&param.name.name);
         }
         for member in member_names(decl).into_iter().flatten() {
             self.declares(module, member.span, Some(format!("{path}.{}", name.name)));
+            self.declares_here(&member.name);
         }
     }
 
@@ -367,6 +381,12 @@ impl Checker<'_> {
             let module = local((m, Span::new(*start, *start)));
             names.files[module.file].modules.push((module.span.start, self.modules[m].name.clone()));
         }
+        let completing = std::mem::take(&mut self.completing);
+        names.proposals =
+            completing.found.into_values().map(|(p, at)| Proposal { target: at.map(local), ..p }).collect();
+        names.declared = completing.declared;
+        names.alone = completing.alone;
+        names.in_function = completing.in_function;
         for at in index.provided {
             let at = local(at);
             names.files[at.file].uses.insert((at.span.start, at.span.end), Vec::new());

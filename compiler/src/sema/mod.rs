@@ -8,6 +8,7 @@
 
 mod bytes;
 pub mod cgen;
+mod complete;
 mod comptime_vars;
 mod coverage;
 mod decl;
@@ -41,6 +42,7 @@ use crate::diag::Diagnostic;
 use crate::names::Names;
 use crate::parser::{Mode, parse};
 use crate::source::{Source, Span};
+pub use complete::HERE;
 pub use resolve::int_value;
 use ty::{Const, Ty, TypeId};
 
@@ -160,13 +162,16 @@ pub fn build_program(
     let mut stack_facts = cgen::StackFacts::default();
     let mut measured = Vec::new();
     let mut names = None;
-    if diags.is_empty() {
+    // What can be written somewhere is asked while the rest is not written yet.
+    let completing = !generate && text.contains(HERE);
+    if diags.is_empty() || completing {
         let root = root_of(&modules);
         let mut checker = Checker::new(modules, root, &mut diags);
         checker.source_text = text.clone().into();
         checker.module_starts = ranges.iter().map(|r| r.0).collect();
         checker.stack_sizes = stack_sizes.clone();
         checker.index.on = !generate;
+        checker.completing.on = completing;
         checker.index.starts = checker.module_starts.clone();
         checker.collect();
         checker.check_all();
@@ -274,6 +279,7 @@ pub fn check_example(
     // Each module of the library is a text of its own; a module of the example
     // starts with its first declaration.
     checker.index.on = source.is_some();
+    checker.completing.on = source.is_some_and(|s| s.text.contains(HERE));
     let start = |(i, m): (usize, &ModuleInput)| match m.ast.items.first() {
         Some(item) if i >= STD_MODULES.len() => item.span.start,
         _ => 0,
@@ -571,6 +577,8 @@ pub struct Checker<'d> {
     pub stack_facts: cgen::StackFacts,
     /// What each name refers to, for an editor.
     index: index::Index,
+    /// What can be written at a place, for an editor.
+    completing: complete::Completing,
 }
 
 /// What waits, at module level, for a condition or a list to be known.
@@ -648,6 +656,7 @@ impl<'d> Checker<'d> {
             stack_sizes: HashMap::new(),
             stack_facts: cgen::StackFacts::default(),
             index: index::Index::default(),
+            completing: complete::Completing::default(),
         }
     }
 
@@ -864,6 +873,7 @@ impl<'d> Checker<'d> {
         let (name, item) = match &decl.kind {
             DeclKind::Import { path, alias } => {
                 let name = alias.as_ref().unwrap_or(path.last().unwrap()).clone();
+                self.proposes_modules(path);
                 let found = self.find_module(path);
                 for span in [path.last().unwrap().span, name.span] {
                     self.refers_to_module(module, span, found);
@@ -1247,6 +1257,11 @@ impl<'d> Checker<'d> {
             }
         }
         self.check_specialized_types();
+        // The rest gives errors only.
+        if self.completing.on {
+            self.proposes_callbacks();
+            return;
+        }
         self.check_stdout_hook();
         self.check_vectors();
         self.check_whole_program();

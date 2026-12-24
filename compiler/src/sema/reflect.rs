@@ -34,6 +34,7 @@ impl Checker<'_> {
         match &target.kind {
             ExprKind::Name(n) if n == "target" => return desc(Desc::Target),
             ExprKind::Name(n) if n == "build" => return desc(Desc::Build),
+            ExprKind::Name(n) if self.is_here(n) => self.proposes_descriptions(),
             _ => {}
         }
         match self.check_expr(target, None) {

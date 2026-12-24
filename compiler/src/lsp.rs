@@ -2,7 +2,7 @@
 //! speaks to on its standard input and output. It checks the program an open
 //! file belongs to, with what is typed and not saved yet, and reports the
 //! errors where they are. It also says where a name is declared, what its
-//! declaration is, and what a file declares.
+//! declaration is, what a file declares, and what can be written at a place.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, Read, Write};
@@ -11,10 +11,11 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::Duration;
 
 use crate::build::{distinct, sources};
+use crate::completion::complete;
 use crate::diag::Diagnostic;
 use crate::examples;
 use crate::json::{Json, number, object, text};
-use crate::names::{Names, Symbol, Target, identifiers, outline};
+use crate::names::{Names, Proposal, Symbol, Target, identifiers, outline};
 use crate::parser::{Mode, parse};
 use crate::project::{Flags, program_of};
 use crate::rename::{self, Place, Unit};
@@ -151,6 +152,7 @@ impl<W: Write> Server<W> {
                     ("hoverProvider", Json::Bool(true)),
                     ("documentSymbolProvider", Json::Bool(true)),
                     ("referencesProvider", Json::Bool(true)),
+                    ("completionProvider", object([("triggerCharacters", Json::List(vec![text("."), text("@")]))])),
                     ("renameProvider", object([("prepareProvider", Json::Bool(true))])),
                 ]);
                 let version = object([("name", text("jackc")), ("version", text(env!("CARGO_PKG_VERSION")))]);
@@ -189,6 +191,13 @@ impl<W: Write> Server<W> {
                 let hover = message.get("method").as_str() == Some("textDocument/hover");
                 if let (Some(file), Some(place)) = (file, place) {
                     result = Some(self.answer(&file, place, hover).unwrap_or(Json::Null));
+                }
+            }
+            // Not checked first: what is being typed is no error yet.
+            "textDocument/completion" => {
+                if let (Some(file), Some(place)) = (file, place_in(params)) {
+                    let found = guarded(|| Ok(self.complete(&file, place)));
+                    result = Some(found.unwrap_or(Json::List(Vec::new())));
                 }
             }
             "textDocument/references" => {
@@ -412,6 +421,44 @@ impl<W: Write> Server<W> {
         let used: HashSet<&Path> = units.iter().flat_map(|u| u.files.iter().map(|f| Path::new(&f.path))).collect();
         loose.retain(|f| !used.contains(f.as_path()));
         (units, loose, wrong)
+    }
+
+    /// The program that a file is checked in: its own, one that uses it, or an
+    /// example alone.
+    fn unit_of(&self, file: &Path) -> Option<Unit> {
+        let flags = Flags::near(file.parent()?).ok()?.unwrap_or_default();
+        if flags.examples {
+            let source =
+                SourceFile { name: "main".into(), path: file.display().to_string(), text: self.text_of(file)? };
+            return Some(Unit { path: file.to_path_buf(), files: vec![source], setup: None });
+        }
+        let known = || self.programs.iter().find(|(_, files)| files.contains(file)).map(|(program, _)| program.clone());
+        let dir = program_of(file).or_else(known).or_else(|| self.user_of(file))?;
+        let flags = Flags::near(&dir).ok()?.unwrap_or_default();
+        Some(Unit { files: self.files_of(&dir, &flags).ok()?, path: dir, setup: Some(flags.setup) })
+    }
+
+    /// What can be written at a place.
+    fn complete(&self, file: &Path, at: (usize, usize)) -> Json {
+        let Some(unit) = self.unit_of(file) else { return Json::List(Vec::new()) };
+        let path = file.display().to_string();
+        let content = unit.files.iter().find(|f| f.path == path).map(|f| f.text.clone()).unwrap_or_default();
+        let found = complete(&unit, &path, Source::new("", content).offset(at));
+        let item = |(proposal, described): (Proposal, String)| {
+            let mut fields = vec![
+                ("label", text(&proposal.name)),
+                ("kind", number(proposal.kind as usize)),
+                ("sortText", text(format!("{:02}{}", proposal.rank, proposal.name))),
+            ];
+            if !proposal.detail.is_empty() {
+                fields.push(("detail", text(proposal.detail)));
+            }
+            if !described.is_empty() {
+                fields.push(("documentation", object([("kind", text("markdown")), ("value", text(described))])));
+            }
+            Json::Object(fields.into_iter().map(|(name, value)| (name.to_string(), value)).collect())
+        };
+        Json::List(found.into_iter().map(item).collect())
     }
 
     fn references(&self, file: &Path, at: (usize, usize), declaration: bool) -> Option<Json> {

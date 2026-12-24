@@ -131,21 +131,16 @@ class Client {
     const answer = await this.ask('textDocument/rename', { ...at(document, position), newName });
     const edit = toEdit(answer);
     // A module: its file moves too, after the changes to the texts.
-    this.moving = ((answer && answer.documentChanges) || []).find((change) => change.kind === 'rename');
-    if (this.moving) edit.renameFile(vscode.Uri.parse(this.moving.oldUri), vscode.Uri.parse(this.moving.newUri));
+    const moving = ((answer && answer.documentChanges) || []).find((change) => change.kind === 'rename');
+    if (moving) edit.renameFile(vscode.Uri.parse(moving.oldUri), vscode.Uri.parse(moving.newUri));
     return edit;
   }
 
-  // Before files or directories move: the imports of the modules follow.
+  // Before files or directories move: the imports of the modules follow. The
+  // editor asks for a rename of a module too, once its texts are changed: there
+  // is nothing more to do then.
   async moves(files) {
     const moving = files.map(({ oldUri, newUri }) => ({ oldUri: oldUri.toString(), newUri: newUri.toString() }));
-    // The editor says it for a rename of a module too, which has all its changes.
-    const own = this.moving;
-    this.moving = undefined;
-    const same = (uri, other) => uri === vscode.Uri.parse(other).toString();
-    if (own && moving.length === 1 && same(moving[0].oldUri, own.oldUri) && same(moving[0].newUri, own.newUri)) {
-      return new vscode.WorkspaceEdit();
-    }
     return toEdit(await this.ask('workspace/willRenameFiles', { files: moving }));
   }
 
@@ -218,16 +213,16 @@ class Client {
   }
 
   opened(document) {
-    if (!isJack(document)) return;
+    if (!isSent(document)) return;
     const { uri, version } = document;
     this.send({
       method: 'textDocument/didOpen',
-      params: { textDocument: { uri: uri.toString(), languageId: 'jack', version, text: document.getText() } },
+      params: { textDocument: { uri: uri.toString(), languageId: document.languageId, version, text: document.getText() } },
     });
   }
 
   changed(document) {
-    if (!isJack(document)) return;
+    if (!isSent(document)) return;
     this.send({
       method: 'textDocument/didChange',
       params: {
@@ -238,8 +233,16 @@ class Client {
   }
 
   closed(document) {
-    if (!isJack(document)) return;
+    if (!isSent(document)) return;
     this.send({ method: 'textDocument/didClose', params: { textDocument: { uri: document.uri.toString() } } });
+  }
+
+  folders({ added, removed }) {
+    const named = (list) => list.map(({ uri, name }) => ({ uri: uri.toString(), name }));
+    this.send({
+      method: 'workspace/didChangeWorkspaceFolders',
+      params: { event: { added: named(added), removed: named(removed) } },
+    });
   }
 
   // Files changed on disk: by git, or another program.
@@ -281,6 +284,11 @@ function compiler() {
 
 function isJack(document) {
   return document.languageId === 'jack' && document.uri.scheme === 'file';
+}
+
+// The server knows what is typed in a jack.flags too: a rename can change it.
+function isSent(document) {
+  return isJack(document) || (document.languageId === 'jack-flags' && document.uri.scheme === 'file');
 }
 
 // The directory of the program a file belongs to: the nearest one with a
@@ -325,6 +333,7 @@ function activate(context) {
     vscode.workspace.onDidOpenTextDocument((document) => client.opened(document)),
     vscode.workspace.onDidChangeTextDocument((event) => client.changed(event.document)),
     vscode.workspace.onDidCloseTextDocument((document) => client.closed(document)),
+    vscode.workspace.onDidChangeWorkspaceFolders((event) => client.folders(event)),
     vscode.workspace.onWillRenameFiles((event) => event.waitUntil(client.moves(event.files))),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('jack')) client.restart();

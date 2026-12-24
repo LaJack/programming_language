@@ -77,6 +77,7 @@ const vscode = {
     onDidOpenTextDocument: on('open'),
     onDidChangeTextDocument: on('change'),
     onDidCloseTextDocument: on('close'),
+    onDidChangeWorkspaceFolders: on('folders'),
     onWillRenameFiles: on('rename'),
     onDidChangeConfiguration: on('settings'),
     saveAll: async () => true,
@@ -145,10 +146,31 @@ const type = (text) => {
     handlers.rename({ files: [{ oldUri: uri(led), newUri: uri(lamp) }], waitUntil: (given) => { edit = given; } });
     return (await edit).edits;
   };
-  // The first is the editor's own report of the rename above.
-  assert.deepStrictEqual(await move(), []);
+  // Not renamed after all, and then in the explorer.
   assert.deepStrictEqual(await move(), texts);
-  fs.unlinkSync(led);
+  // The same in a program that names the file, in a directory that is added.
+  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'jack-client-'));
+  const [start, flags] = ['main.jack', 'jack.flags'].map((name) => path.join(other, name));
+  const [led2, lamp2] = [led, lamp].map((name) => path.relative(other, name));
+  fs.writeFileSync(start, 'import led;\nnever main() { led.on(); loop { } }\n');
+  fs.writeFileSync(flags, `--with ${led2}\n`);
+  handlers.folders({ added: [{ uri: uri(other), name: 'other' }], removed: [] });
+  const [inFlags, ...others] = (await providers.rename.provideRenameEdits(document, { line: 4, character: 5 }, 'lamp')).edits
+    .sort((a, b) => (a[0] === flags ? -1 : 0) - (b[0] === flags ? -1 : 0));
+  assert.deepStrictEqual(inFlags, [flags, 0, 7, lamp2]);
+  assert.strictEqual(others.length, 5);
+  // The editor says that the file moves once the texts have the changes, which
+  // are not saved: nothing is left to do.
+  const now = (at, languageId, text) => ({ languageId, version: 2, uri: uri(at), getText: () => text });
+  handlers.open(now(flags, 'jack-flags', `--with ${lamp2}\n`));
+  handlers.open(now(start, 'jack', 'import lamp;\nnever main() { lamp.on(); loop { } }\n'));
+  type(document.text.replace(/led/g, 'lamp'));
+  assert.deepStrictEqual(await move(), []);
+  handlers.close(now(flags, 'jack-flags', ''));
+  handlers.close(now(start, 'jack', ''));
+  handlers.folders({ added: [], removed: [{ uri: uri(other), name: 'other' }] });
+  [start, flags, led].forEach((each) => fs.unlinkSync(each));
+  fs.rmdirSync(other);
 
   // What is being typed counts at once, though it is not correct yet.
   type(good.replace('loop', 'std.\n    loop'));

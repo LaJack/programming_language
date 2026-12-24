@@ -5,11 +5,11 @@
 //! reference's examples, the modules of the standard library and those of the
 //! example start at 0 each.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::expr::Val;
 use super::ty::{Const, Ty, TypeId};
-use super::{Checker, DeclId, Item, Layer, ModRef, decl_fn_params, decl_name, decl_params};
+use super::{Checker, DeclId, HOOKS, Item, Layer, ModRef, decl_fn_params, decl_name, decl_params};
 use crate::ast::{self, DeclKind, Expr, ExprKind};
 use crate::names::{Names, Target};
 use crate::source::Span;
@@ -31,6 +31,10 @@ pub struct Index {
     loops: Vec<(usize, Span, ast::Ident)>,
     /// Where a declaration is, such as `drivers.uart.Flags`.
     paths: HashMap<Place, String>,
+    /// Names that the compiler provides: nothing declares them.
+    provided: HashSet<Place>,
+    /// Why a declaration cannot have another name.
+    fixed: HashMap<Place, String>,
     /// What the compiler knows of a declaration, besides its text.
     notes: HashMap<Place, String>,
 }
@@ -55,6 +59,10 @@ fn last_span(callee: &Expr) -> Option<Span> {
 }
 
 impl Checker<'_> {
+    pub fn index_on(&self) -> bool {
+        self.index.on
+    }
+
     pub fn refers(&mut self, span: Span, place: Place) {
         self.refers_from(self.ctx.module, span, place);
     }
@@ -67,6 +75,22 @@ impl Checker<'_> {
 
     pub fn place_of(&self, id: DeclId) -> Option<Place> {
         decl_name(&self.decls[id].decl).map(|name| (self.decls[id].module, name.span))
+    }
+
+    /// A name that is known, whatever declares it, if anything does.
+    pub fn is_provided(&mut self, span: Span) {
+        if self.index.on {
+            self.index.provided.insert((self.ctx.module, span));
+        }
+    }
+
+    /// `N` in `@T.arguments.N`.
+    pub fn refers_to_argument(&mut self, span: Span, id: TypeId, name: &str) {
+        let Some(decl) = self.types[id].decl else { return };
+        let param = decl_params(&self.decls[decl].decl).into_iter().flatten().find(|p| p.name.name == name);
+        if let Some(at) = param.map(|p| p.name.span) {
+            self.refers(span, (self.types[id].module, at));
+        }
     }
 
     pub fn refers_to_module(&mut self, module: usize, span: Span, to: ModRef) {
@@ -229,11 +253,32 @@ impl Checker<'_> {
             path = format!("{path}.{}", owner.name);
         }
         self.declares(module, name.span, Some(path.clone()));
+        if let Some(why) = self.why_fixed(module, owner, decl, &name.name) {
+            self.index.fixed.insert((module, name.span), why);
+        }
         for param in decl_fn_params(decl).iter().chain(decl_params(decl).into_iter().flatten()) {
             self.declares(module, param.name.span, None);
         }
         for member in member_names(decl).into_iter().flatten() {
             self.declares(module, member.span, Some(format!("{path}.{}", name.name)));
+        }
+    }
+
+    /// Why a declaration cannot have another name: something else looks for it.
+    fn why_fixed(&self, module: usize, owner: Option<DeclId>, decl: &ast::Decl, name: &str) -> Option<String> {
+        let (q, top) = (&decl.qualifiers, owner.is_none());
+        let of_c = matches!(decl.kind, DeclKind::Function { .. } | DeclKind::Var { .. });
+        let symbol = if q.export.is_some() { "export" } else { "extern" };
+        if top && (name == "main" || HOOKS.contains(&name)) && module == self.root {
+            Some(format!("the compiler looks for {name} by its name"))
+        } else if top && matches!(name, "gic_distributor" | "gic_redistributor") {
+            Some(format!("the startup code looks for {name} by its name"))
+        } else if !top && name == "from" {
+            Some("from is the name of every conversion".into())
+        } else if of_c && (matches!(q.external, Some(None)) || matches!(q.export, Some(None))) {
+            Some(format!("C knows it by this name: write `{symbol}(\"{name}\")` first, which keeps it for C"))
+        } else {
+            None
         }
     }
 
@@ -322,6 +367,10 @@ impl Checker<'_> {
             let module = local((m, Span::new(*start, *start)));
             names.files[module.file].modules.push((module.span.start, self.modules[m].name.clone()));
         }
+        for at in index.provided {
+            let at = local(at);
+            names.files[at.file].uses.insert((at.span.start, at.span.end), Vec::new());
+        }
         // Those that a call chose come first.
         let possible = index.possible.into_iter().filter(|(at, _)| !index.uses.contains_key(at));
         for (at, places) in possible.collect::<Vec<_>>().into_iter().chain(index.uses) {
@@ -332,6 +381,10 @@ impl Checker<'_> {
         for (at, path) in index.paths {
             let at = local(at);
             names.files[at.file].paths.insert(at.span.start, path);
+        }
+        for (at, why) in index.fixed {
+            let at = local(at);
+            names.files[at.file].fixed.insert(at.span.start, why);
         }
         for (at, note) in index.notes {
             let at = local(at);

@@ -416,7 +416,10 @@ impl Checker<'_> {
             }
             Ty::Array(of, length) => vec![("T".into(), Const::Type((**of).clone())), ("N".into(), n(*length))],
             Ty::Slice(p) => vec![("T".into(), Const::Type(p.to.clone()))],
-            Ty::Named(id) => self.types[*id].args.clone(),
+            Ty::Named(id) => {
+                self.refers_to_argument(member.span, *id, &member.name);
+                self.types[*id].args.clone()
+            }
             _ => Vec::new(),
         };
         match arguments.into_iter().find(|(name, _)| *name == member.name) {

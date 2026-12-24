@@ -15,6 +15,7 @@ pub mod lsp;
 pub mod names;
 pub mod parser;
 pub mod project;
+pub mod rename;
 pub mod sema;
 pub mod source;
 pub mod stack;

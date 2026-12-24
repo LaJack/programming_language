@@ -14,10 +14,11 @@ use crate::build::{distinct, sources};
 use crate::diag::Diagnostic;
 use crate::examples;
 use crate::json::{Json, number, object, text};
-use crate::names::{Names, Symbol, Target, outline};
+use crate::names::{Names, Symbol, Target, identifiers, outline};
 use crate::parser::{Mode, parse};
 use crate::project::{Flags, program_of};
-use crate::sema::{Located, examine};
+use crate::rename::{self, Place, Unit};
+use crate::sema::{Located, SourceFile, examine, is_library};
 use crate::source::{Source, Span};
 
 /// How long nothing must be typed before a check.
@@ -136,6 +137,7 @@ impl<W: Write> Server<W> {
         let document = params.get("textDocument");
         let file = document.get("uri").as_str().and_then(path_of_uri);
         let mut result = Some(Json::Null);
+        let mut refused = None;
         match message.get("method").as_str().unwrap_or_default() {
             "initialize" => {
                 let folders = params.get("workspaceFolders").as_list().iter().map(|f| f.get("uri"));
@@ -148,6 +150,8 @@ impl<W: Write> Server<W> {
                     ("definitionProvider", Json::Bool(true)),
                     ("hoverProvider", Json::Bool(true)),
                     ("documentSymbolProvider", Json::Bool(true)),
+                    ("referencesProvider", Json::Bool(true)),
+                    ("renameProvider", object([("prepareProvider", Json::Bool(true))])),
                 ]);
                 let version = object([("name", text("jackc")), ("version", text(env!("CARGO_PKG_VERSION")))]);
                 result = Some(object([("capabilities", capabilities), ("serverInfo", version)]));
@@ -181,11 +185,31 @@ impl<W: Write> Server<W> {
             "textDocument/definition" | "textDocument/hover" => {
                 // What is typed counts, even a moment ago.
                 self.check_changed();
-                let place = params.get("position");
-                let place = place.get("line").as_index().zip(place.get("character").as_index());
+                let place = place_in(params);
                 let hover = message.get("method").as_str() == Some("textDocument/hover");
                 if let (Some(file), Some(place)) = (file, place) {
                     result = Some(self.answer(&file, place, hover).unwrap_or(Json::Null));
+                }
+            }
+            "textDocument/references" => {
+                self.check_changed();
+                if let (Some(file), Some(place)) = (file, place_in(params)) {
+                    let declaration = params.get("context").get("includeDeclaration") != &Json::Bool(false);
+                    let found = guarded(|| Ok(self.references(&file, place, declaration).unwrap_or(Json::Null)));
+                    result = Some(found.unwrap_or(Json::Null));
+                }
+            }
+            "textDocument/prepareRename" | "textDocument/rename" => {
+                self.check_changed();
+                if let (Some(file), Some(place)) = (file, place_in(params)) {
+                    let answer = guarded(|| match params.get("newName").as_str() {
+                        Some(new) => self.rename(&file, place, new),
+                        None => self.renamed(&file, place),
+                    });
+                    match answer {
+                        Ok(answer) => result = Some(answer),
+                        Err(message) => refused = Some(message),
+                    }
                 }
             }
             "textDocument/documentSymbol" => {
@@ -203,9 +227,12 @@ impl<W: Write> Server<W> {
         if id == Json::Null || message.get("method") == &Json::Null {
             return;
         }
-        let answer = match result {
-            Some(result) => ("result", result),
-            None => ("error", object([("code", Json::Number(-32601.0)), ("message", text("not supported"))])),
+        let error =
+            |code: f64, message: String| ("error", object([("code", Json::Number(code)), ("message", text(message))]));
+        let answer = match (result, refused) {
+            (_, Some(message)) => error(-32803.0, message),
+            (Some(result), None) => ("result", result),
+            (None, None) => error(-32601.0, "not supported".into()),
         };
         self.send(object([("jsonrpc", text("2.0")), ("id", id), answer]));
     }
@@ -318,20 +345,10 @@ impl<W: Write> Server<W> {
             Ok(flags) => flags.unwrap_or_default(),
             Err(message) => return wrong(message),
         };
-        let files = sources(dir).and_then(|mut files| {
-            files.extend(flags.modules()?);
-            distinct(&files)?;
-            Ok(files)
-        });
-        let mut files = match files {
+        let files = match self.files_of(dir, &flags) {
             Ok(files) => files,
-            Err(errors) => return wrong(errors.join("\n")),
+            Err(message) => return wrong(message),
         };
-        for file in &mut files {
-            if let Some(content) = self.open.get(Path::new(&file.path)) {
-                file.text = content.clone();
-            }
-        }
         self.programs.insert(dir.to_path_buf(), files.iter().map(|f| PathBuf::from(&f.path)).collect());
         let mut out: Errors = BTreeMap::new();
         let (errors, names) = examine(&files, &flags.setup);
@@ -347,6 +364,161 @@ impl<W: Write> Server<W> {
             out.entry(PathBuf::from(&error.path)).or_default().push(error);
         }
         out
+    }
+
+    /// A program's files, as the editor has them.
+    fn files_of(&self, dir: &Path, flags: &Flags) -> Result<Vec<SourceFile>, String> {
+        let files = sources(dir).and_then(|mut files| {
+            files.extend(flags.modules()?);
+            distinct(&files)?;
+            Ok(files)
+        });
+        let mut files = files.map_err(|errors| errors.join("\n"))?;
+        for file in &mut files {
+            if let Some(content) = self.open.get(Path::new(&file.path)) {
+                file.text = content.clone();
+            }
+        }
+        Ok(files)
+    }
+
+    /// The programs that can have a file: those of the editor's directories, and
+    /// its own; an example is alone. With the files that no program has, and why
+    /// some programs are not there.
+    fn units(&self, file: &Path) -> (Vec<Unit>, Vec<PathBuf>, Vec<String>) {
+        let mut wrong = Vec::new();
+        let flags = file.parent().and_then(|dir| Flags::near(dir).ok().flatten());
+        if flags.is_some_and(|f| f.examples)
+            && let Some(content) = self.text_of(file)
+        {
+            let source = SourceFile { name: "main".into(), path: file.display().to_string(), text: content };
+            return (vec![Unit { path: file.to_path_buf(), files: vec![source], setup: None }], Vec::new(), wrong);
+        }
+        let (mut dirs, mut loose, whole) = self.walk();
+        if !whole {
+            wrong.push("the editor's directories have too many others to read them all".into());
+        }
+        dirs.extend(program_of(file));
+        dirs.sort();
+        dirs.dedup();
+        let mut units = Vec::new();
+        for dir in dirs {
+            let flags = Flags::near(&dir).map(Option::unwrap_or_default);
+            match flags.and_then(|flags| Ok((self.files_of(&dir, &flags)?, flags.setup))) {
+                Ok((files, setup)) => units.push(Unit { path: dir, files, setup: Some(setup) }),
+                Err(message) => wrong.push(format!("{} cannot be read: {message}", dir.display())),
+            }
+        }
+        let used: HashSet<&Path> = units.iter().flat_map(|u| u.files.iter().map(|f| Path::new(&f.path))).collect();
+        loose.retain(|f| !used.contains(f.as_path()));
+        (units, loose, wrong)
+    }
+
+    fn references(&self, file: &Path, at: (usize, usize), declaration: bool) -> Option<Json> {
+        let source = Source::new("", self.text_of(file)?);
+        let (names, number) = self.names_of(file, &source.text)?;
+        let offset = moved(&source.text, &names.files[number].text, source.offset(at))?;
+        // The declarations as the texts are now.
+        let now = |names: &Names, (path, span): Place| -> Option<Place> {
+            let known = &names.files.iter().find(|f| f.path == path)?.text;
+            let text = if Path::new(&path).has_root() { self.text_of(Path::new(&path))? } else { known.clone() };
+            Some((path, Span::new(moved(known, &text, span.start)?, moved(known, &text, span.end)?)))
+        };
+        let of = names.at(number, offset)?.1;
+        let of: Vec<Place> = of.iter().filter_map(|t| now(names, (names.files[t.file].path.clone(), t.span))).collect();
+        let library = of.iter().any(|(path, _)| !Path::new(path).has_root());
+        let mut found = BTreeMap::new();
+        for unit in self.units(file).0 {
+            if !library && !of.iter().any(|(path, _)| unit.has(path)) {
+                continue;
+            }
+            // While it cannot be read, what was known of it.
+            let read = unit.read().0;
+            let Some(names) = read.as_ref().or_else(|| self.names.get(&unit.path)) else { continue };
+            let known: Vec<Place> = names
+                .files
+                .iter()
+                .flat_map(|f| f.uses.values().flatten())
+                .map(|t| (names.files[t.file].path.clone(), t.span))
+                .collect::<HashSet<_>>()
+                .into_iter()
+                .filter(|p| now(names, p.clone()).is_some_and(|p| of.contains(&p)))
+                .collect();
+            for (path, span) in rename::uses(names, &known) {
+                let Some(place) = now(names, (path.clone(), span)) else { continue };
+                if !declaration && of.contains(&place) {
+                    continue;
+                }
+                let key = (path.clone(), place.1.start, place.1.end);
+                if !found.contains_key(&key)
+                    && let Some(file) = names.files.iter().position(|f| f.path == path)
+                    && let Some(location) = self.location(names, Target { file, span })
+                {
+                    found.insert(key, location);
+                }
+            }
+        }
+        Some(Json::List(found.into_values().collect()))
+    }
+
+    /// The name at a place, when it can have another one.
+    fn renamed(&self, file: &Path, at: (usize, usize)) -> Result<Json, String> {
+        let source = Source::new("", self.text_of(file).ok_or("this file cannot be read")?);
+        let (names, number) = self.names_of(file, &source.text).ok_or("this file is not in a program")?;
+        if names.files[number].text != source.text {
+            return Err("the program has an error of syntax: a name can change once it is corrected".into());
+        }
+        let found = rename::renamed(names, number, source.offset(at))?;
+        Ok(object([("range", range(&source, found.span)), ("placeholder", text(found.name))]))
+    }
+
+    fn rename(&mut self, file: &Path, at: (usize, usize), new: &str) -> Result<Json, String> {
+        // Says first what no program would change.
+        self.renamed(file, at)?;
+        let source = Source::new("", self.text_of(file).unwrap_or_default());
+        let (units, loose, wrong) = self.units(file);
+        let (edits, of) = rename::rename(&units, &file.display().to_string(), source.offset(at), new)?;
+        // Another program could have it.
+        if let Some(message) = wrong.first().filter(|_| !of.local) {
+            return Err(message.clone());
+        }
+        let mut changes = Vec::new();
+        for (path, places) in &edits {
+            let source = Source::new("", self.text_of(Path::new(path)).unwrap_or_default());
+            let edit = |(start, end): &(usize, usize)| {
+                object([("range", range(&source, Span::new(*start, *end))), ("newText", text(new))])
+            };
+            changes.push((uri_of_path(Path::new(path)), Json::List(places.iter().map(edit).collect())));
+        }
+        if !of.local && !edits.is_empty() {
+            let has = |f: &PathBuf| {
+                let content = self.text_of(f).filter(|t| !is_library(t))?;
+                let (_, span) = identifiers(&content).into_iter().find(|(n, _)| *n == of.name)?;
+                let place = Source::new("", content).line_of(span.start);
+                Some(format!("{}:{place}", self.short(f)))
+            };
+            let others: Vec<String> = loose.iter().filter_map(has).collect();
+            if !others.is_empty() {
+                let message = format!(
+                    "{} is also in files that no program with a jack.flags has, which are not changed: {}",
+                    of.name,
+                    others.join(", ")
+                );
+                let params = object([("type", number(2)), ("message", text(message))]);
+                self.send(object([
+                    ("jsonrpc", text("2.0")),
+                    ("method", text("window/showMessage")),
+                    ("params", params),
+                ]));
+            }
+        }
+        Ok(object([("changes", Json::Object(changes))]))
+    }
+
+    /// A path as the editor shows it.
+    fn short(&self, file: &Path) -> String {
+        let inside = self.folders.iter().find_map(|f| file.strip_prefix(f).ok());
+        inside.unwrap_or(file).display().to_string()
     }
 
     /// A file's text: as the editor has it, or else as the disk does.
@@ -433,30 +605,42 @@ impl<W: Write> Server<W> {
 
     /// A program of the editor's directories that uses a library's file.
     fn user_of(&self, file: &Path) -> Option<PathBuf> {
+        let uses = |flags: Flags| flags.with.iter().any(|w| file == w || file.starts_with(w));
+        self.walk().0.into_iter().find(|dir| Flags::near(dir).ok().flatten().is_some_and(uses))
+    }
+
+    /// The programs of the editor's directories, the Jack files outside them,
+    /// but the reference's examples, and whether that is all.
+    fn walk(&self) -> (Vec<PathBuf>, Vec<PathBuf>, bool) {
+        let (mut programs, mut files) = (Vec::new(), Vec::new());
         let mut dirs = self.folders.clone();
         let mut seen = 0;
         while let Some(dir) = dirs.pop() {
             seen += 1;
             if seen > 5_000 {
-                return None;
+                return (programs, files, false);
             }
             if dir.join("main.jack").is_file() {
-                let uses = |flags: Flags| flags.with.iter().any(|w| file == w || file.starts_with(w));
-                if Flags::near(&dir).ok().flatten().is_some_and(uses) {
-                    return Some(dir);
-                }
+                programs.push(dir);
                 continue;
             }
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            let mut own = Vec::new();
             for entry in entries.flatten() {
                 let name = entry.file_name().to_string_lossy().into_owned();
                 let skipped = name.starts_with('.') || matches!(name.as_str(), "target" | "node_modules");
                 if !skipped && entry.file_type().is_ok_and(|t| t.is_dir()) {
                     dirs.push(entry.path());
+                } else if name.ends_with(".jack") {
+                    own.push(entry.path());
                 }
             }
+            if !own.is_empty() && !Flags::near(&dir).ok().flatten().is_some_and(|f| f.examples) {
+                files.extend(own);
+            }
         }
-        None
+        files.sort();
+        (programs, files, true)
     }
 
     /// Shows a program's errors, and removes those it does not have any more.
@@ -486,6 +670,19 @@ impl<W: Write> Server<W> {
             ]));
         }
     }
+}
+
+/// The answer of `f`, which reads programs: a defect of the compiler does not
+/// stop the server.
+fn guarded(f: impl FnOnce() -> Result<Json, String>) -> Result<Json, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| Err("the compiler stopped while it read the programs: this is a defect of jackc".into()))
+}
+
+/// The place that a request asks about.
+fn place_in(params: &Json) -> Option<(usize, usize)> {
+    let place = params.get("position");
+    place.get("line").as_index().zip(place.get("character").as_index())
 }
 
 fn position((line, character): (usize, usize)) -> Json {

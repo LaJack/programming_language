@@ -691,6 +691,9 @@ impl Checker<'_> {
             }
             return Val::BuiltinGeneric(g);
         }
+        if matches!(name, "assert" | "panic" | "std") {
+            self.is_provided(span);
+        }
         match name {
             "assert" => return Val::Builtin(Builtin::Assert),
             "panic" => return Val::Builtin(Builtin::Panic),
@@ -762,6 +765,9 @@ impl Checker<'_> {
         self.no_read += 1;
         let val = self.check_member_inner(e, base, member, calling);
         self.no_read -= 1;
+        if !matches!(val, Val::Unknown) || self.index_on() && self.std_path(e).is_some() {
+            self.is_provided(member.span);
+        }
         // A function the compiler does not know, called on a tracked local:
         // it reads its receiver.
         if calling

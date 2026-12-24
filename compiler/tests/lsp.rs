@@ -240,6 +240,62 @@ fn definitions() {
     editor.stop();
 }
 
+/// The uses of a driver's function are in the programs that have it, open or
+/// not; what no program has is said.
+#[test]
+fn references_and_rename() {
+    let driver = root().join("drivers/pl011.jack");
+    let content = load(&driver);
+    let mut editor = Editor::start(&root());
+    editor.open(&driver, &content);
+    let at = place(&content, "public void ", "write");
+    let list = editor.ask("textDocument/references", &driver, at);
+    let mut files: Vec<String> = list
+        .as_list()
+        .iter()
+        .map(|l| l.get("uri").as_str().unwrap().rsplit("/compiler/").next().unwrap().to_string())
+        .collect();
+    files.dedup();
+    assert!(
+        files.contains(&"drivers/pl011.jack".into()) && files.contains(&"boards/qemu_virt/board.jack".into()),
+        "{files:?}"
+    );
+    let answer = editor.ask("textDocument/prepareRename", &driver, at);
+    assert_eq!(answer.get("placeholder").as_str(), Some("write"));
+    // The same places, but for the board that no jack.flags has.
+    let document = object([("uri", text(uri(&driver)))]);
+    let position = object([("line", number(at.0)), ("character", number(at.1))]);
+    let rename = |name: &str| {
+        object([("textDocument", document.clone()), ("position", position.clone()), ("newName", text(name))])
+    };
+    editor.request("textDocument/rename", rename("send"));
+    let mut warning = None;
+    let answer = loop {
+        let message = editor.messages.recv_timeout(Duration::from_secs(20)).unwrap();
+        if message.get("method").as_str() == Some("window/showMessage") {
+            warning = message.get("params").get("message").as_str().map(String::from);
+        } else if message.get("id") == &number(1) {
+            break message.get("result").clone();
+        }
+    };
+    let Json::Object(changes) = answer.get("changes") else { panic!("{answer}") };
+    let edits: usize = changes.iter().map(|(_, edits)| edits.as_list().len()).sum();
+    assert_eq!(edits, list.as_list().len());
+    assert!(warning.as_ref().is_some_and(|w| w.contains("boards/lx2160ardb/board.jack:")), "{warning:?}");
+    // Refused, with the reason.
+    editor.request("textDocument/rename", rename("Data"));
+    let answer = editor.messages.recv_timeout(Duration::from_secs(20)).unwrap();
+    let message = answer.get("error").get("message").as_str().unwrap().to_string();
+    assert!(message.contains("Data"), "{message}");
+    // An example of the reference is alone.
+    let file = root().join("../documentation/language_references/functions/operators.jack").canonicalize().unwrap();
+    let content = load(&file);
+    editor.open(&file, &content);
+    let at = place(&content, "mut Q16 ", "sum");
+    assert_eq!(editor.ask("textDocument/references", &file, at).as_list().len(), 2);
+    editor.stop();
+}
+
 /// The library is a copy to read when its source is not in the editor.
 #[test]
 fn a_copy_of_the_library() {
@@ -317,7 +373,7 @@ fn flags_and_unknown_messages() {
     std::fs::write(&main, "never main() { loop { } }\n").unwrap();
     std::fs::write(dir.join("jack.flags"), "--wth ../board\n").unwrap();
     let mut editor = Editor::start(&dir);
-    editor.request("textDocument/rename", Json::Null);
+    editor.request("textDocument/completion", Json::Null);
     let answer = editor.messages.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(answer.get("error").get("code"), &Json::Number(-32601.0));
     editor.open(&main, &load(&main));

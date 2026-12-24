@@ -492,7 +492,12 @@ From `compiler/`:
     a program is checked and not built. src/names.rs answers from that and from
     the text, since a declaration in Jack says its whole type. tests/names.rs
     checks that every name of the programs leads to a declaration of that name.
-  - Not there yet: completion, references, rename, labels, and what the compiler
+  - 0.5.0 (2026-12-24): find references, and rename, in every program of the
+    editor's folders (src/rename.rs). A rename reads the programs again with the
+    new name before it answers: each name must refer to the same declaration as
+    before, without a new error. tests/rename.rs renames one declaration in six of
+    every program, all with `JACKC_EVERY=1`, and compares the C.
+  - Not there yet: completion, labels, renaming a module, and what the compiler
     provides without a declaration (`panic`, `length`).
 - **Audit against the specification** (2026-12-21): about 150 small programs,
   one per rule, run on the host and on QEMU. The bugs it found are fixed:

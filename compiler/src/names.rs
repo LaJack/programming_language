@@ -10,7 +10,7 @@ use crate::examples::module_ranges;
 use crate::lexer::lex;
 use crate::parser::{Mode, parse};
 use crate::source::{Source, Span};
-use crate::token::{Tok, Token};
+use crate::token::{FormatPart, Tok, Token};
 
 /// The longest declaration of a type that is shown whole, in lines.
 const SHOWN_LINES: usize = 12;
@@ -35,12 +35,14 @@ pub struct File {
     /// the reference.
     pub modules: Vec<(usize, String)>,
     /// What each name refers to, by its start and its end. A declaration's
-    /// refers to itself.
+    /// refers to itself, and what the compiler provides to nothing.
     pub uses: BTreeMap<(usize, usize), Vec<Target>>,
     /// By the start of a name that is declared: the module and the types it is
     /// in, and what the compiler knows besides the text.
     pub paths: BTreeMap<usize, String>,
     pub notes: BTreeMap<usize, String>,
+    /// And why it cannot have another name, when it cannot.
+    pub fixed: BTreeMap<usize, String>,
 }
 
 impl Names {
@@ -56,6 +58,7 @@ impl Names {
             uses: BTreeMap::new(),
             paths: BTreeMap::new(),
             notes: BTreeMap::new(),
+            fixed: BTreeMap::new(),
         });
         self.files.len() - 1
     }
@@ -82,6 +85,7 @@ impl Names {
             }
             own.paths.extend(file.paths);
             own.notes.extend(file.notes);
+            own.fixed.extend(file.fixed);
         }
     }
 
@@ -110,6 +114,29 @@ impl Names {
         let note = file.notes.get(&start).cloned().unwrap_or_default();
         sections([path, format!("```jack\n{shown}\n```"), note, comment])
     }
+}
+
+/// Every identifier of a text, those in the placeholders of a formatted string
+/// too.
+pub fn identifiers(text: &str) -> Vec<(String, Span)> {
+    fn within(text: &str, start: usize, end: usize, out: &mut Vec<(String, Span)>) {
+        for token in lex(text, start, end, &mut Vec::new()) {
+            match token.tok {
+                Tok::Ident(name) => out.push((name, token.span)),
+                Tok::FStr(parts) => {
+                    for part in parts {
+                        if let FormatPart::Placeholder { expr, .. } = part {
+                            within(text, expr.start, expr.end, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    within(text, 0, text.len(), &mut out);
+    out
 }
 
 fn sections<const N: usize>(parts: [String; N]) -> String {

@@ -73,6 +73,11 @@ const A72_MODULES: &[(&str, &str)] = &[
     ("std.io.semihosting", include_str!("../../std/semihosting_aarch64.jack")),
 ];
 
+/// Whether a text is a file of the standard library.
+pub fn is_library(text: &str) -> bool {
+    STD_MODULES.iter().chain(A72_MODULES).any(|(_, t)| *t == text)
+}
+
 /// The root: `main`, or the first module of the program.
 fn root_of(all: &[ModuleInput]) -> usize {
     let first = all.iter().position(|m| !m.name.starts_with("std.")).unwrap_or(all.len() - 1);

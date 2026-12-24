@@ -4,6 +4,8 @@
 - The compiler's errors, underlined as you type.
 - **Completion**: what can follow a `.`, the names in scope, the members of the enum
   that is expected, and the modules after `import`. Ctrl+Space asks for it.
+- **Signature help**: what a function takes, and the errors it can fail with, as
+  its arguments are typed. Ctrl+Shift+Space asks for it.
 - **Go to Definition** (F12, or Ctrl and a click), also into the standard
   library: into `compiler/std` when it is in the folder that is open, or else into
   a copy that can only be read.

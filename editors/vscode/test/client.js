@@ -34,6 +34,9 @@ const vscode = {
   DiagnosticSeverity: { Error: 0 },
   Location: class { constructor(at, range) { Object.assign(this, { uri: at, range }); } },
   CompletionItem: class { constructor(label, kind) { Object.assign(this, { label, kind }); } },
+  SignatureHelp: class {},
+  SignatureInformation: class { constructor(label, documentation) { Object.assign(this, { label, documentation }); } },
+  ParameterInformation: class { constructor(label) { this.label = label; } },
   WorkspaceEdit: class {
     constructor() { this.edits = []; }
     replace(at, range, text) { this.edits.push([at.fsPath, range.start.line, range.start.character, text]); }
@@ -51,6 +54,7 @@ const vscode = {
   languages: {
     registerDefinitionProvider: provider('definition'),
     registerCompletionItemProvider: provider('completion'),
+    registerSignatureHelpProvider: provider('signatures'),
     registerReferenceProvider: provider('references'),
     registerRenameProvider: provider('rename'),
     registerHoverProvider: provider('hover'),
@@ -130,6 +134,13 @@ const type = (text) => {
   const members = await providers.completion.provideCompletionItems(document, { line: 3, character: 8 });
   // 8: a module, for the editor.
   assert.strictEqual(members.find((item) => item.label === 'math').kind, 8);
+  type(good.replace('loop', 'u32.truncate(x\n    loop'));
+  const help = await providers.signatures.provideSignatureHelp(document, { line: 3, character: 18 });
+  const [signature] = help.signatures;
+  assert(signature.label.startsWith('u32 truncate('), signature.label);
+  assert.strictEqual(signature.label.slice(...signature.parameters[0].label).split(' ')[1], 'x');
+  assert.deepStrictEqual([help.activeSignature, help.activeParameter], [0, 0]);
+  assert.strictEqual(await providers.signatures.provideSignatureHelp(document, { line: 1, character: 4 }), undefined);
   type(good.replace('x == 1', ''));
   const names = await providers.completion.provideCompletionItems(document, { line: 2, character: 11 });
   const local = names.find((item) => item.label === 'x');
@@ -154,5 +165,5 @@ const type = (text) => {
   context.subscriptions.forEach((each) => each.dispose());
   fs.unlinkSync(file);
   fs.rmdirSync(dir);
-  console.log('errors shown and cleared, definition, references, rename, completion, hover, outline, restart, run, missing compiler: ok');
+  console.log('errors shown and cleared, definition, references, rename, completion, signatures, hover, outline, restart, run, missing compiler: ok');
 })().catch((error) => { console.error(error); process.exit(1); });

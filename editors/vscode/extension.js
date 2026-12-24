@@ -147,6 +147,20 @@ class Client {
     });
   }
 
+  async signatures(document, position) {
+    const found = await this.ask('textDocument/signatureHelp', at(document, position));
+    if (!found) return undefined;
+    const help = new vscode.SignatureHelp();
+    help.signatures = found.signatures.map(({ label, documentation, parameters }) => {
+      const signature = new vscode.SignatureInformation(label, new vscode.MarkdownString(documentation.value));
+      signature.parameters = parameters.map((parameter) => new vscode.ParameterInformation(parameter.label));
+      return signature;
+    });
+    help.activeSignature = found.activeSignature;
+    help.activeParameter = found.activeParameter;
+    return help;
+  }
+
   async hover(document, position) {
     const hover = await this.ask('textDocument/hover', at(document, position));
     return hover ? new vscode.Hover(new vscode.MarkdownString(hover.contents.value), toRange(hover.range)) : undefined;
@@ -296,6 +310,9 @@ function activate(context) {
     vscode.languages.registerCompletionItemProvider(jack, {
       provideCompletionItems: (document, position) => client.completion(document, position),
     }, '.', '@'),
+    vscode.languages.registerSignatureHelpProvider(jack, {
+      provideSignatureHelp: (document, position) => client.signatures(document, position),
+    }, '(', ','),
     vscode.languages.registerReferenceProvider(jack, {
       provideReferences: (document, position, context) => client.references(document, position, context),
     }),

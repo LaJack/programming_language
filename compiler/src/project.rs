@@ -218,8 +218,12 @@ pub fn moved_flags(text: &str, dir: &Path, moves: &[Move]) -> Vec<(Span, String)
         let Some(value) = without_comment(line).trim().strip_prefix("--with").map(str::trim) else { continue };
         let old = normal(&dir.join(value));
         let new = moved_path(&old, moves).unwrap_or_else(|| old.clone());
-        let written = if Path::new(value).is_absolute() { new } else { relative(&new_dir, &new) };
-        if normal(Path::new(value)) != written && !value.is_empty() {
+        // However it is written, a path that leads to the same place stays.
+        let (before, written) = match Path::new(value).is_absolute() {
+            true => (old, new),
+            false => (relative(dir, &old), relative(&new_dir, &new)),
+        };
+        if before != written && !value.is_empty() {
             let at = at + line.find(value).unwrap_or(0);
             out.push((Span::new(at, at + value.len()), written.display().to_string()));
         }
@@ -255,6 +259,25 @@ mod tests {
         assert!(Flags::parse("--with\n", dir).unwrap_err().starts_with("1: expected --with PATH"));
         assert!(Flags::parse("\n--target z80", dir).unwrap_err().starts_with("2: unknown target z80"));
     }
+
+    /// Only the paths that lead elsewhere change, however they are written.
+    #[test]
+    fn moved_paths() {
+        let text = "--with ../q/more # x\n--with ../lib/a.jack\n--with /lib/a.jack\n--with .\n--target qemu-a72\n";
+        let moved = |from: &str, to: &str| -> Vec<String> {
+            let places = moved_flags(text, Path::new("/q"), &[(from.into(), to.into())]);
+            places.into_iter().map(|(span, new)| format!("{} -> {new}", &text[span.start..span.end])).collect()
+        };
+        assert_eq!(moved("/q/other.jack", "/q/another.jack"), Vec::<String>::new());
+        assert_eq!(
+            moved("/lib/a.jack", "/lib/b.jack"),
+            ["../lib/a.jack -> ../lib/b.jack", "/lib/a.jack -> /lib/b.jack"]
+        );
+        assert_eq!(moved("/q/more", "/more"), ["../q/more -> ../more"]);
+        assert_eq!(moved("/q", "/r"), Vec::<String>::new());
+        assert_eq!(moved("/q", "/s/q"), ["../lib/a.jack -> ../../lib/a.jack"]);
+    }
+
     #[test]
     fn build_options() {
         let parse = |text: &str| Flags::parse(text, Path::new("/a")).map(|f| f.setup.build);

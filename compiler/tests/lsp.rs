@@ -526,3 +526,132 @@ fn modules() {
         std::fs::remove_dir(dir.join(path)).unwrap();
     }
 }
+
+const SEND: &str = "public void send(u8 x) { u8 y = x; }\n";
+const SENDS: &str = "import lib;\nnever main() { lib.send(1); loop { } }\n";
+
+/// Files in a new directory, removed with it.
+struct Files(PathBuf);
+
+impl Files {
+    fn new(name: &str, files: &[(&str, &str)]) -> Files {
+        let dir = std::env::temp_dir().join(format!("jackc-{name}-{}", std::process::id()));
+        for (path, content) in files {
+            std::fs::create_dir_all(dir.join(path).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(path), content).unwrap();
+        }
+        Files(dir.canonicalize().unwrap())
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A library's file closed without being saved: what it caused goes.
+#[test]
+fn a_library_closed() {
+    let files = [("app/main.jack", SENDS), ("app/jack.flags", "--with ../lib\n"), ("lib/lib.jack", SEND)];
+    let dir = Files::new("closed", &files);
+    let (lib, main) = (dir.0.join("lib/lib.jack"), dir.0.join("app/main.jack"));
+    let mut editor = Editor::start(&dir.0);
+    // Alone, and with the program open.
+    for with_program in [false, true] {
+        if with_program {
+            editor.open(&main, SENDS);
+        }
+        editor.open(&lib, &SEND.replace("send", "sent"));
+        let errors = editor.settle();
+        assert!(errors.len() == 1 && errors[0].contains("lib has no declaration send"), "{errors:?}");
+        editor.close(&lib);
+        assert_eq!(editor.settle(), NOTHING);
+        editor.open(&lib, &SEND.replace("u8 y = x", "u8 y = true"));
+        assert_eq!(editor.settle().len(), 1);
+        editor.close(&lib);
+        assert_eq!(editor.settle(), NOTHING);
+    }
+    // The program closed: the library that is still open keeps its errors.
+    editor.open(&lib, &SEND.replace("u8 y = x", "u8 y = true"));
+    editor.settle();
+    editor.close(&main);
+    assert_eq!(editor.settle().len(), 1);
+    editor.stop();
+}
+
+/// A rename changes the programs that are not in the editor's directories, once
+/// they are known, and those that are under another. A directory open twice is
+/// read once.
+#[test]
+fn renames_in_every_program() {
+    let flags = "--with ../lib\n";
+    let dir = Files::new(
+        "programs",
+        &[
+            ("app/main.jack", SENDS),
+            ("app/jack.flags", flags),
+            ("out/main.jack", SENDS),
+            ("out/jack.flags", flags),
+            ("lib/lib.jack", SEND),
+            ("notes/spare/loose.jack", "void f() { send(); }\n"),
+            ("outer/main.jack", "never main() { loop { } }\n"),
+            ("outer/nested/main.jack", SENDS),
+            ("outer/nested/jack.flags", "--with ../../lib\n"),
+        ],
+    );
+    let path = |name: &str| dir.0.join(name);
+    let rename = |editor: &mut Editor| {
+        let position = object([("line", number(0)), ("character", number(13))]);
+        let document = object([("uri", text(uri(&path("lib/lib.jack"))))]);
+        let params = [("textDocument", document), ("position", position), ("newName", text("put"))];
+        editor.request("textDocument/rename", object(params));
+        let mut warnings = Vec::new();
+        loop {
+            let message = editor.messages.recv_timeout(Duration::from_secs(20)).unwrap();
+            if message.get("method").as_str() == Some("window/showMessage") {
+                warnings.push(message.get("params").get("message").as_str().unwrap().to_string());
+            } else if message.get("id") == &number(1) {
+                let Json::Object(changes) = message.get("result").get("changes") else {
+                    return (vec![message.get("error").get("message").as_str().unwrap().to_string()], warnings);
+                };
+                let short = |uri: &String| uri.split_once(&*dir.0.to_string_lossy()).unwrap().1.to_string();
+                return (changes.iter().map(|(uri, _)| short(uri)).collect::<Vec<_>>(), warnings);
+            }
+        }
+    };
+    let folder = |name: &str| object([("uri", text(uri(&path(name)))), ("name", text(name))]);
+    let folders =
+        |added: Vec<Json>| object([("event", object([("added", Json::List(added)), ("removed", Json::List(vec![]))]))]);
+    let two = ["/app/main.jack", "/lib/lib.jack"].map(String::from).to_vec();
+    let three = ["/app/main.jack", "/lib/lib.jack", "/out/main.jack"].map(String::from).to_vec();
+    // Another program is open, or its directory is.
+    for by_folder in [false, true] {
+        let mut editor = Editor::start(&path("app"));
+        editor.open(&path("app/main.jack"), SENDS);
+        editor.settle();
+        assert_eq!(rename(&mut editor).0, two);
+        if by_folder {
+            editor.notify("workspace/didChangeWorkspaceFolders", folders(vec![folder("out")]));
+        } else {
+            editor.open(&path("out/main.jack"), SENDS);
+        }
+        editor.settle();
+        assert_eq!(rename(&mut editor).0, three);
+        editor.stop();
+    }
+    let mut editor = Editor::start(&path("lib"));
+    editor.notify(
+        "workspace/didChangeWorkspaceFolders",
+        folders(vec![folder("notes"), folder("notes/spare"), folder("app")]),
+    );
+    editor.open(&path("app/main.jack"), SENDS);
+    editor.settle();
+    let (_, warnings) = rename(&mut editor);
+    assert!(warnings.len() == 1 && warnings[0].matches("loose.jack").count() == 1, "{warnings:?}");
+    // The program above has the one under it, without what that one uses.
+    editor.notify("workspace/didChangeWorkspaceFolders", folders(vec![folder("outer")]));
+    let refused = rename(&mut editor).0;
+    assert!(refused[0].contains("send is also at main.jack:2"), "{refused:?}");
+    editor.stop();
+}

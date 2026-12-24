@@ -5,7 +5,7 @@
 //! declaration is, what a file declares, what can be written at a place,
 //! and what the function called there takes.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -18,7 +18,7 @@ use crate::examples;
 use crate::json::{Json, number, object, text};
 use crate::names::{Names, Proposal, Signature, Symbol, Target, identifiers, outline};
 use crate::parser::{Mode, parse};
-use crate::project::{Flags, Move, moved_flags, moved_path, program_of};
+use crate::project::{FLAGS, Flags, Move, moved_flags, moved_path, program_of};
 use crate::rename::{self, Change, Edits, Place, Unit};
 use crate::sema::{Located, SourceFile, examine, is_library};
 use crate::signature::called;
@@ -76,6 +76,8 @@ struct Server<W> {
     output: W,
     /// The text of each open file, as the editor has it.
     open: HashMap<PathBuf, String>,
+    /// And of each open jack.flags.
+    flags: HashMap<PathBuf, String>,
     /// The directories the editor has open.
     folders: Vec<PathBuf>,
     /// The programs checked, by directory, with their files.
@@ -89,6 +91,8 @@ struct Server<W> {
     changed: Vec<PathBuf>,
     /// Whether the editor can rename a file when the server asks.
     moves_files: bool,
+    /// The last file that it was asked to: it then says that it moves it.
+    asked: Option<Move>,
     stopping: bool,
 }
 
@@ -97,12 +101,14 @@ impl<W: Write> Server<W> {
         Server {
             output,
             open: HashMap::new(),
+            flags: HashMap::new(),
             folders: Vec::new(),
             programs: HashMap::new(),
             shown: HashMap::new(),
             names: BTreeMap::new(),
             changed: Vec::new(),
             moves_files: false,
+            asked: None,
             stopping: false,
         }
     }
@@ -159,6 +165,7 @@ impl<W: Write> Server<W> {
                 };
                 let filters = Json::List(vec![of("**/*.jack", "file"), of("**", "folder")]);
                 let files = object([("willRename", object([("filters", filters)]))]);
+                let folders = object([("supported", Json::Bool(true)), ("changeNotifications", Json::Bool(true))]);
                 // The whole text comes with each change.
                 let capabilities = object([
                     ("textDocumentSync", number(1)),
@@ -169,12 +176,33 @@ impl<W: Write> Server<W> {
                     ("signatureHelpProvider", object([("triggerCharacters", Json::List(vec![text("("), text(",")]))])),
                     ("completionProvider", object([("triggerCharacters", Json::List(vec![text("."), text("@")]))])),
                     ("renameProvider", object([("prepareProvider", Json::Bool(true))])),
-                    ("workspace", object([("fileOperations", files)])),
+                    ("workspace", object([("fileOperations", files), ("workspaceFolders", folders)])),
                 ]);
                 let version = object([("name", text("jackc")), ("version", text(env!("CARGO_PKG_VERSION")))]);
                 result = Some(object([("capabilities", capabilities), ("serverInfo", version)]));
             }
             "shutdown" => self.stopping = true,
+            // It is not a program's text: only a rename reads what is typed there.
+            method if method.starts_with("textDocument/did") && file.as_ref().is_some_and(|f| f.ends_with(FLAGS)) => {
+                let changed = params.get("contentChanges").as_list().last().and_then(|c| c.get("text").as_str());
+                let content = document.get("text").as_str().or(changed);
+                match (method, file, content) {
+                    ("textDocument/didClose", Some(file), _) => _ = self.flags.remove(&file),
+                    ("textDocument/didSave", ..) => self.change_all(),
+                    (_, Some(file), Some(content)) => _ = self.flags.insert(file, content.to_string()),
+                    _ => {}
+                }
+            }
+            "workspace/didChangeWorkspaceFolders" => {
+                let paths = |list: &Json| -> Vec<PathBuf> {
+                    list.as_list().iter().filter_map(|f| path_of_uri(f.get("uri").as_str()?)).collect()
+                };
+                let event = params.get("event");
+                let (added, removed) = (paths(event.get("added")), paths(event.get("removed")));
+                self.folders.retain(|f| !removed.contains(f) && !added.contains(f));
+                self.folders.extend(added);
+                self.change_all();
+            }
             "textDocument/didOpen" => {
                 if let (Some(file), Some(content)) = (file, document.get("text").as_str()) {
                     self.open.insert(file.clone(), content.to_string());
@@ -195,11 +223,7 @@ impl<W: Write> Server<W> {
                 }
             }
             // Files changed on disk, which any program may use.
-            "textDocument/didSave" | "workspace/didChangeWatchedFiles" => {
-                for file in self.open.keys().cloned().collect::<Vec<_>>() {
-                    self.change(file);
-                }
-            }
+            "textDocument/didSave" | "workspace/didChangeWatchedFiles" => self.change_all(),
             "textDocument/definition" | "textDocument/hover" => {
                 // What is typed counts, even a moment ago.
                 self.check_changed();
@@ -289,39 +313,48 @@ impl<W: Write> Server<W> {
         }
     }
 
-    /// After a file is closed: what it showed goes, unless another open file
-    /// belongs to the same program.
+    fn change_all(&mut self) {
+        for file in self.open.keys().cloned().collect::<Vec<_>>() {
+            self.change(file);
+        }
+    }
+
+    /// After a file is closed: what it showed goes, and what the programs that
+    /// have it showed, but for those that another open file is in. Those are
+    /// checked with the file as the disk has it.
     fn close(&mut self, file: &Path) {
         self.changed.retain(|f| f != file);
         let alone = program_of(file).unwrap_or_else(|| file.to_path_buf());
-        match self.open.keys().find(|open| program_of(open).as_ref() == Some(&alone)).cloned() {
-            Some(other) => self.change(other),
-            None => {
-                self.programs.remove(&alone);
-                self.names.remove(&alone);
-                self.publish(alone, BTreeMap::new());
+        let users = self.programs.iter().filter(|(_, files)| files.contains(file)).map(|(program, _)| program.clone());
+        for owner in users.chain([alone]).collect::<BTreeSet<_>>() {
+            let known = self.programs.get(&owner);
+            let in_it = |open: &PathBuf| known.is_some_and(|files| files.contains(open));
+            if self.is_open(&owner) || self.open.keys().any(in_it) {
+                self.publishes(&owner, |server| vec![(owner.clone(), server.check_program(&owner))]);
+            } else {
+                self.programs.remove(&owner);
+                self.names.remove(&owner);
+                self.publish(owner, BTreeMap::new());
             }
+        }
+    }
+
+    /// Shows the errors that a check finds: a defect of the compiler does not
+    /// stop the server.
+    fn publishes(&mut self, checked: &Path, check: impl FnOnce(&mut Self) -> Vec<(PathBuf, Errors)>) {
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check(self))) {
+            // In this order: a file's errors can move from one owner to the
+            // next.
+            Ok(found) => found.into_iter().for_each(|(owner, errors)| self.publish(owner, errors)),
+            Err(_) => self
+                .log(format!("the compiler stopped while it checked {}: this is a defect of jackc", checked.display())),
         }
     }
 
     fn check_changed(&mut self) {
         let mut done = HashSet::new();
         for file in std::mem::take(&mut self.changed) {
-            // In this order: a file's errors can move from one owner to the
-            // next.
-            let mut found = Vec::new();
-            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                found = self.check(&file, &mut done);
-            }));
-            if result.is_err() {
-                self.log(format!(
-                    "the compiler stopped while it checked {}: this is a defect of jackc",
-                    file.display()
-                ));
-            }
-            for (owner, errors) in found {
-                self.publish(owner, errors);
-            }
+            self.publishes(&file, |server| server.check(&file, &mut done));
         }
     }
 
@@ -449,6 +482,8 @@ impl<W: Write> Server<W> {
             wrong.push("the editor's directories have too many others to read them all".into());
         }
         dirs.extend(program_of(file));
+        // Those checked can be outside the editor's directories.
+        dirs.extend(self.programs.keys().filter(|dir| dir.join("main.jack").is_file()).cloned());
         dirs.sort();
         dirs.dedup();
         let mut units = Vec::new();
@@ -603,6 +638,7 @@ impl<W: Write> Server<W> {
                 return Err(format!("{} exists already", self.short(to)));
             }
             edits.extend(self.flags_edits(&units, &[(from.clone(), to.clone())]));
+            self.asked = moved.clone();
         }
         if !of.local && (!edits.is_empty() || moved.is_some()) {
             let moves: Vec<Move> = moved.iter().cloned().collect();
@@ -660,7 +696,10 @@ impl<W: Write> Server<W> {
         let mut edits = rename::relocate(&units, moves)?;
         edits.extend(self.flags_edits(&units, moves));
         let names = moves.iter().filter_map(|(from, _)| from.file_stem()?.to_str());
-        said.extend(names.filter_map(|name| self.elsewhere(&loose, name, moves)));
+        // Said already, when the server asked for it.
+        if self.asked.as_ref().is_none_or(|asked| moves != std::slice::from_ref(asked)) {
+            said.extend(names.filter_map(|name| self.elsewhere(&loose, name, moves)));
+        }
         Ok(if edits.is_empty() { Json::Null } else { object([("changes", Json::Object(self.changes(&edits)))]) })
     }
 
@@ -668,8 +707,9 @@ impl<W: Write> Server<W> {
     /// that move.
     fn flags_edits(&self, units: &[Unit], moves: &[Move]) -> Edits {
         let mut edits = Edits::new();
-        for (file, content) in units.iter().filter_map(|unit| Flags::file_near(&unit.path)) {
-            let places = moved_flags(&content, file.parent().unwrap_or(&file), moves);
+        for (file, on_disk) in units.iter().filter_map(|unit| Flags::file_near(&unit.path)) {
+            let content = self.flags.get(&file).unwrap_or(&on_disk);
+            let places = moved_flags(content, file.parent().unwrap_or(&file), moves);
             if !places.is_empty() {
                 let places = places.into_iter().map(|(span, new)| ((span.start, span.end), new)).collect();
                 edits.insert(file.display().to_string(), places);
@@ -682,7 +722,8 @@ impl<W: Write> Server<W> {
     fn changes(&self, edits: &Edits) -> Vec<(String, Json)> {
         let of_file = |(path, places): (&String, &rename::Places)| {
             let path = Path::new(path);
-            let source = Source::new("", self.text_of(path).unwrap_or_default());
+            let flags = self.flags.get(path).cloned();
+            let source = Source::new("", flags.or_else(|| self.text_of(path)).unwrap_or_default());
             let edit = |((start, end), new): (&(usize, usize), &String)| {
                 object([("range", range(&source, Span::new(*start, *end))), ("newText", text(new))])
             };
@@ -790,20 +831,23 @@ impl<W: Write> Server<W> {
         self.walk().0.into_iter().find(|dir| Flags::near(dir).ok().flatten().is_some_and(uses))
     }
 
-    /// The programs of the editor's directories, the Jack files outside them,
+    /// The programs of the editor's directories, the Jack files there,
     /// but the reference's examples, and whether that is all.
     fn walk(&self) -> (Vec<PathBuf>, Vec<PathBuf>, bool) {
         let (mut programs, mut files) = (Vec::new(), Vec::new());
         let mut dirs = self.folders.clone();
-        let mut seen = 0;
+        let mut seen = HashSet::new();
         while let Some(dir) = dirs.pop() {
-            seen += 1;
-            if seen > 5_000 {
+            // A directory that is open can be in another.
+            if !seen.insert(dir.clone()) {
+                continue;
+            }
+            if seen.len() > 5_000 {
                 return (programs, files, false);
             }
+            // Another program can be under one.
             if dir.join("main.jack").is_file() {
-                programs.push(dir);
-                continue;
+                programs.push(dir.clone());
             }
             let Ok(entries) = std::fs::read_dir(&dir) else { continue };
             let mut own = Vec::new();

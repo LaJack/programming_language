@@ -303,6 +303,11 @@ fn moved_files() {
     assert!(alone[1].0 == "host" && alone[0].1.starts_with("import host;"), "{alone:?}");
     let within = moving(&files, &["/lib"], &moves).unwrap();
     assert!(within[1].0 == "sub.host" && within[0].1.starts_with("import sub.host;"), "{within:?}");
+    // From one directory of the program to another.
+    let within = moving(&files, &["/lib"], &[("/lib/board.jack", "/p/board.jack")]).unwrap();
+    assert!(within[1].0 == "board" && within[0].1 == main, "{within:?}");
+    let within = moving(&files, &["/lib"], &[("/lib/board.jack", "/p/x/host.jack")]).unwrap();
+    assert!(within[1].0 == "x.host" && within[0].1.starts_with("import x.host;"), "{within:?}");
 }
 
 /// Every module of the programs, but the roots: the C is the same but for its

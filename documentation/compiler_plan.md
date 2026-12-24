@@ -522,6 +522,12 @@ From `compiler/`:
     tokens, so in the branches that are not taken too, and proves itself like any
     rename; `project::moved_flags` changes the paths of jack.flags.
     tests/rename.rs renames every module of the programs and compares the C.
+  - 0.9.1 (2026-12-24): what a review found. A library's file that is closed
+    without being saved leaves no error; a rename also reads the programs that
+    are checked outside the editor's folders, those under another program, and the
+    folders added since; `jack.flags` is sent as it is typed, so that a move asked
+    twice is done once. In the compiler, a choice (`if`, `match`) is an index or a
+    bound with any integer type (`index_type` in sema/literals.rs).
 - **Audit against the specification** (2026-12-21): about 150 small programs,
   one per rule, run on the host and on QEMU. The bugs it found are fixed:
   - `from` between bits and floats keeps the bits, in the program and at

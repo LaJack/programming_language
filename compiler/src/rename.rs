@@ -80,10 +80,15 @@ impl Unit {
         if self.with.iter().any(|w| w == path) {
             return Some(to.file_stem()?.to_string_lossy().into_owned());
         }
-        // The directory that the module's name counts from can move too.
+        // The directory that the module's name counts from can move too, and
+        // the file can go to another one of the program.
         let base = path.ancestors().nth(file.name.split('.').count())?;
-        let base = moved_path(base, moves).unwrap_or_else(|| base.to_path_buf());
-        let name = to.strip_prefix(base).ok()?.with_extension("");
+        let roots = [base, &self.path].into_iter().chain(self.with.iter().map(PathBuf::as_path));
+        let within = |root: &Path| {
+            let root = moved_path(root, moves).unwrap_or_else(|| root.to_path_buf());
+            to.strip_prefix(root).ok().filter(|name| !name.as_os_str().is_empty()).map(|name| name.with_extension(""))
+        };
+        let name = roots.into_iter().find_map(within)?;
         Some(name.to_string_lossy().replace(['/', '\\'], "."))
     }
 }

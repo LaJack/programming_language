@@ -1201,6 +1201,10 @@ impl Checker<'_> {
     }
 
     fn check_call_once(&mut self, e: &Expr, callee: &Expr, args: &[Expr], expected: Option<&Ty>) -> Val {
+        if self.is_called_here(args) {
+            self.shows_called(callee);
+            return Val::Unknown;
+        }
         // Output: one text, or a formatted string.
         if self.std_path(callee).is_some_and(|p| p == ["std", "io", "stdout", "print"]) {
             self.check_expr(callee, None);

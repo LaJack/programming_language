@@ -33,6 +33,17 @@ pub struct Names {
     pub alone: bool,
     /// Whether it is in a function's body.
     pub in_function: bool,
+    /// What the function called with `sema::CALLED` can be.
+    pub signatures: Vec<Signature>,
+}
+
+/// What a function takes, as an editor shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Signature {
+    pub label: String,
+    /// Where each parameter is in it.
+    pub parameters: Vec<(usize, usize)>,
+    pub target: Option<Target>,
 }
 
 /// A name that can be written at a place.
@@ -105,6 +116,8 @@ impl Names {
         self.declared |= other.declared;
         self.alone |= other.alone;
         self.in_function |= other.in_function;
+        self.signatures
+            .extend(other.signatures.into_iter().map(|s| Signature { target: s.target.map(renumbered), ..s }));
         for (file, number) in other.files.into_iter().zip(&numbers) {
             let own = &mut self.files[*number];
             for module in file.modules {
@@ -142,6 +155,11 @@ impl Names {
     /// What to show about a place, in Markdown.
     pub fn describe(&self, target: Target) -> String {
         self.describe_in(target, &Text::new(&self.files[target.file].text))
+    }
+
+    /// The comment about a declaration.
+    pub fn comment(&self, target: Target) -> String {
+        Text::new(&self.files[target.file].text).declaration(target.span.start).map_or(String::new(), |(_, c)| c)
     }
 
     /// The same for each proposal: none for what nothing declares.

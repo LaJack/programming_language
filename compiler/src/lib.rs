@@ -18,6 +18,7 @@ pub mod parser;
 pub mod project;
 pub mod rename;
 pub mod sema;
+pub mod signature;
 pub mod source;
 pub mod stack;
 pub mod token;

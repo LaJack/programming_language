@@ -29,6 +29,7 @@ mod overload;
 mod program;
 mod reflect;
 mod resolve;
+mod signature;
 pub mod soft;
 mod stmt;
 pub mod text;
@@ -42,7 +43,7 @@ use crate::diag::Diagnostic;
 use crate::names::Names;
 use crate::parser::{Mode, parse};
 use crate::source::{Source, Span};
-pub use complete::HERE;
+pub use complete::{CALLED, HERE};
 pub use resolve::int_value;
 use ty::{Const, Ty, TypeId};
 
@@ -163,7 +164,7 @@ pub fn build_program(
     let mut measured = Vec::new();
     let mut names = None;
     // What can be written somewhere is asked while the rest is not written yet.
-    let completing = !generate && text.contains(HERE);
+    let completing = !generate && [HERE, CALLED].iter().any(|mark| text.contains(mark));
     if diags.is_empty() || completing {
         let root = root_of(&modules);
         let mut checker = Checker::new(modules, root, &mut diags);
@@ -279,7 +280,7 @@ pub fn check_example(
     // Each module of the library is a text of its own; a module of the example
     // starts with its first declaration.
     checker.index.on = source.is_some();
-    checker.completing.on = source.is_some_and(|s| s.text.contains(HERE));
+    checker.completing.on = source.is_some_and(|s| [HERE, CALLED].iter().any(|mark| s.text.contains(mark)));
     let start = |(i, m): (usize, &ModuleInput)| match m.ast.items.first() {
         Some(item) if i >= STD_MODULES.len() => item.span.start,
         _ => 0,

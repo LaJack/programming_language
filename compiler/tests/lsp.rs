@@ -260,6 +260,11 @@ fn completion() {
     let write = list.as_list().iter().find(|i| i.get("label").as_str() == Some("write")).unwrap();
     assert_eq!(write.get("kind"), &number(3));
     assert!(write.get("documentation").get("value").as_str().unwrap().contains("void write("), "{write}");
+    // Then what it takes.
+    editor.change(&main, &text_typed.replacen("board.\n", "board.write(1, \n", 1));
+    let help = editor.ask("textDocument/signatureHelp", &main, (at.0, at.1 + "write(1, ".len()));
+    let label = help.get("signatures").as_list()[0].get("label").as_str().unwrap().to_string();
+    assert_eq!((label.as_str(), help.get("activeParameter")), ("void write(in b8[] bytes)", &number(1)));
     // In a library, by a program that uses it, and in an example.
     let driver = root().join("drivers/pl011.jack");
     let content = load(&driver);
@@ -408,7 +413,7 @@ fn flags_and_unknown_messages() {
     std::fs::write(&main, "never main() { loop { } }\n").unwrap();
     std::fs::write(dir.join("jack.flags"), "--wth ../board\n").unwrap();
     let mut editor = Editor::start(&dir);
-    editor.request("textDocument/signatureHelp", Json::Null);
+    editor.request("textDocument/documentLink", Json::Null);
     let answer = editor.messages.recv_timeout(Duration::from_secs(5)).unwrap();
     assert_eq!(answer.get("error").get("code"), &Json::Number(-32601.0));
     editor.open(&main, &load(&main));

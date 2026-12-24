@@ -4,6 +4,8 @@
 //! the checker reads the program with a name of its own there (`sema::HERE`),
 //! and with the least after it that makes the text one the parser accepts.
 
+use std::ops::Range;
+
 use crate::lexer::lex;
 use crate::names::{Names, Proposal, Proposed, identifiers};
 use crate::parser::{Mode, parse};
@@ -58,10 +60,35 @@ pub fn complete(unit: &Unit, path: &str, offset: usize) -> Vec<(Proposal, String
     if text[start..end].starts_with(|c: char| c.is_ascii_digit()) {
         return Vec::new();
     }
+    let done = |names: &Names| names.declared || !names.proposals.is_empty();
+    let Some(mut names) = read_with(unit, file, text, start..end, HERE, done) else { return Vec::new() };
+    if names.declared {
+        return Vec::new();
+    }
+    if names.alone {
+        add_keywords(&mut names, &lex(text, 0, start, &mut Vec::new()));
+    }
+    let described = names.describe_proposals();
+    names.proposals.into_iter().zip(described).collect()
+}
+
+/// Reads a program with another text for one of its files, where `mark`, a name
+/// that can be in parentheses, replaces what is at `place`, and what is not typed yet after it is made up: in the first
+/// way that `done` accepts. None when no way does, or in a comment or in text.
+pub fn read_with(
+    unit: &Unit,
+    file: usize,
+    text: &str,
+    place: Range<usize>,
+    mark: &str,
+    done: impl Fn(&Names) -> bool,
+) -> Option<Names> {
+    let Range { start, end } = place;
+    let name = mark.trim_matches(['(', ')']);
     let line = end + text[end..].find('\n').unwrap_or(text.len() - end);
     let with =
-        |after: &str, last: &str| format!("{}{HERE}{after}{}{last}{}", &text[..start], &text[end..line], &text[line..]);
-    let is_name = |text: &str| identifiers(text).iter().any(|(name, _)| name == HERE);
+        |after: &str, last: &str| format!("{}{mark}{after}{}{last}{}", &text[..start], &text[end..line], &text[line..]);
+    let is_name = |text: &str| identifiers(text).iter().any(|(n, _)| n == name);
     // A formatted string can be open too, and parentheses in it.
     let line_start = text[..start].rfind('\n').map_or(0, |i| i + 1);
     let quotes = if is_name(&with("", "")) {
@@ -72,7 +99,7 @@ pub fn complete(unit: &Unit, path: &str, offset: usize) -> Vec<(Proposal, String
         closings(&tokens, "", 0).into_iter().map(|c| c + "}\"").filter(|q| is_name(&with(q, ""))).collect()
     };
     if quotes.is_empty() {
-        return Vec::new();
+        return None;
     }
     let before = lex(text, 0, start, &mut Vec::new());
     let mode = if unit.setup.is_some() { Mode::Module } else { Mode::Snippet };
@@ -103,7 +130,7 @@ pub fn complete(unit: &Unit, path: &str, offset: usize) -> Vec<(Proposal, String
                     let text = with(&format!("{quote}{inside}{closing}{after}"), last);
                     let (errors, module) = read(&text);
                     // The parser leaves out a statement that it cannot read.
-                    if errors <= others + 2 && format!("{module:?}").contains(HERE) {
+                    if errors <= others + 2 && format!("{module:?}").contains(name) {
                         texts.push((errors, text));
                         if errors <= others {
                             break 'found;
@@ -121,19 +148,11 @@ pub fn complete(unit: &Unit, path: &str, offset: usize) -> Vec<(Proposal, String
             text: if i == file { text.clone() } else { f.text.clone() },
         });
         let tried = Unit { path: unit.path.clone(), files: files.collect(), setup: unit.setup.clone() };
-        let Some(mut names) = tried.read().0 else { continue };
-        if names.declared {
-            return Vec::new();
-        }
-        if !names.proposals.is_empty() {
-            if names.alone {
-                add_keywords(&mut names, &before);
-            }
-            let described = names.describe_proposals();
-            return names.proposals.into_iter().zip(described).collect();
+        if let Some(names) = tried.read().0.filter(&done) {
+            return Some(names);
         }
     }
-    Vec::new()
+    None
 }
 
 /// Where the declaration of a module that has the last token starts.

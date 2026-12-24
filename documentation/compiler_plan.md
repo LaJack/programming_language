@@ -505,7 +505,14 @@ From `compiler/`:
     that the compiler provides, needs its name in the lists there.
     tests/completion.rs removes one name in 40 from every program, all with
     `JACKC_EVERY=1` (a minute), and looks for it in what is proposed.
-  - Not there yet: the parameters of the function being called, labels, renaming a module, and what the compiler
+  - 0.7.0 (2026-12-24): the parameters of the function being called.
+    src/signature.rs finds the call around the cursor, and replaces its arguments
+    with a name (`sema::CALLED`), which completion's repair of the text handles;
+    sema/signature.rs says what the callee can be. What `std` functions that the
+    compiler provides take is written there. tests/signature.rs asks at one call
+    in 20 of every program, all with `JACKC_EVERY=1`. All the overloads are
+    shown: the arguments already typed choose none.
+  - Not there yet: labels, renaming a module, and what the compiler
     provides without a declaration (`panic`, `length`).
 - **Audit against the specification** (2026-12-21): about 150 small programs,
   one per rule, run on the host and on QEMU. The bugs it found are fixed:

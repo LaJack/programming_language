@@ -174,7 +174,7 @@ impl Checker<'_> {
     }
 
     /// None while the declarations themselves are read.
-    fn conversions(&mut self, of: &Ty, name: &'static str) -> Option<Conversions> {
+    pub fn conversions(&mut self, of: &Ty, name: &'static str) -> Option<Conversions> {
         let key = (of.clone(), name);
         if let Some(known) = self.conversions_of.get(&key) {
             return known.clone();

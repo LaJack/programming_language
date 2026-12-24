@@ -2,7 +2,8 @@
 //! speaks to on its standard input and output. It checks the program an open
 //! file belongs to, with what is typed and not saved yet, and reports the
 //! errors where they are. It also says where a name is declared, what its
-//! declaration is, what a file declares, and what can be written at a place.
+//! declaration is, what a file declares, what can be written at a place,
+//! and what the function called there takes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{BufRead, Read, Write};
@@ -15,11 +16,12 @@ use crate::completion::complete;
 use crate::diag::Diagnostic;
 use crate::examples;
 use crate::json::{Json, number, object, text};
-use crate::names::{Names, Proposal, Symbol, Target, identifiers, outline};
+use crate::names::{Names, Proposal, Signature, Symbol, Target, identifiers, outline};
 use crate::parser::{Mode, parse};
 use crate::project::{Flags, program_of};
 use crate::rename::{self, Place, Unit};
 use crate::sema::{Located, SourceFile, examine, is_library};
+use crate::signature::called;
 use crate::source::{Source, Span};
 
 /// How long nothing must be typed before a check.
@@ -152,6 +154,7 @@ impl<W: Write> Server<W> {
                     ("hoverProvider", Json::Bool(true)),
                     ("documentSymbolProvider", Json::Bool(true)),
                     ("referencesProvider", Json::Bool(true)),
+                    ("signatureHelpProvider", object([("triggerCharacters", Json::List(vec![text("("), text(",")]))])),
                     ("completionProvider", object([("triggerCharacters", Json::List(vec![text("."), text("@")]))])),
                     ("renameProvider", object([("prepareProvider", Json::Bool(true))])),
                 ]);
@@ -198,6 +201,12 @@ impl<W: Write> Server<W> {
                 if let (Some(file), Some(place)) = (file, place_in(params)) {
                     let found = guarded(|| Ok(self.complete(&file, place)));
                     result = Some(found.unwrap_or(Json::List(Vec::new())));
+                }
+            }
+            "textDocument/signatureHelp" => {
+                if let (Some(file), Some(place)) = (file, place_in(params)) {
+                    let found = guarded(|| Ok(self.signatures(&file, place).unwrap_or(Json::Null)));
+                    result = Some(found.unwrap_or(Json::Null));
                 }
             }
             "textDocument/references" => {
@@ -436,6 +445,30 @@ impl<W: Write> Server<W> {
         let dir = program_of(file).or_else(known).or_else(|| self.user_of(file))?;
         let flags = Flags::near(&dir).ok()?.unwrap_or_default();
         Some(Unit { files: self.files_of(&dir, &flags).ok()?, path: dir, setup: Some(flags.setup) })
+    }
+
+    /// What the function called around a place takes.
+    fn signatures(&self, file: &Path, at: (usize, usize)) -> Option<Json> {
+        let unit = self.unit_of(file)?;
+        let path = file.display().to_string();
+        let content = unit.files.iter().find(|f| f.path == path)?.text.clone();
+        let found = called(&unit, &path, Source::new("", content).offset(at))?;
+        let signature = |(signature, comment): (Signature, String)| {
+            // All is in ASCII, so that a byte is a UTF-16 unit.
+            let parameter =
+                |(start, end): &(usize, usize)| object([("label", Json::List(vec![number(*start), number(*end)]))]);
+            let parameters = signature.parameters.iter().map(parameter).collect();
+            object([
+                ("label", text(signature.label)),
+                ("documentation", object([("kind", text("markdown")), ("value", text(comment))])),
+                ("parameters", Json::List(parameters)),
+            ])
+        };
+        Some(object([
+            ("signatures", Json::List(found.signatures.into_iter().map(signature).collect())),
+            ("activeSignature", number(found.chosen)),
+            ("activeParameter", number(found.argument)),
+        ]))
     }
 
     /// What can be written at a place.

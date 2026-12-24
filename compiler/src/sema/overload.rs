@@ -149,7 +149,7 @@ impl Checker<'_> {
 
     /// The type that a function of a type's body is named on, when it is
     /// another one: `i32` for `i32.from(Q16 x)`.
-    fn other_type_of(&mut self, id: DeclId, instance: Option<TypeId>) -> Option<Ty> {
+    pub fn other_type_of(&mut self, id: DeclId, instance: Option<TypeId>) -> Option<Ty> {
         let DeclKind::Function { on: Some(on), .. } = &self.decls[id].decl.kind else { return None };
         let on = on.clone();
         let ctx = self.function_ctx(id, instance);

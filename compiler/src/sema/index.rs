@@ -11,7 +11,7 @@ use super::expr::Val;
 use super::ty::{Const, Ty, TypeId};
 use super::{Checker, DeclId, HOOKS, Item, Layer, ModRef, decl_fn_params, decl_name, decl_params};
 use crate::ast::{self, DeclKind, Expr, ExprKind};
-use crate::names::{Names, Proposal, Target};
+use crate::names::{Names, Proposal, Signature, Target};
 use crate::source::Span;
 
 /// The module and the span of a name where it is declared. A module's own is
@@ -387,6 +387,8 @@ impl Checker<'_> {
         names.declared = completing.declared;
         names.alone = completing.alone;
         names.in_function = completing.in_function;
+        let signatures = completing.signatures.into_iter();
+        names.signatures = signatures.map(|(s, at)| Signature { target: at.map(local), ..s }).collect();
         for at in index.provided {
             let at = local(at);
             names.files[at.file].uses.insert((at.span.start, at.span.end), Vec::new());

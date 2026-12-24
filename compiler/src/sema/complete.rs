@@ -11,7 +11,7 @@ use super::operators::operator_symbol;
 use super::ty::{self, Const, Desc, Ty};
 use super::{Checker, Ctx, DeclId, Item, ModRef, TypeKind};
 use crate::ast::{Annotation, DeclKind, Expr, ExprKind, Ident};
-use crate::names::{Proposal, Proposed};
+use crate::names::{Proposal, Proposed, Signature};
 use crate::source::Span;
 
 /// The name that stands for the one being typed.
@@ -77,9 +77,12 @@ const C_TYPES: &[&str] = &[
     "uintptr_t",
 ];
 
+/// The name that stands for the arguments of the call being typed.
+pub const CALLED: &str = "jackc_is_called_here";
+
 #[derive(Default)]
 pub struct Completing {
-    /// Whether the text has `HERE`.
+    /// Whether the text has `HERE`, or `CALLED`.
     pub on: bool,
     /// Whether names are being tried in its place.
     trying: bool,
@@ -91,6 +94,8 @@ pub struct Completing {
     pub alone: bool,
     /// It is in a function's body.
     pub in_function: bool,
+    /// What the function called with `CALLED` can be.
+    pub signatures: Vec<(Signature, Option<Place>)>,
 }
 
 impl Checker<'_> {
@@ -113,7 +118,7 @@ impl Checker<'_> {
 
     /// Checks `f`, which has a name in the place of `HERE`: what it is, whether
     /// it is an error, and where it is declared.
-    fn tries(&mut self, span: Span, f: impl FnOnce(&mut Self) -> Val) -> (Val, bool, Option<Place>) {
+    pub fn tries(&mut self, span: Span, f: impl FnOnce(&mut Self) -> Val) -> (Val, bool, Option<Place>) {
         self.index.forgets((self.ctx.module, span));
         let (val, wrong) = self.aside(|c| {
             c.no_read += 1;

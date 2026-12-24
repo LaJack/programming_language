@@ -83,7 +83,7 @@ struct Server<W> {
     /// The programs checked, by directory, with their files.
     programs: HashMap<PathBuf, HashSet<PathBuf>>,
     /// The files with errors shown, for each program or file checked alone.
-    shown: HashMap<PathBuf, Vec<PathBuf>>,
+    shown: BTreeMap<PathBuf, Errors>,
     /// What the names of each program refer to, or of each example, when it was
     /// last read without a syntax error.
     names: BTreeMap<PathBuf, Names>,
@@ -104,7 +104,7 @@ impl<W: Write> Server<W> {
             flags: HashMap::new(),
             folders: Vec::new(),
             programs: HashMap::new(),
-            shown: HashMap::new(),
+            shown: BTreeMap::new(),
             names: BTreeMap::new(),
             changed: Vec::new(),
             moves_files: false,
@@ -332,11 +332,15 @@ impl<W: Write> Server<W> {
             if self.is_open(&owner) || self.open.keys().any(in_it) {
                 self.publishes(&owner, |server| vec![(owner.clone(), server.check_program(&owner))]);
             } else {
-                self.programs.remove(&owner);
-                self.names.remove(&owner);
-                self.publish(owner, BTreeMap::new());
+                self.forget(owner);
             }
         }
+    }
+
+    fn forget(&mut self, owner: PathBuf) {
+        self.programs.remove(&owner);
+        self.names.remove(&owner);
+        self.publish(owner, BTreeMap::new());
     }
 
     /// Shows the errors that a check finds: a defect of the compiler does not
@@ -352,6 +356,11 @@ impl<W: Write> Server<W> {
     }
 
     fn check_changed(&mut self) {
+        if self.changed.is_empty() {
+            return;
+        }
+        let gone = self.programs.keys().filter(|dir| !dir.join("main.jack").is_file()).cloned();
+        gone.collect::<Vec<_>>().into_iter().for_each(|program| self.forget(program));
         let mut done = HashSet::new();
         for file in std::mem::take(&mut self.changed) {
             self.publishes(&file, |server| server.check(&file, &mut done));
@@ -378,19 +387,13 @@ impl<W: Write> Server<W> {
             self.names.insert(file.to_path_buf(), report.names);
             return only(locate(&report.source, &report.unexpected));
         }
-        // A library's file is checked in the programs that use it.
-        let programs: Vec<PathBuf> = match program_of(file) {
-            Some(program) => vec![program],
-            None => {
-                let users: Vec<PathBuf> = self
-                    .programs
-                    .iter()
-                    .filter(|(program, files)| files.contains(file) && self.is_open(program))
-                    .map(|(program, _)| program.clone())
-                    .collect();
-                if users.is_empty() { self.user_of(file).into_iter().collect() } else { users }
-            }
-        };
+        // A file is checked in every program known to have it: the errors of
+        // each are shown together, so none can be of an older text.
+        let users = self.programs.iter().filter(|(_, files)| files.contains(file)).map(|(program, _)| program.clone());
+        let mut programs: BTreeSet<PathBuf> = users.chain(program_of(file)).collect();
+        if programs.is_empty() {
+            programs.extend(self.user_of(file));
+        }
         if programs.is_empty() {
             let source = Source::new(file.display().to_string(), content);
             let mut diags = Vec::new();
@@ -868,16 +871,22 @@ impl<W: Write> Server<W> {
         (programs, files, true)
     }
 
-    /// Shows a program's errors, and removes those it does not have any more.
+    /// Shows a program's errors, and removes those it does not have any more. The
+    /// editor keeps one list for each file: it has the errors of every program.
     fn publish(&mut self, owner: PathBuf, errors: Errors) {
-        let before = self.shown.remove(&owner).unwrap_or_default();
-        let gone: Vec<PathBuf> = before.into_iter().filter(|file| !errors.contains_key(file)).collect();
-        let with_errors: Vec<PathBuf> =
-            errors.iter().filter(|(_, list)| !list.is_empty()).map(|(file, _)| file.clone()).collect();
-        if !with_errors.is_empty() {
-            self.shown.insert(owner, with_errors);
+        let mut files: BTreeSet<PathBuf> = errors.keys().cloned().collect();
+        files.extend(self.shown.remove(&owner).unwrap_or_default().into_keys());
+        let errors: Errors = errors.into_iter().filter(|(_, list)| !list.is_empty()).collect();
+        if !errors.is_empty() {
+            self.shown.insert(owner, errors);
         }
-        for (file, list) in errors.into_iter().chain(gone.into_iter().map(|file| (file, Vec::new()))) {
+        for file in files {
+            let mut list: Vec<Located> = Vec::new();
+            for error in self.shown.values().filter_map(|errors| errors.get(&file)).flatten() {
+                if !list.contains(error) {
+                    list.push(error.clone());
+                }
+            }
             let diagnostics = list.into_iter().map(|error| {
                 object([
                     ("range", object([("start", position(error.start)), ("end", position(error.end))])),

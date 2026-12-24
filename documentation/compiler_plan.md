@@ -526,8 +526,10 @@ From `compiler/`:
     without being saved leaves no error; a rename also reads the programs that
     are checked outside the editor's folders, those under another program, and the
     folders added since; `jack.flags` is sent as it is typed, so that a move asked
-    twice is done once. In the compiler, a choice (`if`, `match`) is an index or a
-    bound with any integer type (`index_type` in sema/literals.rs).
+    twice is done once. In the compiler, an index, a bound or an array's size has
+    any integer type, whatever it is made of (`index_type` in sema/literals.rs).
+  - 0.9.2 (2026-12-24): a second pass. A file's errors are those of every
+    program known to have it, which are all checked when it changes.
 - **Audit against the specification** (2026-12-21): about 150 small programs,
   one per rule, run on the host and on QEMU. The bugs it found are fixed:
   - `from` between bits and floats keeps the bits, in the program and at

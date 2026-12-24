@@ -655,3 +655,68 @@ fn renames_in_every_program() {
     assert!(refused[0].contains("send is also at main.jack:2"), "{refused:?}");
     editor.stop();
 }
+
+/// The errors of every program that has a file, whichever is checked last, and
+/// none of a program that has it no more.
+#[test]
+fn a_library_of_two_programs() {
+    let lib = format!("{SEND}comptime if (@build.checked) {{ u8 z = true; }}\n");
+    let files = [
+        ("a/main.jack", SENDS),
+        ("a/jack.flags", "--with ../lib\n--checked\n"),
+        ("b/main.jack", SENDS),
+        ("b/jack.flags", "--with ../lib\n--unchecked\n"),
+        ("lib/lib.jack", &lib),
+    ];
+    let dir = Files::new("shared", &files);
+    let path = |name: &str| dir.0.join(name);
+    // The programs are in no order: once could be luck.
+    for _ in 0..4 {
+        let mut editor = Editor::start(&dir.0);
+        for file in ["a/main.jack", "b/main.jack"] {
+            editor.open(&path(file), SENDS);
+        }
+        editor.open(&path("lib/lib.jack"), &lib);
+        let shown = editor.settle();
+        assert!(shown.len() == 1 && shown[0].starts_with("lib.jack:2:"), "{shown:?}");
+        editor.change(&path("lib/lib.jack"), &format!("{lib}// typed\n"));
+        assert_eq!(editor.settle(), shown);
+        // An error in both is shown once.
+        editor.change(&path("lib/lib.jack"), &lib.replace("u8 y = x", "u8 y = true"));
+        assert_eq!(editor.settle().len(), 2);
+        editor.change(&path("lib/lib.jack"), &lib);
+        assert_eq!(editor.settle(), shown);
+        // Only the other program is left.
+        editor.close(&path("lib/lib.jack"));
+        editor.close(&path("a/main.jack"));
+        assert_eq!(editor.settle(), NOTHING);
+        editor.stop();
+    }
+}
+
+/// A program checked for its library only is still checked once another one is
+/// open: its errors are not those of an older text.
+#[test]
+fn errors_of_a_program_that_is_not_open() {
+    let flags = "--with ../lib\n";
+    let files = [
+        ("a/main.jack", SENDS),
+        ("a/jack.flags", flags),
+        ("b/main.jack", SENDS),
+        ("b/jack.flags", flags),
+        ("lib/lib.jack", SEND),
+    ];
+    let dir = Files::new("unopened", &files);
+    let lib = dir.0.join("lib/lib.jack");
+    let wrong = SEND.replace("u8 y = x", "u8 y = true");
+    for program in ["a", "b"] {
+        let mut editor = Editor::start(&dir.0);
+        editor.open(&lib, &wrong);
+        assert_eq!(editor.settle().len(), 1);
+        editor.open(&dir.0.join(program).join("main.jack"), SENDS);
+        assert_eq!(editor.settle().len(), 1);
+        editor.change(&lib, SEND);
+        assert_eq!(editor.settle(), NOTHING);
+        editor.stop();
+    }
+}
